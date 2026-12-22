@@ -1,0 +1,42 @@
+name: audit
+
+# Checks the audit schema, fixtures and checker (SEC-AUD-001).
+# No path filters and no job conditions: a skipped required check counts as
+# passing.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit-check:
+    name: audit-check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      # Each platform reports its own result.
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust
+        run: rustup toolchain install
+
+      - name: Record OS and CPU
+        shell: bash
+        run: |
+          echo "runner: $RUNNER_OS $RUNNER_ARCH ($ImageOS $ImageVersion)"
+          uname -srm
+          rustc -vV
+
+      - name: Check the audit schema and fixtures
+        run: cargo run --locked --manifest-path schemas/audit/check/Cargo.toml
