@@ -34,9 +34,11 @@ rests on these, which are not proved here:
 
 - Verus 0.2026.12.20.7c69201, its bundled Z3 4.16.0 and its bundled `vstd`,
   which includes trusted specifications for `Vec`, slice iterators and `Option`.
-- Rust 1.100.1. Cargo erases the proofs and compiles the same source against
-  `vstd` 0.0.0-2026-12-20-0236 from crates.io. Nothing compares that copy with
-  the bundled one.
+- Rust 1.100.1, and the `verus!` macro from `verus_builtin_macros`. In a cargo
+  build that macro removes the proofs, and it must leave the verified code
+  behaving the same.
+- That `vstd` 0.0.0-2026-12-20-0236 from crates.io, which cargo builds against,
+  matches the bundled one. Nothing compares them.
 - That the contract says the right thing. It needs review, not only a green run.
 - Every caller. The host must supply true identities, time, policy and state,
   and must commit a grant before using it. The contract lists each
