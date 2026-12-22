@@ -52,18 +52,24 @@ jobs:
           test "$RUNNER_ARCH" = "$WANT_ARCH"
           test "$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')" = "$WANT_HOST"
 
+      # Each step below leaves what it found here, for the run record.
+      - name: Make the record directory
+        shell: bash
+        run: mkdir "$RUNNER_TEMP/record"
+
       - name: Test the workspace
-        run: cargo test --locked --workspace
+        shell: bash
+        run: cargo test --locked --workspace 2>&1 | tee "$RUNNER_TEMP/record/workspace-tests.log"
 
       - name: Test the vector runner
         shell: bash
-        run: cargo test --locked --manifest-path "$RUNNER"
+        run: cargo test --locked --manifest-path "$RUNNER" 2>&1 | tee "$RUNNER_TEMP/record/runner-tests.log"
 
       - name: Run the decision vectors
         shell: bash
         run: |
-          cargo run --locked --manifest-path "$RUNNER"
-          cargo run --locked --release --manifest-path "$RUNNER"
+          cargo run --locked --manifest-path "$RUNNER" -- --report "$RUNNER_TEMP/record/vectors-debug.json"
+          cargo run --locked --release --manifest-path "$RUNNER" -- --report "$RUNNER_TEMP/record/vectors-release.json"
 
       # Exit status 1 means a mismatch. Status 2 means the runner could not use
       # the file, so it would not show that a wrong value is caught.
@@ -71,20 +77,45 @@ jobs:
         shell: bash
         run: |
           must_exit() {
-            want=$1
-            sed "$2" "$VECTORS" > "$RUNNER_TEMP/wrong.json"
+            name=$1
+            want=$2
+            sed "$3" "$VECTORS" > "$RUNNER_TEMP/wrong.json"
             if cmp -s "$VECTORS" "$RUNNER_TEMP/wrong.json"; then
-              echo "this edit changed nothing: $2"
+              echo "this edit changed nothing: $3"
               exit 1
             fi
             status=0
             cargo run -q --locked --manifest-path "$RUNNER" -- "$RUNNER_TEMP/wrong.json" || status=$?
             echo "exit status $status"
+            printf '%s\t%s\t%s\n' "$name" "$want" "$status" >> "$RUNNER_TEMP/record/checks.tsv"
             test "$status" -eq "$want"
           }
           # A reason code, a grant and a combination row.
-          must_exit 1 '/"example 6: time 200, ask until 500"/,/"expect"/ s/"parent_expired"/"request_expired"/'
-          must_exit 1 '/"example 1: the base request"/,/"expect"/ s/"held": \["read"\]/"held": ["read", "write"]/'
-          must_exit 1 's|\["r", "r", "r", "r", "-", "r/-/-"\]|["r", "r", "r", "r", "-", "no_common_rights"]|'
+          must_exit wrong-reason 1 '/"example 6: time 200, ask until 500"/,/"expect"/ s/"parent_expired"/"request_expired"/'
+          must_exit wrong-grant 1 '/"example 1: the base request"/,/"expect"/ s/"held": \["read"\]/"held": ["read", "write"]/'
+          must_exit wrong-row 1 's|\["r", "r", "r", "r", "-", "r/-/-"\]|["r", "r", "r", "r", "-", "no_common_rights"]|'
           # A whole case removed, which leaves every reason and combination.
-          must_exit 2 '/"name": "example 4: /,/"expect"/d'
+          must_exit removed-case 2 '/"name": "example 4: /,/"expect"/d'
+
+      # Runs after a failure too. A job that succeeded must give a complete
+      # record, or this fails it.
+      - name: Write the run record
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          RECORD_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RECORD_JOB_STATUS: ${{ job.status }}
+        run: |
+          RECORD_COMMIT=$(git rev-parse HEAD)
+          RECORD_TREE=$(git rev-parse 'HEAD^{tree}')
+          RECORD_RUSTC=$(rustc -vV)
+          export RECORD_COMMIT RECORD_TREE RECORD_RUSTC
+          cargo run -q --locked --manifest-path "$RUNNER" -- record "$RUNNER_TEMP/record" "$RUNNER_TEMP/record.json"
+
+      - name: Keep the run record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: record-native-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/record.json
+          if-no-files-found: error

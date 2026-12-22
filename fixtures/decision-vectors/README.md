@@ -36,6 +36,9 @@ delegable = requested delegable ∩ granted
 withheld  = requested − granted
 ```
 
+A parent whose delegable set is not within its held set is not well formed, so
+its rows expect `parent_invalid`.
+
 The script is not committed, and the runner never works out an expected result.
 
 ## What it covers
@@ -44,14 +47,32 @@ The script is not committed, and the runner never works out an expected result.
   times, inactive and invalid parents, unknown rights, invalid policies,
   mismatched resources, holders, 128-bit IDs, grant IDs, missing facts and the
   order of the reasons. Every denial reason appears.
-- **Combination rows.** One file tree, every requested set against every parent
-  that holds what it may delegate, every policy set and every requested
-  delegable set: 4 × 9 × 4 × 4 = 576.
+- **Combination rows.** One file tree, every requested set, parent held set,
+  parent delegable set, policy set and requested delegable set: 4⁵ = 1024. In
+  448 of them the parent may delegate a right it does not hold, so it is
+  `parent_invalid`.
 
 For each vector the runner compares the decision, the reason or the held,
 delegable and withheld rights and expiry, and that the state came back unchanged.
 A grant's ID, parent, holder, resource, standing, policy revision and generation
 must be the ones the inputs give, as the contract's `exact` requires.
+
+## Run record
+
+Each `native` job uploads a `record.json` as
+`record-native-<runner>-<attempt>`, so that a past run can be checked without its
+log. It names the commit, PR head and tree, the runner and Rust host, the test
+counts, the vector file's SHA-256 and counts in both builds, and the exit status
+of each deliberate wrong answer. The digest matches the file in the named commit:
+
+```sh
+git show <commit>:fixtures/decision-vectors/vectors.json | sha256sum
+```
+
+A job that succeeded without a complete record fails. A job that failed still
+uploads one, with `result` set to `fail` and `null` for what never ran, unless the
+runner itself did not build. GitHub deletes these after its retention period,
+90 days by default, so evidence that must last longer has to be kept elsewhere.
 
 ## Format
 

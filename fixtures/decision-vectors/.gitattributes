@@ -1,0 +1,3 @@
+# The same bytes on every host, so that the digest in a run record matches.
+*.json text eol=lf
+runner/required-cases.txt text eol=lf

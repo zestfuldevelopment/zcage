@@ -10,6 +10,7 @@ description = "Runs the shared decision vectors against the compiled core. Test 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 zcage-policy = { path = "../../../crates/zcage-policy" }
 
 # Stands alone, so its dependencies stay out of the shipped crates' lock file.

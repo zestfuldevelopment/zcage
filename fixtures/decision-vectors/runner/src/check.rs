@@ -216,8 +216,8 @@ fn row_vector(
     state.authorities = vec![root.clone(), parent];
 
     let expect = match want.split('/').collect::<Vec<_>>()[..] {
-        ["no_common_rights"] => Expect::Denied {
-            reason: want.clone(),
+        [reason] => Expect::Denied {
+            reason: reason.to_string(),
         },
         [held, delegable, withheld] => Expect::Granted {
             held: row_set(held)?,
@@ -227,6 +227,7 @@ fn row_vector(
         },
         _ => return Err(format!("{name}: cannot read the expected result {want:?}")),
     };
+    check_expect(&name, &expect)?;
     Ok(Vector {
         name,
         state,
@@ -284,24 +285,15 @@ pub fn vectors(file: &File) -> Result<Vec<Vector>, String> {
         return Err(format!("case {name:?} is not in required-cases.txt"));
     }
 
-    // Every requested set, against every parent that holds what it may delegate,
-    // against every policy set, with every requested delegable set.
+    // Every requested set, against every parent record, whether or not it holds
+    // what it may delegate, every policy set and every requested delegable set.
     let mut wanted = BTreeSet::new();
     for requested in SETS {
         for held in SETS {
             for delegable in SETS {
-                let within = delegable == "-" || held == "rw" || held == delegable;
                 for allows in SETS {
                     for requested_delegable in SETS {
-                        if within {
-                            wanted.insert([
-                                requested,
-                                held,
-                                delegable,
-                                allows,
-                                requested_delegable,
-                            ]);
-                        }
+                        wanted.insert([requested, held, delegable, allows, requested_delegable]);
                     }
                 }
             }
@@ -310,7 +302,7 @@ pub fn vectors(file: &File) -> Result<Vec<Vector>, String> {
     for row in &file.combinations.rows {
         let [a, b, c, d, e, _] = row.each_ref().map(String::as_str);
         if !wanted.remove(&[a, b, c, d, e]) {
-            return Err(format!("repeated or impossible row: {row:?}"));
+            return Err(format!("repeated or unreadable row: {row:?}"));
         }
         all.push(row_vector(&file.base, &file.combinations, row)?);
     }
@@ -600,6 +592,15 @@ mod tests {
         assert_eq!(row[5], "no_common_rights");
         row[5] = "r/-/-".into();
         assert_eq!(failures(&file), 1);
+    }
+
+    #[test]
+    fn a_missing_invalid_parent_row_is_refused() {
+        let mut file = file();
+        let rows = &mut file.combinations.rows;
+        let i = rows.iter().position(|row| row[5] == "parent_invalid");
+        rows.remove(i.unwrap());
+        assert!(vectors(&file).unwrap_err().contains("have no row"));
     }
 
     #[test]
