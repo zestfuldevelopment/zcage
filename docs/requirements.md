@@ -37,6 +37,26 @@ Each **SEC** identifier denotes one durable obligation. Keep the identifier when
 
 Tags identify relevant threats. STRIDE denotes all six. The following obligations apply to the profiles offering each capability.
 
+## Definitions
+
+These terms fix how the requirements are read. The linked design records give the exact rules.
+
+| Term | Meaning |
+| --- | --- |
+| Resource | An opaque identity that the host issues, tagged by kind and compared only for equality. A file tree is one resource |
+| Right | A named operation from a [versioned vocabulary](design/decision-contract.md#rights). Quantities such as CPU time and money are budgets |
+| Live parent | Its recorded state is active and the time is strictly before its expiry. An inactive parent is unknown, terminated, revoked or expired |
+| Authorized parent | The requester holds it, and it covers the requested resource |
+| Grant | The policy core's answer if and only if the contract's whole [grant condition](design/decision-contract.md#theorem) holds. A live authorized parent and a right common to all three sets are necessary but not enough. The policy and the parent's record must also be valid, the time and resource known, every named right known, the grant ID unused and the requested expiry still ahead. The grant holds exactly the rights that are requested, delegable by the parent and allowed by policy, and reports any requested right it withholds |
+| Denial | The answer to every other input, with the first reason that applies from a [closed list](design/decision-contract.md#denial-reasons). One unknown right denies the whole request |
+| Committed grant | A grant that the host has recorded against unchanged state. Only a [committed grant](design/decision-contract.md#committing-a-grant) may be enforced or used as a parent |
+| Root authority | The launcher's own authority over one resource for one session. No proof covers its creation |
+| Tightening | A policy change after which nothing is allowed that was not allowed before. The guarantee in SEC-POL-002 starts from a valid policy |
+| Missing evidence | An audit fact recorded as [absent, with a reason](design/audit-schema.md#present-or-absent-with-a-reason) from a closed list |
+| Evaluated sandbox | One exact backend configuration that meets every condition in the [backend decision](decisions/0001-linux-backend.md#what-evaluated-means). None does today |
+
+*Project decision, 22 December 2026: a policy that contains an unknown right is rejected whole. Such a policy is not valid, so nothing is allowed under it.*
+
 ## Assurance and backend coverage
 
 ### SEC-GOV-001
@@ -75,7 +95,7 @@ Run only backend binaries and guest images whose digest, publisher and version a
 
 Accept only host-selected, versioned policy. Reject malformed, unknown or unsupported rules before launch. Workload input may narrow requested access only.
 
-[Policy loader · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `TE`
+[Policy loader · ZB-M0, ZB-M1](verification-matrix.md#zb-m0) · STRIDE `TE`
 
 ### SEC-POL-002
 
@@ -87,7 +107,7 @@ Deny unknown rights, resources and failed evaluations. Tightening policy must ne
 
 Extend machine-checked proofs to resource isolation, revocation, single-use approval, budget arithmetic and terminal lifecycle states. Keep external assumptions explicit.
 
-[zcage-policy · ZB-M6](verification-matrix.md#zb-m6) · STRIDE `TE`
+[zcage-policy · ZB-M3, ZB-M6](verification-matrix.md#zb-m3) · STRIDE `TE`
 
 ### SEC-POL-004
 
