@@ -1,0 +1,1 @@
+zcage_policy::model::Policy::allowance | postcondition not satisfied | forall|right: Right| #[trigger] set.has(right) <==> allows(*self, subject, resource, right)

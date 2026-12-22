@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -161,7 +161,7 @@
+     ensures correct(state, *request, outcome),
+ {
+     let decision = judge(&state, request);
+-    Outcome { decision, next: state }
++    Outcome { decision, next: State { generation: Generation(0), ..state } }
+ }
+ 
+ } // verus!

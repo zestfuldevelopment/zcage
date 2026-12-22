@@ -1,0 +1,11 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -109,7 +109,6 @@
+         None => return Decision::Denied(Reason::TimeUnavailable),
+         Some(now) => now,
+     };
+-    if state.uses(request.grant_id) { return Decision::Denied(Reason::GrantIdInUse); }
+     let resource = match request.resource {
+         None => return Decision::Denied(Reason::ResourceUnresolved),
+         Some(resource) => resource,
