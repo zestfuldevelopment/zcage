@@ -1,0 +1,201 @@
+{
+  "schema_version": "zcage.audit/v1alpha1",
+  "event_id": "00000000-0000-4000-8000-000000000012",
+  "event_type": "execution.outcome",
+  "phase": "outcome",
+  "intent_event_id": "00000000-0000-4000-8000-000000000007",
+  "producer": {
+    "id": "supervisor-fixture",
+    "role": "supervisor",
+    "epoch": "00000000-0000-4000-8000-000000000900",
+    "sequence": 12
+  },
+  "event_time": "2026-01-01T00:00:12.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:12.750Z",
+    "log_position": 12
+  },
+  "request_id": "00000000-0000-4000-8000-000000000104",
+  "caused_by": {
+    "status": "present",
+    "value": "00000000-0000-4000-8000-000000000007",
+    "source": "host_observed"
+  },
+  "who": {
+    "caller": {
+      "status": "present",
+      "value": {
+        "kind": "agent",
+        "id": "caller-fixture"
+      },
+      "source": "host_observed"
+    },
+    "agent": {
+      "status": "present",
+      "value": "agent-fixture",
+      "source": "host_observed"
+    },
+    "parent": {
+      "status": "present",
+      "value": "authority-root",
+      "source": "host_observed"
+    },
+    "workload": {
+      "status": "present",
+      "value": "workload-fixture",
+      "source": "host_observed"
+    },
+    "model": {
+      "status": "present",
+      "value": "model-fixture",
+      "source": "broker_observed"
+    },
+    "provider": {
+      "status": "present",
+      "value": "provider-fixture",
+      "source": "broker_observed"
+    }
+  },
+  "where": {
+    "host": {
+      "status": "present",
+      "value": "host-fixture",
+      "source": "host_observed"
+    },
+    "backend": {
+      "status": "present",
+      "value": {
+        "name": "backend-fixture",
+        "version": "0.0.0",
+        "guest_os": "windows",
+        "guest_arch": "x86_64"
+      },
+      "source": "host_observed"
+    },
+    "sandbox": {
+      "status": "present",
+      "value": "sandbox-fixture",
+      "source": "host_observed"
+    },
+    "snapshot": {
+      "status": "present",
+      "value": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "source": "host_observed"
+    },
+    "destination": {
+      "status": "present",
+      "value": "https://provider.example/v1",
+      "source": "broker_observed"
+    }
+  },
+  "why": {
+    "task": {
+      "status": "present",
+      "value": "task-fixture",
+      "source": "host_observed"
+    },
+    "delegation_chain": {
+      "status": "present",
+      "value": [
+        "authority-root"
+      ],
+      "source": "host_observed"
+    },
+    "policy_revision": {
+      "status": "present",
+      "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "source": "host_observed"
+    },
+    "policy_rule": {
+      "status": "present",
+      "value": "rule-fixture",
+      "source": "host_observed"
+    },
+    "approval": {
+      "status": "present",
+      "value": "approval-fixture",
+      "source": "host_observed"
+    }
+  },
+  "body": {
+    "result": {
+      "status": "present",
+      "value": "terminated",
+      "source": "host_observed"
+    },
+    "exit_status": {
+      "status": "present",
+      "value": {
+        "kind": "exit_code",
+        "code": 0
+      },
+      "source": "host_observed"
+    },
+    "cause": {
+      "status": "present",
+      "value": "workload_exit",
+      "source": "host_observed"
+    },
+    "cancellation_event_id": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "started_at": {
+      "status": "present",
+      "value": "2026-01-01T00:00:08Z",
+      "source": "host_observed"
+    },
+    "ended_at": {
+      "status": "present",
+      "value": "2026-01-01T00:00:12Z",
+      "source": "host_observed"
+    },
+    "elapsed_us": {
+      "status": "present",
+      "value": 4000000,
+      "source": "host_observed"
+    },
+    "guest_visibility": {
+      "status": "present",
+      "value": "entry_command_only",
+      "source": "host_observed"
+    },
+    "cost": {
+      "cpu_time_us": {
+        "status": "present",
+        "value": 1200000,
+        "source": "host_observed"
+      },
+      "peak_memory_bytes": {
+        "status": "present",
+        "value": 33554432,
+        "source": "host_observed"
+      },
+      "input_tokens": {
+        "status": "present",
+        "value": 1800,
+        "source": "broker_observed"
+      },
+      "output_tokens": {
+        "status": "present",
+        "value": 240,
+        "source": "broker_observed"
+      },
+      "spend": {
+        "status": "present",
+        "value": {
+          "amount": "0.0125",
+          "currency": "USD"
+        },
+        "source": "broker_observed"
+      }
+    }
+  },
+  "workload_statements": {
+    "reported_exit_status": {
+      "status": "absent",
+      "reason": "not_observed"
+    }
+  }
+}

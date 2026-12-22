@@ -1,0 +1,159 @@
+{
+  "schema_version": "zcage.audit/v1alpha1",
+  "event_id": "00000000-0000-4000-8000-000000000004",
+  "event_type": "authorization.decision",
+  "phase": "standalone",
+  "producer": {
+    "id": "supervisor-fixture",
+    "role": "supervisor",
+    "epoch": "00000000-0000-4000-8000-000000000900",
+    "sequence": 4
+  },
+  "event_time": "2026-01-01T00:00:04.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:04.750Z",
+    "log_position": 4
+  },
+  "request_id": "00000000-0000-4000-8000-000000000102",
+  "caused_by": {
+    "status": "absent",
+    "reason": "not_applicable"
+  },
+  "who": {
+    "caller": {
+      "status": "present",
+      "value": {
+        "kind": "agent",
+        "id": "caller-fixture"
+      },
+      "source": "host_observed"
+    },
+    "agent": {
+      "status": "present",
+      "value": "agent-fixture",
+      "source": "host_observed"
+    },
+    "parent": {
+      "status": "present",
+      "value": "authority-root",
+      "source": "host_observed"
+    },
+    "workload": {
+      "status": "absent",
+      "reason": "not_yet_known"
+    },
+    "model": {
+      "status": "absent",
+      "reason": "unknown"
+    },
+    "provider": {
+      "status": "absent",
+      "reason": "unknown"
+    }
+  },
+  "where": {
+    "host": {
+      "status": "present",
+      "value": "host-fixture",
+      "source": "host_observed"
+    },
+    "backend": {
+      "status": "absent",
+      "reason": "not_yet_known"
+    },
+    "sandbox": {
+      "status": "absent",
+      "reason": "not_yet_known"
+    },
+    "snapshot": {
+      "status": "absent",
+      "reason": "not_yet_known"
+    },
+    "destination": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "why": {
+    "task": {
+      "status": "present",
+      "value": "task-fixture",
+      "source": "host_observed"
+    },
+    "delegation_chain": {
+      "status": "absent",
+      "reason": "unknown"
+    },
+    "policy_revision": {
+      "status": "absent",
+      "reason": "unknown"
+    },
+    "policy_rule": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "approval": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "body": {
+    "operation": {
+      "status": "present",
+      "value": "launch",
+      "source": "host_observed"
+    },
+    "resource": {
+      "status": "absent",
+      "reason": "unknown"
+    },
+    "decision": {
+      "status": "present",
+      "value": "denied",
+      "source": "host_observed"
+    },
+    "reason_code": {
+      "status": "present",
+      "value": "unknown_resource",
+      "source": "host_observed"
+    },
+    "requested_rights": {
+      "status": "present",
+      "value": [
+        "read"
+      ],
+      "source": "host_observed"
+    },
+    "granted_rights": {
+      "status": "present",
+      "value": [],
+      "source": "host_observed"
+    },
+    "withheld_rights": {
+      "status": "present",
+      "value": [
+        "read"
+      ],
+      "source": "host_observed"
+    },
+    "authority_generation": {
+      "status": "absent",
+      "reason": "unknown"
+    },
+    "expires_at": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "workload_statements": {
+    "rationale": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
+    "claimed_identity": {
+      "status": "absent",
+      "reason": "not_observed"
+    }
+  }
+}

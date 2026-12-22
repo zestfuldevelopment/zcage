@@ -1,0 +1,466 @@
+//! Checks audit records against the schema (SEC-AUD-001).
+//!
+//! With no arguments it checks every fixture. With file arguments it prints a verdict for each record.
+//! It judges one record at a time. Rules that span records belong to the collector.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::process::ExitCode;
+use std::{env, fmt, fs};
+
+use jsonschema::error::ValidationErrorKind;
+use jsonschema::{Registry, Validator};
+use serde::Deserialize;
+use serde::de::{Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Value, json};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+const ENVELOPE: &str = include_str!("../../envelope.schema.json");
+const EVENT: &str = include_str!("../../event.schema.json");
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/audit");
+
+/// Why a record was rejected: where, and which schema keyword refused it.
+#[derive(Debug, Deserialize, PartialEq)]
+struct Fault {
+    path: String,
+    keyword: String,
+}
+
+#[derive(Debug)]
+enum Verdict {
+    Valid,
+    /// The envelope holds but this schema does not know the event type. Keep the record and do not interpret it.
+    Unrecognised,
+    Rejected(Vec<Fault>),
+}
+
+struct Schema {
+    envelope: Validator,
+    event: Validator,
+    envelope_doc: Value,
+    event_doc: Value,
+}
+
+impl Schema {
+    fn load() -> Result<Self> {
+        let envelope_doc: Value = serde_json::from_str(ENVELOPE)?;
+        let event_doc: Value = serde_json::from_str(EVENT)?;
+        let id = envelope_doc["$id"].as_str().ok_or("envelope has no $id")?;
+        let registry = Registry::new().add(id, envelope_doc.clone())?.prepare()?;
+        let build = |doc: &Value| {
+            jsonschema::options()
+                .with_registry(&registry)
+                .should_validate_formats(true)
+                .build(doc)
+                .map_err(|e| e.to_string())
+        };
+        Ok(Self {
+            envelope: build(&envelope_doc)?,
+            event: build(&event_doc)?,
+            envelope_doc,
+            event_doc,
+        })
+    }
+
+    fn event_types(&self) -> Vec<&str> {
+        let types = self.event_doc["properties"]["event_type"]["enum"].as_array();
+        types
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    }
+
+    fn judge(&self, record: &Value) -> Verdict {
+        let known = record["event_type"]
+            .as_str()
+            .is_none_or(|t| self.event_types().contains(&t));
+        let validator = if known { &self.event } else { &self.envelope };
+        let faults: Vec<Fault> = validator
+            .iter_errors(record)
+            .map(|e| {
+                let mut path = e.instance_path().as_str().to_owned();
+                if let ValidationErrorKind::Required { property } = e.kind() {
+                    path = format!("{path}/{}", property.as_str().unwrap_or_default());
+                }
+                Fault {
+                    path,
+                    keyword: e.kind().keyword().to_owned(),
+                }
+            })
+            .collect();
+        match (faults.is_empty(), known) {
+            (false, _) => Verdict::Rejected(faults),
+            (true, true) => Verdict::Valid,
+            (true, false) => Verdict::Unrecognised,
+        }
+    }
+
+    /// Paths of record fields that carry no sensitivity class.
+    fn unclassified(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let envelope = self.envelope_doc["properties"]
+            .as_object()
+            .expect("envelope properties");
+        for (name, field) in envelope.iter().filter(|(name, _)| *name != "body") {
+            self.classify(field, name, &mut out);
+        }
+        for branch in self.event_doc["allOf"].as_array().expect("event branches") {
+            let event_type = branch["if"]["properties"]["event_type"]["const"]
+                .as_str()
+                .expect("event type");
+            let definition = self.resolve(&branch["then"]);
+            for layer in [definition, self.resolve(definition)] {
+                for (name, field) in layer["properties"].as_object().into_iter().flatten() {
+                    if name == "body" || !envelope.contains_key(name) {
+                        self.classify(field, &format!("{event_type}: {name}"), &mut out);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn resolve<'a>(&'a self, schema: &'a Value) -> &'a Value {
+        let pointer = schema["$ref"].as_str().and_then(|r| r.strip_prefix('#'));
+        pointer.map_or(schema, |p| {
+            self.event_doc.pointer(p).expect("local $ref resolves")
+        })
+    }
+
+    fn classify(&self, field: &Value, path: &str, out: &mut Vec<String>) {
+        if field.is_boolean()
+            || matches!(
+                field["x-sensitivity"].as_str(),
+                Some("routine" | "protected")
+            )
+        {
+            return;
+        }
+        match self.resolve(field)["properties"].as_object() {
+            Some(members) if field["x-sensitivity"].is_null() => {
+                members.iter().for_each(|(name, member)| {
+                    self.classify(member, &format!("{path}.{name}"), out)
+                });
+            }
+            _ => out.push(path.to_owned()),
+        }
+    }
+}
+
+/// JSON that refuses duplicate member names, which readers would otherwise resolve differently.
+struct Strict(Value);
+
+impl<'de> Deserialize<'de> for Strict {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Value;
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("JSON")
+            }
+            fn visit_unit<E>(self) -> std::result::Result<Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_bool<E>(self, v: bool) -> std::result::Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_u64<E>(self, v: u64) -> std::result::Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_i64<E>(self, v: i64) -> std::result::Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_f64<E>(self, v: f64) -> std::result::Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_str<E>(self, v: &str) -> std::result::Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> std::result::Result<Value, A::Error> {
+                let mut items = Vec::new();
+                while let Some(Strict(item)) = a.next_element()? {
+                    items.push(item);
+                }
+                Ok(items.into())
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut a: A,
+            ) -> std::result::Result<Value, A::Error> {
+                let mut members = Map::new();
+                while let Some((name, Strict(member))) = a.next_entry::<String, _>()? {
+                    if members.insert(name.clone(), member).is_some() {
+                        return Err(A::Error::custom(format!("duplicate member {name:?}")));
+                    }
+                }
+                Ok(members.into())
+            }
+        }
+        d.deserialize_any(V).map(Strict)
+    }
+}
+
+fn read(path: &Path) -> Result<Value> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(serde_json::from_str::<Strict>(&text)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .0)
+}
+
+/// Records in a fixture directory, by file name. An empty directory is an error, not a pass.
+fn records(dir: &str) -> Result<Vec<(String, Value)>> {
+    let mut paths = fs::read_dir(Path::new(FIXTURES).join(dir))?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    paths.sort();
+    if paths.is_empty() {
+        return Err(format!("no fixtures in {dir}").into());
+    }
+    let name = |p: &Path| {
+        p.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    paths.iter().map(|p| Ok((name(p), read(p)?))).collect()
+}
+
+/// A record that must be rejected, written as one change to a fixture that is not.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reject {
+    name: String,
+    base: String,
+    at: String,
+    /// The replacement value, which may be null. Without it the member at `at` is removed.
+    #[serde(default, deserialize_with = "present")]
+    set: Option<Value>,
+    expect: Fault,
+}
+
+fn present<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+/// Sets or removes the member at a JSON pointer. Names in this schema need no pointer escapes.
+fn change(record: &mut Value, at: &str, set: Option<Value>) -> Result<()> {
+    let (parent, name) = at.rsplit_once('/').ok_or("not a JSON pointer")?;
+    match (record.pointer_mut(parent), set) {
+        (Some(Value::Object(members)), Some(value)) => {
+            members.insert(name.to_owned(), value);
+        }
+        (Some(Value::Object(members)), None) => {
+            members
+                .remove(name)
+                .ok_or_else(|| format!("{at} is not there to remove"))?;
+        }
+        (Some(Value::Array(items)), Some(value)) => {
+            *items
+                .get_mut(name.parse::<usize>()?)
+                .ok_or_else(|| format!("{at} is out of range"))? = value;
+        }
+        _ => return Err(format!("{at} does not name a member").into()),
+    }
+    Ok(())
+}
+
+/// Every single change that must turn any accepted record into a rejected one.
+fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
+    let mut set = |at: &str, to: Value| out.push((at.to_owned(), Some(to)));
+    match value {
+        Value::Object(members) => {
+            set(&format!("{path}/unexpected"), Value::Null);
+            if !path.is_empty() {
+                set(path, json!([]));
+            }
+            // Only an authorization decision may precede the values it names, and only for these fields.
+            let early = ["workload", "backend", "sandbox", "snapshot"]
+                .iter()
+                .any(|f| path.ends_with(f));
+            if members.contains_key("status") && !early {
+                set(
+                    path,
+                    json!({ "status": "absent", "reason": "not_yet_known" }),
+                );
+            }
+            for (name, member) in members {
+                let at = format!("{path}/{name}");
+                out.push((at.clone(), None));
+                if name == "source" {
+                    let workload = member == "workload_statement";
+                    let other = if workload {
+                        "host_observed"
+                    } else {
+                        "workload_statement"
+                    };
+                    out.push((at.clone(), Some(other.into())));
+                }
+                sweep(member, &at, out);
+            }
+        }
+        Value::Array(items) => {
+            set(path, json!({}));
+            items
+                .iter()
+                .enumerate()
+                .for_each(|(i, v)| sweep(v, &format!("{path}/{i}"), out));
+        }
+        Value::String(_) => {
+            set(path, json!([]));
+            // Free text is the exception: any string can be a legitimate argument, claim or destination.
+            if path.ends_with("/data") {
+                set(path, "\0".into());
+            } else if !["/claimed_identity/value", "/destination/value"]
+                .iter()
+                .any(|f| path.ends_with(f))
+            {
+                set(path, "Not a listed value!".into());
+            }
+        }
+        Value::Number(_) => {
+            set(path, json!(-1));
+            set(path, json!(0.5));
+            set(path, json!(u64::MAX));
+        }
+        _ => set(path, json!([])),
+    }
+}
+
+fn check_fixtures(schema: &Schema) -> Result<Vec<String>> {
+    let mut failures = Vec::new();
+    let mut expect = |ok: bool, label: String| {
+        println!("{} {label}", if ok { "ok  " } else { "FAIL" });
+        if !ok {
+            failures.push(label);
+        }
+    };
+
+    let accepted = records("accept")?;
+    for (name, record) in &accepted {
+        let verdict = schema.judge(record);
+        expect(
+            matches!(verdict, Verdict::Valid),
+            format!("accept {name}: {verdict:?}"),
+        );
+    }
+    let covered: BTreeSet<_> = accepted
+        .iter()
+        .filter_map(|(_, r)| r["event_type"].as_str())
+        .collect();
+    for event_type in schema.event_types() {
+        expect(
+            covered.contains(event_type),
+            format!("covered {event_type}"),
+        );
+    }
+
+    let unrecognised = records("unrecognised")?;
+    for (name, record) in &unrecognised {
+        let verdict = schema.judge(record);
+        expect(
+            matches!(verdict, Verdict::Unrecognised),
+            format!("unrecognised {name}: {verdict:?}"),
+        );
+    }
+
+    let rejects: Vec<Reject> =
+        serde_json::from_value(read(&Path::new(FIXTURES).join("reject.json"))?)?;
+    expect(
+        !rejects.is_empty(),
+        format!("{} reject cases", rejects.len()),
+    );
+    for case in rejects {
+        let base = accepted
+            .iter()
+            .chain(&unrecognised)
+            .find(|(name, _)| *name == case.base);
+        let mut record = base
+            .ok_or_else(|| format!("{}: no fixture {}", case.name, case.base))?
+            .1
+            .clone();
+        change(&mut record, &case.at, case.set)?;
+        let verdict = schema.judge(&record);
+        let ok = matches!(&verdict, Verdict::Rejected(faults) if faults.contains(&case.expect));
+        let detail = if ok {
+            format!("{:?}", case.expect)
+        } else {
+            format!("wanted {:?}, got {verdict:?}", case.expect)
+        };
+        expect(ok, format!("reject {}: {detail}", case.name));
+    }
+
+    let malformed = fs::read_dir(Path::new(FIXTURES).join("malformed"))?
+        .collect::<std::io::Result<Vec<_>>>()?;
+    expect(
+        !malformed.is_empty(),
+        format!("{} malformed files", malformed.len()),
+    );
+    for entry in malformed {
+        let error = read(&entry.path()).err().map(|e| e.to_string());
+        let ok = error
+            .as_ref()
+            .is_some_and(|e| e.contains("duplicate member"));
+        expect(
+            ok,
+            format!(
+                "malformed {}: duplicate member refused",
+                entry.file_name().display()
+            ),
+        );
+    }
+
+    let mut swept = 0;
+    for (name, record) in &accepted {
+        let mut changes = Vec::new();
+        sweep(record, "", &mut changes);
+        for (at, set) in changes {
+            let mut changed = record.clone();
+            change(&mut changed, &at, set.clone())?;
+            swept += 1;
+            if !matches!(schema.judge(&changed), Verdict::Rejected(_)) {
+                expect(
+                    false,
+                    format!("sweep {name}: still accepted after {at} -> {set:?}"),
+                );
+            }
+        }
+    }
+    expect(
+        swept > 0,
+        format!("sweep tried {swept} single changes to accepted records"),
+    );
+
+    let unclassified = schema.unclassified();
+    expect(
+        unclassified.is_empty(),
+        format!("fields without a sensitivity class: {unclassified:?}"),
+    );
+    Ok(failures)
+}
+
+fn main() -> Result<ExitCode> {
+    let schema = Schema::load()?;
+    let files: Vec<String> = env::args().skip(1).collect();
+    let mut failures = Vec::new();
+    if files.is_empty() {
+        failures = check_fixtures(&schema)?;
+        println!("{} failures", failures.len());
+    }
+    for file in files {
+        let verdict = schema.judge(&read(Path::new(&file))?);
+        println!("{file}: {verdict:?}");
+        if matches!(verdict, Verdict::Rejected(_)) {
+            failures.push(file);
+        }
+    }
+    Ok(if failures.is_empty() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}

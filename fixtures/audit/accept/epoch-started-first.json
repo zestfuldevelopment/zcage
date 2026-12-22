@@ -1,0 +1,24 @@
+{
+  "schema_version": "zcage.audit/v1alpha1",
+  "event_id": "00000000-0000-4000-8000-000000000001",
+  "event_type": "producer.epoch_started",
+  "phase": "standalone",
+  "producer": {
+    "id": "supervisor-fixture",
+    "role": "supervisor",
+    "epoch": "00000000-0000-4000-8000-000000000900",
+    "sequence": 1
+  },
+  "event_time": "2026-01-01T00:00:01.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:01.750Z",
+    "log_position": 1
+  },
+  "body": {
+    "previous_epoch": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  }
+}

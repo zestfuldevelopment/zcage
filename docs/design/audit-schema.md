@@ -1,0 +1,156 @@
+# Audit event schema
+
+**Design for [SEC-AUD-001](../requirements.md#sec-aud-001) · ZB-M0 · Version `zcage.audit/v1alpha1`**
+
+This defines what one stored audit record must contain and which records a reader must refuse. There is no audit writer yet: collection, storage and admission are SEC-AUD-002 to SEC-AUD-006 at ZB-M1.
+
+| File | Purpose |
+| --- | --- |
+| [`envelope.schema.json`](../../schemas/audit/envelope.schema.json) | What a reader can check without knowing the event type |
+| [`event.schema.json`](../../schemas/audit/event.schema.json) | The full rules for known event types |
+| [`schemas/audit/check`](../../schemas/audit/check) | The checker, a development tool |
+| [`fixtures/audit`](../../fixtures/audit) | Accepted, unrecognised, rejected and malformed records, all synthetic |
+
+Run every fixture, or judge your own records:
+
+```sh
+cargo run --locked --manifest-path schemas/audit/check/Cargo.toml
+cargo run --locked --manifest-path schemas/audit/check/Cargo.toml -- record.json
+```
+
+## Present, or absent with a reason
+
+Every fact is an object. It is either `present` with a `value` and a `source`, or `absent` with a `reason`. A missing member, a `null`, or an absence without a reason is rejected.
+
+| Reason | Meaning |
+| --- | --- |
+| `not_applicable` | The field has no meaning for this event |
+| `not_yet_known` | The value did not exist when the event happened |
+| `not_observed` | It could have been observed, but was not |
+| `not_observable` | This backend gives the host no view of it |
+| `capture_policy` | Policy says not to record it |
+| `redacted` | It was observed and removed as sensitive |
+| `unknown` | The producer cannot say which of these applies |
+
+Each field allows only some reasons. For example, a terminated workload's exit status may be `unknown`, but never `not_applicable`.
+
+## Who said it
+
+| Source | Meaning |
+| --- | --- |
+| `host_observed` | The launcher, supervisor or collector saw it from outside the guest |
+| `broker_observed` | The broker saw it while mediating an operation |
+| `workload_statement` | The workload said it, or anything else inside the guest did |
+
+Workload statements appear only under `workload_statements`, and nothing else may appear there. The schema fixes the allowed sources for each field, so a relabelled statement is rejected. A workload can never be a `producer`.
+
+**Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
+
+## Event types and mandatory fields
+
+Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `producer`, `event_time`, `ingestion` and `body`. Every workload event also carries `request_id`, `caused_by`, `who`, `where` and `why`. No listed field is optional. "Must be present" means that an absence with a reason is also refused.
+
+| Event type | Phase | Must be present | May be absent with a reason |
+| --- | --- | --- | --- |
+| `authorization.decision` | standalone | Operation, decision, reason code, requested, granted and withheld rights | Resource, authority generation, expiry |
+| `launch.intent` | intent | Authorization event, profile, arguments, guest visibility | Executable, working directory |
+| `execution.started` | progress | Intent link | Start time |
+| `cancellation.request` | progress | Intent link | Trigger, requester |
+| `execution.outcome` | outcome | Intent link, result | Exit status, cause, cancellation link, start, end, elapsed time, guest visibility, each cost |
+| `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
+| `producer.epoch_closed` | standalone | | Reason |
+
+Workload events must always have the caller, host and task present. From `launch.intent` onward they must also have the workload, backend, sandbox and policy revision.
+
+A denial is an `authorization.decision` with decision `denied` and no granted rights. A grant needs at least one right, a known resource and a policy revision.
+
+The contract's dimensions map to the record as follows.
+
+| Dimension | Where it lives |
+| --- | --- |
+| Who | `who`, plus `claimed_identity` as a statement |
+| What | `event_type` and `body` |
+| When | `event_time`, `ingestion.ingested_at`, and start, end and elapsed time in the outcome |
+| Where | `where`, plus `working_directory` in `launch.intent` |
+| Why | `why`, plus `rationale` as a statement |
+| Cost | `body.cost` in `execution.outcome` |
+
+**Cost is part of SEC-AUD-001.** The audit field contract lists it, so every outcome must state each cost or say why it is missing. Measuring cost stays with SEC-RES-001, SEC-RES-003 and SEC-AUD-007.
+
+## Intent and outcome
+
+`launch.intent` is written before anything runs. Later events name it in `intent_event_id`. An `execution.outcome` closes it with one of three results:
+
+- `terminated`: the workload ran and stopped. Exit status is present, or absent with a reason.
+- `not_started`: nothing ran, so there is no exit status or time.
+- `unresolved`: the host cannot say what happened. An exit status, cause or end time is refused.
+
+An intent with no outcome is open. Readers show it as unresolved and never as success. After recovery, the supervisor writes an explicit `unresolved` outcome. If the true outcome is learned later, it may follow the `unresolved` one. The reverse is not allowed.
+
+`cancelled` as a cause covers every host-requested stop, including time limits. The `cancellation.request` record holds the trigger. If that record was lost, the link is absent with a reason, and it cannot be `not_applicable`.
+
+## Time, producers and gaps
+
+`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. Use `elapsed_us`, from a monotonic clock, for duration.
+
+A producer has an `id`, a new random `epoch` each time it starts, and a `sequence` that begins at 1 in each epoch. A restart therefore looks like neither a gap nor a duplicate. `log_position` is the collector's own sequence across all producers.
+
+Loss of the newest records leaves no gap in the sequence. It is detected in three ways:
+
+1. An epoch without `producer.epoch_closed` has an unconfirmed end.
+2. The next `producer.epoch_started` states the last sequence the producer had assigned, if it still knows.
+3. An intent without an outcome stays open.
+
+A producer that never restarts and has no open intent can still lose its last records unnoticed. ZB-M1 needs a heartbeat or an acknowledgement check to close that.
+
+## Arguments and paths
+
+| Convention | Authoritative form | Encodings |
+| --- | --- | --- |
+| `posix` | The argument vector, including argument zero | `utf8`, or `base64` of the raw bytes |
+| `windows` | The command line, as segments that concatenate to the exact string | `utf8`, or `utf16le_base64` for unpaired surrogates |
+
+A Windows process receives one string, so its vector is always derived. `method` says whether the launcher held the vector and quoted it, or which parser split the string. Writers use `utf8` whenever the text is well formed, so equal arguments have equal records.
+
+A sensitive argument is replaced in place by `{"encoding": "withheld", "withheld_reason": …}`. Position and count survive, and its length and digest are not recorded. The reasons are `suspected_credential`, `declared_sensitive`, `capture_policy` and `exceeds_limit`. On Windows, an argument withheld from the vector must also be withheld from the command line, and the reverse.
+
+Detecting credentials in arguments is best effort. An undetected one will be recorded, so arguments are always in the protected class.
+
+## Sensitivity
+
+Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it.
+
+- `routine` fields may go to telemetry.
+- `protected` fields stay in the evidence store: caller, requester, snapshot digest, destination, executable, arguments, working directory and all workload statements.
+
+Prompts, tool inputs and rationale text never appear in a record. The record holds a reference with a digest and size. The digest is protected too, because it would let a reader confirm a guess at short content. Credentials belong in neither class.
+
+## Versions and unknown types
+
+A reader refuses a record whose `schema_version` it does not know, reports it, and keeps the original bytes.
+
+A new event type does not change the version. Any change to the envelope or an existing type does, including a new reason or enum value. A new type must not change the meaning of an existing record.
+
+When the version is known and the type is not, the reader checks the envelope only and gives a third verdict, `Unrecognised`. It then keeps the record, counts its sequence, treats its contents as protected and draws no conclusion from it. An unrecognised record never closes an intent. The collector must refuse unrecognised types from its own producers, because a misspelt type looks the same as a new one.
+
+## Provisional until the decision contract is stable
+
+Fields marked `x-provisional` follow the decision contract: the whole body of `authorization.decision`, `why.policy_revision` and `why.policy_rule`. Reason codes and rights are checked only as lowercase tokens for now, and the ones in the fixtures are placeholders. When the contract settles they become closed lists, and the version becomes `zcage.audit/v1`.
+
+## What this does not check
+
+The schema judges one record at a time. A valid record can still be false. These rules need the stored log or the producer:
+
+| Rule | Owner |
+| --- | --- |
+| A host-labelled value really came from the host | SEC-AUD-002 |
+| `event_id` is stable across retries. The same ID with different content is a conflict, and both are kept | SEC-AUD-004 |
+| Sequences have no gaps, and links name records that exist and belong to the same request | SEC-AUD-004 |
+| Each intent has one final outcome | SEC-AUD-005 |
+| Withheld Windows segments and arguments cover the same text | SEC-AUD-003 |
+| `base64` is used only for text that is not valid UTF-8 | SEC-AUD-003 |
+| Stored records were not altered or removed. There is no hash chain in the record | SEC-AUD-004 |
+
+Readers must also refuse duplicate member names, because JSON parsers resolve them differently. The checker does. Viewers must escape workload text before showing it.
+
+The checker enforces `format`, which rejects dates such as 30 February. A validator that ignores `format` will accept them.
