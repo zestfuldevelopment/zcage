@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -79,6 +79,9 @@
+         return Decision { rights: 0, reason: Reason::UnknownRight };
+     }
+     let granted = q.rights & p.delegable & a.rights;
++    proof {
++        assert(granted == 0u8);
++    }
+     if granted == 0 {
+         Decision { rights: 0, reason: Reason::EmptyIntersection }
+     } else {
