@@ -86,4 +86,22 @@ pub fn decide(q: Request, p: Parent, a: Policy) -> (d: Decision)
     }
 }
 
+/// SEC-POL-002: between two policies with only known rights, removing rights
+/// from the policy never adds a granted right.
+pub proof fn tightening_never_adds_rights(q: Request, p: Parent, loose: Policy, tight: Policy)
+    requires
+        loose.resource == tight.resource,
+        loose.rights & !KNOWN == 0,
+        tight.rights & loose.rights == tight.rights,
+    ensures
+        expected_rights(q, p, tight) & expected_rights(q, p, loose) == expected_rights(q, p, tight),
+{
+    let (r, d, l, t) = (q.rights, p.delegable, loose.rights, tight.rights);
+    assert(t & l == t && l & !0b11u8 == 0 ==> t & !0b11u8 == 0) by (bit_vector);
+    assert(t & l == t ==> (r & d & t) & (r & d & l) == r & d & t) by (bit_vector);
+    assert(t & l == t && r & d & l == 0 ==> r & d & t == 0) by (bit_vector);
+    assert(0u8 & (r & d & l) == 0u8) by (bit_vector);
+    assert(0u8 & 0u8 == 0u8) by (bit_vector);
+}
+
 } // verus!
