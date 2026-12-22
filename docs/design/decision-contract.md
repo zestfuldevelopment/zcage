@@ -179,7 +179,7 @@ For a launch, the launcher is the requester and its root is the parent.
 - The session supervisor authenticates whoever asks for the launch, and binds them to the recipient's identity, project, session and parent (SEC-AUTH-002).
 - The launcher takes the rights, delegable rights and expiry from the selected profile. The owner, or whoever asked, may narrow them and never widen them (SEC-POL-001).
 
-The core sees neither the profile nor the narrower choice. The root holds every right, so if the launcher asks for too much, only policy limits the child. Who may select a profile is still open ([GAP-01](../threat-model.md#gap-01)).
+The core sees neither the profile nor the narrower choice. The root holds every right, so if the launcher asks for too much, only policy limits the child. Only the owner chooses the profile ([SEC-POL-004](../requirements.md#sec-pol-004)).
 
 ## Outcome
 

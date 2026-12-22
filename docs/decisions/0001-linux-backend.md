@@ -84,7 +84,7 @@ A configuration is **evaluated** when all of these hold:
 2. Each [downgrade path](#silent-downgrade-paths-and-unsafe-defaults) has a test that forces it and expects refusal, or the helper offers no way to express it.
 3. Its residual risks are published.
 4. Preflight compares the running host and artifacts with the record and refuses a mismatch.
-5. No known advisory that affects the configuration is unfixed in the pinned release. No requirement covers this yet.
+5. No known advisory that affects the configuration is unfixed in the pinned release. [SEC-GOV-005](../requirements.md#sec-gov-005) refuses versions recorded as withdrawn or below the minimum. No requirement says how soon an advisory must be recorded.
 6. Every process runs under an approved host identity, confirmed by the [check for the blocking gap](#blocking-gap-runtime-and-gofer-privileges).
 
 Changing any element makes the configuration unevaluated until the checks pass again. **No configuration is evaluated today.**
@@ -136,27 +136,36 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 
 ## ZB-M1 requirement map
 
-"zcage" marks work the backend does not do. "Gap" marks something neither has been shown to do. Every mechanism is untested.
+"zcage" marks work the backend does not do. "Gap" marks something neither has been shown to do. Every mechanism is untested, and no row claims support.
 
 | Requirement | A: gVisor mechanism (chosen) | B and C: Cloud Hypervisor mechanism (rejected) | zcage responsibility | Gap or caveat |
 | --- | --- | --- | --- | --- |
+| [SEC-GOV-005](../requirements.md#sec-gov-005) reviewed artifacts | None | None | Keep the reviewed list of digest, publisher and version. Verify the helper and `runsc` before either runs | No list exists, and no pinned release has been run. Verification has to finish before root executes the file |
+| [SEC-POL-001](../requirements.md#sec-pol-001) valid policy | None | None | Refuse an invalid policy before asking the backend for anything | None backend-specific |
+| [SEC-POL-004](../requirements.md#sec-pol-004) owner policy | None | None | Provide the owner's store, record the digest and let only the owner choose a profile | The store's location and host identity are not designed. A process sharing the owner's user ID can change a file that the owner can write |
 | [SEC-AUTH-002](../requirements.md#sec-auth-002) session identity | None | None | Authenticate the caller and bind a host-issued identity | A user ID cannot tell a person from that person's agent |
+| [SEC-AUTH-005](../requirements.md#sec-auth-005) grants | None | None | Build every helper instruction from a committed grant, and give no access without one | The helper is another process and [cannot receive a grant](../design/decision-contract.md#assumptions-and-unproved-callers), so the launcher stays trusted. Not designed or tested |
 | [SEC-ISO-001](../requirements.md#sec-iso-001) isolation | One sandbox per task | One VM per task | Select, preflight, refuse. No fallback | No evaluated configuration yet. [Host-root processes](#blocking-gap-runtime-and-gofer-privileges) unsettled |
 | [SEC-ISO-002](../requirements.md#sec-iso-002) allowlist | Environment and mounts come from the spec | Only configured devices exist | Clear environment, close descriptors, choose every mount or image | Helper must open inputs with the caller's authority |
 | [SEC-ISO-003](../requirements.md#sec-iso-003) privilege | Sentry applies user, capabilities, no-new-privileges and seccomp from the spec | Guest kernel and guest init apply them | Write and review the profile | B and C trust the guest kernel for these |
 | [SEC-ISO-004](../requirements.md#sec-iso-004) peers | Separate Sentry, mounts and cgroup | Separate VM, images and cgroup | Unique state, paths and sockets per task | Hardware side channels remain |
+| [SEC-ISO-005](../requirements.md#sec-iso-005) privileged component | None. The helper is zcage's own. Stock `runsc`, and its gofer without a user namespace, also run as root when the helper starts them | B needs root at installation only. C needs none | Fix the operations, authenticate callers, protect binaries and configuration, and open task files with the caller's authority | **Not met by the stock design**, as read from its source. Its gofer serves task files as host root, and this requirement forbids opening them with that privilege. Part of the [blocking gap](#blocking-gap-runtime-and-gofer-privileges) |
 | [SEC-FS-001](../requirements.md#sec-fs-001) files | Read-only mounts and sized tmpfs | Read-only raw disk and a sized scratch disk | Set GV8 and GV9, or build and size the images | B and C need a trusted image builder |
 | [SEC-FS-002](../requirements.md#sec-fs-002) cleanup | Sandbox exit discards in-memory state | VM exit discards guest memory | Delete state, images and cgroups, and reconcile after restart | Swap and crash dumps need host settings |
 | [SEC-NET-001](../requirements.md#sec-net-001) no network | `--network=none` | No network device | Test IPv4, IPv6 and DNS | None identified in documentation |
+| [SEC-OUT-002](../requirements.md#sec-out-002) safe display | None | None | Take workload output as untrusted bytes, neutralize and attribute it, and never connect the workload to the owner's terminal directly | None identified in documentation. Full-screen programs need a mediated display |
 | [SEC-RES-001](../requirements.md#sec-res-001) limits | Host cgroup for CPU, memory and I/O. Sentry for process count | Host cgroup on the VMM, VM size, disk rate limiter. Guest kernel for process count | Set every value and verify it | See [process count](#process-count), [disk I/O](#disk-io) and, for CPU during setup, GV6 |
 | [SEC-RES-002](../requirements.md#sec-res-002) time and output | Kill the sandbox | Kill the VMM | Watchdog and output caps outside the task | Not a backend feature |
+| [SEC-RES-004](../requirements.md#sec-res-004) shared capacity | Per-task cgroup only | Per-task cgroup and VM size only | Cap concurrent tasks and their total reservation, input sizes and audit volume, and reserve audit space for containment | Work before the task's cgroup exists is outside its limits (GV6) |
 | [SEC-AUD-002](../requirements.md#sec-aud-002) enrichment | None | None | Collector adds trusted fields | None backend-specific |
 | [SEC-AUD-003](../requirements.md#sec-aud-003) observation | Launch and termination. Optional trace points from the Sentry | Launch and termination of the VM | Label coverage. Record unknown outcomes | See [observation](#observation-coverage) |
 | [SEC-AUD-004](../requirements.md#sec-aud-004) append-only store | None | None | Writer and store under another identity | C cannot create a second user ID |
 | [SEC-AUD-005](../requirements.md#sec-aud-005) intent first | None | None | Admission controller records intent and gets the store's durable acknowledgement before `create` or boot. Without it, refuse the launch. During audit failure, block new effects and keep termination available | None backend-specific |
 | [SEC-AUD-006](../requirements.md#sec-aud-006) sensitive data | None | None | Redaction, encryption, access and retention | Backend logs and dumps must be off or protected |
+| [SEC-AUD-008](../requirements.md#sec-aud-008) missing records | None | None | Close each audit session, and report one without a confirmed end as incomplete | A producer that never restarts can [lose its last records unnoticed](../design/audit-schema.md#time-producers-and-gaps) until zcage adds a heartbeat or acknowledgement check |
 | [SEC-PLAT-002](../requirements.md#sec-plat-002) preflight | Kernel 5.9 or newer [[G1]](#sources), cgroup controllers, helper | `/dev/kvm`, kernel 6.8 or newer [[C6]](#sources), Landlock | Name every unmet prerequisite and refuse | Not a backend feature |
 | [SEC-PLAT-003](../requirements.md#sec-plat-003) both CPUs | Separate x86-64 and ARM64 binaries [[G1]](#sources) | Separate binaries, guest kernels and images [[C6]](#sources) | Pin digests and refuse mismatches | Nothing has run on either CPU |
+| [SEC-PLAT-004](../requirements.md#sec-plat-004) resource identity, Linux checks | Mounts host directories, served by the gofer when `--directfs=false` | Inputs are packed into disk images before launch | Open each input once with the caller's authority, keep that handle and compare its identity with the grant | Whether `runsc` can serve an input from an open handle is untested. If it needs a path, the path could be replaced before it is opened |
 
 ## Process count
 
@@ -191,7 +200,7 @@ The [audit schema](../design/audit-schema.md#who-said-it) defines `host_observed
 
 ## The chosen design: gVisor with a privileged helper
 
-The helper is the most sensitive code this choice adds. No requirement covers it yet (threat model [GAP-05](../threat-model.md#gap-05)), and this decision makes that gap apply. This record recommends adding a requirement before helper code is written. The helper needs at least:
+The helper is the most sensitive code this choice adds. [SEC-ISO-005](../requirements.md#sec-iso-005) covers it, and threat model [GAP-05](../threat-model.md#gap-05) states what remains. The helper needs at least:
 
 - a fixed set of operations, with the peer authenticated by the kernel
 - root-owned binaries and configuration
@@ -236,7 +245,7 @@ Both also need a guest kernel, guest init and root image for each CPU, and a tru
 
 - An escaped VMM has that user's files within Landlock's limits, and can reach their Unix sockets (CH3). A session bus or a container daemon socket can turn that into much more.
 - Any process of that user can stop or alter the sandbox and, on the same user ID, the audit store.
-- [SEC-AUD-004](../requirements.md#sec-aud-004) asks for a separate identity. If that means another operating system user, C cannot meet it locally, and the threat model leaves the meaning open ([GAP-07](../threat-model.md#gap-07)).
+- [SEC-AUD-004](../requirements.md#sec-aud-004) asks for a separate identity. Its ZB-M1 check requires that the owner's ordinary identity cannot alter the store, so C cannot meet it locally. See [GAP-07](../threat-model.md#gap-07).
 - Disk limits could rely on the VMM limiter, but CPU, memory and process limits on the VMM need controllers the host has already delegated to the user.
 - Extra namespace confinement of the VMM depends on unprivileged user namespaces, which some distributions restrict. The one Ubuntu 24.04 host checked has that AppArmor restriction on.
 
