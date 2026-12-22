@@ -1,0 +1,5 @@
+# Verus is tied to one Rust release. Move this together with ci/install-verus.sh
+# and the pins in ci/gate/src.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

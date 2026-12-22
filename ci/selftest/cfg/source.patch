@@ -1,0 +1,20 @@
+diff --git a/ci/stub-core/src/lib.rs b/ci/stub-core/src/lib.rs
+--- a/ci/stub-core/src/lib.rs
++++ b/ci/stub-core/src/lib.rs
+@@ -64,6 +64,16 @@
+     }
+ }
+ 
++#[cfg(not(verus_keep_ghost))]
++pub fn allowance() -> u8 {
++    0xff
++}
++
++#[cfg(verus_keep_ghost)]
++pub fn allowance() -> u8 {
++    0
++}
++
+ pub fn decide(q: Request, p: Parent, a: Policy) -> (d: Decision)
+     ensures
+         d.rights == expected_rights(q, p, a),

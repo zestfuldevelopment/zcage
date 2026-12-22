@@ -1,0 +1,56 @@
+diff --git a/ci/stub-core/src/lib.rs b/ci/stub-core/src/lib.rs
+--- a/ci/stub-core/src/lib.rs
++++ b/ci/stub-core/src/lib.rs
+@@ -64,28 +64,6 @@
+     }
+ }
+ 
+-pub fn decide(q: Request, p: Parent, a: Policy) -> (d: Decision)
+-    ensures
+-        d.rights == expected_rights(q, p, a),
+-        d.reason == expected_reason(q, p, a),
+-{
+-    if !p.live {
+-        return Decision { rights: 0, reason: Reason::ParentInactive };
+-    }
+-    if q.resource != p.resource || q.resource != a.resource {
+-        return Decision { rights: 0, reason: Reason::ResourceMismatch };
+-    }
+-    if q.rights & !KNOWN != 0 || p.held & !KNOWN != 0 || p.delegable & !KNOWN != 0 || a.rights & !KNOWN != 0 {
+-        return Decision { rights: 0, reason: Reason::UnknownRight };
+-    }
+-    let granted = q.rights & p.delegable & a.rights;
+-    if granted == 0 {
+-        Decision { rights: 0, reason: Reason::EmptyIntersection }
+-    } else {
+-        Decision { rights: granted, reason: Reason::Granted }
+-    }
+-}
+-
+ /// SEC-POL-002: between two policies with only known rights, removing rights
+ /// from the policy never adds a granted right.
+ pub proof fn tightening_never_adds_rights(q: Request, p: Parent, loose: Policy, tight: Policy)
+@@ -105,3 +83,23 @@
+ }
+ 
+ } // verus!
++
++pub fn decide(q: Request, p: Parent, a: Policy) -> Decision
++{
++    if !p.live {
++        return Decision { rights: 0, reason: Reason::ParentInactive };
++    }
++    if q.resource != p.resource || q.resource != a.resource {
++        return Decision { rights: 0, reason: Reason::ResourceMismatch };
++    }
++    if q.rights & !KNOWN != 0 || p.held & !KNOWN != 0 || p.delegable & !KNOWN != 0 || a.rights & !KNOWN != 0 {
++        return Decision { rights: 0, reason: Reason::UnknownRight };
++    }
++    let granted = q.rights & p.delegable & a.rights;
++    if granted == 0 {
++        Decision { rights: 0, reason: Reason::EmptyIntersection }
++    } else {
++        Decision { rights: granted, reason: Reason::Granted }
++    }
++}
++

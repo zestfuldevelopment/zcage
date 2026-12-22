@@ -1,0 +1,73 @@
+# Proof gate
+
+**Today the only target is a stub fixture. A green result says nothing about
+zcage.** The production authorization core does not exist yet. Once
+`crates/zcage-policy` appears, the gate fails until a target covers it.
+
+Relates to SEC-AUTH-001 and SEC-POL-002. It records no verification evidence
+for either.
+
+## Run it
+
+```sh
+bin=$(ci/install-verus.sh "$(mktemp -d)")   # Linux x86-64 or ARM64
+VERUS="$bin/verus" ci/proof-gate.sh
+```
+
+## What a green result means
+
+For each target under `ci/proofs/`:
+
+1. Cargo's own view of the manifest shows one library under `src/`, no
+   features, no build script, no other shipped target, and no dependency except
+   `vstd` at the pinned version from crates.io. A production core must have it;
+   only the stub, which cargo never builds, may omit it.
+2. The source has nothing outside `verus!` except `use`, `mod x;` and
+   attributes. It has no `cfg`, `assume`, `admit`, `external*`, `unsafe`,
+   `usize`, traits or macros, and no exported exec function with `requires`.
+   Attributes and derives come from an allowlist in `ci/gate/src/lint.rs`.
+3. The pinned Verus verifies the entire crate with `--no-cheating`, and every
+   function in `required-functions.txt` appears in the results as checked.
+4. Each patch in `mutants/`, applied to a copy of that source, fails exactly the
+   listed set of (function, diagnostic, clause). A failure that is missing, or
+   one that is not listed, turns the gate red, as does a patch that does not
+   apply, does not compile or still verifies. The gate finds the function from
+   where each error points and refuses a name that two functions share.
+
+The self-tests under `ci/selftest/` then tamper with a copy of the stub and
+require the gate to fail for exactly the codes listed in each case's `expect`.
+Their output in the CI log shows each red result.
+
+## Add a target
+
+```
+ci/proofs/<name>/core                     path of the crate, e.g. crates/zcage-policy
+ci/proofs/<name>/required-functions.txt   `exec <path>` or `proof <path>` per line
+ci/proofs/<name>/mutants/<id>.patch       paths relative to the crate (a/src/...)
+ci/proofs/<name>/mutants/<id>.expect      `function | diagnostic | failed clause`, the full set
+```
+
+Every target needs the breaks named in `REQUIRED_BREAKS` in
+`ci/gate/src/check.rs`. It may add more.
+
+## What it does not establish
+
+- That the contracts say the right thing. A break shows that the proof is
+  sensitive to one edit. It can also fail because the prover could not show an
+  equivalent form, such as reordered operands of `&`. Specifications need
+  review.
+- That a lemma still claims anything. A lemma reduced to `ensures true` passes
+  unless a break targets it, as `empty-policy-allows-all` does in the stub.
+- That a break does what its name says. The gate requires the names; review
+  checks the patches.
+- That callers use the proved function, or that enforcement follows it.
+- Anything about build settings outside the crate, such as `.cargo/config.toml`,
+  a workspace `[patch]` or release profile flags.
+- That the gate cannot be edited. A pull request can change the workflow, the
+  gate, the required list or the breaks, so those changes need review. The
+  repository does not yet require this check before merging.
+
+Trusted: the Verus release with its bundled `vstd` and Z3, Rust 1.100.1, the
+gate's source and locked dependencies, the checkout action and the hosted runner.
+The proof uses the release's bundled `vstd`; a cargo build uses the pinned
+crates.io `vstd`, and the two are not compared here.
