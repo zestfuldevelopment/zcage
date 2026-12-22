@@ -1,0 +1,314 @@
+# Host probe. Copy to .github/workflows/host-probe.yml on a branch, open a draft
+# pull request to run it, and do not merge it.
+#
+# It asks whether a standard GitHub-hosted Linux runner, on ARM64 and x86-64, can
+# give a sandbox what it needs: Linux 5.9 or newer; root; a new cgroup v2 group
+# with cpu, memory, pids and io limits (io on the disk behind the storage), swap
+# limited or off, and a process in it; mount, user, network, PID and IPC
+# namespaces made by root, and a map of several IDs written into the user one; and
+# seccomp filters. It asks three times: on the runner's virtual machine, in a
+# default container on it, and in a privileged one.
+#
+# It records, without requiring them: page size, kernel, distribution, security
+# modules, ptrace scope, and whether an ordinary user can make a user namespace
+# and set up its loopback device.
+#
+# A green job means the probe ran, not that any host is suitable. Read
+# host-facilities.json. It runs no product code and does not check out the
+# repository. As root it creates control groups and turns controllers on, on a
+# machine GitHub discards after the job. It does not run on self-hosted runners.
+name: host-probe
+
+on:
+  pull_request:
+    paths: [.github/workflows/host-probe.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  host-probe:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-arm64, runner: ubuntu-24.04-arm }
+          - { name: linux-x86_64, runner: ubuntu-24.04 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Probe the virtual machine and containers on it
+        if: runner.environment == 'github-hosted'
+        env:
+          TARGET: ${{ matrix.name }}
+          IMAGE: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+        run: |
+          cat > probe.py <<'EOF'
+          import errno, json, os, pathlib, platform, shutil, signal, subprocess, sys
+
+          context = sys.argv[1]
+          # The PROBE_ settings let the probe's decisions be tested on stand-ins.
+          cgroups = pathlib.Path(os.environ.get("PROBE_CGROUP", "/sys/fs/cgroup"))
+          processes = pathlib.Path(os.environ.get("PROBE_PROC", "/proc"))
+          # A file whose disk stands for the storage: in a container, one from the host.
+          storage = os.environ.get("PROBE_STORAGE", __file__)
+          swaps = os.environ.get("PROBE_SWAPS", "/proc/swaps")
+          root = os.geteuid() == 0
+          # Change control groups only on a machine that is thrown away afterwards.
+          disposable = os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+          found = {}
+
+          def note(facility, status, detail=""):
+              found[facility] = {"status": status, "detail": str(detail)[-200:]}
+
+          def attempt(facility, argv, unprivileged=False):
+              drop = {"user": 65534, "group": 65534, "extra_groups": []} if unprivileged and root else {}
+              try:
+                  done = subprocess.run(argv, capture_output=True, text=True, timeout=20, **drop)
+              except (OSError, subprocess.SubprocessError) as error:
+                  return note(facility, "absent", error)
+              said = (done.stderr or done.stdout).strip().splitlines()
+              note(facility, "refused" if done.returncode else "works", said[-1] if said else "")
+
+          def put(path, value):
+              path.write_text(value + "\n")
+
+          release = platform.release()
+          try:
+              numbers = tuple(int(n) for n in release.split("-")[0].split(".")[:2])
+              note("kernel_5_9", "works" if numbers >= (5, 9) else "absent", release)
+          except ValueError:
+              note("kernel_5_9", "not tried", release)
+
+          if root:
+              note("root", "works", "uid 0")
+          elif shutil.which("sudo") and not subprocess.run(["sudo", "-n", "true"],
+                                                           capture_output=True).returncode:
+              note("root", "works", "sudo without a password")
+          else:
+              note("root", "absent", f"uid {os.geteuid()}")
+
+          controllers = ("cpu", "memory", "pids", "io")
+          try:
+              listed = (cgroups / "cgroup.controllers").read_text().split()
+              note("cgroup_v2", "works", " ".join(listed))
+          except OSError as error:
+              listed = None
+              note("cgroup_v2", "absent", error)
+
+          def device():  # the whole disk behind the storage, not a partition of it
+              number = os.stat(storage).st_dev
+              block = pathlib.Path(f"/sys/dev/block/{os.major(number)}:{os.minor(number)}")
+              if not os.major(number) or not block.exists():
+                  return None
+              block = block.resolve()
+              return ((block.parent if (block / "partition").exists() else block) / "dev").read_text().strip()
+
+          def swap_off():
+              try:
+                  return len(pathlib.Path(swaps).read_text().splitlines()) <= 1
+              except OSError:
+                  return False
+
+          moved = []  # the leaf the probe moved itself into, if it had to
+
+          def enable(controller):
+              control = cgroups / "cgroup.subtree_control"
+              try:
+                  put(control, f"+{controller}")
+              except OSError as error:
+                  # A group with processes in it cannot hand controllers to its children. The
+                  # real root is exempt, so only in the private container does anything move,
+                  # and only the probe itself. Every other refusal is the answer.
+                  if error.errno != errno.EBUSY or context != "container-privileged" or moved:
+                      raise
+                  leaf = cgroups / f"probe-init-{os.getpid()}"
+                  leaf.mkdir()
+                  put(leaf / "cgroup.procs", str(os.getpid()))
+                  moved.append(leaf)
+                  put(control, f"+{controller}")
+
+          def limit(controller, group):
+              if controller == "io":
+                  disk = device()
+                  if not disk:
+                      raise OSError("no real block device behind the storage")
+                  name, value, expect = "io.max", f"{disk} wbps=1048576", "wbps=1048576"
+              else:
+                  name, value = {"cpu": ("cpu.max", "50000 100000"),
+                                 "memory": ("memory.max", "67108864"),
+                                 "pids": ("pids.max", "64")}[controller]
+                  expect = value
+              put(group / name, value)
+              if expect not in (group / name).read_text():
+                  raise OSError(f"{name} did not keep the limit")
+
+          group = cgroups / f"probe-{os.getpid()}"
+          if listed is None:
+              for controller in controllers:
+                  note(f"limit_{controller}", "absent", "no cgroup v2")
+              note("swap_limit", "absent", "no cgroup v2")
+              note("join_group", "absent", "no cgroup v2")
+          elif not (root and disposable):
+              why = "needs root" if not root else "not a disposable machine"
+              for controller in controllers:
+                  note(f"limit_{controller}", "not tried" if controller in listed else "absent", why)
+              note("join_group", "not tried", why)
+              note("swap_limit", "not tried", why)
+          else:
+              made = False  # remove only a group this run created
+              try:
+                  group.mkdir()
+                  made = True
+                  for controller in controllers:
+                      if controller not in listed:
+                          note(f"limit_{controller}", "absent", "controller not offered here")
+                          continue
+                      try:
+                          enable(controller)
+                          limit(controller, group)
+                          note(f"limit_{controller}", "works")
+                      except OSError as error:
+                          note(f"limit_{controller}", "refused", error)
+                  if not swap_off():
+                      try:
+                          put(group / "memory.swap.max", "0")
+                          note("swap_limit", "works", "memory.swap.max set")
+                      except OSError as error:
+                          note("swap_limit", "refused", error)
+                  child = subprocess.Popen(["sleep", "30"])
+                  try:
+                      put(group / "cgroup.procs", str(child.pid))
+                      inside = str(child.pid) in (group / "cgroup.procs").read_text().split()
+                      note("join_group", "works" if inside else "refused")
+                  except OSError as error:
+                      note("join_group", "refused", error)
+                  finally:
+                      child.send_signal(signal.SIGKILL)
+                      child.wait()
+              except OSError as error:
+                  for facility in [f"limit_{c}" for c in controllers] + ["join_group", "swap_limit"]:
+                      found.setdefault(facility, {"status": "refused", "detail": str(error)[-200:]})
+              finally:
+                  if made:
+                      try:
+                          group.rmdir()
+                      except OSError:
+                          pass  # the machine is discarded
+
+          if swap_off():
+              note("swap_limit", "works", "swap is off")
+
+          def id_map():  # two IDs of each kind, written from outside the new namespace
+              child = subprocess.Popen(["unshare", "--user", "sh", "-c", "echo ready; read _"],
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+              try:
+                  if child.stdout.readline().strip() != "ready":
+                      return note("id_map_as_root", "refused", child.stderr.read().strip())
+                  folder = processes / str(child.pid)
+                  if not folder.exists():
+                      folder.mkdir()
+                  for name in ("uid_map", "gid_map"):
+                      put(folder / name, "0 0 1\n1000 1000 1")
+                      if len((folder / name).read_text().split()) != 6:
+                          raise OSError(f"{name} did not keep both lines")
+                  note("id_map_as_root", "works")
+              except OSError as error:
+                  note("id_map_as_root", "refused", error)
+              finally:
+                  child.communicate("\n", timeout=20)
+
+          namespaces = {"mount": ["--mount"], "user": ["--user", "--map-root-user"],
+                        "network": ["--net"], "pid": ["--pid", "--fork"], "ipc": ["--ipc"]}
+          for name, flags in namespaces.items():
+              if root:
+                  attempt(f"{name}_namespace_as_root", ["unshare", *flags, "true"])
+              else:
+                  note(f"{name}_namespace_as_root", "not tried", "needs root")
+          if root:
+              id_map()
+          else:
+              note("id_map_as_root", "not tried", "needs root")
+          # An allow-everything filter, installed in a process that then ends.
+          seccomp = ("import ctypes,struct\n"
+                     "libc=ctypes.CDLL(None,use_errno=True)\n"
+                     "class P(ctypes.Structure): _fields_=[('n',ctypes.c_ushort),('f',ctypes.c_void_p)]\n"
+                     "code=ctypes.create_string_buffer(struct.pack('HBBI',6,0,0,0x7fff0000))\n"
+                     "program=P(1,ctypes.cast(code,ctypes.c_void_p))\n"
+                     "if libc.prctl(38,1,0,0,0) or libc.prctl(22,2,ctypes.byref(program),0,0):\n"
+                     "    raise SystemExit('seccomp filter refused: errno %d' % ctypes.get_errno())\n")
+          attempt("seccomp_filter", [sys.executable, "-c", seccomp])
+          required = sorted(found)
+
+          def read(path):
+              try:
+                  return pathlib.Path(path).read_text().strip()
+              except OSError:
+                  return "unreadable"
+
+          distribution = dict(line.split("=", 1) for line in read("/etc/os-release").splitlines()
+                              if "=" in line).get("PRETTY_NAME", "unknown").strip('"')
+          recorded = {"page_size": os.sysconf("SC_PAGE_SIZE"), "distribution": distribution,
+                      "security_modules": read("/sys/kernel/security/lsm"),
+                      "ptrace_scope": read("/proc/sys/kernel/yama/ptrace_scope"),
+                      "kernel_version": platform.version()}
+
+          loopback = ("import fcntl,socket,struct;"
+                      "fcntl.ioctl(socket.socket(),0x8914,struct.pack('16sH14x',b'lo',1))")
+          attempt("user_namespace_unprivileged",
+                  ["unshare", "--user", "--map-root-user", "true"], unprivileged=True)
+          attempt("loopback_in_unprivileged_namespace",
+                  ["unshare", "--user", "--map-root-user", "--net", "python3", "-c", loopback],
+                  unprivileged=True)
+          try:
+              restricted = pathlib.Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").read_text()
+          except OSError:
+              restricted = "no such setting"
+
+          missing = [f for f in required if found[f]["status"] in ("refused", "absent")]
+          unknown = [f for f in required if found[f]["status"] == "not tried"]
+          print(json.dumps({
+              "context": context, "kernel": release, "uid": os.geteuid(), **recorded,
+              "apparmor_restrict_unprivileged_userns": restricted.strip(),
+              "verdict": "unsuitable" if missing else "unverified" if unknown else "suitable",
+              "missing": missing, "not_tried": unknown,
+              "required": required, "facilities": found}))
+          EOF
+
+          : > probes.jsonl
+          as_root=()
+          if sudo -n true 2>/dev/null; then as_root=(sudo -n env "RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT"); fi
+          "${as_root[@]}" python3 probe.py vm >> probes.jsonl || echo '{"context":"vm","verdict":"unverified","error":"the probe did not run"}' >> probes.jsonl
+          for context in container-default container-privileged; do
+            extra=()
+            if [ "$context" = container-privileged ]; then extra=(--privileged --cgroupns=private); fi
+            docker run --rm "${extra[@]}" -e RUNNER_ENVIRONMENT -v "$PWD/probe.py:/probe.py:ro" \
+              "$IMAGE" python3 /probe.py "$context" >> probes.jsonl \
+              || echo "{\"context\":\"$context\",\"verdict\":\"unverified\",\"error\":\"the probe did not run\"}" >> probes.jsonl
+          done
+
+          python3 - <<'EOF'
+          import json, os, pathlib
+          probes = [json.loads(line) for line in pathlib.Path("probes.jsonl").read_text().splitlines()]
+          record = {"schema": "host-probe/1", "target": os.environ["TARGET"],
+                    "commit": os.environ["GITHUB_SHA"], "image": os.environ.get("ImageVersion"),
+                    "probes": probes}
+          pathlib.Path("host-facilities.json").write_text(json.dumps(record, indent=2) + "\n")
+          for probe in probes:
+              lacks = probe.get("missing") or probe.get("not_tried") or probe.get("error")
+              level = "notice" if probe["verdict"] == "suitable" else "warning"
+              print(f"::{level}::{probe['context']}: {probe['verdict']}" + (f": {lacks}" if lacks else ""))
+          EOF
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: host-probe-${{ matrix.name }}
+          path: host-facilities.json
+          if-no-files-found: warn
