@@ -239,9 +239,11 @@ Started directly by the helper, `runsc` and, without a user namespace, its gofer
 
 **`runsc` also opens EROFS images itself.** During `create` it opens the image with its own identity, for a mount of type `erofs` or a root filesystem annotation that asks for one [[G23]](#sources). A user namespace does not change this. The helper must emit neither.
 
-**The trial must prove the condition.** Trace every open of a task file by every process, from `create` to `delete`, and show that none uses root's authority. Include a source that the mapped user cannot read, and one swapped after the helper's check. If root opens either, the condition fails. [SEC-ISO-005](../requirements.md#sec-iso-005) requires the same of the helper.
+**The trial must prove the condition.** Trace every open of a task file by every process, the helper included. Start before the helper first touches an input, and stop after teardown is complete. A trace that starts at `create` would miss files the helper had already opened. For each open, record the process, the resolved file and the effective authority. Where an open handle is passed on, record who first opened it and show that no privileged process reopens the file.
 
-**Check before evaluation:** the gap is closed, and a test reads the host user ID and capabilities of every process of a running task, from `create` to `delete`, and matches them against the approved list.
+Cover a launch that succeeds, one that is refused and one that fails after the inputs are open. Include a source that the mapped user cannot read, and one swapped after the helper's check. If any open uses root's authority, the condition fails. The condition stays blocking until the trial shows that it holds. This is also what the [SEC-ISO-005 check](../verification-matrix.md#zb-m1) requires of the helper.
+
+**Check before evaluation:** the gap is closed, and a test reads the host user ID and capabilities of every process involved in a task, from the helper's first action to the end of teardown, and matches them against the approved list.
 
 Residual risk: a Sentry flaw exposes the host system calls the sandbox is allowed. A flaw in any root process exposes root.
 
@@ -288,7 +290,7 @@ Neither gVisor nor Cloud Hypervisor runs natively on macOS or Windows: gVisor ne
 
 1. Design a setup that can meet the [condition on `runsc` as root](#blocking-gap-runtime-and-gofer-privileges).
 2. Get the project owner's approval for a trial run. It needs `sudo`, and nothing may be installed or run as root without that approval.
-3. In the trial, start a pinned `runsc` on each CPU, force each [gVisor downgrade path](#gvisor), read back cgroup limits, run the process flood, break the wait call and test whether any root process opens a task file.
+3. In the trial, start a pinned `runsc` on each CPU, force each [gVisor downgrade path](#gvisor), read back cgroup limits, run the process flood, break the wait call and trace every open of a task file from before the helper's first input access until after teardown.
 4. Build the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
 
 ## Sources
