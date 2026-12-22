@@ -188,7 +188,7 @@ Each case also records the user, capabilities and program of every process in th
 
 ### Group `limit`: are the limits real?
 
-In this group and the next, `COMPLETE` means only that the case ran and was torn down. It is not a pass. A reviewer compares the recorded output with the failure column. The void rules for steps, output and teardown apply here too, with a list for each case.
+In this group and the next, `COMPLETE` means only that the case ran and was torn down. It is not a pass. The result adds the workload's exit status. **A missing status is reported as `UNKNOWN`, never as success.** A reviewer compares the recorded output with the failure column. The void rules for steps, output and teardown apply here too, with a list for each case.
 
 The workload waits two seconds before it acts, so that the processes can be listed and `wait` is already running. P21 leaves that delay out.
 
@@ -219,7 +219,7 @@ A reply from `wait` is a status, empty or damaged. **A damaged reply makes any c
 | P13 to P18 | GV15, GV8, GV10 twice, GV11 and GV14 | None. Records the effect of each unsafe setting |
 | P19 | GV17: gives `runsc` a file and a device as standard streams | None. We expect their owner to change to user 65534. The other cases use pipes for this reason |
 | P20 | GV18: runs companion programs from another directory | None. The recorded program paths should show which directory was used |
-| P21 | Workload exits with 7 before `wait` starts. The case needs the workload's exit message, and the Sentry's process to be gone before `wait` starts | None. From the source, we expect `wait` to fail and the status to be lost. `wait` also cannot begin before `start`, so the helper could not rule this out by starting `wait` early. It would have to treat a missing status as unknown. The trial does not test a `wait` before `start` |
+| P21 | Workload exits with 7 before `wait` starts. The case needs the workload's exit message, and the Sentry's process to be gone before `wait` starts | `wait` reports any status other than 7, above all 0. From the source, we expect it to fail and the status to be lost, which the result reports as `UNKNOWN`. Starting `wait` before `start` would not help: from the source, it hangs for up to two minutes and then fails. The trial does not test that |
 
 **The helper does not exist yet.** These cases show whether each unsafe path is real and whether a check can see it. They cannot show that zcage refuses it.
 
@@ -245,7 +245,7 @@ If any case shows a root open in the design we want to use, the choice returns t
 - The shell scripts pass `bash -n`, and `run.sh` refuses to run there.
 - The probe program compiles. Its `read`, `control`, `look`, `hold`, `passed`, `mem`, `exit`, `die`, `flood` and `threads` modes ran directly on the host with small values.
 - The specification generator produces valid JSON for the changes tried. The create and wait steps ran with a stand-in for `runsc`.
-- The verdict gave the right answer for 1,177 made-up sets of evidence covering all 49 cases. Each required step, text and trace record was removed in turn, and each command was made to time out. They include access checks made before `create`, after it, by `runsc` itself and by unrelated processes, and damaged replies from `wait`. Damaged trace lines from an unrelated process gave `VOID`, and none of their text was printed.
+- The verdict gave the right answer for 1,179 made-up sets of evidence covering all 49 cases. Each required step, text and trace record was removed in turn, and each command was made to time out. They include access checks made before `create`, after it, by `runsc` itself and by unrelated processes, and damaged replies from `wait`. Damaged trace lines from an unrelated process gave `VOID`, and none of their text was printed.
 - The functions that read replies from `wait`, recognise a refused namespace or device, and see a process end gave the right answer in 27 checks.
 - Every case in `run.sh` ran with a stand-in for `runsc`, and with tracing, mounting, device access and changes of user replaced. The recorded steps matched the verdict's list for 48 of 49. F13 could not run there, because this host does not let an ordinary user copy a handle from an unrelated process.
 
@@ -260,7 +260,7 @@ Read at `release-20261222.0`. cage-backend read the same source separately and r
 | `runsc` opens a mount source for the file server | [`gofer_mount.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/sandboxsetup/gofer_mount.go) `SetupMounts`, [`gofer_to_host_rpc.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/gofer_to_host_rpc.go) `handleRequest`, [`container.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/container.go) `goferWillNeedHostRPC` |
 | `runsc` also opens EROFS images, and files for overlays | `container.go` `createGoferProcess` and `createGoferFilestore`. The plan uses no EROFS image, and an overlay only in P14 |
 | A separate `wait` returns an error if the Sentry is gone, but `run` returns the Sentry's status | [`sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go) `Wait`, field `child` |
-| The Sentry exits when the workload does, so a later `wait` has nothing to ask. A `wait` before `start` is refused | [`loader.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go) `WaitExit` and `waitContainer`, and `sandbox.go` `Wait` |
+| The Sentry exits when the workload does, so a later `wait` has nothing to ask. The Sentry refuses a `wait` before `start`, and `runsc` then waits up to two minutes for the sandbox to stop and returns an error either way | [`loader.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go) `WaitExit` and `waitContainer`, and `sandbox.go` `Wait` |
 | Standard streams change owner | `sandbox.go` `chownStdios` |
 | `--pass-fd` gives a handle to the workload | [`create.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/create.go) |
 | `vfs_open` sees `O_PATH` opens | Linux [`fs/namei.c`](https://github.com/torvalds/linux/blob/v6.17/fs/namei.c) `do_o_path`, read at v6.8 and v6.17 |
@@ -596,7 +596,7 @@ judge() {  # judge ID [TRACE...]: the only place where a result is written.
   out=$(python3 -I verdict.py $id $R/c/$id $R/b/$id/all.txt "$@" 2>/dev/null) || out="VOID: the verdict program failed"
   note "$out"
   out=$(tail -n1 <<< "$out")
-  case $out in COMPLETE|"BLOCKED BY THE MACHINE: "*|"NO ROOT OPEN SEEN"*|"ROOT OPENED: "*|"ROOT TRIED AND FAILED: "*|"VOID: "*) ;; *) out="VOID: no verdict" ;; esac
+  case $out in COMPLETE|"COMPLETE; exit status "*|"BLOCKED BY THE MACHINE: "*|"NO ROOT OPEN SEEN"*|"ROOT OPENED: "*|"ROOT TRIED AND FAILED: "*|"VOID: "*) ;; *) out="VOID: no verdict" ;; esac
   echo "$id $out" >> $R/final
 }
 run() { go "$@"; judge $1; }
@@ -839,8 +839,9 @@ if len(sys.argv) == 4:
     if "tracing" in steps:
         void("the trace is missing")
     blocked = steps.get("userns") == "blocked"
+    status = {"none": "; exit status UNKNOWN"}.get(steps.get("answer"), f"; exit status {steps.get('answer')}")
     print("BLOCKED BY THE MACHINE: it refuses unprivileged user namespaces, so GV2 is untested" if blocked
-          else "COMPLETE")
+          else "COMPLETE" + (status if "answer" in steps else ""))
     sys.exit(0)
 
 if tracer_exit != "0":
