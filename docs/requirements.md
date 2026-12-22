@@ -93,7 +93,7 @@ Extend machine-checked proofs to resource isolation, revocation, single-use appr
 
 Load policy only from an owner-controlled store outside every workspace. Treat the owner's policy as a ceiling that callers and repositories may only narrow. Record the content digest of the policy used, and refuse a revision older than the last one accepted unless the owner confirms it.
 
-*Provisional. Who may set policy and choose a profile is an open project decision.*
+*Project decision, 22 December 2026: only the owner may set policy and choose a profile. Callers and repositories may only narrow access.*
 
 [Policy store and loader · ZB-M1, ZB-M3](verification-matrix.md#zb-m1) · STRIDE `STE`
 
@@ -377,7 +377,7 @@ The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requ
 
 | Gap | Planned response | What remains |
 | --- | --- | --- |
-| [GAP-01](threat-model.md#gap-01) | [SEC-POL-004](#sec-pol-004), provisional | Open project decision. An agent sharing the owner's user ID can edit any policy file the owner can write |
+| [GAP-01](threat-model.md#gap-01) | [SEC-POL-004](#sec-pol-004) | An agent sharing the owner's user ID can edit any policy file the owner can write |
 | [GAP-02](threat-model.md#gap-02) | [SEC-POL-004](#sec-pol-004), checked at ZB-M3 | Rollback is not refused before ZB-M3 |
 | [GAP-03](threat-model.md#gap-03) | Stronger check for [SEC-HITL-001](#sec-hitl-001) | Audit attribution stops at the user ID when programs share one |
 | [GAP-04](threat-model.md#gap-04) | [SEC-OUT-002](#sec-out-002) | Readable text can still mislead a reviewer |
