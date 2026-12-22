@@ -1,0 +1,16 @@
+[package]
+name = "zcage-decision-vectors"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+description = "Runs the shared decision vectors against the compiled core. Test tool only."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zcage-policy = { path = "../../../crates/zcage-policy" }
+
+# Stands alone, so its dependencies stay out of the shipped crates' lock file.
+[workspace]
