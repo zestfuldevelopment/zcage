@@ -4,7 +4,7 @@
 
 This document fixes the function that decides whether an authority may pass rights to a child. The policy core, policy loader, decision vectors and audit schema are built against it. It covers [SEC-AUTH-001](../requirements.md#sec-auth-001), [SEC-POL-002](../requirements.md#sec-pol-002) and [SEC-PLAT-001](../requirements.md#sec-plat-001).
 
-*Project decision, 22 December 2026: a policy that contains an unknown right is rejected whole.* [Tightening a policy](#tightening-a-policy) explains what this means for the guarantee.
+**Pending.** The maintainer has not yet confirmed how to treat a policy that contains an unknown right. [Tightening a policy](#tightening-a-policy) gives the draft reading and what another choice would change.
 
 ## Summary
 
@@ -179,7 +179,7 @@ For a launch, the launcher is the requester and its root is the parent.
 - The session supervisor authenticates whoever asks for the launch, and binds them to the recipient's identity, project, session and parent (SEC-AUTH-002).
 - The launcher takes the rights, delegable rights and expiry from the selected profile. The owner, or whoever asked, may narrow them and never widen them (SEC-POL-001).
 
-The core sees neither the profile nor the narrower choice. The root holds every right, so if the launcher asks for too much, only policy limits the child. Only the owner chooses the profile ([SEC-POL-004](../requirements.md#sec-pol-004)).
+The core sees neither the profile nor the narrower choice. The root holds every right, so if the launcher asks for too much, only policy limits the child. Who may select a profile is still open ([GAP-01](../threat-model.md#gap-01)).
 
 ## Outcome
 
@@ -226,7 +226,7 @@ If several reasons apply, the first in this order is reported.
 | | Code | Applies when |
 | --- | --- | --- |
 | 1 | `policy_unavailable` | No accepted policy is available |
-| 2 | `policy_invalid` | A rule lists a right that is unknown for its resource |
+| 2 | `policy_invalid` | A rule lists a right that is unknown for its resource. Pending |
 | 3 | `time_unavailable` | The host has no time it can trust |
 | 4 | `grant_id_in_use` | The state already has an authority with the new grant's ID |
 | 5 | `resource_unresolved` | The resource could not be identified |
@@ -441,11 +441,11 @@ pub open spec fn as_tight(new: Policy, old: Policy) -> bool {
 
 If `old` is valid and `new` is as tight, no request gains a right to hold or delegate when `new` replaces `old` and the authorities stay the same. `new` need not be valid, because an invalid policy denies everything.
 
-**A policy that contains an unknown right is rejected whole.** The loader refuses it (SEC-POL-001), and the core denies every request under it with `policy_invalid`.
+**Pending: a policy that contains an unknown right.** On the draft reading it is rejected whole. The loader refuses it (SEC-POL-001), and the core denies every request under it with `policy_invalid`.
 
-The guarantee cannot cover an invalid `old`. Suppose a rule allows `read` and a right this version does not know, so every request is denied. Removing the unknown right tightens the policy, yet the next request for `read` is granted. This is accepted because the invalid policy was never in force.
+The guarantee cannot cover an invalid `old`. Suppose a rule allows `read` and a right this version does not know, so every request is denied. Removing the unknown right tightens the policy, yet the next request for `read` is granted. The draft accepts this because the invalid policy was never in force.
 
-The rejected alternative was to ignore the unknown right and apply the rest. The guarantee would then cover every policy. However, a policy written for a newer version would be applied in part without anyone being told, and SEC-POL-001 says to reject it.
+The alternative is to ignore the unknown right and apply the rest. The guarantee would then cover every policy. However, a policy written for a newer version would be applied in part without anyone being told, and SEC-POL-001 says to reject it. That choice would remove `policy_invalid` and the `valid(policy)` condition. The signature and the rest of the contract would stay the same.
 
 ## Examples
 
