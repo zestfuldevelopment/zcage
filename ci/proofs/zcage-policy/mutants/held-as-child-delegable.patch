@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -147,7 +147,7 @@
+         holder: request.recipient,
+         resource,
+         held: HeldRights(held),
+-        delegable: DelegableRights(request.delegable.0.and(held)),
++        delegable: DelegableRights(held),
+         expires_at,
+         standing: Standing::Active,
+     };

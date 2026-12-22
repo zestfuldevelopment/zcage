@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -129,7 +129,7 @@
+         Standing::Revoked => return Decision::Denied(Reason::ParentRevoked),
+         Standing::Active => {},
+     }
+-    if parent.expires_at.0 <= now.0 { return Decision::Denied(Reason::ParentExpired); }
++    if parent.expires_at.0 <= now.0 { return Decision::Denied(Reason::RequestExpired); }
+     if request.expires_at.0 <= now.0 { return Decision::Denied(Reason::RequestExpired); }
+ 
+     let allowed = policy.allowance(request.recipient.subject, resource);

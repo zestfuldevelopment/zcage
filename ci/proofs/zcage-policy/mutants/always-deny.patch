@@ -1,0 +1,15 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -151,10 +151,7 @@
+         expires_at,
+         standing: Standing::Active,
+     };
+-    Decision::Granted {
+-        grant: Grant { authority, policy_revision: policy.revision, generation: state.generation },
+-        withheld: WithheldRights(request.rights.0.except(held)),
+-    }
++    Decision::Denied(Reason::NoCommonRights)
+ }
+ 
+ pub fn decide(state: State, request: &Request) -> (outcome: Outcome)

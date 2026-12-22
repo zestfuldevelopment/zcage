@@ -1,11 +1,12 @@
 # Proof gate
 
-**Today the only target is a stub fixture. A green result says nothing about
-zcage.** The production authorization core does not exist yet. Once
-`crates/zcage-policy` appears, the gate fails until a target covers it.
+There are two targets: the production core, `crates/zcage-policy`, and a stub
+fixture that the self-tests tamper with. Only the first says anything about
+zcage, and only what [its README](../crates/zcage-policy/README.md) claims,
+under the assumptions listed there. The gate fails if no target covers the core.
 
-Relates to SEC-AUTH-001 and SEC-POL-002. It records no verification evidence
-for either.
+Relates to SEC-AUTH-001 and SEC-POL-002. A green run is evidence for review;
+the verification matrix stays pending until that review.
 
 ## Run it
 
@@ -81,8 +82,9 @@ Every target needs the breaks named in `REQUIRED_BREAKS` in
 - Anything about build settings outside the crate, such as `.cargo/config.toml`,
   a workspace `[patch]` or release profile flags.
 - That the gate cannot be edited. A pull request can change the workflow, the
-  gate, the required list or the breaks, so those changes need review. The
-  repository does not yet require this check before merging.
+  gate, the required list or the breaks, so those changes need review. `main`
+  requires the `proof-gate` check before merging, so renaming that job blocks
+  every merge. Review of a change is not enforced (SEC-GOV-004).
 
 Trusted: the Verus release with its bundled `vstd` and Z3, Rust 1.100.1, the
 gate's source and locked dependencies, the checkout action and the hosted runner.

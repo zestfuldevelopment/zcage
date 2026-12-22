@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -152,7 +152,7 @@
+         standing: Standing::Active,
+     };
+     Decision::Granted {
+-        grant: Grant { authority, policy_revision: policy.revision, generation: state.generation },
++        grant: Grant { authority, policy_revision: policy.revision, generation: Generation(0) },
+         withheld: WithheldRights(request.rights.0.except(held)),
+     }
+ }
