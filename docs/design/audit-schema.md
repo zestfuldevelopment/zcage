@@ -95,13 +95,19 @@ The contract's dimensions map to the record as follows.
 
 ## Launch requests
 
-A refused launch does not always produce an `authorization.decision`. The policy core has no reason for an unsupported platform, and the host may refuse before asking it. Every launch request therefore reaches one of these:
+A refused launch does not always produce an `authorization.decision`. The policy core has no reason for an unsupported platform, and the host may refuse before asking it. Every launch request therefore ends in one of these:
 
 | What happened | Record |
 | --- | --- |
-| The policy core denied it | `authorization.decision` with `denied`, and nothing more |
+| The policy core denied it | A last `authorization.decision` with `denied`, and nothing more |
 | The host refused it for another reason, before or after a grant | `launch.refused` |
 | The host went ahead | `launch.intent`, then an outcome. Setup failure is `not_started` |
+
+**One request can have several decisions.** If the state changes before a grant is committed, the host decides again, and SEC-AUD-003 records both. They share a `request_id`, and each has its own `event_id`.
+
+- A `granted` record does not show that a launch happened. A later decision, even a denial, can replace it. A grant followed by another decision is not a gap.
+- `launch.intent` names the decision it acted on in `authorization_event_id`.
+- A decision does not say that it was replaced. If a grant is the last record of its request, a reader cannot tell a lost record from a launch that never went ahead, and must treat it as a gap.
 
 `launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet` or `audit_unavailable`. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1.
 
@@ -243,7 +249,7 @@ The schema judges one record at a time. A valid record can still be false. These
 | The decision matches what the core returned, including anything that depends on the parent or the policy | SEC-AUD-003 |
 | `policy_rules` lists every matching rule | SEC-AUD-002 |
 | `unmet` lists every missing item | SEC-PLAT-002 |
-| Every launch request leaves one of the records above, and a refusal after a grant repeats the same correlation ID | SEC-AUD-003 |
+| Every launch request ends in one of the records under [Launch requests](#launch-requests), and all its decisions and any refusal have the same correlation ID | SEC-AUD-003 |
 | Withheld Windows segments and arguments cover the same text | SEC-AUD-003 |
 | Stored records were not altered or removed. There is no hash chain in the record | SEC-AUD-004 |
 
