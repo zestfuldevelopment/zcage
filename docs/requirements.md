@@ -91,6 +91,14 @@ Run only backend binaries and guest images whose digest, publisher and version a
 
 [Release engineering · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `STE`
 
+### SEC-GOV-006
+
+Every released artifact can be rebuilt from its recorded source commit, toolchain, locked dependencies and target.
+
+*This is due before the first public release, as defined under SEC-GOV-004. A rebuild need not be byte-identical.*
+
+[Release engineering · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TR`
+
 ## Policy integrity and formal verification
 
 ### SEC-POL-001
@@ -118,6 +126,20 @@ Load policy only from an owner-controlled store outside every workspace. Treat t
 *Project decision, 22 December 2026: only the owner may set policy and choose a profile. Callers and repositories may only narrow access.*
 
 [Policy store and loader · ZB-M1, ZB-M3](verification-matrix.md#zb-m1) · STRIDE `STE`
+
+## Configuration
+
+### SEC-CFG-001
+
+Document the order in which zcage's own settings apply and report which source set each value.
+
+[Settings loader · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TRI`
+
+### SEC-CFG-002
+
+Give stored policy, settings and audit data a format version. Refuse to read or write a store in an unknown format, without changing it. Never fall back to defaults or an older copy.
+
+[Policy, settings and audit stores · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TRE`
 
 ## Identity and delegated authority
 
@@ -226,6 +248,14 @@ Mediate every permitted outbound call. Authorize the destination, API operation 
 Authorize the combination of source classification, destination, purpose and operation. Treat all data readable by a workload as potentially present in its output. Deny external transfer when classification is unknown.
 
 [Data policy broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `I`
+
+### SEC-FLOW-002
+
+Answer from outside the sandbox whether a destination is permitted for a session and purpose: permitted, denied or unknown. Include the policy revision, how long the answer holds and a reason code without names, and report when the answer changes. Unknown never means permitted.
+
+*The answer is information for the program that asked. zcage does not enforce what a program outside the sandbox then sends.*
+
+[Data policy broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `SI`
 
 ## Credential brokering
 
