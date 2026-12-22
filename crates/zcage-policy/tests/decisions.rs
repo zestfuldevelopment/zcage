@@ -287,7 +287,7 @@ fn sec_pol_002_unknown_rights_are_denied() {
         ..ask()
     };
     denied(&[root()], read(), &on_credential, Reason::RightUnknown);
-    // Pending: the maintainer has not confirmed this rule.
+    // One unknown right refuses the whole policy, `read` included.
     denied(&[root()], policy(&[odd]), &ask(), Reason::PolicyInvalid);
 }
 

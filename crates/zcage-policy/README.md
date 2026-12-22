@@ -12,10 +12,7 @@ pub fn decide(state: State, request: &Request) -> Outcome
 decision rules in SEC-AUTH-001 and SEC-POL-002 and the interface in
 SEC-PLAT-001. Nothing in zcage calls `decide` yet, so it protects nothing yet.
 
-**Pending.** A policy that names an unknown right is refused whole, with
-`policy_invalid`. The maintainer has not confirmed that rule. Dropping it means
-removing `PolicyInvalid`, `is_valid`, `valid(policy)` in `grantable`, and the
-restriction to valid policies in `tightening_adds_nothing`.
+A policy that names an unknown right is refused whole, with `policy_invalid`.
 
 ## Check it
 
