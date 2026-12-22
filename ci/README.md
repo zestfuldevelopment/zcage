@@ -82,8 +82,9 @@ Every target needs the breaks named in `REQUIRED_BREAKS` in
 - Anything about build settings outside the crate, such as `.cargo/config.toml`,
   a workspace `[patch]` or release profile flags.
 - That the gate cannot be edited. A pull request can change the workflow, the
-  gate, the required list or the breaks, so those changes need review. The
-  repository does not yet require this check before merging.
+  gate, the required list or the breaks, so those changes need review. `main`
+  requires the `proof-gate` check before merging, so renaming that job blocks
+  every merge. Review of a change is not enforced (SEC-GOV-004).
 
 Trusted: the Verus release with its bundled `vstd` and Z3, Rust 1.100.1, the
 gate's source and locked dependencies, the checkout action and the hosted runner.
