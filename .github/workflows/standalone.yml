@@ -1,0 +1,563 @@
+# Standalone check. Copy to .github/workflows/standalone.yml.
+#
+# On each of the four native targets: clone this repository anonymously, build
+# it, install it, hide the checkout, then run each demonstration and baseline
+# declared in standalone.toml in a fresh copy of its input, and upload what
+# happened. On Linux it also records whether /dev/kvm is there and whether the
+# job's ordinary user can use it. Nothing here runs as root.
+#
+# A green job means nothing failed and the build passed. It does not mean a
+# baseline passed: a stage with nothing declared is Blocked, shown as a warning
+# and in evidence.json. No standalone.toml or no code fails the job as Blocked.
+#
+# records/ holds one record per stage and check, for review; evidence.json is the
+# whole run in one file. Only a run of a commit on main can be kept as evidence.
+#
+# It is not a sealed environment: the runner has preinstalled tools, only Cargo
+# is told to stay offline, and file access is not traced. evidence.json gives each
+# result its level, "native" at most, and says which rules were checked, checked
+# in part or not checked. The rule numbers are explained beside each result.
+#
+# Public repositories only. Standard GitHub-hosted runners only: larger runners
+# are billed, and a self-hosted runner would run any fork's pull request.
+#
+# standalone.toml, at the repository root (commands are argument lists, no shell):
+#
+#   version = 1
+#   build = [["cargo", "build", "--locked"], ["cargo", "test", "--locked"]]
+#   install = [["cargo", "install", "--locked", "--path", ".", "--root", "{prefix}"]]
+#
+#   [[baseline]]               # or [[demonstration]], with the same keys
+#   name = "answer"
+#   input = "fixtures/standalone"        # copied to become the working directory
+#   run = ["mytool", "query", "--json"]  # its first word is an installed program
+#   stdout_json = "fixtures/standalone.expected.json"
+#   # optional: targets, requires, exit, stdout_contains, stderr_contains
+#
+#   [[omitted_tests]]          # one for each test file that build leaves out
+#   file = "tests/sandbox.rs"
+#   reason = "needs bubblewrap"
+#   runs_on = "a Linux development host"
+#   # optional: blocked_in_ci
+name: standalone
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# No token scopes at all: the clone below is anonymous.
+permissions: {}
+
+concurrency:
+  group: standalone-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  standalone:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-arm64, runner: ubuntu-24.04-arm, arch: ARM64 }
+          - { name: linux-x86_64, runner: ubuntu-24.04, arch: X64 }
+          - { name: macos-arm64, runner: macos-26, arch: ARM64 }
+          - { name: windows-x86_64, runner: windows-2025, arch: X64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Clone anonymously
+        run: |
+          export GIT_TERMINAL_PROMPT=0
+          kept() {  # run one command; keep it, and how it ended, for the records
+            code=0; "$@" || code=$?
+            { printf '%s\t' "$code"; printf '%s\037' "$@"; printf '\n'; } >> "$RUNNER_TEMP/clone.log"
+            return "$code"
+          }
+          kept git -c credential.helper= clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" product
+          kept git -C product -c credential.helper= fetch --quiet origin "$GITHUB_REF"
+          kept git -C product checkout --quiet --detach "$GITHUB_SHA"
+          kept git -C product -c credential.helper= submodule update --quiet --init --recursive
+
+      - name: Build, install and run the baseline
+        env:
+          TARGET: ${{ matrix.name }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
+          "$python" - <<'EOF'
+          import datetime, hashlib, json, os, pathlib, platform, re, shutil, subprocess, sys, tomllib
+
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          root, hidden = pathlib.Path("product").resolve(), temp / "hidden-checkout"
+          prefix, target = temp / "prefix", os.environ["TARGET"]
+          CHECK_KEYS = {"name", "targets", "requires", "input", "run", "exit",
+                        "stdout_json", "stdout_contains", "stderr_contains"}
+          repository = os.environ.get("GITHUB_REPOSITORY", "")
+          url = f"{os.environ.get('GITHUB_SERVER_URL', '')}/{repository}"
+          record = {
+              "schema": "standalone-ci/2", "target": target, "commit": os.environ["GITHUB_SHA"],
+              "started": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+              "host": {"os": os.environ["RUNNER_OS"], "cpu": os.environ["RUNNER_ARCH"],
+                       "release": platform.platform(), "runner": os.environ.get("RUNNER_LABEL"),
+                       "image_os": os.environ.get("ImageOS"),
+                       "image_version": os.environ.get("ImageVersion"),  # hosted runners give no digest
+                       "run": f"{url}/actions/runs/{os.environ.get('GITHUB_RUN_ID')}"
+                              f"/attempts/{os.environ.get('GITHUB_RUN_ATTEMPT', '1')}"},
+              "network": "not removed",
+              "trace": "none: file access is not traced",
+              "rule_names": {
+                  "S1": "anonymous clone, submodules included", "S2": "no sibling needed",
+                  "S3": "no credentials needed", "S4": "dependencies public and not siblings",
+                  "S5": "dependencies locked", "S6": "toolchain stated, nothing else needed",
+                  "S7": "no network for product code", "S8": "install stays in its prefix",
+                  "S9": "the installed program is what runs", "S10": "runs unattended",
+                  "S11": "an answer is checked", "S12": "the input is not modified",
+                  "S15": "nothing outside the checkout is consulted"},
+              "stages": [], "commands": [], "review": {"reviewer": None, "date": None, "verdict": None},
+          }
+
+          def kvm():
+              if not os.path.exists("/dev/kvm"):
+                  return {"present": False}
+              probe = "import fcntl,os;print(fcntl.ioctl(os.open('/dev/kvm',os.O_RDWR),0xAE00))"
+              done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True)
+              return {"present": True, "api_version_as_runner":
+                      int(done.stdout) if done.returncode == 0
+                      else done.stderr.strip().splitlines()[-1][-200:]}
+
+          # What has been checked so far. Cloning with no credential helper came first.
+          checked = {"S1": "checked"}
+
+          omitted = []  # tests the declaration says build leaves out; a reviewer judges them
+
+          def now():
+              return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+          def sha256(data):
+              return hashlib.sha256(data).hexdigest()
+
+          seen = {}  # (stage, name) -> what one check expected and produced
+
+          def result(stage, verdict, why="", name=None, more=None):
+              found = {**checked, **(more or {})}
+              rules = {r: found.get(r, "not checked") for r in record["rule_names"]
+                       if stage == "build" and r not in ("S8", "S9", "S10", "S11", "S12")
+                       or stage in ("demonstration", "baseline")}
+              judged = verdict in ("Passed", "Failed")
+              needed = ["S1", "S5", "S6"] + ([] if stage == "build" else ["S9", "S10", "S11", "S12"])
+              level = "native" if judged and all(r in found for r in needed) else None
+              record["stages"].append({"stage": stage, "name": name, "result": verdict, "why": why,
+                                       "ended": now(),
+                                       "level": level, "rules": rules,
+                                       **({"omitted_tests": omitted} if stage == "build" else {})})
+              if verdict != "Passed":
+                  level = "error" if verdict == "Failed" else "warning"
+                  print(f"::{level}::{stage} {name or ''}: {verdict}: {why}")
+
+          def scrub(value):  # the evidence holds no absolute home path
+              if isinstance(value, dict):
+                  return {k: scrub(v) for k, v in value.items()}
+              if isinstance(value, list):
+                  return [scrub(v) for v in value]
+              if isinstance(value, str):
+                  for path, name in ((temp, "{temp}"), (root.parent, "{workspace}"),
+                                     (pathlib.Path.home(), "~")):
+                      value = value.replace(str(path), name).replace(path.as_posix(), name)
+              return value
+
+          def first_line(argv):
+              try:
+                  done = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+              except (OSError, subprocess.TimeoutExpired):
+                  return "not found"
+              return (done.stdout.strip() or done.stderr.strip() or "not found").splitlines()[0]
+
+          def c_compiler():
+              if os.name != "nt":
+                  return first_line(["cc", "--version"])
+              tools = pathlib.Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft Visual Studio"
+              where = first_line([str(tools / "Installer" / "vswhere.exe"), "-latest", "-products", "*",
+                                  "-property", "installationPath"])
+              version = pathlib.Path(where) / "VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt"
+              return f"MSVC tools {version.read_text().strip()}" if version.is_file() else "not found"
+
+          def split():  # one record per stage and check, grouped as the contract lists them
+              ran = record["commands"]
+              reasons = [why for why, found in (
+                  ("not a run of the main branch", os.environ.get("GITHUB_REF") != "refs/heads/main"),
+                  ("the runner image is not identified", not record["host"]["image_version"]),
+                  ("the workflow file that ran could not be read", workflow_sha256 is None),
+                  ("the clone commands were not captured", not any(c["stage"] == "clone" for c in ran)),
+              ) if found]
+              product = repository.split("/")[-1] or "product"
+              folder = pathlib.Path("records")
+              folder.mkdir(exist_ok=True)
+              for entry in record["stages"]:
+                  stage, name = entry["stage"], entry["name"]
+                  if stage == "harness":
+                      continue
+                  own = {"build": ("clone", "toolchain", "fetch", "build")}.get(stage, ("install", stage))
+                  commands_ = [c for c in record["commands"] if c["stage"] in own
+                               and (c["stage"] != stage or c.get("name") == name)]
+                  one = {
+                      "schema": record["schema"], "contract_version": 1, "requirement": "INT-001",
+                      "source": {"kind": "anonymous-clone", "product": product, "url": url,
+                                 "requested_rev": os.environ.get("GITHUB_REF"),
+                                 "event": os.environ.get("GITHUB_EVENT_NAME"),
+                                 "commit": record["commit"],
+                                 "standalone_toml_sha256": record.get("standalone_toml_sha256")},
+                      "host": {"target": target, **record["host"],
+                               "native": f"runner CPU {os.environ['RUNNER_ARCH']}"},
+                      "toolchain": record.get("toolchain", []),
+                      "harness": {"repository": repository, "commit": record["commit"],
+                                  "workflow": workflow_path, "workflow_sha256": workflow_sha256},
+                      "counts_as_evidence": not reasons, "why_not_evidence": reasons,
+                      "isolation": {"level": entry["level"], "rules": entry["rules"],
+                                    "network": record["network"], "probe": "not run"},
+                      "trace": {"status": record["trace"], "paths": None},
+                      "check": {"stage": stage, "name": name, "result": entry["result"],
+                                "rule": None, "reason": entry["why"] or None,
+                                **({"omitted_tests": entry["omitted_tests"]}
+                                   if stage == "build" else {})},
+                      "run": {"started": record["started"], "ended": entry["ended"]},
+                      "commands": commands_,
+                      **seen.get((stage, name), {}),
+                      "review": record["review"],
+                  }
+                  leaf = "-".join(filter(None, [product, record["commit"][:12], target, stage, name]))
+                  (folder / f"{leaf}.json").write_text(json.dumps(scrub(one), indent=2) + "\n")
+
+          def save():
+              pathlib.Path("evidence.json").write_text(json.dumps(scrub(record), indent=2) + "\n")
+              split()
+
+          checks = []  # (stage, check), once the declaration has been accepted
+
+          def unrun(why, empty="nothing is declared for this stage and target"):
+              done = {(s["stage"], s["name"]) for s in record["stages"]}
+              for stage in ("demonstration", "baseline"):
+                  named = [c["name"] for s, c in checks
+                           if s == stage and target in c.get("targets", [target])]
+                  for name in named:
+                      if (stage, name) not in done:
+                          result(stage, "Blocked", why, name)
+                  if not named and not any(s == stage for s, _ in done):
+                      result(stage, "Blocked", empty)
+
+          def crashed(kind, error, trace):  # whatever broke, leave evidence behind
+              result("harness", "Blocked", f"{kind.__name__}: {error}"[-500:])
+              why = "not reached: the job step failed"
+              if not any(s["stage"] == "build" for s in record["stages"]):
+                  result("build", "Blocked", why)
+              unrun(why, why)
+              save()
+              sys.__excepthook__(kind, error, trace)
+
+          sys.excepthook = crashed
+
+          def finish(early=None):
+              unrun(early or "not run", early or "nothing is declared for this stage and target")
+              save()
+              print(json.dumps(record["stages"], indent=2))
+              failed = any(s["result"] == "Failed" for s in record["stages"])
+              built = any(s["stage"] == "build" and s["result"] == "Passed" for s in record["stages"])
+              sys.exit(0 if built and not failed else 1)
+
+          def stop(verdict, why):
+              result("build", verdict, why)
+              finish("not reached: the build stage did not pass")
+
+          def cloned():  # what the clone step ran
+              log = temp / "clone.log"
+              lines = log.read_text(encoding="utf-8").split("\n") if log.is_file() else []
+              return [{"stage": "clone", "command": line.split("\t", 1)[1].split("\x1f")[:-1],
+                       "expected_exit": 0, "exit": int(line.split("\t", 1)[0]), "network": "on",
+                       "environment": {"GIT_TERMINAL_PROMPT": "0"}} for line in lines if line]
+
+          record["commands"] = cloned()
+
+          # Which version of this file ran; line endings do not count.
+          workflow_path = (os.environ.get("GITHUB_WORKFLOW_REF", "").split("@")[0][len(repository) + 1:]
+                           or ".github/workflows/standalone.yml")
+          workflow_sha256 = (hashlib.sha256((root / workflow_path).read_bytes().replace(b"\r\n", b"\n"))
+                             .hexdigest() if (root / workflow_path).is_file() else None)
+
+          def call(stage, argv, cwd, offline=True, toolchain=True):
+              argv = [a.replace("{prefix}", str(prefix)) for a in argv]
+              path = os.environ["PATH"].split(os.pathsep)
+              if not toolchain:  # an installed program gets only system directories
+                  windows = os.environ.get("SystemRoot", r"C:\Windows")
+                  path = ([windows + r"\System32", windows] if os.name == "nt"
+                          else ["/usr/sbin", "/usr/bin", "/sbin", "/bin"])
+              path = os.pathsep.join([str(prefix / "bin"), *path])
+              program = shutil.which(argv[0], path=path)
+              env = dict(os.environ, PATH=path)
+              if offline:
+                  env["CARGO_NET_OFFLINE"] = "true"
+              entry = {"stage": stage, "command": argv,
+                       "network": "on; CARGO_NET_OFFLINE set" if offline else "on"}
+              if toolchain:  # fetch, build and install: each must succeed
+                  entry["expected_exit"] = 0
+              record["commands"].append(entry)
+              try:
+                  done = subprocess.run([program or argv[0], *argv[1:]], cwd=cwd, env=env,
+                                        stdin=subprocess.DEVNULL, capture_output=True, timeout=1200
+                                        if toolchain else 300)
+              except (OSError, subprocess.TimeoutExpired) as error:
+                  entry["error"] = str(error)
+                  return None, program
+              entry["stdout_bytes"] = len(done.stdout)
+              entry["stdout_sha256"] = sha256(done.stdout)
+              entry["stderr_sha256"] = sha256(done.stderr)
+              out = done.stdout.decode(errors="replace")
+              err = done.stderr.decode(errors="replace")
+              entry.update(exit=done.returncode, output_tail=(out + err)[-3000:])
+              return (done.returncode, out, err, done.stdout), program
+
+          def strict_json(data):  # one JSON value in UTF-8: no NaN, no Infinity
+              def refuse(constant):
+                  raise ValueError(f"{constant} is not JSON")
+              return json.loads(data.decode("utf-8"), parse_constant=refuse)
+
+          def strings(value):
+              return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+          def commands(value):
+              return isinstance(value, list) and all(strings(c) and c for c in value)
+
+          def usable(stage, c):
+              return (isinstance(c, dict) and not set(c) - CHECK_KEYS
+                      and isinstance(c.get("name"), str) and c["name"].replace("-", "").replace("_", "")
+                      .replace(".", "").isalnum() and not c["name"].startswith(".")
+                      and strings(c.get("run")) and c["run"] and type(c.get("exit", 0)) is int
+                      and strings(c.get("targets", [])) and strings(c.get("requires", []))
+                      and all(isinstance(c.get(k, ""), str)
+                              for k in ("input", "stdout_json", "stdout_contains", "stderr_contains"))
+                      and (stage != "baseline" or "stdout_json" in c))
+
+          def omission(e):
+              return (isinstance(e, dict)
+                      and {"file", "reason", "runs_on"} <= set(e) <= {"file", "reason", "runs_on",
+                                                                     "blocked_in_ci"}
+                      and all(isinstance(v, str) and v.strip() for v in e.values()))
+
+          def differs(expected, seen):
+              if isinstance(expected, dict) and isinstance(seen, dict):
+                  return any(k not in seen or differs(v, seen[k]) for k, v in expected.items())
+              if isinstance(expected, list) and isinstance(seen, list):
+                  return len(expected) != len(seen) or any(map(differs, expected, seen))
+              return type(expected) is not type(seen) or expected != seen
+
+          def digest(folder):
+              found = {}
+              for p in folder.rglob("*"):
+                  found[p.relative_to(folder).as_posix()] = (
+                      "link " + os.readlink(p) if p.is_symlink() else "directory" if p.is_dir()
+                      else hashlib.sha256(p.read_bytes()).hexdigest())
+              return found
+
+          def member(manifest):  # a package that a workspace above it claims
+              try:
+                  own = tomllib.loads(manifest.read_text(encoding="utf-8"))
+                  if "workspace" in own:
+                      return False
+                  if own.get("package", {}).get("workspace"):
+                      return True
+                  for folder in manifest.parent.parents:
+                      above = folder / "Cargo.toml"
+                      if folder.is_relative_to(root) and above.is_file():
+                          space = tomllib.loads(above.read_text(encoding="utf-8")).get("workspace")
+                          here = manifest.parent.relative_to(folder)
+                          if space is not None and not any(
+                                  here.is_relative_to(e) for e in space.get("exclude", [])):
+                              return True
+              except (ValueError, AttributeError, TypeError):
+                  pass  # cargo reports a manifest it cannot read
+              return False
+
+          if platform.system() == "Linux":
+              record["dev_kvm"] = kvm()
+          if os.environ["RUNNER_ARCH"] != os.environ["EXPECTED_ARCH"]:
+              stop("Blocked", "the runner is not the expected CPU")
+          if not (root / "standalone.toml").is_file():
+              stop("Blocked", "no standalone.toml")
+          raw = (root / "standalone.toml").read_bytes()
+          record["standalone_toml_sha256"] = hashlib.sha256(raw).hexdigest()
+          try:
+              declared = tomllib.loads(raw.decode("utf-8"))
+          except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+              stop("Blocked", f"standalone.toml does not parse: {error}")
+          stages = [(stage, declared.get(stage, [])) for stage in ("demonstration", "baseline")]
+          if not (type(declared.get("version")) is int and declared["version"] == 1
+                  and not set(declared) - {"version", "manifests", "build", "install",
+                                           "baseline", "demonstration", "omitted_tests"}
+                  and isinstance(declared.get("omitted_tests", []), list)
+                  and all(map(omission, declared.get("omitted_tests", [])))
+                  and commands(declared.get("build", [])) and commands(declared.get("install", []))
+                  and strings(declared.get("manifests", ["Cargo.toml"]))
+                  and declared.get("manifests", ["Cargo.toml"])
+                  and all(isinstance(found, list) and all(usable(stage, c) for c in found)
+                          and len({c["name"] for c in found}) == len(found)
+                          for stage, found in stages)):
+              stop("Blocked", "standalone.toml is not a version 1 declaration")
+          for entry in declared.get("omitted_tests", []):
+              named = root / entry["file"]
+              if not (named.is_file() and named.resolve().is_relative_to(root)):
+                  stop("Blocked", f"omitted_tests names {entry['file']}, which is not a file here")
+          omitted = declared.get("omitted_tests", [])
+          checks += [(stage, c) for stage, found in stages for c in found]
+          for stage, check in checks:
+              if "stdout_json" in check:
+                  try:
+                      expected_bytes = (root / check["stdout_json"]).read_bytes()
+                      check["expected_sha256"] = hashlib.sha256(expected_bytes).hexdigest()
+                      check["expected"] = strict_json(expected_bytes)
+                  except (OSError, ValueError) as error:
+                      stop("Blocked", f"{check['name']} stdout_json cannot be used: {error}")
+              if "input" in check and not (root / check["input"]).is_dir():
+                  stop("Blocked", f"{check['name']} input is not a directory here")
+              for key in ("input", "stdout_json"):
+                  if key in check and not (root / check[key]).resolve().is_relative_to(root):
+                      stop("Blocked", f"{check['name']} {key} is not in the repository")
+          manifests = [root / m for m in declared.get("manifests", ["Cargo.toml"])]
+          if "manifests" in declared:
+              for named, manifest in zip(declared["manifests"], manifests):
+                  if manifest.name != "Cargo.toml" or not manifest.is_file():
+                      stop("Blocked", f"manifests names {named}, which is not a Cargo.toml here")
+                  if member(manifest.resolve()):
+                      stop("Blocked", f"manifests names {named}, a workspace member; list its root")
+          if not all(m.is_file() for m in manifests) or not any(root.rglob("*.rs")):
+              stop("Blocked", "no Cargo package with source yet")
+          if not declared.get("build"):
+              stop("Blocked", "no build commands are declared")
+
+          locks = [(m.parent / "Cargo.lock").relative_to(root).as_posix() for m in manifests]
+          for lock in locks:
+              if subprocess.run(["git", "ls-files", "--error-unmatch", lock], cwd=root,
+                                capture_output=True).returncode:
+                  stop("Failed", f"{lock} is not committed")
+          pin = root / "rust-toolchain.toml"
+          channel = tomllib.loads(pin.read_text()).get("toolchain", {}).get("channel", "") if pin.is_file() else ""
+          if not re.fullmatch(r"\d+\.\d+\.\d+|(nightly|beta)-\d{4}-\d{2}-\d{2}", str(channel)):
+              stop("Failed", "rust-toolchain.toml does not name an exact version")
+          checked["S6"] = "checked in part"  # the pin; the runner has other tools
+          install_toolchain = ["rustup", "toolchain", "install", "--no-self-update"]
+          subprocess.run(install_toolchain, cwd=root, check=True)
+          record["commands"].append({"stage": "toolchain", "command": install_toolchain,
+                                     "expected_exit": 0, "exit": 0, "network": "on"})
+          record["toolchain"] = subprocess.run(
+              ["rustc", "-vV"], cwd=root, capture_output=True, text=True).stdout.splitlines()
+          os.chdir(root)  # cargo -V follows the pinned toolchain
+          record["toolchain"] += [first_line(["cargo", "-V"]), c_compiler()]
+          os.chdir(root.parent)
+
+          for manifest in manifests:
+              done, _ = call("fetch", ["cargo", "fetch", "--locked", "--manifest-path", str(manifest)],
+                             root, offline=False)
+              if not done or done[0]:
+                  stop("Failed", "cargo fetch failed")
+          record["network"] = "not removed; CARGO_NET_OFFLINE set for commands after the fetch"
+          for argv in declared["build"]:
+              done, _ = call("build", argv, root)
+              if not done or done[0]:
+                  stop("Failed", f"{argv} failed")
+          if subprocess.run(["git", "diff", "--quiet", "--", *locks], cwd=root).returncode:
+              stop("Failed", "the build rewrote a lockfile")
+          checked["S5"] = "checked"
+          result("build", "Passed")
+
+          def every_check(why):
+              for stage, check in checks:
+                  if target in check.get("targets", [target]):
+                      result(stage, "Failed", why, check["name"])
+              finish()
+
+          for argv in declared.get("install", []):
+              done, _ = call("install", argv, root)
+              if not done or done[0]:
+                  every_check("install failed")
+          if subprocess.run(["git", "diff", "--quiet", "--", *locks], cwd=root).returncode:
+              every_check("install rewrote a lockfile")
+
+          ready = []
+          for stage, check in checks:
+              name = check["name"]
+              if target not in check.get("targets", [target]):
+                  continue
+              missing = [r for r in check.get("requires", []) if not os.path.exists(r)]
+              if missing:
+                  result(stage, "Blocked", f"this host does not provide {missing}", name)
+                  continue
+              work = temp / "run" / stage / name
+              if "input" in check:
+                  shutil.copytree(root / check["input"], work)
+              else:
+                  work.mkdir(parents=True)
+              ready.append((stage, name, check, work))
+
+          root.rename(hidden)  # an installed program cannot count on the source tree
+
+          def locked():  # the committed lockfiles, wherever the checkout is now
+              return {lock: hashlib.sha256((hidden / lock).read_bytes()).hexdigest()
+                      if (hidden / lock).is_file() else None for lock in locks}
+
+          committed = locked()
+          for stage, name, check, work in ready:
+              before = digest(work)
+              began = now()
+              done, program = call(stage, check["run"], work, toolchain=False)
+              record["commands"][-1]["name"] = name
+              expected = {"exit": check.get("exit", 0),
+                          **{k: check[k] for k in ("stdout_contains", "stderr_contains") if k in check}}
+              if "stdout_json" in check:
+                  expected["stdout_json"] = check["expected"]
+                  expected["stdout_json_sha256"] = check["expected_sha256"]
+              observed = {} if not done else {
+                  "exit": done[0], "stdout": done[1][-3000:], "stdout_sha256": sha256(done[3])}
+              seen[(stage, name)] = {"started": began, "ended": now(),
+                                     "expected": expected, "observed": observed}
+              why = []
+              if not program or not pathlib.Path(program).resolve().is_relative_to(prefix.resolve()):
+                  why.append("the command is not an installed program")
+              if not done:
+                  why.append("it did not run or did not finish")
+              else:
+                  code, out, err, output = done
+                  if code != check.get("exit", 0):
+                      why.append(f"exit {code}")
+                  if check.get("stdout_contains", "") not in out or check.get("stderr_contains", "") not in err:
+                      why.append("expected text is missing")
+                  try:
+                      if "expected" in check and differs(check["expected"], strict_json(output)):
+                          why.append("the answer differs")
+                  except ValueError:
+                      why.append("stdout is not JSON")
+              if digest(work) != before:
+                  why.append("the input was modified")
+              after = locked()
+              if after != committed:  # S5 holds after the last command too
+                  why.append("it rewrote a lockfile")
+                  committed = after
+              result(stage, "Failed" if why else "Passed", "; ".join(why), name,
+                     {"S9": "checked in part", "S10": "checked in part",
+                      "S11": "checked", "S12": "checked"})
+          hidden.rename(root)
+          finish()
+          EOF
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: standalone-${{ matrix.name }}
+          path: |
+            evidence.json
+            records/
+          if-no-files-found: warn
