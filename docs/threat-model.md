@@ -91,7 +91,7 @@ zcage does not defend against these processes. They are part of the trusted base
 | Process with access to a sandbox's control socket | Reconfigure or stop the sandbox. With some backends, run commands inside it | Restrict the socket to the supervisor's identity |
 | Member of the `kvm` group | Create virtual machines and exercise the host's KVM code. This alone gives no access to another process's virtual machine | Widens the reachable kernel surface. Give it only to the identity that runs the VMM |
 | zcage's privileged helper | Everything root can do, if its interface is flawed | Part of the trusted base. [SEC-ISO-005] limits it. See [GAP-05] |
-| gVisor's `runsc` and file server, when a root helper starts them directly | Everything root can do, if they are flawed | Unsettled. Whether they may run as root is an [open decision](#open-decisions) |
+| gVisor's `runsc` and file server, when a root helper starts them directly | Everything root can do, if they are flawed | `runsc` may run as root only if it never opens task files as root. That is not yet shown, and the stock setup fails it. See [GAP-05] |
 | Hypervisor or administrator beneath the host, including a CI provider | Read or change everything on the host | Trusted for any result produced there |
 
 Kernel limits on debugging, such as [Yama restricted ptrace](https://www.kernel.org/doc/html/latest/admin-guide/LSM/Yama.html), stop some same-user inspection of a running process. They do not stop a same-user process from changing files or launching tasks.
@@ -160,7 +160,7 @@ The five boundaries in [requirements](requirements.md#scope-and-trust-boundaries
 | R | The backend runs with settings different from those recorded | [SEC-PLAT-002] determines effective capabilities before launch. [SEC-AUD-003] records the launch | Record the effective backend configuration, not the requested one |
 | I | Backend logs, crash dumps or state files expose task data on the host | [SEC-FS-002] destroys task-local state. [SEC-AUD-006] keeps payloads out of telemetry | Core dumps, swap and backend debug logs need explicit handling per backend |
 | D | The helper or runtime hangs and holds resources | [SEC-RES-002] enforces time limits outside the task. [SEC-FS-002] reconciles interrupted teardown | A helper failure can stop all launches. Refuse, never fall back |
-| E | The helper performs a root operation outside its purpose, or a missing facility leads to a weaker mode | [SEC-ISO-001] forbids fallback. [SEC-PLAT-002] refuses with the unmet prerequisite. [SEC-ISO-005] fixes the helper's operations and forbids opening task files with its own privilege | A flaw in the helper gives root. Stock `runsc` would add more code running as root, which is an [open decision](#open-decisions): [GAP-05] |
+| E | The helper performs a root operation outside its purpose, or a missing facility leads to a weaker mode | [SEC-ISO-001] forbids fallback. [SEC-PLAT-002] refuses with the unmet prerequisite. [SEC-ISO-005] fixes the helper's operations and forbids opening task files with its own privilege | A flaw in the helper gives root. `runsc` as root adds more code to the trusted base, and may open task files with root's authority: [GAP-05] |
 
 ### TB5: Workload to host
 
@@ -295,7 +295,7 @@ No backend has been installed or run for this review. The statements below come 
 
 Sources: gVisor [security model](https://gvisor.dev/docs/architecture_guide/security/), [rootless guide](https://gvisor.dev/docs/user_guide/rootless/), [filesystem guide](https://gvisor.dev/docs/user_guide/filesystem/), [resource model](https://gvisor.dev/docs/architecture_guide/resources/) and [flags](https://github.com/google/gvisor/blob/master/runsc/config/flags.go). Firecracker [host setup](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/docs/prod-host-setup.md), [design](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/docs/design.md), [jailer](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/docs/jailer.md) and [kernel policy](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/docs/kernel-policy.md). Cloud Hypervisor [seccomp](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/seccomp.md), [Landlock](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/landlock.md), [virtio-fs](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/fs.md) and [I/O throttling](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/io_throttling.md). libkrun [security model](https://github.com/libkrun/libkrun/blob/v2.0.0/docs/security-model.md). The comparisons of same-user tampering and of what an escape would reach are our reasoning from those documents.
 
-**The choice made.** gVisor with a helper adds a root component and keeps the sandbox away from the owner's identity. An unprivileged microVM avoids root and adds a hardware boundary, but its host processes belong to the owner, so any same-user agent can interfere with them and an escape lands in the owner's account. A microVM under a dedicated user ID combines the benefits and needs privileged setup. The project owner chose gVisor with a small root helper on 22 December 2026. The [backend decision](decisions/0001-linux-backend.md) records it. Whether stock `runsc` may also run as root is still open.
+**The choice made.** gVisor with a helper adds a root component and keeps the sandbox away from the owner's identity. An unprivileged microVM avoids root and adds a hardware boundary, but its host processes belong to the owner, so any same-user agent can interfere with them and an escape lands in the owner's account. A microVM under a dedicated user ID combines the benefits and needs privileged setup. The project owner chose gVisor with a small root helper on 22 December 2026. The [backend decision](decisions/0001-linux-backend.md) records it. `runsc` may also run as root, but only if it never opens task files as root. That condition is not yet met.
 
 In a microVM the non-root, capability and seccomp controls of [SEC-ISO-003] are applied by the guest kernel. They limit code inside the guest. They add nothing to the host boundary once the guest kernel is compromised.
 
@@ -360,7 +360,7 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 **Privileged helper.** The chosen Linux backend starts through a root helper, the most sensitive component in zcage.
 
 - **Covered by:** [SEC-ISO-005], from ZB-M1. The project owner decided on 22 December 2026 that zcage may use root at run time through a small helper.
-- **What remains:** A flaw in the helper gives root. Stock `runsc` and its file server would also run as root when the helper starts them directly. Whether that is allowed is an [open decision](#open-decisions), and the [backend decision](decisions/0001-linux-backend.md#blocking-gap-runtime-and-gofer-privileges) treats it as blocking. Without a user namespace, the file server would open task files as root, which [SEC-ISO-005] forbids. With one, `runsc` can still open a mount source as root when the file server cannot read it. Allowing root for `runsc` would not settle either.
+- **What remains:** A flaw in the helper gives root. The owner allows gVisor's `runsc` to run as root as well, but only if it never opens task files as root, and a trial must prove that. **This condition is not yet met**, and the [backend decision](decisions/0001-linux-backend.md#blocking-gap-runtime-and-gofer-privileges) treats it as blocking. Without a user namespace, the file server would open task files as root, which [SEC-ISO-005] forbids. With one, `runsc` can still open a mount source as root when the file server cannot read it.
 
 ### GAP-06
 
@@ -450,7 +450,6 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 
 | Decision | Effect on this model |
 | --- | --- |
-| May gVisor's `runsc` run as root on the host, as well as the helper? | Decides how much code joins the trusted base, and whether the chosen configuration can be evaluated. See [GAP-05] |
 | How is a proof owner's review enforced for changes to the proof files? | Decides when [SEC-GOV-004] can be met. See [GAP-09] |
 
 Answered on 22 December 2026:
@@ -458,6 +457,7 @@ Answered on 22 December 2026:
 | Decision | Answer |
 | --- | --- |
 | May zcage require root on the host? | Yes, at run time, through a small helper. No trial run as root has been approved. See the [backend decision](decisions/0001-linux-backend.md) |
+| May gVisor's `runsc` run as root as well as the helper? | Only if it never opens task files as root, and a trial must prove that. Not yet met. If the trial cannot prove it, the choice returns to the owner. See [GAP-05] |
 | Who may set policy and choose a profile? | Only the owner. Callers and repositories may only narrow access. See [SEC-POL-004] |
 | How is a policy that contains an unknown right treated? | It is rejected whole. The loader refuses it, and the core denies every request under it. See the [decision contract](design/decision-contract.md#tightening-a-policy) |
 | Must the proof check pass before a change reaches `main`? | Yes, with no bypass. Independent review is not enforced yet. See [GAP-09] |

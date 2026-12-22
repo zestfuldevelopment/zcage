@@ -22,7 +22,7 @@ The choice depended on whether zcage may require root on the host. On 22 Decembe
 
 The answer decides the design. **It does not approve running anything as root on any host.** A trial run needs the project owner's separate approval. No configuration is [evaluated](#what-evaluated-means), and this record verifies no requirement.
 
-The answer names a small helper. Stock `runsc` started by that helper runs more than the helper as root, which is a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
+On the same day the owner added a condition for `runsc`: **it may run as root only if it never opens task files as root, and a trial must prove that.** If the trial cannot, the choice returns to the owner. The condition is not yet met, and stock `runsc` does not meet it. It remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
 
 The decision covers the Linux backend for ZB-M1. It does not choose a macOS or Windows backend.
 
@@ -147,7 +147,7 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 | [SEC-POL-004](../requirements.md#sec-pol-004) owner policy | None | None | Provide the owner's store, record the digest and let only the owner choose a profile | The store's location and host identity are not designed. A process sharing the owner's user ID can change a file that the owner can write |
 | [SEC-AUTH-002](../requirements.md#sec-auth-002) session identity | None | None | Authenticate the caller and bind a host-issued identity | A user ID cannot tell a person from that person's agent |
 | [SEC-AUTH-005](../requirements.md#sec-auth-005) grants | None | None | Build every helper instruction from a committed grant, and give no access without one | The helper is another process and [cannot receive a grant](../design/decision-contract.md#assumptions-and-unproved-callers), so the launcher stays trusted. Not designed or tested |
-| [SEC-ISO-001](../requirements.md#sec-iso-001) isolation | One sandbox per task | One VM per task | Select, preflight, refuse. No fallback | No evaluated configuration yet. [Host-root processes](#blocking-gap-runtime-and-gofer-privileges) unsettled |
+| [SEC-ISO-001](../requirements.md#sec-iso-001) isolation | One sandbox per task | One VM per task | Select, preflight, refuse. No fallback | No evaluated configuration yet. The [condition on `runsc` as root](#blocking-gap-runtime-and-gofer-privileges) is not met |
 | [SEC-ISO-002](../requirements.md#sec-iso-002) allowlist | Environment and mounts come from the spec | Only configured devices exist | Clear environment, close descriptors, choose every mount or image | Helper must open inputs with the caller's authority |
 | [SEC-ISO-003](../requirements.md#sec-iso-003) privilege | Sentry applies user, capabilities, no-new-privileges and seccomp from the spec | Guest kernel and guest init apply them | Write and review the profile | B and C trust the guest kernel for these |
 | [SEC-ISO-004](../requirements.md#sec-iso-004) peers | Separate Sentry, mounts and cgroup | Separate VM, images and cgroup | Unique state, paths and sockets per task | Hardware side channels remain |
@@ -211,7 +211,7 @@ The helper is the most sensitive code this choice adds. [SEC-ISO-005](../require
 - standard streams for `runsc` that the helper created itself (GV17)
 - a digest check of every binary that `runsc` executes, not only `runsc` (GV18)
 
-The permission names this helper. Do not read it as permission for other code to run as root.
+The permission covers this helper, and `runsc` only under the [owner's condition](#blocking-gap-runtime-and-gofer-privileges). Do not read it as permission for other code to run as root.
 
 ### Host identity of each process
 
@@ -228,12 +228,14 @@ Sentries of different tasks share host user 65534, so [SEC-ISO-004](../requireme
 
 ### Blocking gap: runtime and gofer privileges
 
-Started directly by the helper, `runsc` and, without a user namespace, its gofer run as root. That is much more code than a small helper. Neither this record nor the owner's answer settles whether it is covered. Two ways could close the gap, and neither has been tried:
+Started directly by the helper, `runsc` and, without a user namespace, its gofer run as root. That is much more code than a small helper. The owner allows `runsc` to run as root only if it never opens task files as root. That condition is not yet met. Two ways could close the gap, and neither has been tried:
 
-1. The project owner confirms that the permission covers `runsc` as host root. A user namespace in the generated spec could then take the gofer out of host root [[G23]](#sources). `runsc` itself would still run as root, and could still open task files as described below.
+1. Keep `runsc` as root and meet the condition. A user namespace in the generated spec takes the gofer out of host root [[G23]](#sources). The helper must also stop `runsc` from opening task files, as described below.
 2. The helper does only the privileged setup and starts `runsc` as an unprivileged user, with ID mappings in the spec. That uses `runsc`'s rootless code paths [[G3]](#sources), which a maintainer calls generally less secure [[G2]](#sources), and may add the `newuidmap` setuid programs to the trusted base.
 
-**A user namespace does not settle file access.** When the namespace does not map every ID to itself, when a mount is ID-mapped or when a source is under `/proc/`, `runsc` offers to open mount sources for the gofer with its own identity [[G23]](#sources). The gofer uses the offer when a mount is ID-mapped or when it cannot read the source itself [[G28]](#sources). So root opens a source that the mapped user cannot read, where the launch should fail. File reads inside the mount still use the gofer's identity. We found no flag that turns this off. The helper can avoid it by using no ID-mapped mounts and refusing any source that the mapped user cannot read. The source could change between that check and its use. [SEC-ISO-005](../requirements.md#sec-iso-005) needs a test that no root process opens a task file.
+**A user namespace does not settle file access.** When the namespace does not map every ID to itself, when a mount is ID-mapped or when a source is under `/proc/`, `runsc` offers to open mount sources for the gofer with its own identity [[G23]](#sources). The gofer uses the offer when a mount is ID-mapped or when it cannot read the source itself [[G28]](#sources). So root opens a source that the mapped user cannot read, where the launch should fail. File reads inside the mount still use the gofer's identity. We found no flag that turns this off. The helper can avoid it by using no ID-mapped mounts and refusing any source that the mapped user cannot read. The source could change between that check and its use.
+
+**The trial must prove the condition.** Trace every open of a task file by every process, from `create` to `delete`, and show that none uses root's authority. Include a source that the mapped user cannot read, and one swapped after the helper's check. If root opens either, the condition fails. [SEC-ISO-005](../requirements.md#sec-iso-005) requires the same of the helper.
 
 **Check before evaluation:** the gap is closed, and a test reads the host user ID and capabilities of every process of a running task, from `create` to `delete`, and matches them against the approved list.
 
@@ -280,9 +282,9 @@ Neither gVisor nor Cloud Hypervisor runs natively on macOS or Windows: gVisor ne
 
 ## What remains before this is verified
 
-1. Close the [blocking gap](#blocking-gap-runtime-and-gofer-privileges) on which processes may run as root.
+1. Design a setup that can meet the [condition on `runsc` as root](#blocking-gap-runtime-and-gofer-privileges).
 2. Get the project owner's approval for a trial run. It needs `sudo`, and nothing may be installed or run as root without that approval.
-3. In the trial, start a pinned `runsc` on each CPU, force each [gVisor downgrade path](#gvisor), read back cgroup limits, run the process flood and break the wait call.
+3. In the trial, start a pinned `runsc` on each CPU, force each [gVisor downgrade path](#gvisor), read back cgroup limits, run the process flood, break the wait call and test whether any root process opens a task file.
 4. Build the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
 
 ## Sources
