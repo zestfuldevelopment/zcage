@@ -1,0 +1,111 @@
+example 1: the base request
+example 2: ask for write
+example 3: ask for read and write, both delegable
+example 4: a child parent may delegate only read
+example 5: time 199, ask until 500
+example 6: time 200, ask until 500
+example 7: read and a right outside the vocabulary
+example 8: the recipient asks, naming the root as parent
+example 9: ask for a different file tree
+example 10: one rule allows read and another write
+example 11: the policy has no rules
+example 12: a recipient that no rule mentions
+example 13: the root was revoked and has also expired
+excessive: more than policy allows is withheld
+excessive: more than the parent may delegate is withheld
+excessive: parent and policy have no right in common
+excessive: a right the parent holds but may not delegate
+excessive: delegation asked beyond the rights requested and allowed
+excessive: delegation asked only for a right not requested
+excessive: expiry one past the parent's
+excessive: the latest possible expiry
+boundary: expiry equal to the parent's
+boundary: expiry one before the parent's
+boundary: one before the parent expires
+boundary: one before the requested expiry
+boundary: at the requested expiry
+boundary: one after the requested expiry
+boundary: at the parent's expiry, request already expired
+boundary: one after the parent's expiry
+boundary: time zero, expiry one
+boundary: time zero, expiry zero
+boundary: time zero, parent expiry zero
+boundary: one before the last representable time
+boundary: at the last representable time
+boundary: a time that a 32-bit value would truncate to zero
+boundary: adjacent times that a 64-bit float cannot tell apart
+inactive parent: terminated
+inactive parent: revoked
+inactive parent: terminated and expired
+inactive parent: revoked, and the requested expiry has passed
+inactive parent: no record with that ID
+inactive parent: no records at all
+inactive parent: two records with its ID
+inactive parent: two records with its ID, the first active
+inactive parent: two records with its ID, the last active
+parent found after other records
+a malformed record that is not the parent is ignored
+known ZB-M0 limit: a revoked grandparent is not seen
+invalid parent: may delegate a right it does not hold
+invalid parent: holds an unknown right
+invalid parent: may delegate an unknown right
+invalid parent: a credential record that holds read
+unknown right: nothing else requested
+unknown right: beside a requested delegable right
+unknown right: requested delegable only
+unknown right: in both requested sets
+unknown right: read on a network destination
+unknown right: write on a network destination
+no rights are defined for a network destination, so an empty request is denied
+unknown right: read on a credential
+unknown right: write on a credential
+no rights are defined for a credential, so an empty request is denied
+unknown right: read on an artifact
+unknown right: write on an artifact
+no rights are defined for an artifact, so an empty request is denied
+invalid policy: an unknown right beside a known one
+invalid policy: a rule with only an unknown right
+invalid policy: the unknown right is in an unrelated rule
+invalid policy: read on a credential in an unrelated rule
+a rule on a credential that allows nothing is valid
+empty request
+empty request that asks to delegate read
+mismatched resource: the parent covers another tree
+mismatched resource: same key, another kind
+mismatched resource: the only rule names another tree
+mismatched resource: the only rule names the same key as another kind
+mismatched resource: parent and request agree, policy does not
+holder: requester has the right subject in another sandbox
+holder: requester is another subject in the right sandbox
+holder: a rule names a subject, whatever its sandbox
+holder: the recipient's sandbox number matching a rule's subject is not enough
+holder: the requester delegates to itself where policy allows it
+wide ID: parent differs from 10 only above bit 63
+wide ID: parent differs from 10 only in bit 127
+wide ID: requester subject differs only above bit 63
+wide ID: requester sandbox differs only above bit 63
+wide ID: recipient subject differs only above bit 63
+wide ID: resource key differs only above bit 63
+wide ID: grant ID differs from one in use only above bit 63
+wide ID: the largest IDs
+grant ID: the parent's
+grant ID: another record's
+grant ID: a revoked record's
+unavailable: no accepted policy
+unavailable: no trusted time
+unavailable: the resource was not identified
+generation zero
+generation at its maximum is copied, and the committer refuses
+order: no policy comes before no time, a used grant ID, no resource and no parent
+order: invalid policy before no time
+order: no time before a used grant ID
+order: a used grant ID before no resource
+order: no resource before an unknown right and an unknown parent
+order: unknown right before an unknown parent
+order: unknown right before a parent not held
+order: unknown parent before an expired request
+order: not held before a resource mismatch
+order: not held before revoked
+order: resource mismatch before an invalid parent
+order: invalid parent before terminated
+order: expired request before no common rights
