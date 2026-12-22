@@ -47,7 +47,7 @@ impl Evidence {
             let given = path.is_absolute().then(|| path.clone());
             for path in [path.canonicalize().ok(), given].into_iter().flatten() {
                 let path = path.display().to_string();
-                let path = path.trim_end_matches(['/', '\\']);
+                let path = plain(&path);
                 // Too short to be anyone's directory: `/`, `.` or `C:`.
                 if path.len() > 2 {
                     hidden.push((path.replace('\\', "\\\\"), name)); // as JSON writes it
@@ -100,6 +100,14 @@ impl Evidence {
         findings.extend(self.save("record.json", &format!("{body:#}\n")).err());
         findings
     }
+}
+
+/// A path as tools print it. Windows resolves one to `\\?\D:\a`, and no tool
+/// writes that prefix.
+fn plain(path: &str) -> &str {
+    path.strip_prefix(r"\\?\")
+        .unwrap_or(path)
+        .trim_end_matches(['/', '\\'])
 }
 
 pub fn result(findings: &[Finding]) -> &'static str {
@@ -217,6 +225,12 @@ mod tests {
         let findings = Evidence::new(repo, &blocked).finish(repo, json!({}), vec![]);
         let codes: Vec<_> = findings.iter().map(|f| f.code).collect();
         assert_eq!(codes, ["record.write"]);
+    }
+
+    #[test]
+    fn a_resolved_windows_path_loses_its_prefix() {
+        assert_eq!(plain(r"\\?\D:\a\zcage"), r"D:\a\zcage");
+        assert_eq!(plain("/tmp/"), "/tmp");
     }
 
     #[test]
