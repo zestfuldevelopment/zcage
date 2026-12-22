@@ -138,7 +138,7 @@ The five boundaries in [requirements](requirements.md#scope-and-trust-boundaries
 | R | A run cannot be tied to the policy text that allowed it | [SEC-AUD-002] records the policy revision. [SEC-POL-004] records its content digest | None beyond audit failure. See [GAP-02] |
 | I | Policy reveals internal hosts, paths or project names to the workload | [SEC-ISO-002] excludes host files that were not selected | Refusal reasons shown to a workload can still reveal some policy. Keep them coarse |
 | D | A malformed or very large policy stops every launch | [SEC-POL-001] rejects it before launch. Refusal is the safe result. [SEC-RES-004] limits its size | The owner loses service until the policy is fixed |
-| E | An unknown or misspelt rule is read as permission | [SEC-POL-002] denies unknown rights and failed evaluations | Handling of a whole policy that contains an unknown right is an [open decision](#open-decisions). Both options deny the unknown right |
+| E | An unknown or misspelt rule is read as permission | [SEC-POL-002] denies unknown rights and failed evaluations | A policy that contains an unknown right is rejected whole, so a mistake in one rule stops every launch until it is fixed |
 
 ### TB3: Enforcement code to policy core
 
@@ -254,7 +254,7 @@ The five boundaries in [requirements](requirements.md#scope-and-trust-boundaries
 | A task writes audit events until the store is full | TB10 | That task ends and the others continue. [SEC-RES-004] | None identified |
 | An old approval is replayed for a new revision | TB7, TB8 | Refused and recorded. [SEC-HITL-002] | None identified |
 | The chosen backend is missing and the runtime offers a weaker mode | TB4 | The launch is refused. [SEC-ISO-001], [SEC-PLAT-002] | Each backend's own fallbacks must be turned off |
-| A pull request weakens the rule and edits the proof job so that it still passes | TB11 | The change needs review by someone responsible for the proof. [SEC-GOV-004] | Needs repository protection settings. See [GAP-09] |
+| A pull request weakens the rule and edits the proof job so that it still passes | TB11 | The change needs review by someone responsible for the proof. [SEC-GOV-004] | The review is not enforced yet. See [GAP-09] |
 | A same-user process edits evidence after an incident | TB10 | The store belongs to another identity. [SEC-AUD-004] | Root-equivalent users can still change it. See [GAP-07] |
 
 ## Residual risk and assumptions by backend
@@ -388,7 +388,7 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 **Integrity of proof evidence.** Whoever can change the proof workflow can change what a passing result means.
 
 - **Covered by:** [SEC-GOV-004], at ZB-M0.
-- **What remains:** It cannot be met until repository protections are set, which is an [open decision](#open-decisions). Repository administrators and the CI provider stay trusted.
+- **What remains:** Since 22 December 2026 the proof check must pass before a change reaches `main`, with no bypass. Review is not enforced, so a pull request can still change the check that judges it. Until review by a proof owner is enforced, this requirement is not met. How to enforce it is an [open decision](#open-decisions). Repository administrators, who can change these settings, and the CI provider stay trusted.
 
 ### GAP-10
 
@@ -451,8 +451,7 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 | Decision | Effect on this model |
 | --- | --- |
 | May gVisor's `runsc` run as root on the host, as well as the helper? | Decides how much code joins the trusted base, and whether the chosen configuration can be evaluated. See [GAP-05] |
-| How is a policy that contains an unknown right treated? | Either option denies the unknown right. It affects availability and the wording of the monotonicity guarantee in [SEC-POL-002] |
-| Which repository protections apply to the proof workflow? | Decides when [SEC-GOV-004] can be met. See [GAP-09] |
+| How is a proof owner's review enforced for changes to the proof files? | Decides when [SEC-GOV-004] can be met. See [GAP-09] |
 
 Answered on 22 December 2026:
 
@@ -460,6 +459,8 @@ Answered on 22 December 2026:
 | --- | --- |
 | May zcage require root on the host? | Yes, at run time, through a small helper. No trial run as root has been approved. See the [backend decision](decisions/0001-linux-backend.md) |
 | Who may set policy and choose a profile? | Only the owner. Callers and repositories may only narrow access. See [SEC-POL-004] |
+| How is a policy that contains an unknown right treated? | It is rejected whole. The loader refuses it, and the core denies every request under it. See the [decision contract](design/decision-contract.md#tightening-a-policy) |
+| Must the proof check pass before a change reaches `main`? | Yes, with no bypass. Independent review is not enforced yet. See [GAP-09] |
 
 ## Keeping this current
 
