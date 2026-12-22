@@ -1,6 +1,6 @@
 # 0001: Linux isolation backend for ZB-M1
 
-**Status: accepted. Not verified.** · 22 December 2026 · [SEC-GOV-001](../requirements.md#sec-gov-001), informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-PLAT-002](../requirements.md#sec-plat-002) and [SEC-PLAT-003](../requirements.md#sec-plat-003)
+**Status: accepted, with one blocking gap. Not verified.** · 22 December 2026 · [SEC-GOV-001](../requirements.md#sec-gov-001), informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-PLAT-002](../requirements.md#sec-plat-002) and [SEC-PLAT-003](../requirements.md#sec-plat-003)
 
 [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Architecture](../architecture.md) · [Threat model](../threat-model.md)
 
@@ -22,6 +22,8 @@ The choice depended on whether zcage may require root on the host. On 22 Decembe
 
 The answer decides the design. **It does not approve running anything as root on any host.** A trial run needs the project owner's separate approval. No configuration is [evaluated](#what-evaluated-means), and this record verifies no requirement.
 
+The answer names a small helper. Stock `runsc` started by that helper runs more than the helper as root, which is a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
+
 The decision covers the Linux backend for ZB-M1. It does not choose a macOS or Windows backend.
 
 ## Criteria
@@ -42,7 +44,7 @@ The two finalists compared as follows. The sections below give the detail and so
 | | A: gVisor with helper (chosen) | B and C: Cloud Hypervisor (rejected) |
 | --- | --- | --- |
 | K1 | Sentry, then the host system calls it is allowed | KVM and emulated devices, then the VMM |
-| K2 | Root helper at every launch | B: installer and a service user. C: none |
+| K2 | Root helper at every launch. Stock `runsc` and gofer [also run as root](#blocking-gap-runtime-and-gofer-privileges) | B: installer and a service user. C: none |
 | K3 | No KVM. Both CPUs testable on hosted runners, unverified | KVM. ARM64 likely needs real hardware |
 | K4 | One binary set per CPU | Also a guest kernel, guest init and root image per CPU |
 | K5 | Host cgroup, plus the Sentry for process count | Host cgroup and VMM limiter, plus the guest kernel for process count |
@@ -56,19 +58,19 @@ Termination is the only revocation this record relies on. Revoking access from a
 
 | Candidate | Assessment | Outcome |
 | --- | --- | --- |
-| gVisor `systrap`, rootful | Needs no `/dev/kvm` [[G1]](#sources). Takes a host directory as a root filesystem, so there is no guest kernel to build. The boundary is software, and a helper that can act as root joins the trusted base | Chosen for ZB-M1 |
-| gVisor rootless | A gVisor maintainer calls it best-effort and generally less secure [[G2]](#sources). It has downgrade paths of its own, including a switch to host networking [[G3]](#sources) | Rejected |
+| gVisor `systrap`, rootful | Needs no `/dev/kvm` [[G1]](#sources). Takes a host directory as a root filesystem, so there is no guest kernel to build. The boundary is software. A root helper joins the trusted base and, as stock, so do `runsc` and its gofer running as root | Chosen for ZB-M1 |
+| gVisor rootless | A gVisor maintainer calls it best-effort and generally less secure [[G2]](#sources). It has downgrade paths of its own, including a switch to host networking [[G3]](#sources) | Rejected as `--rootless`. Running `runsc` without root is still one way to close the [gap](#blocking-gap-runtime-and-gofer-privileges) |
 | Cloud Hypervisor | Hardware virtualization. Needs `/dev/kvm` and a guest kernel and image per architecture. Built-in seccomp, optional Landlock and disk rate limits [[C1]](#sources) | Rejected. [Options B and C](#rejected-alternatives) |
 | Firecracker with jailer | Strong design, and production use goes through its jailer or equal constraints [[F1]](#sources). Inputs must be packed into block images [[F2]](#sources). Validated host kernels are 5.10, 6.1 and 6.18 [[F3]](#sources), and tested Arm hardware is AWS Graviton [[F4]](#sources) | Not chosen |
 | libkrun | A library that zcage would embed and have to confine itself. Its file export is not a sandbox, and its socket proxying uses the host's network [[L1]](#sources). Version 2.0.0 was released on 18 December 2026 | Not chosen for M1. Assess for M5 |
 
 **Why gVisor over a microVM.** It avoids a guest kernel and image per CPU, serves selected directories without building disk images, and can be tested without KVM. Recent reports say GitHub's ARM64 hosted runners offer no KVM device [[R1]](#sources).
 
-**Firecracker once run-time root is allowed.** The permission also covers Firecracker's jailer. It is still not chosen, because it needs the same guest kernels and images as other microVMs, and its validated host kernels and tested Arm hardware are narrow [[F3]](#sources) [[F4]](#sources).
+**Firecracker.** The project owner's answer names a small helper. It does not by itself permit Firecracker's jailer, which needs privilege of its own [[F1]](#sources). Firecracker also needs the same guest kernels and images as other microVMs, and its validated host kernels and tested Arm hardware are narrow [[F3]](#sources) [[F4]](#sources).
 
-**The strongest case against this choice.** The workload attacks a user-space kernel and then the host kernel, with no hardware virtualization boundary. A flaw in the helper gives root.
+**The strongest case against this choice.** The workload attacks a user-space kernel and then the host kernel, with no hardware virtualization boundary. A flaw in any process running as root gives root.
 
-**What would reopen this.** A trial showing that gVisor breaks required ARM64 workloads or cannot enforce the limits below. Option B would be the next candidate, because permission to use root at run time also covers root at installation only. ARM64 CI with KVM would remove most of gVisor's testing advantage. Reopening is a new decision. It is never a run-time fallback.
+**What would reopen this.** A trial showing that gVisor breaks required ARM64 workloads or cannot enforce the limits below. Option B would be the next candidate. It needs root only at installation. ARM64 CI with KVM would remove most of gVisor's testing advantage. Reopening is a new decision. It is never a run-time fallback.
 
 ## What "evaluated" means
 
@@ -83,6 +85,7 @@ A configuration is **evaluated** when all of these hold:
 3. Its residual risks are published.
 4. Preflight compares the running host and artifacts with the record and refuses a mismatch.
 5. No known advisory that affects the configuration is unfixed in the pinned release. No requirement covers this yet.
+6. Every process runs under an approved host identity, confirmed by the [check for the blocking gap](#blocking-gap-runtime-and-gofer-privileges).
 
 Changing any element makes the configuration unevaluated until the checks pass again. **No configuration is evaluated today.**
 
@@ -97,9 +100,9 @@ The helper must build the whole runtime configuration itself. It must accept no 
 | GV1 | `--network` defaults to `sandbox`, not `none` [[G4]](#sources) | `--network=none`, which creates loopback only [[G5]](#sources) |
 | GV2 | Bare `runsc --rootless do` warns and switches to host networking when `passt` is missing or too old [[G3]](#sources) [[G6]](#sources) | Never use `do` or `--rootless` |
 | GV3 | `--ignore-cgroups` skips cgroup limits and device rules with a warning [[G7]](#sources) | Never set it |
-| GV4 | `--device-cgroup=best-effort` or `skip` starts without the device filter [[G8]](#sources) | `--device-cgroup=enforce` |
+| GV4 | `--device-cgroup=skip` omits the device filter. `best-effort` tries to apply it and starts anyway if that fails [[G8]](#sources) | `--device-cgroup=enforce` |
 | GV5 | **With the default cgroup driver, if the cgroup already exists, `runsc` applies no limits to it except swap** [[G9]](#sources) | A new, unique cgroup path per task. Refuse if it exists. Read back every limit after `create` and before `start` |
-| GV6 | CPU is uncapped by default until the application starts [[G10]](#sources), so a read-back before `start` would not show the limit | `--sandbox-creation-cpu-policy=1x` and `--sandbox-lifecycle-cpu-policy=1x` |
+| GV6 | CPU is uncapped by default until the application starts [[G10]](#sources), so a read-back before `start` would not show the limit. Steps before the cgroup is set up are never limited by the policy flags [[G4]](#sources) | `--sandbox-creation-cpu-policy=1x` and `--sandbox-lifecycle-cpu-policy=1x`, which apply only when the spec sets a CPU quota and `runsc` creates the cgroup. Bound the earlier steps by running `runsc` in a CPU-limited cgroup, and record that time separately. Whether [SEC-RES-001](../requirements.md#sec-res-001) counts it against the task is open |
 | GV7 | OCI annotations named `dev.gvisor.flag.*` override flags **without** `--allow-flag-override` for an allowed list that includes `host-uds`, `overlay2`, `debug` and `strace` [[G11]](#sources) | Generate the spec. Write no `dev.gvisor.*` annotation |
 | GV8 | The root filesystem overlay defaults to a file in the host root filesystem [[G12]](#sources), and overlay mounts get no default size limit [[G13]](#sources) | `--overlay2=none`, a read-only root and explicit `size=` on every writable tmpfs |
 | GV9 | An absent or empty `/tmp` gets a writable tmpfs automatically [[G14]](#sources), sized by default at half the sandbox memory | Declare `/tmp` explicitly with a size |
@@ -138,19 +141,19 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 | Requirement | A: gVisor mechanism (chosen) | B and C: Cloud Hypervisor mechanism (rejected) | zcage responsibility | Gap or caveat |
 | --- | --- | --- | --- | --- |
 | [SEC-AUTH-002](../requirements.md#sec-auth-002) session identity | None | None | Authenticate the caller and bind a host-issued identity | A user ID cannot tell a person from that person's agent |
-| [SEC-ISO-001](../requirements.md#sec-iso-001) isolation | One sandbox per task | One VM per task | Select, preflight, refuse. No fallback | No evaluated configuration yet |
+| [SEC-ISO-001](../requirements.md#sec-iso-001) isolation | One sandbox per task | One VM per task | Select, preflight, refuse. No fallback | No evaluated configuration yet. [Host-root processes](#blocking-gap-runtime-and-gofer-privileges) unsettled |
 | [SEC-ISO-002](../requirements.md#sec-iso-002) allowlist | Environment and mounts come from the spec | Only configured devices exist | Clear environment, close descriptors, choose every mount or image | Helper must open inputs with the caller's authority |
 | [SEC-ISO-003](../requirements.md#sec-iso-003) privilege | Sentry applies user, capabilities, no-new-privileges and seccomp from the spec | Guest kernel and guest init apply them | Write and review the profile | B and C trust the guest kernel for these |
 | [SEC-ISO-004](../requirements.md#sec-iso-004) peers | Separate Sentry, mounts and cgroup | Separate VM, images and cgroup | Unique state, paths and sockets per task | Hardware side channels remain |
 | [SEC-FS-001](../requirements.md#sec-fs-001) files | Read-only mounts and sized tmpfs | Read-only raw disk and a sized scratch disk | Set GV8 and GV9, or build and size the images | B and C need a trusted image builder |
 | [SEC-FS-002](../requirements.md#sec-fs-002) cleanup | Sandbox exit discards in-memory state | VM exit discards guest memory | Delete state, images and cgroups, and reconcile after restart | Swap and crash dumps need host settings |
 | [SEC-NET-001](../requirements.md#sec-net-001) no network | `--network=none` | No network device | Test IPv4, IPv6 and DNS | None identified in documentation |
-| [SEC-RES-001](../requirements.md#sec-res-001) limits | Host cgroup for CPU, memory and I/O. Sentry for process count | Host cgroup on the VMM, VM size, disk rate limiter. Guest kernel for process count | Set every value and verify it | See [process count](#process-count) and [disk I/O](#disk-io) |
+| [SEC-RES-001](../requirements.md#sec-res-001) limits | Host cgroup for CPU, memory and I/O. Sentry for process count | Host cgroup on the VMM, VM size, disk rate limiter. Guest kernel for process count | Set every value and verify it | See [process count](#process-count), [disk I/O](#disk-io) and, for CPU during setup, GV6 |
 | [SEC-RES-002](../requirements.md#sec-res-002) time and output | Kill the sandbox | Kill the VMM | Watchdog and output caps outside the task | Not a backend feature |
 | [SEC-AUD-002](../requirements.md#sec-aud-002) enrichment | None | None | Collector adds trusted fields | None backend-specific |
 | [SEC-AUD-003](../requirements.md#sec-aud-003) observation | Launch and termination. Optional trace points from the Sentry | Launch and termination of the VM | Label coverage. Record unknown outcomes | See [observation](#observation-coverage) |
 | [SEC-AUD-004](../requirements.md#sec-aud-004) append-only store | None | None | Writer and store under another identity | C cannot create a second user ID |
-| [SEC-AUD-005](../requirements.md#sec-aud-005) intent first | None | None | Admission controller writes before `start` or boot | None backend-specific |
+| [SEC-AUD-005](../requirements.md#sec-aud-005) intent first | None | None | Admission controller records intent and gets the store's durable acknowledgement before `create` or boot. Without it, refuse the launch. During audit failure, block new effects and keep termination available | None backend-specific |
 | [SEC-AUD-006](../requirements.md#sec-aud-006) sensitive data | None | None | Redaction, encryption, access and retention | Backend logs and dumps must be off or protected |
 | [SEC-PLAT-002](../requirements.md#sec-plat-002) preflight | Kernel 5.9 or newer [[G1]](#sources), cgroup controllers, helper | `/dev/kvm`, kernel 6.8 or newer [[C6]](#sources), Landlock | Name every unmet prerequisite and refuse | Not a backend feature |
 | [SEC-PLAT-003](../requirements.md#sec-plat-003) both CPUs | Separate x86-64 and ARM64 binaries [[G1]](#sources) | Separate binaries, guest kernels and images [[C6]](#sources) | Pin digests and refuse mismatches | Nothing has run on either CPU |
@@ -195,9 +198,31 @@ The helper is the most sensitive code this choice adds. No requirement covers it
 - a runtime spec that it generates itself, with a cleared environment
 - input files opened with the caller's authority, never with root's, to avoid reading files the caller cannot
 
-Root is allowed for this helper. The decision does not allow the workload, the supervisor or any other component to run as root.
+The permission names this helper. Do not read it as permission for other code to run as root.
 
-Residual risk: a Sentry flaw exposes the host system calls the sandbox is allowed. A helper flaw exposes root.
+### Host identity of each process
+
+This is what the pinned source does when root invokes `runsc` with the flags above. None of it has been run.
+
+| Process | Host identity and privilege | Lifetime |
+| --- | --- | --- |
+| Helper | Root. zcage's design, not written | Launch and teardown, at least |
+| `runsc` commands: `create`, `start`, `wait`, `kill`, `delete` | The caller's, so root when the helper invokes them [[G22]](#sources). During `create` it can also open mounts for the gofer on request [[G23]](#sources) | Each command. `wait` lasts as long as the task |
+| Gofer, the file server for the sandbox | **Host root**, unless the spec defines a user namespace. Keeps `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_DAC_READ_SEARCH`, `CAP_FOWNER`, `CAP_FSETID` and `CAP_SYS_CHROOT`, inside its own mount, PID and other namespaces, a chroot and a seccomp filter [[G23]](#sources) [[G24]](#sources). With a user namespace in the spec it joins that one, and the mapping sets its host identity | Whole task |
+| Sentry, with `--directfs=false` | Host user 65534 in a new user namespace. Holds `CAP_SYS_ADMIN`, `CAP_SYS_CHROOT` and `CAP_SETPCAP` inside it while building an empty root, then drops all capabilities [[G25]](#sources) | Whole task |
+
+Sentries of different tasks share host user 65534, so [SEC-ISO-004](../requirements.md#sec-iso-004) needs a test of what an escaped one could reach.
+
+### Blocking gap: runtime and gofer privileges
+
+Started directly by the helper, `runsc` and, without a user namespace, its gofer run as root. That is much more code than a small helper. Neither this record nor the owner's answer settles whether it is covered. Two ways could close the gap, and neither has been tried:
+
+1. The project owner confirms that the permission covers `runsc` as host root. A user namespace in the generated spec could then take the gofer out of host root [[G23]](#sources). `runsc` itself would still run as root.
+2. The helper does only the privileged setup and starts `runsc` as an unprivileged user, with ID mappings in the spec. That uses `runsc`'s rootless code paths [[G3]](#sources), which a maintainer calls generally less secure [[G2]](#sources), and may add the `newuidmap` setuid programs to the trusted base.
+
+**Check before evaluation:** the gap is closed, and a test reads the host user ID and capabilities of every process of a running task, from `create` to `delete`, and matches them against the approved list.
+
+Residual risk: a Sentry flaw exposes the host system calls the sandbox is allowed. A flaw in any root process exposes root.
 
 ## Rejected alternatives
 
@@ -240,9 +265,10 @@ Neither gVisor nor Cloud Hypervisor runs natively on macOS or Windows: gVisor ne
 
 ## What remains before this is verified
 
-1. Get the project owner's approval for a trial run. It needs `sudo`, and nothing may be installed or run as root without that approval.
-2. In the trial, start a pinned `runsc` on each CPU, force each [gVisor downgrade path](#gvisor), read back cgroup limits, run the process flood and break the wait call.
-3. Build the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
+1. Close the [blocking gap](#blocking-gap-runtime-and-gofer-privileges) on which processes may run as root.
+2. Get the project owner's approval for a trial run. It needs `sudo`, and nothing may be installed or run as root without that approval.
+3. In the trial, start a pinned `runsc` on each CPU, force each [gVisor downgrade path](#gvisor), read back cgroup limits, run the process flood and break the wait call.
+4. Build the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
 
 ## Sources
 
@@ -271,6 +297,10 @@ Source code was read at gVisor `release-20261222.0`, Cloud Hypervisor `v55.0`, F
 | G19 | [`kernel.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/kernel/kernel.go) `incRLimitNProc` and [`task_start.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/kernel/task_start.go) |
 | G20 | `controllers2`, `Update` and `setThrottle2` in G9's file |
 | G21 | [Runtime monitoring](https://github.com/gvisor/gvisor/blob/release-20261222.0/g3doc/user_guide/runtime_monitoring.md) and the [remote sink](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/seccheck/sinks/remote/remote.go) |
+| G22 | [OCI quick start](https://github.com/gvisor/gvisor/blob/release-20261222.0/g3doc/user_guide/quick_start/oci.md), which runs `runsc` under `sudo` |
+| G23 | [`runsc/container/container.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/container.go), `createGoferProcess` and `goferWillNeedHostRPC` |
+| G24 | [`runsc/cmd/gofer.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/gofer.go), `caps` and the chroot and filter setup |
+| G25 | [`runsc/sandbox/sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go), `createSandboxProcess`, and [`sandboxsetup/process.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/sandboxsetup/process.go), `CallSelfAsNobody` |
 | C1 | Cloud Hypervisor [README](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/README.md), [seccomp](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/seccomp.md), [Landlock](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/landlock.md) |
 | C2 | [Seccomp](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/seccomp.md) |
 | C3 | [Landlock](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/landlock.md) |
