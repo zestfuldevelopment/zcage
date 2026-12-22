@@ -48,7 +48,7 @@ The two finalists compared as follows. The sections below give the detail and so
 | K3 | No KVM. Both CPUs testable on hosted runners, unverified | KVM. ARM64 likely needs real hardware |
 | K4 | One binary set per CPU | Also a guest kernel, guest init and root image per CPU |
 | K5 | Host cgroup, plus the Sentry for process count | Host cgroup and VMM limiter, plus the guest kernel for process count |
-| K6 | Sentry reports exit status. Optional lossy trace points | No host-side exit status |
+| K6 | Sentry reports exit status, but a short task's can be lost (GV12). Optional lossy trace points | No host-side exit status |
 | K7 | Sandbox can run under another user ID | B: another user ID. C: the user's own |
 | K8 | [18 entries](#gvisor) | [11 entries](#cloud-hypervisor) |
 
@@ -108,7 +108,7 @@ The helper must build the whole runtime configuration itself. It must accept no 
 | GV9 | An absent or empty `/tmp` gets a writable tmpfs automatically [[G14]](#sources), sized by default at half the sandbox memory | Declare `/tmp` explicitly with a size |
 | GV10 | `--oci-seccomp=false` ignores the spec's seccomp profile with a warning, and a spec without a profile gets none [[G15]](#sources) | `--oci-seccomp=true`. Refuse to launch without the profile |
 | GV11 | `--directfs` is on by default and runs the Sentry with more host file access [[G16]](#sources) | `--directfs=false`. Its performance cost is unmeasured |
-| GV12 | If the wait call to the sandbox fails, a `runsc` process that created the sandbox itself, such as `runsc run`, reports the sandbox process's exit status as the workload's. A separate `runsc wait` returns an error instead, unless the sandbox was created with `--no-root-container`, when it reports 0 [[G17]](#sources) | Use separate `create`, `start` and `wait` commands, and never `--no-root-container`. Record exit status as `unknown` when `wait` fails |
+| GV12 | If the wait call to the sandbox fails, a `runsc` process that created the sandbox itself, such as `runsc run`, reports the sandbox process's exit status as the workload's. A separate `runsc wait` returns an error instead, unless the sandbox was created with `--no-root-container`, when it reports 0 [[G17]](#sources). **A separate `wait` can also lose the status of a task that ends normally.** See [exit status](#observation-coverage) | Use separate `create`, `start` and `wait` commands, and never `--no-root-container`. Start `wait` as soon as `start` returns. When `wait` fails, record exit status as `unknown`, never as success |
 | GV13 | The guest process limit is unlimited unless the spec sets `RLIMIT_NPROC` [[G18]](#sources) | Set it. See [process count](#process-count) |
 | GV14 | Profiling loosens the Sentry's host seccomp filter, and debug, strace and packet logs can copy task data to the host [[G4]](#sources) | None of these, and no `--TESTONLY-*` flag |
 | GV15 | `--platform=auto` chooses by host. `--host-uds` and `--host-fifo` can open host endpoints [[G4]](#sources) | `--platform=systrap`, `--host-uds=none`, `--host-fifo=none`. Explicit even where it is the default |
@@ -200,7 +200,17 @@ Until a test shows a fork and thread flood stopping at the limit, profiles that 
 | A | **Through the Sentry.** The Sentry is the kernel the workload runs on, and it runs as a host process. The status reaches `runsc` over the sandbox's control channel [[G17]](#sources). The workload chooses its exit code but cannot forge the report without compromising the Sentry. The host kernel sees only the sandbox process. GV12 applies |
 | B, C | **No.** We found no Cloud Hypervisor device that carries a workload exit status. A guest program must report it. Record `not_observable` and keep the code as a workload statement |
 
-The [audit schema](../design/audit-schema.md#who-said-it) defines `host_observed` as seen from outside the guest and leaves it to this record whether a backend can do that for exit status. **For gVisor it can.** The Sentry runs outside the workload and is part of the boundary zcage trusts. A status is `host_observed` only where zcage can show that the sandbox itself answered, and is `unknown` otherwise. From the source, a separate `runsc wait` that succeeds is that answer when the GV12 settings are used. This is untested. The label is no proof against a compromised Sentry, and the event's backend field is what tells a reader that the Sentry was trusted.
+The [audit schema](../design/audit-schema.md#who-said-it) defines `host_observed` as seen from outside the guest and leaves it to this record whether a backend can do that for exit status. **For gVisor it can, but not always.** The Sentry runs outside the workload and is part of the boundary zcage trusts. A status is `host_observed` only where zcage can show that the sandbox itself answered, and is `unknown` otherwise. From the source, a separate `runsc wait` that succeeds is that answer when the GV12 settings are used. This is untested. The label is no proof against a compromised Sentry, and the event's backend field is what tells a reader that the Sentry was trusted.
+
+**A short task's status can be lost.** This was read from the source and has not been observed:
+
+- The Sentry exits when the workload does [[G29]](#sources). If that happens before `wait` connects, nothing is left to ask, and `wait` returns an error [[G17]](#sources).
+- Starting `wait` before `start` does not help. The Sentry refuses the request because the workload has not started [[G29]](#sources). The command then waits up to two minutes for the sandbox to stop, and returns an error even if it does [[G17]](#sources).
+- `runsc run` starts and then waits in the same way. When the wait fails it reports the sandbox process's status, which is why GV12 rejects it.
+
+**When the status is lost,** a failed `wait` does not show that the workload stopped, because it can time out while the sandbox still runs. Until zcage has confirmed that the sandbox process is gone, the outcome is `unresolved`. After that it is `terminated` with `exit_status` `unknown`. A reader must never take either as success. The cause is `unknown` too, unless the host stopped the task, because a sandbox that failed looks the same as a task that finished. The audit schema accepts both unknown values.
+
+**Possible fix, for the trial to test.** Create the sandbox with `--no-root-container` and run the workload as a second container inside it. From the source, that sandbox stays up after the workload ends and keeps its status until the container is deleted. `wait` on that container reports the status or an error, and never the 0 that GV12 warns about, which applies only to the sandbox's own ID [[G17]](#sources) [[G29]](#sources). It is not a recommendation: every setting in the gVisor list was checked for a sandbox with one container, so limits, devices, mounts, cleanup and the streams given to the workload (GV17) would all need checking again. Until then the GV12 rule stands.
 
 **Executions inside the sandbox.** A has optional trace points that stream system calls from the Sentry to a host process [[G21]](#sources). The sender drops events when the receiver cannot keep up, and counts them, so it cannot be the only record where completeness is required. B and C offer nothing comparable without an agent inside the guest, and its reports would be workload statements.
 
@@ -319,7 +329,7 @@ Source code was read at gVisor `release-20261222.0`, Cloud Hypervisor `v55.0`, F
 | G14 | `mountTmp` in G13's file |
 | G15 | [`runsc/boot/seccomp.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/seccomp.go), `buildOCISeccompFilter` |
 | G16 | `directfs` in G4 and the filesystem guide in G12 |
-| G17 | [`runsc/sandbox/sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go), `Sandbox.Wait` |
+| G17 | [`runsc/sandbox/sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go#L1951), `Sandbox.Wait` and `waitForStopped` |
 | G18 | [`runsc/boot/limits.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/limits.go), `initDefaults` |
 | G19 | [`kernel.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/kernel/kernel.go) `incRLimitNProc` and [`task_start.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/kernel/task_start.go) |
 | G20 | `controllers2`, `Update` and `setThrottle2` in G9's file |
@@ -331,6 +341,7 @@ Source code was read at gVisor `release-20261222.0`, Cloud Hypervisor `v55.0`, F
 | G26 | [`runsc/sandbox/sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go), `createSandboxProcess`, `configureStdios` and `chownStdios` |
 | G27 | [`runsc/gvisorbinaries/gvisorbinaries.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/gvisorbinaries/gvisorbinaries.go), `DirForExecutable` and `VerifyMatchingRelease` |
 | G28 | [`runsc/cmd/sandboxsetup/gofer_mount.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/sandboxsetup/gofer_mount.go), `SetupMounts` |
+| G29 | `runsc/boot/loader.go`, [`waitContainer`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go#L2250), [`WaitExit`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go#L2475) and [`noRootContainer`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go#L414) |
 | C1 | Cloud Hypervisor [README](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/README.md), [seccomp](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/seccomp.md), [Landlock](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/landlock.md) |
 | C2 | [Seccomp](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/seccomp.md) |
 | C3 | [Landlock](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/landlock.md) |
