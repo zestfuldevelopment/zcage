@@ -1,6 +1,6 @@
 # zcage verification matrix
 
-**22 December 2026 · 50 planned requirements · One design review recorded, due for repeat**
+**22 December 2026 · 50 planned requirements · One design review recorded**
 
 [Security requirements](requirements.md) · [Threat model](threat-model.md) · [Architecture and delivery plan](milestones.md)
 
@@ -31,9 +31,9 @@ Record results separately for each applicable requirement, release revision, OS 
 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
-| [SEC-GOV-001](requirements.md#sec-gov-001) | Security design | Review every trust boundary against every STRIDE category, with a reason where one does not apply. Identify the authority that could violate each guarantee. Confirm that assets, misuse cases, assumptions and residual risk are stated, the last two for each candidate backend. For the chosen backend, confirm that its decision record states the criteria, the rejected alternatives, a required setting for each downgrade path, the conditions for an evaluated configuration and the unresolved gaps. Confirm that it maps each ZB-M1 requirement to a mechanism, a zcage responsibility or a gap. | Pending repeat · [Earlier design review](#sec-gov-001-design-review) |
+| [SEC-GOV-001](requirements.md#sec-gov-001) | Security design | Review every trust boundary against every STRIDE category, with a reason where one does not apply. Identify the authority that could violate each guarantee. Confirm that assets, misuse cases, assumptions and residual risk are stated, the last two for each candidate backend. For the chosen backend, confirm that its decision record states the criteria, the rejected alternatives, a required setting for each downgrade path, the conditions for an evaluated configuration and the unresolved gaps. Confirm that it maps each ZB-M1 requirement to a mechanism, a zcage responsibility or a gap. | **Passed** · [Design review](#sec-gov-001-design-review) |
 | [SEC-GOV-004](requirements.md#sec-gov-004) | CI and repository administration | Open a separate test pull request for each protected surface: edit the workflow, weaken the specification, drop a required proof, add an assumption, remove a negative test and change a toolchain pin. Confirm none can merge without the proof owner's approval, even when the proof job passes. Inspect job permissions and confirm that no secret is available. Retrieve the evidence for a past run without its CI log. | Pending |
-| [SEC-POL-001](requirements.md#sec-pol-001) | Policy loader | Load valid, malformed, unknown-rule and unsupported-version fixtures, and a policy whose origin is the workload. Confirm that the valid policy returns its normalized rules, format version and content digest, and that each of the others is rejected for its own reason. Confirm that a workload request for more than the policy allows gains no right outside the policy, and that any excess right is reported as withheld. | Pending |
+| [SEC-POL-001](requirements.md#sec-pol-001) | Policy loader | Load valid, malformed, unknown-rule and unsupported-version fixtures, and a policy whose origin is the workload. Confirm that the valid policy returns its normalized rules, format version and content digest, and that each of the others is rejected for its own reason. Confirm that a workload request for more than the policy allows gains no right outside the policy. Where part of the request is granted, confirm that each excess right is reported as withheld. | Pending |
 | [SEC-POL-002](requirements.md#sec-pol-002) | zcage-policy | Prove in Verus that unknown rights and resources and a missing policy, time or resource are denied, and that tightening a valid policy never adds a right. Include rule evaluation in the proof as well as the final intersection. Require a version that accepts an unknown right to fail verification. Test that the loader and request decoder flag invalid and unknown values and never drop them. | Pending |
 | [SEC-AUTH-001](requirements.md#sec-auth-001) | zcage-policy | Prove in Verus, for every input and with no precondition on the exported function, that the core grants exactly the intersection if and only if the contract's [grant condition](design/decision-contract.md#theorem) holds, and otherwise denies with the first reason that applies. Exercise one allowed read, one denied write and one denied request for each inactive parent state. With a live authorized parent and a nonempty intersection, confirm that an expired request and a grant ID already in use are denied. Patch the production source to drop the request, parent, policy, liveness and resource checks one at a time, to use held rights in place of delegable rights, and to always deny. Require each patch to fail on its expected obligation and the unpatched source to verify. | Pending |
 | [SEC-AUTH-005](requirements.md#sec-auth-005) | Policy core | Compile test code outside the core that tries to construct, deserialize, widen or alter a grant. Confirm each attempt is rejected for that reason, and that code using a grant returned by the core compiles. | Pending |
@@ -139,12 +139,14 @@ Record results separately for each applicable requirement, release revision, OS 
 | Field | Record |
 | --- | --- |
 | Result | **Passed** as a design review. It demonstrates no control |
-| Subject | [Threat model at `b406436`](https://github.com/zestfuldevelopment/zcage/blob/b40643607a8a8935a876591b6e86bdb36bff55fb/docs/threat-model.md) |
-| Revision reviewed | `7cd059da777b85f603ebfeecfa3d96eacc4baeb4`, merged as `b40643607a8a8935a876591b6e86bdb36bff55fb` with identical text |
-| Backend and profile | Candidate backends compared from their documentation and source. None was installed or run, and no profile exists yet |
-| Configuration and toolchain | `git diff --check` and a Python check of the Markdown structure and links |
-| Expected | Every STRIDE category is reviewed at each boundary, and each guarantee names the components whose failure would break it |
-| Observed | Eleven boundaries have six populated STRIDE rows, with a reason for the one marked not applicable. References resolve across 41 requirements and 17 gaps |
-| Reviewer and date | cage-review, 22 December 2026, [verdict on pull request 1](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) |
+| Subject | [Threat model](https://github.com/zestfuldevelopment/zcage/blob/ef3967c0e22ed43f0bc4b4608308ada7b54732c9/docs/threat-model.md) and [Linux backend decision](https://github.com/zestfuldevelopment/zcage/blob/ef3967c0e22ed43f0bc4b4608308ada7b54732c9/docs/decisions/0001-linux-backend.md) at `ef3967c` |
+| Revision reviewed | `95762192597e9a2597488a476580e8bcee76fd08`, merged as `ef3967c0e22ed43f0bc4b4608308ada7b54732c9` with identical text in both documents |
+| Verification method | The SEC-GOV-001 row above at `d78e5b3d9e728b46af5d4425a2c30c8e247958da`, merged as `6c01dcb8b5c11ae9cc579f2345177f1de38b2320` with identical text |
+| Backend and profile | gVisor is chosen for ZB-M1, and Cloud Hypervisor was compared. Both were assessed from documentation and source. Neither was installed or run, and no profile exists yet |
+| Configuration and toolchain | `git diff --check` and Python checks of the Markdown structure, links and requirement map |
+| Expected | The result that the SEC-GOV-001 row describes |
+| Observed | Eleven boundaries have all six STRIDE entries, with a reason for the one marked not applicable. The failure table names what breaks each guarantee. All 17 gaps have a disposition. The backend decision maps all 26 ZB-M1 requirements and gives a setting for 18 gVisor and 11 Cloud Hypervisor downgrade paths |
+| Limits | The reviewer did not reproduce the checks of upstream source. No configuration is evaluated. The condition that `runsc` never opens task files as root is not yet met and still blocks [SEC-ISO-005](requirements.md#sec-iso-005). The review authorizes no privileged trial |
+| Reviewer and date | cage-review, 22 December 2026, [verdict on pull request 13](https://github.com/zestfuldevelopment/zcage/pull/13#issuecomment-7969749003) |
 
-This review predates the backend decision and the current verification method. Repeat it against both, and again when a boundary changes.
+Repeat this review when the backend decision or a boundary changes. An [earlier review](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) covered the threat model at `7cd059d`, before the backend was chosen.

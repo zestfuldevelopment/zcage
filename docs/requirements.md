@@ -121,7 +121,7 @@ Load policy only from an owner-controlled store outside every workspace. Treat t
 
 ### SEC-AUTH-001
 
-For a live authorized parent and resolved resource, grant exactly the intersection of requested, parent-delegable and policy rights. Deny grants from inactive parents.
+For a live authorized parent and resolved resource, grant exactly the intersection of requested, parent-delegable and policy rights. Deny grants from inactive parents. [Definitions](#definitions) says when a grant is due.
 
 [zcage-policy · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `SE`
 
