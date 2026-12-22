@@ -548,7 +548,7 @@ The scratch implementation was then broken in 26 ways, one at a time. Each one c
 - Allow everything when the policy has no rules, count only the first matching rule, or count rules for another subject.
 - Use the first of two records with one ID, or store two rights in one place.
 
-Of these, 24 failed on a stated postcondition. The other two stopped first at a proof step inside the scratch code: allowing everything when there are no rules, and counting rules for another subject. With that step relaxed, both failed on the postcondition.
+The changed examples are the direct evidence. The contract allows one outcome for each input, so code that gives a different one breaks it. Of the proof failures, 24 were on a stated postcondition. The other two stopped first at a proof step inside the scratch code: allowing everything when there are no rules, and counting rules for another subject.
 
 A change to the contract's own meaning also fails. `decide` meets the contract and `one_outcome` allows one answer for each input, so a contract that means something else breaks one of the two. As a check, 48 single changes were made to it: dropping one condition, moving the expiry boundary, reading a missing time as zero, or making one reason never apply. All but one failed verification. The exception drops `!grantable` from `correct`, which `first_reason` implies. It stays because it states the rule directly.
 
