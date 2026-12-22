@@ -17,6 +17,7 @@ zcage run --profile readonly -- rg "parse_config"
 | Document | What to look for |
 | --- | --- |
 | [Architecture](docs/architecture.md) | Component boundaries and design choices |
+| [Threat model](docs/threat-model.md) | Trust boundaries, misuse cases, gaps and residual risk per backend |
 | [Requirements](docs/requirements.md) | Observable behaviour and stable SEC identifiers |
 | [Verification matrix](docs/verification-matrix.md) | Planned checks, responsible components and evidence |
 | [Milestones](docs/milestones.md) | Acceptance criteria from ZB-M0 onward |

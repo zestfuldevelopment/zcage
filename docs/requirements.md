@@ -2,7 +2,7 @@
 
 **22 December 2026 · Proposed specification · No implementation claims**
 
-[Architecture](architecture.md#security-model) · [Verification matrix](verification-matrix.md)
+[Architecture](architecture.md#security-model) · [Threat model](threat-model.md) · [Verification matrix](verification-matrix.md)
 
 zcage runs a task on the assumption that its code, model, agent and tools can behave arbitrarily. The central question for each guarantee is which code would have to behave correctly for that guarantee to hold. Minimize that code and identify it explicitly.
 
@@ -18,11 +18,13 @@ Protect the host, other tasks, project data, identities, credentials, budgets, a
 | Builder to verifier | An independent verifier runs controlled checks on the proposed revision | Correctness beyond the checks performed |
 | Observer to evidence store | Trusted observers record operations they mediate. The collector attributes and persists them | Complete visibility into arbitrary guest computation |
 
+The [threat model](threat-model.md#trust-boundaries) reviews these five boundaries and six more against every STRIDE category.
+
 A process outside the sandbox with ambient host authority can bypass its controls. Record which components run inside each profile and enumerate every external component with authority. A sandboxed tool call alone cannot establish confinement of its caller. Until a capability is implemented, keep it unavailable in profiles that depend on it.
 
 ## Requirement identifiers and STRIDE
 
-Each **SEC** identifier denotes one durable obligation. Keep the identifier when changing ownership, milestone or wording without changing intent. Allocate a fresh number for a new obligation. Retain retired identifiers with a reason and successor. Never renumber on sorting or reuse an ID. The matrix links every ID to its first acceptance milestone, responsible component and verification method.
+Each **SEC** identifier denotes one durable obligation. Keep the identifier when changing ownership, milestone or wording without changing intent. Allocate a fresh number for a new obligation. Retain retired identifiers with a reason and successor. Never renumber on sorting or reuse an ID. The matrix links every ID to its first acceptance milestone, responsible component and verification method. Where checks are staged, the entry lists each milestone and the matrix has a row in each.
 
 | Code | Threat | Example question |
 | --- | --- | --- |
@@ -55,6 +57,18 @@ Publish independently reviewed evidence, trusted assumptions, unverified gaps an
 
 [Release engineering · ZB-M6](verification-matrix.md#zb-m6) · All STRIDE categories
 
+### SEC-GOV-004
+
+Require independent review by a designated proof owner before merging any change to the proof workflow, specifications, required-proof list, assumption list, negative tests or toolchain pins. Give jobs that run unreviewed changes read-only access and no secrets. Keep proof evidence with the release it supports.
+
+[CI and repository administration · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `TRIE`
+
+### SEC-GOV-005
+
+Run only backend binaries and guest images whose digest, publisher and version are on a reviewed list. Verify them before use and refuse withdrawn versions or versions below the recorded minimum. Pin build dependencies by digest. Publish provenance with each zcage release.
+
+[Release engineering · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `STE`
+
 ## Policy integrity and formal verification
 
 ### SEC-POL-001
@@ -74,6 +88,14 @@ Deny unknown rights, resources and failed evaluations. Tightening policy must ne
 Extend machine-checked proofs to resource isolation, revocation, single-use approval, budget arithmetic and terminal lifecycle states. Keep external assumptions explicit.
 
 [zcage-policy · ZB-M6](verification-matrix.md#zb-m6) · STRIDE `TE`
+
+### SEC-POL-004
+
+Load policy only from an owner-controlled store outside every workspace. Treat the owner's policy as a ceiling that callers and repositories may only narrow. Record the content digest of the policy used, and refuse a revision older than the last one accepted unless the owner confirms it.
+
+*Project decision, 22 December 2026: only the owner may set policy and choose a profile. Callers and repositories may only narrow access.*
+
+[Policy store and loader · ZB-M1, ZB-M3](verification-matrix.md#zb-m1) · STRIDE `STE`
 
 ## Identity and delegated authority
 
@@ -101,6 +123,12 @@ Deny new uses after expiry or committed revocation. Invalidate descendant grants
 
 [Revocation manager · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `TE`
 
+### SEC-AUTH-005
+
+Enforce only grants issued by the policy core for the current request. Code outside the core must not construct, widen or alter a grant, or give a workload access to a host resource that no grant covers.
+
+[Policy core and launcher · ZB-M0, ZB-M1](verification-matrix.md#zb-m0) · STRIDE `TE`
+
 ## Isolation and execution privileges
 
 ### SEC-ISO-001
@@ -126,6 +154,14 @@ Run user code as non-root with no Linux capabilities, no-new-privileges and a re
 Isolate task memory, processes, IPC, storage and control channels from peers. Give each task only its assigned inputs.
 
 [Sandbox supervisor · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `IT`
+
+### SEC-ISO-005
+
+Where a backend needs a privileged component on the host, limit it to a fixed set of operations. Authenticate its callers, reject caller-supplied paths and options, and read its own binaries and configuration only from locations that unprivileged users cannot write. Never open task files with its own privilege. Review it separately.
+
+*Project decision, 22 December 2026: zcage may use root on the host at run time through a small helper.*
+
+[Privileged helper · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `STE`
 
 ## Filesystem and lifecycle
 
@@ -197,6 +233,12 @@ Reserve inference, financial and delegation budgets before dispatch. Prevent con
 
 [Budget broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `D`
 
+### SEC-RES-004
+
+Limit each task's use of shared capacity and the total used by all tasks. Cover concurrent tasks and their combined reservations, policy and request size, audit volume, broker request rates and pending approvals. When a task exceeds its share, refuse the request or end that task. Keep other tasks running and reserve audit space for containment events.
+
+[Host admission controller · ZB-M1, ZB-M3](verification-matrix.md#zb-m1) · STRIDE `D`
+
 ## Audit and forensic evidence
 
 ### SEC-AUD-001
@@ -241,6 +283,12 @@ Capture mediated prompt and tool inputs, model identity, operation, provider res
 
 [Tool and inference broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `RI`
 
+### SEC-AUD-008
+
+Detect loss of the newest audit records. Give each audit session a verifiable end, and report a session whose end is missing or unconfirmed as incomplete.
+
+[Audit collector · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TR`
+
 ## Human approval
 
 ### SEC-HITL-001
@@ -260,6 +308,18 @@ Bind approval to the actor, task, operation, immutable payload, destination, pol
 ### SEC-OUT-001
 
 Treat outputs as inert data. Validate paths, file types, sizes and destinations before export. Prevent writes beyond the approved scope and require explicit acceptance before modifying the checkout.
+
+[Artifact exporter · ZB-M2](verification-matrix.md#zb-m2) · STRIDE `TE`
+
+### SEC-OUT-002
+
+When displaying workload content, neutralize control sequences and misleading characters, attribute the content visibly and keep it apart from zcage's own messages. Never fetch remote content in order to display it. Apply this to the terminal, approval prompt, patch view and evidence viewer. Record what each approval prompt displayed.
+
+[Output renderer · ZB-M1, ZB-M2, ZB-M3](verification-matrix.md#zb-m1) · STRIDE `STRI`
+
+### SEC-OUT-003
+
+Before acceptance, identify proposed files that can later run with the owner's authority, including hooks, build scripts, editor tasks and CI definitions. Show them separately from other changes and state that the list may be incomplete.
 
 [Artifact exporter · ZB-M2](verification-matrix.md#zb-m2) · STRIDE `TE`
 
@@ -303,13 +363,37 @@ Enforce the Linux preview independently on ARM64 and x86-64. Bind backend and gu
 
 Bind grants to the resource actually opened across native path, volume and handle conventions. Refuse ambiguous or unrepresentable bindings.
 
-[Resource resolver · ZB-M5](verification-matrix.md#zb-m5) · STRIDE `TIE`
+[Resource resolver · ZB-M1, ZB-M5](verification-matrix.md#zb-m1) · STRIDE `TIE`
 
 ### SEC-PLAT-005
 
 Distinguish host support, guest OS and native execution. Require equivalent observable enforcement for each advertised profile across backends.
 
 [Backend conformance suite · ZB-M5](verification-matrix.md#zb-m5) · All STRIDE categories
+
+## Threat-model gaps
+
+The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requirements did not fully cover. Each one is addressed by a new requirement, a stronger check under an existing ID or an accepted residual risk.
+
+| Gap | Planned response | What remains |
+| --- | --- | --- |
+| [GAP-01](threat-model.md#gap-01) | [SEC-POL-004](#sec-pol-004) | An agent sharing the owner's user ID can edit any policy file the owner can write |
+| [GAP-02](threat-model.md#gap-02) | [SEC-POL-004](#sec-pol-004), checked at ZB-M3 | Rollback is not refused before ZB-M3 |
+| [GAP-03](threat-model.md#gap-03) | Stronger check for [SEC-HITL-001](#sec-hitl-001) | Audit attribution stops at the user ID when programs share one |
+| [GAP-04](threat-model.md#gap-04) | [SEC-OUT-002](#sec-out-002) | Readable text can still mislead a reviewer |
+| [GAP-05](threat-model.md#gap-05) | [SEC-ISO-005](#sec-iso-005) | A flaw in the privileged component exposes the host |
+| [GAP-06](threat-model.md#gap-06) | [SEC-RES-004](#sec-res-004) | None identified |
+| [GAP-07](threat-model.md#gap-07) | [SEC-AUD-008](#sec-aud-008) and a stronger check for [SEC-AUD-004](#sec-aud-004) | Root and equivalent users can alter evidence |
+| [GAP-08](threat-model.md#gap-08) | [SEC-GOV-005](#sec-gov-005) | A publisher can ship a flawed artifact that passes review |
+| [GAP-09](threat-model.md#gap-09) | [SEC-GOV-004](#sec-gov-004) | Repository administrators and the CI provider stay trusted |
+| [GAP-10](threat-model.md#gap-10) | [SEC-AUTH-005](#sec-auth-005) | The integration check is planned for ZB-M1. Callers remain unproved |
+| [GAP-11](threat-model.md#gap-11) | Accepted residual risk, published with [SEC-ISO-004](#sec-iso-004) results | Hardware side channels between tasks. Do not run tasks that must not share hardware at the same time on one host |
+| [GAP-12](threat-model.md#gap-12) | [SEC-RES-004](#sec-res-004) | None identified |
+| [GAP-13](threat-model.md#gap-13) | Linux checks for [SEC-PLAT-004](#sec-plat-004) move to ZB-M1 | macOS and Windows stay at ZB-M5 |
+| [GAP-14](threat-model.md#gap-14) | Stronger check for [SEC-AUTH-004](#sec-auth-004) | Clock accuracy when a session starts is an assumption |
+| [GAP-15](threat-model.md#gap-15) | [SEC-OUT-003](#sec-out-003) | Accepted content runs with the owner's authority, and no list of such files is complete. Build accepted changes inside zcage first |
+| [GAP-16](threat-model.md#gap-16) | [SEC-GOV-005](#sec-gov-005) and a stronger check for [SEC-GOV-003](#sec-gov-003) | Flaws nobody has reported |
+| [GAP-17](threat-model.md#gap-17) | Stronger check for [SEC-VER-001](#sec-ver-001) | A pass assumes the patch did not defeat the check from inside |
 
 ## Audit field contract
 
