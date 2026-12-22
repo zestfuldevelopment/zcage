@@ -277,6 +277,40 @@ Bind acceptance to the verified base, patch and check set. Invalidate the decisi
 
 [Acceptance controller · ZB-M4](verification-matrix.md#zb-m4) · STRIDE `TE`
 
+## Cross-platform requirements
+
+See the [native targets and evidence rules](verification-matrix.md#native-targets).
+
+### SEC-PLAT-001
+
+Keep delegation decisions independent of the host OS and CPU. Pass resolved identities into the policy core through an explicit interface.
+
+[Rust policy core · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `TE`
+
+### SEC-PLAT-002
+
+Determine effective capabilities for the current user, host, guest, backend and profile before starting a workload. Identify every unmet prerequisite in a structured refusal.
+
+[Backend preflight · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `DE`
+
+### SEC-PLAT-003
+
+Enforce the Linux preview independently on ARM64 and x86-64. Bind backend and guest artifacts to the selected architecture.
+
+[Isolation supervisor · ZB-M1](verification-matrix.md#zb-m1) · All STRIDE categories
+
+### SEC-PLAT-004
+
+Bind grants to the resource actually opened across native path, volume and handle conventions. Refuse ambiguous or unrepresentable bindings.
+
+[Resource resolver · ZB-M5](verification-matrix.md#zb-m5) · STRIDE `TIE`
+
+### SEC-PLAT-005
+
+Distinguish host support, guest OS and native execution. Require equivalent observable enforcement for each advertised profile across backends.
+
+[Backend conformance suite · ZB-M5](verification-matrix.md#zb-m5) · All STRIDE categories
+
 ## Audit field contract
 
 Use a stable event ID, schema version, per-producer sequence and correlation chain from initiating request through decision, dispatch and outcome. Distinguish host-observed facts, broker-observed facts and workload statements. Store event time and ingestion time separately.

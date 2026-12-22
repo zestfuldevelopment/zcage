@@ -17,12 +17,12 @@ Use the [verification matrix](verification-matrix.md) to derive acceptance check
 
 | Milestone | Demonstration required |
 | --- | --- |
-| ZB-M0 · First proof | Document the STRIDE threat model, trust boundaries, audit schema and backend choices. Prove the production Rust delegation rule in CI. Show that removing a policy check breaks the proof. |
-| ZB-M1 · Linux preview | Run a restricted, non-root workload in a dedicated microVM or evaluated gVisor sandbox. Demonstrate immutable inputs, private scratch, default-deny networking, no inherited credentials, enforced quotas, external append-only audit and cleanup. |
+| ZB-M0 · First proof | Document the STRIDE threat model, trust boundaries, audit schema and backend choices. Prove the production Rust delegation rule in CI. Show that removing a policy check breaks the proof. [SEC-PLAT-001](requirements.md#sec-plat-001) |
+| ZB-M1 · Linux preview | Run a restricted, non-root workload in a dedicated microVM or evaluated gVisor sandbox. Demonstrate immutable inputs, private scratch, default-deny networking, no inherited credentials, enforced quotas, external append-only audit and cleanup. [SEC-PLAT-002](requirements.md#sec-plat-002) [SEC-PLAT-003](requirements.md#sec-plat-003) |
 | ZB-M2 · Disposable workspaces | Build in a snapshot with controlled dependencies. Extract changes and artifacts, discard the workspace and confirm the original checkout stays unchanged until explicit acceptance. |
 | ZB-M3 · Agent execution | Exercise supported coding agents with data-flow controls, brokered egress and credentials, out-of-band approvals, spending limits, revocation and protected audit evidence. Document incompatibilities and review security before general release. |
 | ZB-M4 · Independent verification | Apply the exact patch to a clean base, run independent checks and bind the report to the inputs. Reject a changed revision or builder-issued certification. |
-| ZB-M5 · Platform coverage | Evaluate additional isolation backends and native toolchains. Run common policy fixtures on macOS and Windows alongside Linux. Publish the capability matrix and refuse unsupported guarantees. |
+| ZB-M5 · Platform coverage | Evaluate additional isolation backends and native toolchains. Run common policy fixtures on macOS and Windows alongside Linux. Publish the capability matrix and refuse unsupported guarantees. [SEC-PLAT-004](requirements.md#sec-plat-004) [SEC-PLAT-005](requirements.md#sec-plat-005) |
 | ZB-M6 · Assurance review | Complete the planned budget, approval, isolation, revocation and lifecycle proofs. Independently review enforcement and publish proof coverage, assumptions and gaps per backend. |
 
 Continue verification at each milestone. Track zero undocumented trust assumptions, zero silent downgrades and a passing result for every required proof. Aim for fewer than 3,000 lines of executable policy code, excluding proofs. Keep local isolation independent of external services.

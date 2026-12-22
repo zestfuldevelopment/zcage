@@ -1,6 +1,6 @@
 # zcage verification matrix
 
-**22 December 2026 · 36 planned requirements · No results recorded**
+**22 December 2026 · 41 planned requirements · No results recorded**
 
 [Security requirements](requirements.md) · [Architecture and delivery plan](milestones.md)
 
@@ -11,6 +11,19 @@ Each section names the first milestone responsible for demonstrating its require
 Replace **Pending** with a link to a reviewed result for a specific revision, backend and profile. Record the implementation path and symbol, proof or test name, source revision, configuration, toolchain, expected and observed results, reviewer and date. Do not store sensitive payloads in public evidence. Distinguish **Passed**, **Failed**, **Blocked** and **Unsupported**. A missing result stays pending. Repeat affected checks after changes.
 
 A proof covers the stated model and assumptions. Exercise enforcement on each supported backend separately. A passing control test must demonstrate the authorized path as well as rejection where applicable. Keep required actions disabled when their prerequisites are unavailable.
+
+## Native targets
+
+At ZB-M0 run the portable policy fixtures on all four hosts. At ZB-M1 use both Linux targets for the restricted workload. Until ZB-M5, macOS and Windows target policy and refusal checks only. At ZB-M5 evaluate every backend separately. Record host and guest OS and CPU, backend version, profile, required facilities and effective grants. A Linux guest on a desktop host establishes only the tested guest guarantees. Keep SEC-ISO-001 in force on every platform.
+
+| Host | CPU | Native execution evidence |
+| --- | --- | --- |
+| Linux | ARM64 | Pending |
+| Linux | x86-64 | Pending |
+| macOS | ARM64 | Pending |
+| Windows | x86-64 | Pending |
+
+Record results separately for each applicable requirement, release revision, OS version, CPU and configuration. Link the native run, fixture, expected and observed outcomes, date and reviewer. Cross-compilation and emulation are useful build checks. Only native runs count toward host support. A missing runner is Blocked, an untested cell is Pending and an unavailable capability is Unsupported. A successful refusal can pass its own test while the requested capability remains Unsupported. Add a row and repeat the same checks before claiming another target.
 
 ## ZB-M0
 
@@ -23,6 +36,7 @@ A proof covers the stated model and assumptions. Exercise enforcement on each su
 | [SEC-POL-002](requirements.md#sec-pol-002) | zcage-policy | Verus proof of denial and monotonicity on normalized inputs plus parser tests for invalid values. | Pending |
 | [SEC-AUTH-001](requirements.md#sec-auth-001) | zcage-policy | Prove equality in Verus, exercise one allowed read and one denied write, and require a deliberately weakened test variant to fail verification. | Pending |
 | [SEC-AUD-001](requirements.md#sec-aud-001) | Audit schema | Validate example launch, denial, cancellation and completion records against the schema, including unknown values. | Pending |
+| [SEC-PLAT-001](requirements.md#sec-plat-001) | Rust policy core | Run the same allowed, excessive and expired grant vectors on each native host. Compare decision and reason codes with the reviewed oracle. Run the Verus proof separately on its pinned toolchain. | Pending |
 
 ## ZB-M1
 
@@ -45,6 +59,8 @@ A proof covers the stated model and assumptions. Exercise enforcement on each su
 | [SEC-AUD-004](requirements.md#sec-aud-004) | Audit writer | Verify workload access is denied, duplicate delivery preserves one event and a missing sequence produces a gap report. | Pending |
 | [SEC-AUD-005](requirements.md#sec-aud-005) | Admission controller | Interrupt the audit sink before dispatch and after dispatch. Confirm zero unaudited starts, available shutdown and explicit unresolved outcomes. | Pending |
 | [SEC-AUD-006](requirements.md#sec-aud-006) | Evidence store | Use synthetic secrets and source text. Verify redaction, denied and allowed reads, read auditing and expiry under the retention policy. | Pending |
+| [SEC-PLAT-002](requirements.md#sec-plat-002) | Backend preflight | On both Linux CPUs exercise a permitted profile, then remove access to a required facility such as KVM or a delegated controller. Expect a refusal naming the gap, no workload marker and no host fallback. | Pending |
+| [SEC-PLAT-003](requirements.md#sec-plat-003) | Isolation supervisor | Repeat ZB-M1 isolation, network, quota, audit and cleanup checks on each CPU with matching images. Supply a mismatched image and require refusal before guest code runs. | Pending |
 
 ## ZB-M2
 
@@ -87,6 +103,8 @@ A proof covers the stated model and assumptions. Exercise enforcement on each su
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
 | [SEC-GOV-002](requirements.md#sec-gov-002) | Backend maintainers | Run the shared conformance suite per backend and demonstrate explicit refusal for each unsupported profile. | Pending |
+| [SEC-PLAT-004](requirements.md#sec-plat-004) | Resource resolver | Check an allowed file and an out-of-scope alias on each filesystem. Include case variants, symbolic links and Windows junctions. Compare resolved identity with the broker record and require denial outside scope. | Pending |
+| [SEC-PLAT-005](requirements.md#sec-plat-005) | Backend conformance suite | Replay the Linux control suite per claimed backend, including descendant teardown and audit completion. Request a native workload from a Linux-only guest backend and verify explicit refusal. Record unsupported cells under SEC-GOV-002. | Pending |
 
 ## ZB-M6
 
