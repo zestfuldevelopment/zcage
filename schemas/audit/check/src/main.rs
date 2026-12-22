@@ -323,8 +323,10 @@ fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
             if !path.is_empty() {
                 set(path, json!([]));
             }
-            // Only an authorization decision may precede the values it names, and only for these fields.
-            let early = ["backend", "snapshot"].iter().any(|f| path.ends_with(f));
+            // Only a decision or refusal may precede these values. Fixed cases cover the events that may not.
+            let early = ["workload", "sandbox", "backend", "snapshot"]
+                .iter()
+                .any(|f| path.ends_with(f));
             if members.contains_key("status") && !early {
                 set(
                     path,
@@ -335,13 +337,14 @@ fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
                 let at = format!("{path}/{name}");
                 out.push((at.clone(), None));
                 if name == "source" {
-                    let workload = member == "workload_statement";
-                    let other = if workload {
-                        "host_observed"
-                    } else {
-                        "workload_statement"
-                    };
-                    out.push((at.clone(), Some(other.into())));
+                    // Host and broker are both trusted, and some fields allow either.
+                    let statements = ["workload_statement", "caller_statement"];
+                    let others = statements.iter().filter(|s| member != **s);
+                    others.for_each(|s| out.push((at.clone(), Some((*s).into()))));
+                    if statements.iter().any(|s| member == *s) {
+                        out.push((at.clone(), Some("host_observed".into())));
+                        out.push((at.clone(), Some("broker_observed".into())));
+                    }
                 }
                 sweep(member, &at, out);
             }

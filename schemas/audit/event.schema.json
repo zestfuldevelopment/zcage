@@ -10,6 +10,7 @@
     "event_type": {
       "enum": [
         "authorization.decision",
+        "launch.refused",
         "launch.intent",
         "execution.started",
         "cancellation.request",
@@ -29,6 +30,7 @@
     "where": true,
     "why": true,
     "body": true,
+    "caller_statements": true,
     "workload_statements": true
   },
   "additionalProperties": false,
@@ -36,6 +38,10 @@
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "authorization.decision" } } },
       "then": { "$ref": "#/$defs/authorization_decision" }
+    },
+    {
+      "if": { "required": ["event_type"], "properties": { "event_type": { "const": "launch.refused" } } },
+      "then": { "$ref": "#/$defs/launch_refused" }
     },
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "launch.intent" } } },
@@ -70,11 +76,12 @@
       "properties": {
         "status": { "enum": ["present", "absent"] },
         "value": true,
-        "source": { "enum": ["host_observed", "broker_observed", "workload_statement"] },
+        "source": { "enum": ["host_observed", "broker_observed", "workload_statement", "caller_statement"] },
         "reason": {
           "enum": [
             "not_applicable",
             "not_yet_known",
+            "not_supplied",
             "not_observed",
             "not_observable",
             "capture_policy",
@@ -102,6 +109,11 @@
       "description": "Said by the workload or by anything else inside the guest. It is evidence of what was said, not that it is true.",
       "$ref": "#/$defs/evidence",
       "properties": { "source": { "const": "workload_statement" } }
+    },
+    "caller_statement": {
+      "description": "Said by the caller, from outside the guest. The host does not vouch for it.",
+      "$ref": "#/$defs/evidence",
+      "properties": { "source": { "const": "caller_statement" } }
     },
     "token": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
     "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
@@ -404,14 +416,27 @@
     },
     "launched": {
       "description": "From launch.intent onward the host has selected the backend, snapshot and policy.",
+      "allOf": [{ "$ref": "#/$defs/identified" }],
       "properties": {
         "where": {
           "properties": {
             "backend": { "properties": { "status": { "const": "present" } } },
-            "snapshot": { "properties": { "reason": { "enum": ["not_applicable"] } } }
+            "snapshot": { "properties": { "reason": { "enum": ["not_applicable", "not_observed"] } } }
           }
         },
         "why": { "properties": { "policy_revision": { "properties": { "status": { "const": "present" } } } } }
+      }
+    },
+    "identified": {
+      "description": "The host has authenticated the caller and issued the workload and sandbox identities.",
+      "properties": {
+        "who": {
+          "properties": {
+            "caller": { "properties": { "status": { "const": "present" } } },
+            "workload": { "properties": { "status": { "const": "present" } } }
+          }
+        },
+        "where": { "properties": { "sandbox": { "properties": { "status": { "const": "present" } } } } }
       }
     },
     "who": {
@@ -421,7 +446,6 @@
         "caller": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "status": { "const": "present" },
             "value": {
               "type": "object",
               "required": ["kind", "id"],
@@ -430,7 +454,8 @@
                 "id": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
               },
               "additionalProperties": false
-            }
+            },
+            "reason": { "enum": ["unknown"] }
           },
           "x-sensitivity": "protected"
         },
@@ -453,8 +478,8 @@
         "workload": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "status": { "const": "present" },
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "reason": { "enum": ["not_yet_known"] }
           },
           "x-sensitivity": "routine"
         },
@@ -510,14 +535,28 @@
         "sandbox": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "status": { "const": "present" },
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "reason": { "enum": ["not_yet_known"] }
           },
           "x-sensitivity": "routine"
         },
         "snapshot": {
           "$ref": "#/$defs/host_fact",
-          "properties": { "value": { "$ref": "#/$defs/digest" }, "reason": { "enum": ["not_yet_known", "not_applicable"] } },
+          "properties": {
+            "value": {
+              "type": "object",
+              "required": ["digest", "rule"],
+              "properties": {
+                "digest": { "$ref": "#/$defs/digest" },
+                "rule": {
+                  "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id",
+                  "description": "The named, versioned rule that says what the digest covers. Digests are comparable only under the same rule."
+                }
+              },
+              "additionalProperties": false
+            },
+            "reason": { "enum": ["not_yet_known", "not_applicable", "not_observed"] }
+          },
           "x-sensitivity": "protected"
         },
         "destination": {
@@ -595,7 +634,7 @@
           "$ref": "#/$defs/statement",
           "properties": {
             "value": { "$ref": "#/$defs/payload_ref" },
-            "reason": { "enum": ["not_applicable", "not_observed", "capture_policy", "unknown"] }
+            "reason": { "enum": ["not_applicable", "not_supplied", "not_observed", "capture_policy", "unknown"] }
           },
           "x-sensitivity": "protected"
         },
@@ -603,7 +642,25 @@
           "$ref": "#/$defs/statement",
           "properties": {
             "value": { "type": "string", "maxLength": 256 },
-            "reason": { "enum": ["not_applicable", "not_observed", "capture_policy", "unknown"] }
+            "reason": { "enum": ["not_applicable", "not_supplied", "not_observed", "capture_policy", "unknown"] }
+          },
+          "x-sensitivity": "protected"
+        }
+      },
+      "additionalProperties": false
+    },
+    "caller_statements": {
+      "type": "object",
+      "required": ["correlation_id"],
+      "properties": {
+        "correlation_id": {
+          "$ref": "#/$defs/caller_statement",
+          "properties": {
+            "value": {
+              "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid",
+              "description": "Generated by the caller for one launch attempt, to join its log to this one. Never used for identity, authorization, deduplication or gap detection."
+            },
+            "reason": { "enum": ["not_applicable", "not_supplied", "redacted", "unknown"] }
           },
           "x-sensitivity": "protected"
         }
@@ -1291,13 +1348,15 @@
     },
     "authorization_decision": {
       "$ref": "#/$defs/workload_event",
-      "required": ["workload_statements"],
+      "required": ["caller_statements", "workload_statements"],
       "properties": {
         "phase": { "const": "standalone" },
         "body": { "$ref": "#/$defs/decision_body" },
+        "caller_statements": { "$ref": "#/$defs/caller_statements" },
         "workload_statements": { "$ref": "#/$defs/intent_statements" }
       },
       "allOf": [
+        { "$ref": "#/$defs/identified" },
         {
           "properties": { "who": { "properties": { "parent": { "properties": { "status": { "const": "present" } } } } } }
         },
@@ -1343,6 +1402,37 @@
               "why": { "properties": { "policy_revision": { "properties": { "status": { "const": "present" } } } } }
             }
           }
+        },
+        {
+          "if": {
+            "required": ["body"],
+            "properties": {
+              "body": {
+                "required": ["operation"],
+                "properties": { "operation": { "required": ["value"], "properties": { "value": { "const": "launch" } } } }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "caller_statements": {
+                "properties": {
+                  "correlation_id": { "properties": { "reason": { "enum": ["not_supplied", "redacted", "unknown"] } } }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "caller_statements": {
+                "properties": {
+                  "correlation_id": {
+                    "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } }
+                  }
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -1353,7 +1443,8 @@
       "properties": {
         "phase": { "const": "intent" },
         "body": { "$ref": "#/$defs/launch_body" },
-        "workload_statements": { "$ref": "#/$defs/intent_statements" }
+        "workload_statements": { "$ref": "#/$defs/intent_statements" },
+        "caller_statements": false
       }
     },
     "execution_started": {
@@ -1362,7 +1453,8 @@
       "properties": {
         "phase": { "const": "progress" },
         "body": { "$ref": "#/$defs/started_body" },
-        "workload_statements": false
+        "workload_statements": false,
+        "caller_statements": false
       }
     },
     "cancellation_request": {
@@ -1372,7 +1464,8 @@
       "properties": {
         "phase": { "const": "progress" },
         "body": { "$ref": "#/$defs/cancellation_body" },
-        "workload_statements": { "$ref": "#/$defs/intent_statements" }
+        "workload_statements": { "$ref": "#/$defs/intent_statements" },
+        "caller_statements": false
       }
     },
     "execution_outcome": {
@@ -1382,7 +1475,8 @@
       "properties": {
         "phase": { "const": "outcome" },
         "body": { "$ref": "#/$defs/outcome_body" },
-        "workload_statements": { "$ref": "#/$defs/outcome_statements" }
+        "workload_statements": { "$ref": "#/$defs/outcome_statements" },
+        "caller_statements": false
       }
     },
     "producer_epoch_started": {
@@ -1417,7 +1511,8 @@
           },
           "additionalProperties": false
         },
-        "producer": { "properties": { "sequence": { "const": 1 } } }
+        "producer": { "properties": { "sequence": { "const": 1 } } },
+        "caller_statements": false
       }
     },
     "producer_epoch_closed": {
@@ -1440,8 +1535,149 @@
             }
           },
           "additionalProperties": false
-        }
+        },
+        "caller_statements": false
       }
+    },
+    "refused_body": {
+      "type": "object",
+      "required": ["requested_at", "reason", "unmet", "profile", "authorization_event_id"],
+      "properties": {
+        "requested_at": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/timestamp" },
+            "reason": { "enum": ["not_observed", "unknown"] }
+          },
+          "x-sensitivity": "routine"
+        },
+        "reason": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "status": { "const": "present" },
+            "value": {
+              "enum": [
+                "caller_not_authenticated",
+                "invalid_request",
+                "platform_unsupported",
+                "profile_unsupported",
+                "prerequisite_unmet",
+                "audit_unavailable"
+              ]
+            }
+          },
+          "x-sensitivity": "routine"
+        },
+        "unmet": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": {
+              "description": "Every unmet prerequisite or missing property.",
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "$ref": "#/$defs/token" }
+            },
+            "reason": { "enum": ["not_applicable"] }
+          },
+          "x-sensitivity": "routine"
+        },
+        "profile": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "reason": { "enum": ["not_supplied", "not_observed"] }
+          },
+          "x-sensitivity": "routine"
+        },
+        "authorization_event_id": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" },
+            "reason": { "enum": ["not_applicable"] }
+          },
+          "x-sensitivity": "routine",
+          "description": "Present when a grant came first."
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": { "value": { "enum": ["platform_unsupported", "profile_unsupported", "prerequisite_unmet"] } }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "unmet": { "properties": { "status": { "const": "present" } } },
+              "profile": { "properties": { "status": { "const": "present" } } }
+            }
+          },
+          "else": { "properties": { "unmet": { "properties": { "status": { "const": "absent" } } } } }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": { "value": { "enum": ["caller_not_authenticated", "invalid_request"] } }
+              }
+            }
+          },
+          "then": {
+            "properties": { "authorization_event_id": { "properties": { "status": { "const": "absent" } } } }
+          }
+        }
+      ]
+    },
+    "launch_refused": {
+      "$ref": "#/$defs/workload_event",
+      "required": ["caller_statements"],
+      "properties": {
+        "phase": { "const": "standalone" },
+        "body": { "$ref": "#/$defs/refused_body" },
+        "caller_statements": { "$ref": "#/$defs/caller_statements" },
+        "workload_statements": false
+      },
+      "allOf": [
+        {
+          "properties": {
+            "caller_statements": {
+              "properties": {
+                "correlation_id": { "properties": { "reason": { "enum": ["not_supplied", "redacted", "unknown"] } } }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["body"],
+            "properties": {
+              "body": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": {
+                    "required": ["value"],
+                    "properties": { "value": { "const": "caller_not_authenticated" } }
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": { "who": { "properties": { "caller": { "properties": { "status": { "const": "absent" } } } } } }
+          },
+          "else": {
+            "properties": { "who": { "properties": { "caller": { "properties": { "status": { "const": "present" } } } } } }
+          }
+        }
+      ]
     }
   }
 }

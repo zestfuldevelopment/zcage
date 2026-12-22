@@ -78,7 +78,10 @@
     },
     "snapshot": {
       "status": "present",
-      "value": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "value": {
+        "digest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "rule": "snapshot-rule-fixture"
+      },
       "source": "host_observed"
     },
     "destination": {

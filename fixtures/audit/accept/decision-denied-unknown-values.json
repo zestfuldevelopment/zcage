@@ -203,6 +203,12 @@
       "reason": "not_applicable"
     }
   },
+  "caller_statements": {
+    "correlation_id": {
+      "status": "absent",
+      "reason": "not_supplied"
+    }
+  },
   "workload_statements": {
     "rationale": {
       "status": "absent",

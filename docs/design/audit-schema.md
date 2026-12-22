@@ -26,6 +26,7 @@ Every fact is an object. It is either `present` with a `value` and a `source`, o
 | --- | --- |
 | `not_applicable` | The field has no meaning for this event |
 | `not_yet_known` | The value did not exist when the event happened |
+| `not_supplied` | The caller or workload gave no value |
 | `not_observed` | It could have been observed, but was not |
 | `not_observable` | This backend gives the host no view of it |
 | `capture_policy` | Policy says not to record it |
@@ -41,8 +42,9 @@ Each field allows only some reasons. For example, a terminated workload's exit s
 | `host_observed` | The launcher, supervisor or collector saw it from outside the guest |
 | `broker_observed` | The broker saw it while mediating an operation |
 | `workload_statement` | The workload said it, or anything else inside the guest did |
+| `caller_statement` | The caller said it, from outside the guest. The host does not vouch for it |
 
-Workload statements appear only under `workload_statements`, and nothing else may appear there. The schema fixes the allowed sources for each field, so a relabelled statement is rejected. A workload can never be a `producer`.
+Workload statements appear only under `workload_statements`, and caller statements only under `caller_statements`. The schema fixes the allowed sources for each field, so a relabelled statement is rejected. A workload can never be a `producer`.
 
 **Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
 
@@ -53,6 +55,7 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | Event type | Phase | Must be present | May be absent with a reason |
 | --- | --- | --- | --- |
 | `authorization.decision` | standalone | Operation, decision, grant ID, parent, requester, recipient, rights vocabulary, requested rights, generation, requested expiry | Request time, decision time, prompt and tool input references, resource, reason, held, delegable and withheld rights, expiry |
+| `launch.refused` | standalone | Reason | Request time, unmet prerequisites, profile, authorization event, caller, workload, sandbox |
 | `launch.intent` | intent | Authorization event, profile, arguments, guest visibility | Executable, working directory |
 | `execution.started` | progress | Intent link | Start time |
 | `cancellation.request` | progress | Intent link | Trigger, requester |
@@ -60,9 +63,9 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
 
-Workload events must always have the caller, workload, sandbox, host and task present. From `launch.intent` onward they must also have the backend and policy revision.
+Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
-See [Decisions](#decisions) for what a grant and a denial each require.
+See [Launch requests](#launch-requests) and [Decisions](#decisions) for the conditions on each.
 
 The contract's dimensions map to the record as follows.
 
@@ -76,6 +79,36 @@ The contract's dimensions map to the record as follows.
 | Cost | `body.cost` in `execution.outcome` |
 
 **Cost is part of SEC-AUD-001.** The audit field contract lists it, so every outcome must state each cost or say why it is missing. Measuring cost stays with SEC-RES-001, SEC-RES-003 and SEC-AUD-007.
+
+## Launch requests
+
+A refused launch does not always produce an `authorization.decision`. The policy core has no reason for an unsupported platform, and the host may refuse before asking it. Every launch request therefore reaches one of these:
+
+| What happened | Record |
+| --- | --- |
+| The policy core denied it | `authorization.decision` with `denied`, and nothing more |
+| The host refused it for another reason, before or after a grant | `launch.refused` |
+| The host went ahead | `launch.intent`, then an outcome. Setup failure is `not_started` |
+
+`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet` or `audit_unavailable`. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1.
+
+Two limits apply. While the audit store is down, a refusal can be recorded only after recovery, and only if the launcher still holds it. Neither a denial nor a refusal records the command that was asked for.
+
+### Caller correlation ID
+
+`caller_statements.correlation_id` lets a caller join its own log to this one (INT-007). It is a lowercase UUID that the caller generates for one launch attempt.
+
+- It appears on `authorization.decision` and `launch.refused`, because either may be the only record of a request. Later events reach it through `request_id`.
+- It is a claim. It is never used for identity, authorization, deduplication or gap detection, and it never replaces `request_id`.
+- For a launch it is present, or `not_supplied`, `redacted` or `unknown`. For a mediated operation inside a running workload it is `not_applicable`.
+- A malformed ID is refused as `invalid_request` before anything starts. The record says `redacted` and never repeats the value, because free text could carry a credential into an append-only log.
+- It is protected, because the host cannot tell what the caller encoded in it.
+
+### Snapshot digest
+
+`where.snapshot` holds a `digest` and the `rule` that produced it. **No rule is defined yet**, so what a digest covers is undefined until ZB-M2. Until then a launch may say `not_observed`. The name in the fixtures is a placeholder.
+
+zcage runs the files, so a rule must cover paths, contents, file types, the executable bit and symlink targets. It must also state how it treats submodules, ignored files and uncommitted files. A digest that leaves out modes and symlinks cannot identify what ran. Digests are comparable only when their rules match, including digests from other tools.
 
 ## Decisions
 
@@ -151,7 +184,7 @@ Detecting credentials in arguments is best effort. An undetected one will be rec
 Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester, snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all workload statements.
+- `protected` fields stay in the evidence store: caller, requester, snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all caller and workload statements.
 
 Credentials belong in neither class.
 
@@ -188,6 +221,8 @@ The schema judges one record at a time. A valid record can still be false. These
 | Each intent has one final outcome | SEC-AUD-005 |
 | The decision matches what the core returned, `held` is within `requested`, and `withheld` is the rest | SEC-AUD-003 |
 | `policy_rules` lists every matching rule | SEC-AUD-002 |
+| `unmet` lists every missing item | SEC-PLAT-002 |
+| Every launch request leaves one of the records above, and a refusal after a grant repeats the same correlation ID | SEC-AUD-003 |
 | Withheld Windows segments and arguments cover the same text | SEC-AUD-003 |
 | Stored records were not altered or removed. There is no hash chain in the record | SEC-AUD-004 |
 

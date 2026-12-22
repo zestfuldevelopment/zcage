@@ -214,6 +214,13 @@
       "reason": "not_applicable"
     }
   },
+  "caller_statements": {
+    "correlation_id": {
+      "status": "present",
+      "value": "7d3f0c52-1b7e-4c1a-9f58-3a2f6f0f9b11",
+      "source": "caller_statement"
+    }
+  },
   "workload_statements": {
     "rationale": {
       "status": "present",

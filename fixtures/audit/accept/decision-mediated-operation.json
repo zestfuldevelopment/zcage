@@ -79,7 +79,10 @@
     },
     "snapshot": {
       "status": "present",
-      "value": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "value": {
+        "digest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "rule": "snapshot-rule-fixture"
+      },
       "source": "host_observed"
     },
     "destination": {
@@ -230,6 +233,12 @@
       "source": "host_observed"
     },
     "expires_at_unix_ms": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "caller_statements": {
+    "correlation_id": {
       "status": "absent",
       "reason": "not_applicable"
     }
