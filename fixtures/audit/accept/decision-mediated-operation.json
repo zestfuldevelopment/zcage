@@ -37,7 +37,7 @@
     },
     "parent": {
       "status": "present",
-      "value": "authority-root",
+      "value": "grant-root",
       "source": "host_observed"
     },
     "workload": {
@@ -97,7 +97,7 @@
     "delegation_chain": {
       "status": "present",
       "value": [
-        "authority-root"
+        "grant-root"
       ],
       "source": "host_observed"
     },
@@ -106,9 +106,10 @@
       "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
       "source": "host_observed"
     },
-    "policy_rule": {
-      "status": "absent",
-      "reason": "not_applicable"
+    "policy_rules": {
+      "status": "present",
+      "value": [],
+      "source": "host_observed"
     },
     "approval": {
       "status": "absent",
@@ -145,52 +146,92 @@
       "value": "provider_call",
       "source": "broker_observed"
     },
+    "decision": {
+      "status": "present",
+      "value": "denied",
+      "source": "host_observed"
+    },
+    "reason": {
+      "status": "present",
+      "value": "right_unknown",
+      "source": "host_observed"
+    },
+    "grant_id": {
+      "status": "present",
+      "value": "grant-24",
+      "source": "host_observed"
+    },
+    "requester": {
+      "status": "present",
+      "value": {
+        "subject": "workload-fixture",
+        "sandbox": "sandbox-fixture"
+      },
+      "source": "host_observed"
+    },
+    "recipient": {
+      "status": "present",
+      "value": {
+        "subject": "workload-fixture",
+        "sandbox": "sandbox-fixture"
+      },
+      "source": "host_observed"
+    },
     "resource": {
       "status": "present",
       "value": {
         "kind": "network_destination",
-        "id": "resource-provider"
+        "key": "resource-fixture"
       },
       "source": "host_observed"
     },
-    "decision": {
-      "status": "present",
-      "value": "granted",
-      "source": "host_observed"
-    },
-    "reason_code": {
-      "status": "present",
-      "value": "within_authority",
-      "source": "host_observed"
-    },
-    "requested_rights": {
-      "status": "present",
-      "value": [
-        "send"
-      ],
-      "source": "broker_observed"
-    },
-    "granted_rights": {
-      "status": "present",
-      "value": [
-        "send"
-      ],
-      "source": "broker_observed"
-    },
-    "withheld_rights": {
-      "status": "present",
-      "value": [],
-      "source": "broker_observed"
-    },
-    "authority_generation": {
+    "rights_vocabulary": {
       "status": "present",
       "value": 1,
       "source": "host_observed"
     },
-    "expires_at": {
+    "requested": {
       "status": "present",
-      "value": "2026-01-01T01:00:00Z",
+      "value": [
+        "send"
+      ],
       "source": "host_observed"
+    },
+    "requested_delegable": {
+      "status": "present",
+      "value": [],
+      "source": "host_observed"
+    },
+    "held": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "delegable": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "withheld": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "generation": {
+      "status": "present",
+      "value": "1",
+      "source": "host_observed"
+    },
+    "decided_at_unix_ms": {
+      "status": "present",
+      "value": "1767225624200",
+      "source": "host_observed"
+    },
+    "requested_expires_at_unix_ms": {
+      "status": "present",
+      "value": "1767229200000",
+      "source": "host_observed"
+    },
+    "expires_at_unix_ms": {
+      "status": "absent",
+      "reason": "not_applicable"
     }
   },
   "workload_statements": {

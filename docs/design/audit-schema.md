@@ -52,7 +52,7 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 
 | Event type | Phase | Must be present | May be absent with a reason |
 | --- | --- | --- | --- |
-| `authorization.decision` | standalone | Operation, decision, reason code, requested, granted and withheld rights | Request time, prompt and tool input references, resource, authority generation, expiry |
+| `authorization.decision` | standalone | Operation, decision, grant ID, parent, requester, recipient, rights vocabulary, requested rights, generation, requested expiry | Request time, decision time, prompt and tool input references, resource, reason, held, delegable and withheld rights, expiry |
 | `launch.intent` | intent | Authorization event, profile, arguments, guest visibility | Executable, working directory |
 | `execution.started` | progress | Intent link | Start time |
 | `cancellation.request` | progress | Intent link | Trigger, requester |
@@ -60,9 +60,9 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
 
-Workload events must always have the caller, host and task present. From `launch.intent` onward they must also have the workload, backend, sandbox and policy revision.
+Workload events must always have the caller, workload, sandbox, host and task present. From `launch.intent` onward they must also have the backend and policy revision.
 
-A denial is an `authorization.decision` with decision `denied` and no granted rights. A grant needs at least one right, a known resource and a policy revision.
+See [Decisions](#decisions) for what a grant and a denial each require.
 
 The contract's dimensions map to the record as follows.
 
@@ -70,12 +70,40 @@ The contract's dimensions map to the record as follows.
 | --- | --- |
 | Who | `who`, plus `claimed_identity` as a statement |
 | What | `event_type` and `body`, including `payloads` in `authorization.decision` |
-| When | Request: `requested_at` in `authorization.decision`. Decision: that record's `event_time`. Start, end and elapsed time: the outcome. Ingestion: `ingestion.ingested_at` |
+| When | Request: `requested_at` in `authorization.decision`. Decision: `decided_at_unix_ms` in the same record. Start, end and elapsed time: the outcome. Ingestion: `ingestion.ingested_at` |
 | Where | `where`, plus `working_directory` in `launch.intent` |
 | Why | `why`, plus `rationale` as a statement |
 | Cost | `body.cost` in `execution.outcome` |
 
 **Cost is part of SEC-AUD-001.** The audit field contract lists it, so every outcome must state each cost or say why it is missing. Measuring cost stays with SEC-RES-001, SEC-RES-003 and SEC-AUD-007.
+
+## Decisions
+
+> **Provisional.** These fields follow the draft decision contract (ZCAG-9), which has not been reviewed. They are marked `x-provisional` in the schema, as are `why.policy_revision` and `why.policy_rules`. Nothing writes these records yet, so the draft may change without a new version. The version becomes `zcage.audit/v1` when the contract is stable.
+
+`authorization.decision` records what the policy core was given and what it returned.
+
+| Contract field | In the record |
+| --- | --- |
+| `decision`, `reason`, `grant_id`, `requester`, `recipient`, `resource`, `rights_vocabulary`, `requested`, `requested_delegable`, `held`, `delegable`, `withheld`, `generation` | `body`, under the same name |
+| `decided_at`, `requested_expires_at`, `expires_at` | `body`, with `_unix_ms` added to the name |
+| `parent_id` | `who.parent` |
+| `policy_revision` | `why.policy_revision` |
+
+- **A grant** has at least one held right, plus `delegable`, `withheld` and an expiry. It has no reason. A narrowed request is a grant with a non-empty `withheld`.
+- **A denial** has exactly one reason and none of those four fields.
+- **Rights** in a grant must belong to vocabulary 1: `read` and `write`, on a `file_tree`. Requested names are kept exactly as received, including unknown and repeated ones. They are requester text, so they are protected and must be escaped when shown.
+- **Large integers** are decimal strings, because JSON readers round them. Times stay in the milliseconds the core was given.
+- **Policy rules** come from the host, because the core does not report them. `why.policy_rules` lists every rule that matches the recipient's subject and the resource. It is empty when none does.
+
+Reasons are checked in the contract's precedence order, so some contradictions are visible in one record and are refused:
+
+| Record says | Must also hold |
+| --- | --- |
+| `policy_unavailable` | No policy revision. Every other decision has one |
+| `time_unavailable` | No decision time. Every later reason, and every grant, has one |
+| `resource_unresolved` | No resource. Every later reason, and every grant, has one |
+| A reason after `right_unknown`, or a grant | No unknown right name in the request |
 
 ## Intent and outcome
 
@@ -91,7 +119,7 @@ An intent with no outcome is open. Readers show it as unresolved and never as su
 
 ## Time, producers and gaps
 
-`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. `requested_at` is when the host received the initiating request. Only the decision records it, and later events reach it through `request_id`. Use `elapsed_us`, from a monotonic clock, for duration.
+`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. In a decision, `event_time` is when the record was made, and `decided_at_unix_ms` is the time the core used. `requested_at` is when the host received the initiating request. Only the decision records it, and later events reach it through `request_id`. Use `elapsed_us`, from a monotonic clock, for duration.
 
 A producer has an `id`, a new random `epoch` each time it starts, and a `sequence` that begins at 1 in each epoch. A restart therefore looks like neither a gap nor a duplicate. `log_position` is the collector's own sequence across all producers.
 
@@ -123,7 +151,7 @@ Detecting credentials in arguments is best effort. An undetected one will be rec
 Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester, snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, and all workload statements.
+- `protected` fields stay in the evidence store: caller, requester, snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all workload statements.
 
 Credentials belong in neither class.
 
@@ -144,13 +172,9 @@ The record's `producer` is the one asserting any omission. The `decision-mediate
 
 A reader refuses a record whose `schema_version` it does not know, reports it, and keeps the original bytes.
 
-A new event type does not change the version. Any change to the envelope or an existing type does, including a new reason or enum value. A new type must not change the meaning of an existing record.
+A new event type does not change the version. Any change to the envelope or an existing type does, including a new decision reason or any other enum value. The reason list therefore needs no version of its own. A new type must not change the meaning of an existing record.
 
 When the version is known and the type is not, the reader checks the envelope only and gives a third verdict, `Unrecognised`. It then keeps the record, counts its sequence, treats its contents as protected and draws no conclusion from it. An unrecognised record never closes an intent. The collector must refuse unrecognised types from its own producers, because a misspelt type looks the same as a new one.
-
-## Provisional until the decision contract is stable
-
-Fields marked `x-provisional` follow the decision contract: the body of `authorization.decision` except `requested_at` and `payloads`, `why.policy_revision` and `why.policy_rule`. Reason codes and rights are checked only as lowercase tokens for now, and the ones in the fixtures are placeholders. When the contract settles they become closed lists, and the version becomes `zcage.audit/v1`.
 
 ## What this does not check
 
@@ -162,6 +186,8 @@ The schema judges one record at a time. A valid record can still be false. These
 | `event_id` is stable across retries. The same ID with different content is a conflict, and both are kept | SEC-AUD-004 |
 | Sequences have no gaps, and links name records that exist and belong to the same request | SEC-AUD-004 |
 | Each intent has one final outcome | SEC-AUD-005 |
+| The decision matches what the core returned, `held` is within `requested`, and `withheld` is the rest | SEC-AUD-003 |
+| `policy_rules` lists every matching rule | SEC-AUD-002 |
 | Withheld Windows segments and arguments cover the same text | SEC-AUD-003 |
 | Stored records were not altered or removed. There is no hash chain in the record | SEC-AUD-004 |
 

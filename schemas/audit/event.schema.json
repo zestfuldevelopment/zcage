@@ -123,6 +123,28 @@
       },
       "additionalProperties": false
     },
+    "u64": {
+      "description": "An unsigned 64-bit integer as a decimal string, because JSON readers round large numbers.",
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "binding": {
+      "description": "A host-issued subject and the sandbox it runs in.",
+      "type": "object",
+      "required": ["subject", "sandbox"],
+      "properties": {
+        "subject": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+        "sandbox": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+      },
+      "additionalProperties": false
+    },
+    "right": { "description": "Rights vocabulary 1.", "enum": ["read", "write"] },
+    "rights": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/right" } },
+    "requested_rights": {
+      "description": "Right names exactly as received, so an unknown or repeated name stays visible.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "operation_payloads": {
       "description": "References to what a mediated operation was asked to send. The host or broker observed that these bytes were passed, not that their content is true.",
       "type": "object",
@@ -381,13 +403,11 @@
       }
     },
     "launched": {
-      "description": "From launch.intent onward the host has issued the identities and selected the backend and policy.",
+      "description": "From launch.intent onward the host has selected the backend, snapshot and policy.",
       "properties": {
-        "who": { "properties": { "workload": { "properties": { "status": { "const": "present" } } } } },
         "where": {
           "properties": {
             "backend": { "properties": { "status": { "const": "present" } } },
-            "sandbox": { "properties": { "status": { "const": "present" } } },
             "snapshot": { "properties": { "reason": { "enum": ["not_applicable"] } } }
           }
         },
@@ -433,8 +453,8 @@
         "workload": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
-            "reason": { "enum": ["not_yet_known", "not_applicable"] }
+            "status": { "const": "present" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
           },
           "x-sensitivity": "routine"
         },
@@ -490,8 +510,8 @@
         "sandbox": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
-            "reason": { "enum": ["not_yet_known", "not_applicable"] }
+            "status": { "const": "present" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
           },
           "x-sensitivity": "routine"
         },
@@ -513,7 +533,7 @@
     },
     "why": {
       "type": "object",
-      "required": ["task", "delegation_chain", "policy_revision", "policy_rule", "approval"],
+      "required": ["task", "delegation_chain", "policy_revision", "policy_rules", "approval"],
       "properties": {
         "task": {
           "$ref": "#/$defs/host_fact",
@@ -542,10 +562,15 @@
           "x-sensitivity": "routine",
           "x-provisional": true
         },
-        "policy_rule": {
+        "policy_rules": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": {
+              "description": "Every rule at this policy revision that matches the recipient's subject and the resource. Empty when none does.",
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+            },
             "reason": { "enum": ["not_applicable", "unknown"] }
           },
           "x-sensitivity": "routine",
@@ -606,14 +631,22 @@
         "requested_at",
         "payloads",
         "operation",
-        "resource",
         "decision",
-        "reason_code",
-        "requested_rights",
-        "granted_rights",
-        "withheld_rights",
-        "authority_generation",
-        "expires_at"
+        "reason",
+        "grant_id",
+        "requester",
+        "recipient",
+        "resource",
+        "rights_vocabulary",
+        "requested",
+        "requested_delegable",
+        "held",
+        "delegable",
+        "withheld",
+        "generation",
+        "decided_at_unix_ms",
+        "requested_expires_at_unix_ms",
+        "expires_at_unix_ms"
       ],
       "properties": {
         "requested_at": {
@@ -631,15 +664,72 @@
           "x-sensitivity": "routine",
           "x-provisional": true
         },
+        "decision": {
+          "$ref": "#/$defs/fact",
+          "properties": { "status": { "const": "present" }, "value": { "enum": ["granted", "denied"] } },
+          "x-sensitivity": "routine",
+          "x-provisional": true
+        },
+        "reason": {
+          "$ref": "#/$defs/fact",
+          "properties": {
+            "value": {
+              "description": "In precedence order.",
+              "enum": [
+                "policy_unavailable",
+                "policy_invalid",
+                "time_unavailable",
+                "grant_id_in_use",
+                "resource_unresolved",
+                "right_unknown",
+                "parent_unknown",
+                "parent_not_held",
+                "parent_resource_mismatch",
+                "parent_invalid",
+                "parent_terminated",
+                "parent_revoked",
+                "parent_expired",
+                "request_expired",
+                "no_common_rights"
+              ]
+            },
+            "reason": { "enum": ["not_applicable"] }
+          },
+          "x-sensitivity": "routine",
+          "x-provisional": true
+        },
+        "grant_id": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "status": { "const": "present" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+          },
+          "x-sensitivity": "routine",
+          "x-provisional": true
+        },
+        "requester": {
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/binding" } },
+          "x-sensitivity": "routine",
+          "x-provisional": true,
+          "description": "Holds the parent authority."
+        },
+        "recipient": {
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/binding" } },
+          "x-sensitivity": "routine",
+          "x-provisional": true,
+          "description": "Would receive the grant."
+        },
         "resource": {
           "$ref": "#/$defs/host_fact",
           "properties": {
             "value": {
               "type": "object",
-              "required": ["kind", "id"],
+              "required": ["kind", "key"],
               "properties": {
-                "kind": { "$ref": "#/$defs/token" },
-                "id": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+                "kind": { "enum": ["file_tree", "network_destination", "credential", "artifact"] },
+                "key": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
               },
               "additionalProperties": false
             },
@@ -648,60 +738,63 @@
           "x-sensitivity": "routine",
           "x-provisional": true
         },
-        "decision": {
+        "rights_vocabulary": {
           "$ref": "#/$defs/fact",
-          "properties": { "status": { "const": "present" }, "value": { "enum": ["granted", "denied"] } },
+          "properties": { "status": { "const": "present" }, "value": { "const": 1 } },
           "x-sensitivity": "routine",
           "x-provisional": true
         },
-        "reason_code": {
+        "requested": {
           "$ref": "#/$defs/fact",
-          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/token" } },
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/requested_rights" } },
+          "x-sensitivity": "protected",
+          "x-provisional": true
+        },
+        "requested_delegable": {
+          "$ref": "#/$defs/fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/requested_rights" } },
+          "x-sensitivity": "protected",
+          "x-provisional": true
+        },
+        "held": {
+          "$ref": "#/$defs/fact",
+          "properties": { "value": { "$ref": "#/$defs/rights" }, "reason": { "enum": ["not_applicable"] } },
           "x-sensitivity": "routine",
           "x-provisional": true
         },
-        "requested_rights": {
+        "delegable": {
           "$ref": "#/$defs/fact",
-          "properties": {
-            "status": { "const": "present" },
-            "value": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/token" } }
-          },
+          "properties": { "value": { "$ref": "#/$defs/rights" }, "reason": { "enum": ["not_applicable"] } },
           "x-sensitivity": "routine",
           "x-provisional": true
         },
-        "granted_rights": {
+        "withheld": {
           "$ref": "#/$defs/fact",
-          "properties": {
-            "status": { "const": "present" },
-            "value": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/token" } }
-          },
+          "properties": { "value": { "$ref": "#/$defs/rights" }, "reason": { "enum": ["not_applicable"] } },
           "x-sensitivity": "routine",
           "x-provisional": true
         },
-        "withheld_rights": {
-          "$ref": "#/$defs/fact",
-          "properties": {
-            "status": { "const": "present" },
-            "value": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/token" } }
-          },
-          "x-sensitivity": "routine",
-          "x-provisional": true
-        },
-        "authority_generation": {
+        "generation": {
           "$ref": "#/$defs/host_fact",
-          "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" },
-            "reason": { "enum": ["unknown"] }
-          },
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/u64" } },
           "x-sensitivity": "routine",
           "x-provisional": true
         },
-        "expires_at": {
+        "decided_at_unix_ms": {
           "$ref": "#/$defs/host_fact",
-          "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/timestamp" },
-            "reason": { "enum": ["not_applicable"] }
-          },
+          "properties": { "value": { "$ref": "#/$defs/u64" }, "reason": { "enum": ["not_observed", "unknown"] } },
+          "x-sensitivity": "routine",
+          "x-provisional": true
+        },
+        "requested_expires_at_unix_ms": {
+          "$ref": "#/$defs/fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/u64" } },
+          "x-sensitivity": "routine",
+          "x-provisional": true
+        },
+        "expires_at_unix_ms": {
+          "$ref": "#/$defs/host_fact",
+          "properties": { "value": { "$ref": "#/$defs/u64" }, "reason": { "enum": ["not_applicable"] } },
           "x-sensitivity": "routine",
           "x-provisional": true
         }
@@ -715,9 +808,20 @@
           },
           "then": {
             "properties": {
-              "granted_rights": { "properties": { "value": { "minItems": 1 } } },
-              "resource": { "properties": { "status": { "const": "present" } } },
-              "authority_generation": { "properties": { "status": { "const": "present" } } }
+              "reason": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
+              "resource": {
+                "properties": {
+                  "status": { "const": "present" },
+                  "value": { "properties": { "kind": { "const": "file_tree" } } }
+                }
+              },
+              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "held": { "properties": { "status": { "const": "present" }, "value": { "minItems": 1 } } },
+              "delegable": { "properties": { "status": { "const": "present" } } },
+              "withheld": { "properties": { "status": { "const": "present" } } },
+              "decided_at_unix_ms": { "properties": { "status": { "const": "present" } } },
+              "expires_at_unix_ms": { "properties": { "status": { "const": "present" } } }
             }
           }
         },
@@ -728,8 +832,116 @@
           },
           "then": {
             "properties": {
-              "granted_rights": { "properties": { "value": { "maxItems": 0 } } },
-              "expires_at": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } }
+              "reason": { "properties": { "status": { "const": "present" } } },
+              "held": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
+              "delegable": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
+              "withheld": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
+              "expires_at_unix_ms": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": { "required": ["value"], "properties": { "value": { "const": "time_unavailable" } } }
+            }
+          },
+          "then": { "properties": { "decided_at_unix_ms": { "properties": { "status": { "const": "absent" } } } } }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "grant_id_in_use",
+                      "resource_unresolved",
+                      "right_unknown",
+                      "parent_unknown",
+                      "parent_not_held",
+                      "parent_resource_mismatch",
+                      "parent_invalid",
+                      "parent_terminated",
+                      "parent_revoked",
+                      "parent_expired",
+                      "request_expired",
+                      "no_common_rights"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": { "properties": { "decided_at_unix_ms": { "properties": { "status": { "const": "present" } } } } }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": { "required": ["value"], "properties": { "value": { "const": "resource_unresolved" } } }
+            }
+          },
+          "then": { "properties": { "resource": { "properties": { "status": { "const": "absent" } } } } }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "right_unknown",
+                      "parent_unknown",
+                      "parent_not_held",
+                      "parent_resource_mismatch",
+                      "parent_invalid",
+                      "parent_terminated",
+                      "parent_revoked",
+                      "parent_expired",
+                      "request_expired",
+                      "no_common_rights"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": { "properties": { "resource": { "properties": { "status": { "const": "present" } } } } }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "parent_unknown",
+                      "parent_not_held",
+                      "parent_resource_mismatch",
+                      "parent_invalid",
+                      "parent_terminated",
+                      "parent_revoked",
+                      "parent_expired",
+                      "request_expired",
+                      "no_common_rights"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } }
             }
           }
         }
@@ -1085,18 +1297,54 @@
         "body": { "$ref": "#/$defs/decision_body" },
         "workload_statements": { "$ref": "#/$defs/intent_statements" }
       },
-      "if": {
-        "properties": {
-          "body": {
-            "properties": { "decision": { "required": ["value"], "properties": { "value": { "const": "granted" } } } }
+      "allOf": [
+        {
+          "properties": { "who": { "properties": { "parent": { "properties": { "status": { "const": "present" } } } } } }
+        },
+        {
+          "if": {
+            "required": ["body"],
+            "properties": {
+              "body": {
+                "required": ["decision"],
+                "properties": { "decision": { "required": ["value"], "properties": { "value": { "const": "granted" } } } }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "why": {
+                "properties": {
+                  "policy_rules": { "properties": { "value": { "minItems": 1 }, "reason": { "enum": ["unknown"] } } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["body"],
+            "properties": {
+              "body": {
+                "required": ["reason"],
+                "properties": {
+                  "reason": { "required": ["value"], "properties": { "value": { "const": "policy_unavailable" } } }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "why": { "properties": { "policy_revision": { "properties": { "status": { "const": "absent" } } } } }
+            }
+          },
+          "else": {
+            "properties": {
+              "why": { "properties": { "policy_revision": { "properties": { "status": { "const": "present" } } } } }
+            }
           }
         }
-      },
-      "then": {
-        "properties": {
-          "why": { "properties": { "policy_revision": { "properties": { "status": { "const": "present" } } } } }
-        }
-      }
+      ]
     },
     "launch_intent": {
       "$ref": "#/$defs/workload_event",

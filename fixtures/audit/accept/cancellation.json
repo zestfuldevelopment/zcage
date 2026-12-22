@@ -103,7 +103,7 @@
       "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
       "source": "host_observed"
     },
-    "policy_rule": {
+    "policy_rules": {
       "status": "absent",
       "reason": "not_applicable"
     },

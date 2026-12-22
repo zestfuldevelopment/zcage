@@ -324,9 +324,7 @@ fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
                 set(path, json!([]));
             }
             // Only an authorization decision may precede the values it names, and only for these fields.
-            let early = ["workload", "backend", "sandbox", "snapshot"]
-                .iter()
-                .any(|f| path.ends_with(f));
+            let early = ["backend", "snapshot"].iter().any(|f| path.ends_with(f));
             if members.contains_key("status") && !early {
                 set(
                     path,
@@ -357,12 +355,12 @@ fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
         }
         Value::String(_) => {
             set(path, json!([]));
-            // Free text is the exception: any string can be a legitimate argument, claim or destination.
+            // Free text is the exception: any string can be an argument, claim, destination or requested right.
             if path.ends_with("/data") {
                 set(path, "\0".into());
-            } else if !["/claimed_identity/value", "/destination/value"]
+            } else if !["/claimed_identity/", "/destination/", "/requested"]
                 .iter()
-                .any(|f| path.ends_with(f))
+                .any(|f| path.contains(f))
             {
                 set(path, "Not a listed value!".into());
             }

@@ -36,12 +36,13 @@
     },
     "parent": {
       "status": "present",
-      "value": "authority-root",
+      "value": "grant-root",
       "source": "host_observed"
     },
     "workload": {
-      "status": "absent",
-      "reason": "not_yet_known"
+      "status": "present",
+      "value": "workload-fixture",
+      "source": "host_observed"
     },
     "model": {
       "status": "absent",
@@ -63,8 +64,9 @@
       "reason": "not_yet_known"
     },
     "sandbox": {
-      "status": "absent",
-      "reason": "not_yet_known"
+      "status": "present",
+      "value": "sandbox-fixture",
+      "source": "host_observed"
     },
     "snapshot": {
       "status": "absent",
@@ -89,9 +91,9 @@
       "status": "absent",
       "reason": "unknown"
     },
-    "policy_rule": {
+    "policy_rules": {
       "status": "absent",
-      "reason": "not_applicable"
+      "reason": "unknown"
     },
     "approval": {
       "status": "absent",
@@ -118,44 +120,85 @@
       "value": "launch",
       "source": "host_observed"
     },
-    "resource": {
-      "status": "absent",
-      "reason": "unknown"
-    },
     "decision": {
       "status": "present",
       "value": "denied",
       "source": "host_observed"
     },
-    "reason_code": {
+    "reason": {
       "status": "present",
-      "value": "unknown_resource",
+      "value": "policy_unavailable",
       "source": "host_observed"
     },
-    "requested_rights": {
+    "grant_id": {
+      "status": "present",
+      "value": "grant-4",
+      "source": "host_observed"
+    },
+    "requester": {
+      "status": "present",
+      "value": {
+        "subject": "caller-fixture",
+        "sandbox": "sandbox-parent"
+      },
+      "source": "host_observed"
+    },
+    "recipient": {
+      "status": "present",
+      "value": {
+        "subject": "workload-fixture",
+        "sandbox": "sandbox-fixture"
+      },
+      "source": "host_observed"
+    },
+    "resource": {
+      "status": "absent",
+      "reason": "unknown"
+    },
+    "rights_vocabulary": {
+      "status": "present",
+      "value": 1,
+      "source": "host_observed"
+    },
+    "requested": {
       "status": "present",
       "value": [
         "read"
       ],
       "source": "host_observed"
     },
-    "granted_rights": {
+    "requested_delegable": {
       "status": "present",
       "value": [],
       "source": "host_observed"
     },
-    "withheld_rights": {
+    "held": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "delegable": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "withheld": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "generation": {
       "status": "present",
-      "value": [
-        "read"
-      ],
+      "value": "1",
       "source": "host_observed"
     },
-    "authority_generation": {
+    "decided_at_unix_ms": {
       "status": "absent",
-      "reason": "unknown"
+      "reason": "not_observed"
     },
-    "expires_at": {
+    "requested_expires_at_unix_ms": {
+      "status": "present",
+      "value": "1767229200000",
+      "source": "host_observed"
+    },
+    "expires_at_unix_ms": {
       "status": "absent",
       "reason": "not_applicable"
     }

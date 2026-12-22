@@ -107,9 +107,11 @@
       "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
       "source": "host_observed"
     },
-    "policy_rule": {
+    "policy_rules": {
       "status": "present",
-      "value": "rule-fixture",
+      "value": [
+        "rule-fixture"
+      ],
       "source": "host_observed"
     },
     "approval": {
