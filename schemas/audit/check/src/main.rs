@@ -21,7 +21,7 @@ const ENVELOPE: &str = include_str!("../../envelope.schema.json");
 const EVENT: &str = include_str!("../../event.schema.json");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/audit");
 
-/// Why a record was rejected: where, and which schema keyword refused it. `decoded` and `contract` are the checker's own rules.
+/// Why a record was rejected: where, and which schema keyword refused it. `decoded`, `contract` and `self_link` are the checker's own rules.
 #[derive(Debug, Deserialize, PartialEq)]
 struct Fault {
     path: String,
@@ -93,8 +93,9 @@ impl Schema {
             .collect();
         if known {
             check_encoded(record, "", &mut faults);
+            check_links(record, &mut faults);
             if record["event_type"] == "authorization.decision" {
-                check_decision(&record["body"], &mut faults);
+                check_decision(record, &mut faults);
             }
         }
         match (faults.is_empty(), known) {
@@ -202,9 +203,31 @@ fn decodes(encoding: &str, data: &str) -> bool {
     }
 }
 
+/// Refuses an event that names itself as its cause, or as any other event it links to.
+fn check_links(record: &Value, faults: &mut Vec<Fault>) {
+    let body = record["body"].as_object().into_iter().flatten();
+    let mut links = vec![
+        ("/intent_event_id".to_owned(), &record["intent_event_id"]),
+        ("/caused_by/value".to_owned(), &record["caused_by"]["value"]),
+    ];
+    links.extend(
+        body.filter(|(name, _)| name.ends_with("event_id"))
+            .map(|(name, link)| (format!("/body/{name}/value"), &link["value"])),
+    );
+    for (path, link) in links {
+        if link.is_string() && *link == record["event_id"] {
+            faults.push(Fault {
+                path,
+                keyword: "self_link".into(),
+            });
+        }
+    }
+}
+
 /// Refuses a decision whose fields contradict each other under the decision contract (SEC-AUTH-001).
 /// Fields the schema already refused are skipped here.
-fn check_decision(body: &Value, faults: &mut Vec<Fault>) {
+fn check_decision(record: &Value, faults: &mut Vec<Fault>) {
+    let body = &record["body"];
     let value = |name: &str| &body[name]["value"];
     let names = |name: &str| -> Option<BTreeSet<&str>> {
         value(name).as_array()?.iter().map(Value::as_str).collect()
@@ -218,6 +241,18 @@ fn check_decision(body: &Value, faults: &mut Vec<Fault>) {
             });
         }
     };
+    // A grant, and every reason after `parent_unknown`, means the parent exists. Its ID is then in use.
+    let reason = value("reason").as_str().unwrap_or_default();
+    let parent_exists = value("decision") == "granted"
+        || (reason.starts_with("parent_") && reason != "parent_unknown")
+        || ["request_expired", "no_common_rights"].contains(&reason);
+    if let (Some(grant), Some(parent)) = (
+        value("grant_id").as_str(),
+        record["who"]["parent"]["value"].as_str(),
+    ) {
+        require(!parent_exists || grant != parent, "grant_id");
+    }
+
     let (Some(requested), Some(to_delegate)) = (names("requested"), names("requested_delegable"))
     else {
         return;
@@ -248,7 +283,6 @@ fn check_decision(body: &Value, faults: &mut Vec<Fault>) {
     }
 
     // An earlier reason hides later ones, so only the reasons from `right_unknown` on say anything about the request.
-    let reason = value("reason").as_str().unwrap_or_default();
     let defined: &[&str] = if body["resource"]["value"]["kind"] == "file_tree" {
         &["read", "write"]
     } else {

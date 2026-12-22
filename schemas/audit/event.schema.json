@@ -1162,6 +1162,19 @@
             }
           },
           "then": { "properties": { "requested_by": { "properties": { "reason": { "enum": ["unknown"] } } } } }
+        },
+        {
+          "if": {
+            "required": ["trigger"],
+            "properties": {
+              "trigger": { "required": ["value"], "properties": { "value": { "not": { "const": "explicit_request" } } } }
+            }
+          },
+          "then": {
+            "properties": {
+              "requested_by": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } }
+            }
+          }
         }
       ]
     },

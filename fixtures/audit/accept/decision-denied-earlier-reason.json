@@ -138,7 +138,7 @@
     },
     "grant_id": {
       "status": "present",
-      "value": "grant-3",
+      "value": "grant-root",
       "source": "host_observed"
     },
     "requester": {

@@ -55,7 +55,9 @@ Workload statements appear only under `workload_statements`, and caller statemen
 | Explicit cancellation | `caller_statements` of `cancellation.request` |
 | Cancellation the host triggered, such as a time limit | `not_applicable`, because nobody asked |
 
-`launch.intent` does not repeat them. It leads to the decision through `request_id`.
+`launch.intent` does not repeat them. Its `authorization_event_id` names the decision that has them. `request_id` is not enough, because one request may have several decisions.
+
+A host-triggered cancellation has no `requested_by` either. If the trigger is unknown, these fields may be unknown too.
 
 **Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
 
@@ -84,7 +86,7 @@ The contract's dimensions map to the record as follows.
 | --- | --- |
 | Who | `who`, plus `claimed_identity` as a statement |
 | What | `event_type` and `body`, including `payloads` in `authorization.decision` |
-| When | Request: `requested_at` in `authorization.decision`. Decision: `decided_at_unix_ms` in the same record. Start, end and elapsed time: the outcome. Ingestion: `ingestion.ingested_at` |
+| When | Request: `requested_at` in `authorization.decision` and `launch.refused`. Decision: `decided_at_unix_ms` in the same record. Start, end and elapsed time: the outcome. Ingestion: `ingestion.ingested_at` |
 | Where | `where`, plus `working_directory` in `launch.intent` |
 | Why | `why`, plus `rationale` as a statement |
 | Cost | `body.cost` in `execution.outcome` |
@@ -150,11 +152,12 @@ Some contradictions are visible in one record, because the contract fixes what a
 | `right_unknown` | A requested right that vocabulary 1 does not define for that kind of resource. Every later reason, and every grant, has none |
 | `request_expired` | A decision time at or after the requested expiry. For `no_common_rights` and every grant, it is before |
 | A grant | `held` is within `requested`, `withheld` is the rest of `requested`, and `delegable` is what `requested_delegable` and `held` share |
+| A grant, or a reason after `parent_unknown` | `grant_id` differs from `who.parent`. The parent exists, so its ID is in use |
 | A grant | Its expiry is after the decision time and no later than the requested expiry |
 
 Only `file_tree` has rights in vocabulary 1, so any right requested on another kind is unknown. A reason hides the ones after it. A record with `grant_id_in_use`, for example, may also hold an unknown right or a past expiry.
 
-The checker enforces the last three rows and the per-kind part of `right_unknown`, because they compare fields. A schema-only validator does not.
+The checker enforces the last four rows and the per-kind part of `right_unknown`, because they compare fields. A schema-only validator does not.
 
 ## Intent and outcome
 
@@ -170,7 +173,7 @@ An intent with no outcome is open. Readers show it as unresolved and never as su
 
 ## Time, producers and gaps
 
-`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. In a decision, `event_time` is when the record was made, and `decided_at_unix_ms` is the time the core used. `requested_at` is when the host received the initiating request. Only the decision records it, and later events reach it through `request_id`. Use `elapsed_us`, from a monotonic clock, for duration.
+`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. In a decision, `event_time` is when the record was made, and `decided_at_unix_ms` is the time the core used. `requested_at` is when the host received the initiating request. `authorization.decision` and `launch.refused` record it. A launch reaches its decision through `authorization_event_id`. Use `elapsed_us`, from a monotonic clock, for duration.
 
 A producer has an `id`, a new random `epoch` each time it starts, and a `sequence` that begins at 1 in each epoch. A restart therefore looks like neither a gap nor a duplicate. `log_position` is the collector's own sequence across all producers.
 
@@ -243,6 +246,8 @@ The schema judges one record at a time. A valid record can still be false. These
 | Every launch request leaves one of the records above, and a refusal after a grant repeats the same correlation ID | SEC-AUD-003 |
 | Withheld Windows segments and arguments cover the same text | SEC-AUD-003 |
 | Stored records were not altered or removed. There is no hash chain in the record | SEC-AUD-004 |
+
+The checker also refuses an event that links to itself.
 
 Readers must also refuse duplicate member names, because JSON parsers resolve them differently. The checker does. Viewers must escape workload text before showing it.
 
