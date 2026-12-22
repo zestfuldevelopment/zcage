@@ -1,6 +1,6 @@
 name: native
 
-# Runs the core's tests and the shared decision vectors on each native host
+# Runs the workspace's tests and the shared decision vectors on each native host
 # (SEC-PLAT-001). The proof runs separately, in proof.yml.
 # No path filters and no job conditions: a skipped required check counts as
 # passing.
@@ -52,8 +52,8 @@ jobs:
           test "$RUNNER_ARCH" = "$WANT_ARCH"
           test "$(rustc -vV | tr -d '\r' | sed -n 's/^host: //p')" = "$WANT_HOST"
 
-      - name: Test the core
-        run: cargo test --locked
+      - name: Test the workspace
+        run: cargo test --locked --workspace
 
       - name: Test the vector runner
         shell: bash
