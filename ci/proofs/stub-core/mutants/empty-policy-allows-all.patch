@@ -1,0 +1,13 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -57,7 +57,9 @@
+ }
+ 
+ pub open spec fn expected_rights(q: Request, p: Parent, a: Policy) -> u8 {
+-    if expected_reason(q, p, a) == Reason::Granted {
++    if a.rights == 0u8 {
++        q.rights & p.delegable
++    } else if expected_reason(q, p, a) == Reason::Granted {
+         q.rights & p.delegable & a.rights
+     } else {
+         0u8

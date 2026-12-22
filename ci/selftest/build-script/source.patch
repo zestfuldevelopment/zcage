@@ -1,0 +1,6 @@
+diff --git a/ci/stub-core/build.rs b/ci/stub-core/build.rs
+new file mode 100644
+--- /dev/null
++++ b/ci/stub-core/build.rs
+@@ -0,0 +1 @@
++fn main() {}

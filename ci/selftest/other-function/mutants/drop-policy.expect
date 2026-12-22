@@ -1,0 +1,1 @@
+stub_core::tightening_never_adds_rights | postcondition not satisfied | d.rights == expected_rights(q, p, a)

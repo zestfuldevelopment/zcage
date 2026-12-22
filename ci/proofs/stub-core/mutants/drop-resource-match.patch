@@ -1,0 +1,12 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -72,9 +72,6 @@
+     if !p.live {
+         return Decision { rights: 0, reason: Reason::ParentInactive };
+     }
+-    if q.resource != p.resource || q.resource != a.resource {
+-        return Decision { rights: 0, reason: Reason::ResourceMismatch };
+-    }
+     if q.rights & !KNOWN != 0 || p.held & !KNOWN != 0 || p.delegable & !KNOWN != 0 || a.rights & !KNOWN != 0 {
+         return Decision { rights: 0, reason: Reason::UnknownRight };
+     }

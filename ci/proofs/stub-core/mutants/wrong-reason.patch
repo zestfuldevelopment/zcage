@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -70,7 +70,7 @@
+         d.reason == expected_reason(q, p, a),
+ {
+     if !p.live {
+-        return Decision { rights: 0, reason: Reason::ParentInactive };
++        return Decision { rights: 0, reason: Reason::ResourceMismatch };
+     }
+     if q.resource != p.resource || q.resource != a.resource {
+         return Decision { rights: 0, reason: Reason::ResourceMismatch };

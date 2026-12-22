@@ -1,0 +1,3 @@
+# Every function here must be checked by Verus on the clean source.
+exec stub_core::decide
+proof stub_core::tightening_never_adds_rights
