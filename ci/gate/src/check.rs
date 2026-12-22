@@ -326,34 +326,52 @@ fn verify_clean(core: &Path, library: &Library, target: &Path, log: bool) -> Vec
 }
 
 fn check_breaks(core: &Path, library: &Library, target: &Path) -> Vec<Finding> {
-    let (controls, patches): (Vec<PathBuf>, Vec<PathBuf>) =
-        match files::entries(&target.join("mutants")) {
-            Ok(entries) => entries
-                .into_iter()
-                .filter(|p| p.extension().is_some_and(|e| e == "patch"))
-                .partition(|p| files::stem(p).ends_with(".control")),
-            Err(error) => return vec![Finding::new("config.breaks", error)],
-        };
+    let entries = match files::entries(&target.join("mutants")) {
+        Ok(entries) => entries,
+        Err(error) => return vec![Finding::new("config.breaks", error)],
+    };
+    let patches: Vec<&PathBuf> = entries
+        .iter()
+        .filter(|p| {
+            let name = files::name(p);
+            name.ends_with(".patch") && !name.ends_with(".control.patch")
+        })
+        .collect();
     let present: BTreeSet<String> = patches.iter().map(|p| files::stem(p)).collect();
     let mut findings: Vec<Finding> = REQUIRED_BREAKS
         .iter()
         .filter(|id| !present.contains(**id))
         .map(|id| Finding::new("config.break-missing", format!("no {id}.patch")))
         .collect();
-    for control in &controls {
-        let id = files::stem(control);
-        let id = id.trim_end_matches(".control");
-        if !present.contains(id) {
-            findings.push(Finding::new(
-                "config.orphan-control",
-                format!("{id}.control.patch has no {id}.patch"),
-            ));
-        }
-    }
+    findings.extend(unused_files(&entries, &patches));
     for patch in patches {
-        findings.extend(check_break(core, library, target, &patch));
+        findings.extend(check_break(core, library, target, patch));
     }
     findings
+}
+
+/// Every file among the breaks must be read by one, under its exact name. A
+/// misnamed control or expectation would otherwise be skipped in silence.
+fn unused_files(entries: &[PathBuf], patches: &[&PathBuf]) -> Vec<Finding> {
+    let used: BTreeSet<PathBuf> = patches
+        .iter()
+        .flat_map(|patch| {
+            ["patch", "expect", "control.patch"].map(|kind| patch.with_extension(kind))
+        })
+        .collect();
+    entries
+        .iter()
+        .filter(|path| !used.contains(*path))
+        .map(|path| {
+            let name = files::name(path);
+            let code = if name.ends_with(".control.patch") {
+                "config.orphan-control"
+            } else {
+                "config.unknown-file"
+            };
+            Finding::new(code, format!("{name} belongs to no break"))
+        })
+        .collect()
 }
 
 /// A break that needs a proof edit keeps it in `<id>.control.patch`. That edit

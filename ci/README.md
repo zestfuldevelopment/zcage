@@ -28,11 +28,13 @@ For each target under `ci/proofs/`:
    Attributes and derives come from an allowlist in `ci/gate/src/lint.rs`.
 3. The pinned Verus verifies the entire crate with `--no-cheating`, and every
    function in `required-functions.txt` appears in the results as checked.
-4. Each patch in `mutants/`, applied to a copy of that source, fails exactly the
+4. Each break patch in `mutants/`, applied to a copy of that source, fails exactly the
    listed set of (function, diagnostic, clause). A failure that is missing, or
    one that is not listed, turns the gate red, as does a patch that does not
    apply, does not compile or still verifies. The gate finds the function from
-   where each error points and refuses a name that two functions share.
+   where each error points and refuses a name that two functions share. Every
+   file in `mutants/` must be a break's `.patch`, `.expect` or `.control.patch`
+   under its exact name.
 
 The self-tests under `ci/selftest/` then tamper with a copy of the stub and
 require the gate to fail for exactly the codes listed in each case's `expect`,
