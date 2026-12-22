@@ -83,6 +83,8 @@ Require independent review by a designated proof owner before merging any change
 
 *Project decision, 22 December 2026: GitHub must enforce the proof owner's approval before the first public release, no longer at ZB-M0. Any build offered to people outside the project counts as a public release, including a preview. Until then the approval is recorded, but nothing technically prevents an unreviewed merge.*
 
+*Project decision, 22 December 2026: for ZB-M0 the proof owner is the project's independent reviewer. This was decided after the earlier approvals were given. The reviewer is independent by role but shares the authors' login. From the first public release the project owner is the proof owner, and GitHub enforces that approval.*
+
 [CI and repository administration · ZB-M0, ZB-M1](verification-matrix.md#zb-m0) · STRIDE `TRIE`
 
 ### SEC-GOV-005
