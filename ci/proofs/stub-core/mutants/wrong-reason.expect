@@ -1,0 +1,2 @@
+# function | diagnostic | failed clause
+stub_core::decide | postcondition not satisfied | d.reason == expected_reason(q, p, a)

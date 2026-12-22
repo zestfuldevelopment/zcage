@@ -1,0 +1,11 @@
+diff --git a/ci/stub-core/Cargo.toml b/ci/stub-core/Cargo.toml
+--- a/ci/stub-core/Cargo.toml
++++ b/ci/stub-core/Cargo.toml
+@@ -9,4 +9,7 @@
+ [lib]
+ path = "src/lib.rs"
+ 
++[features]
++open = []
++
+ [workspace]

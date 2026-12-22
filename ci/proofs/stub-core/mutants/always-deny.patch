@@ -1,0 +1,10 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -69,6 +69,7 @@
+         d.rights == expected_rights(q, p, a),
+         d.reason == expected_reason(q, p, a),
+ {
++    return Decision { rights: 0, reason: Reason::EmptyIntersection };
+     if !p.live {
+         return Decision { rights: 0, reason: Reason::ParentInactive };
+     }
