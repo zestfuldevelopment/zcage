@@ -1,6 +1,6 @@
 # zcage architecture
 
-**Proposed design** · [Requirements](requirements.md) · [Verification](verification-matrix.md) · [Milestones](milestones.md)
+**Proposed design** · [Requirements](requirements.md) · [Threat model](threat-model.md) · [Verification](verification-matrix.md) · [Milestones](milestones.md)
 
 ## Execution path
 
@@ -10,9 +10,9 @@ For a read-only task, a successful launch grants read access to the chosen snaps
 
 ## Security model
 
-[zcage security requirements](requirements.md) · [Verification matrix](verification-matrix.md)
+[zcage security requirements](requirements.md) · [Threat model](threat-model.md) · [Verification matrix](verification-matrix.md)
 
-The requirements define the security contract. The matrix assigns each stable SEC identifier to a component, a verification method and an acceptance milestone. Only reviewed evidence establishes a guarantee for a specific backend and release.
+The threat model names the trust boundaries, the components each guarantee depends on and the residual risk per backend. The requirements define the security contract. The matrix assigns each stable SEC identifier to a component, a verification method and an acceptance milestone. Only reviewed evidence establishes a guarantee for a specific backend and release.
 
 Assume arbitrary behaviour by the model, provider adapters, agent harness, repository and build scripts. For each protected asset, identify the component that could still violate its security requirement. Document the trusted launcher, host OS or hypervisor, brokers and output consumer for each backend.
 
@@ -34,7 +34,7 @@ The sandbox command must refuse any profile it cannot enforce. A read-only menu 
 
 ### Proof boundary
 
-Keep the decision logic in a small, deterministic Rust module. Pass in explicit policy, resolved resource identities, authority, request and current state. Return a denial or a grant with its next state. Keep parsing, path resolution, clocks, process management, OS calls and provider integrations outside this module. All invocations must use the same executable decision code.
+Keep the decision logic in a small, deterministic Rust module. Pass in explicit policy, resolved resource identities, authority, request and current state. Return a denial or a grant with its next state. Keep parsing, path resolution, clocks, process management, OS calls and provider integrations outside this module. All invocations must use the same executable decision code. [SEC-AUTH-005](requirements.md#sec-auth-005) covers the link from decision to enforcement. Until its checks pass, state that caller integration is unproved. The accuracy of the host clock is an assumption of every decision that depends on time.
 
 ### First proof and follow-up obligations
 

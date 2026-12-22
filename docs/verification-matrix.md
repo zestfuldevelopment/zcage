@@ -1,10 +1,10 @@
 # zcage verification matrix
 
-**22 December 2026 · 41 planned requirements · No results recorded**
+**22 December 2026 · 48 planned requirements · One design review recorded**
 
-[Security requirements](requirements.md) · [Architecture and delivery plan](milestones.md)
+[Security requirements](requirements.md) · [Threat model](threat-model.md) · [Architecture and delivery plan](milestones.md)
 
-Each section names the first milestone responsible for demonstrating its requirements. The named components are proposed implementation boundaries. Include the corresponding SEC IDs in implementation issues and tests. A requirement can have multiple tickets. Its ID stays fixed when ownership changes.
+Each section names the first milestone responsible for demonstrating its requirements. A requirement with staged checks has a row in each milestone concerned. The first row is its first acceptance milestone, and each row keeps its own evidence. The named components are proposed implementation boundaries. Include the corresponding SEC IDs in implementation issues and tests. A requirement can have multiple tickets. Its ID stays fixed when ownership changes.
 
 ## Recording evidence
 
@@ -31,10 +31,12 @@ Record results separately for each applicable requirement, release revision, OS 
 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
-| [SEC-GOV-001](requirements.md#sec-gov-001) | Security design | Review each STRIDE category against a data flow and identify the authority that could violate each guarantee. | Pending |
+| [SEC-GOV-001](requirements.md#sec-gov-001) | Security design | Review each STRIDE category against a data flow and identify the authority that could violate each guarantee. | **Passed** · [Design review](#sec-gov-001-design-review) |
+| [SEC-GOV-004](requirements.md#sec-gov-004) | CI and repository administration | Open test pull requests that weaken the specification, drop a required proof, add an assumption and edit the workflow. Confirm none can merge without the proof owner's approval, even when the proof job passes. Inspect job permissions and confirm that no secret is available. Retrieve the evidence for a past run without its CI log. | Pending |
 | [SEC-POL-001](requirements.md#sec-pol-001) | Policy loader | Use valid, unknown and malformed policy fixtures. Confirm only the valid policy starts and its revision is recorded. | Pending |
 | [SEC-POL-002](requirements.md#sec-pol-002) | zcage-policy | Verus proof of denial and monotonicity on normalized inputs plus parser tests for invalid values. | Pending |
 | [SEC-AUTH-001](requirements.md#sec-auth-001) | zcage-policy | Prove equality in Verus, exercise one allowed read and one denied write, and require a deliberately weakened test variant to fail verification. | Pending |
+| [SEC-AUTH-005](requirements.md#sec-auth-005) | Policy core | Compile test code outside the core that tries to construct, deserialize, widen or alter a grant. Confirm each attempt is rejected for that reason, and that code using a grant returned by the core compiles. | Pending |
 | [SEC-AUD-001](requirements.md#sec-aud-001) | Audit schema | Validate example launch, denial, cancellation and completion records against the schema, including unknown values. | Pending |
 | [SEC-PLAT-001](requirements.md#sec-plat-001) | Rust policy core | Run the same allowed, excessive and expired grant vectors on each native host. Compare decision and reason codes with the reviewed oracle. Run the Verus proof separately on its pinned toolchain. | Pending |
 
@@ -44,23 +46,30 @@ Record results separately for each applicable requirement, release revision, OS 
 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
+| [SEC-GOV-005](requirements.md#sec-gov-005) | Release engineering | Start a listed artifact on both Linux CPUs. Then supply an altered file, an unlisted publisher, a withdrawn version and one below the minimum. Require refusal before guest code runs. Replace a file after verification and confirm the replacement never runs. Before any release, trace the candidate to its source revision and toolchain through its published provenance. | Pending |
+| [SEC-POL-004](requirements.md#sec-pol-004) | Policy store and loader | Narrow the owner's ceiling from a repository file and confirm the narrower access applies. Then request wider access from a repository file and from a caller, and confirm neither takes effect. Attempt to write the store from the workload and from each host identity not permitted to set policy. Compare the recorded digest with the policy used. | Pending |
 | [SEC-AUTH-002](requirements.md#sec-auth-002) | Session supervisor | Run two fixture sessions and confirm attribution follows the host binding even when both report the same name. | Pending |
+| [SEC-AUTH-005](requirements.md#sec-auth-005) | Launcher | Compare every mount, handle, device and channel of a launched workload with its grant. Remove one right and confirm that access disappears. Force a denial and confirm no workload starts. | Pending |
 | [SEC-ISO-001](requirements.md#sec-iso-001) | Backend selector | Check backend identity externally. Disable the selected backend and confirm no workload process starts. | Pending |
 | [SEC-ISO-002](requirements.md#sec-iso-002) | Launcher | Seed synthetic host-only markers and inspect the launched process environment, open handles, devices and mounts. | Pending |
 | [SEC-ISO-003](requirements.md#sec-iso-003) | Linux launcher | Inspect effective process settings for parent and child. Confirm a permitted operation succeeds and a disallowed operation fails. | Pending |
-| [SEC-ISO-004](requirements.md#sec-iso-004) | Sandbox supervisor | Run two concurrent tasks with distinct fixtures. Confirm each sees its own markers and no peer resources. | Pending |
+| [SEC-ISO-004](requirements.md#sec-iso-004) | Sandbox supervisor | Run two concurrent tasks with distinct fixtures. Confirm each sees its own markers and no peer resources. Publish the hardware side-channel limitation with the result, and the host settings that reduce it. | Pending |
+| [SEC-ISO-005](requirements.md#sec-iso-005) | Privileged helper | Call each operation from the workload and from an unauthorized host identity, and confirm refusal. From an authorized caller send an unknown operation, a path and an extra option, and confirm none has a privileged effect. Confirm a permitted launch succeeds and that unprivileged users cannot write the component's inputs. Link the separate review. For a backend with no privileged component, record evidence that no launch step runs with elevated rights. | Pending |
 | [SEC-FS-001](requirements.md#sec-fs-001) | Mount manager | Confirm source writes fail, scratch writes succeed up to the cap and host fixtures remain identical. | Pending |
 | [SEC-FS-002](requirements.md#sec-fs-002) | Lifecycle supervisor | Exercise every exit path and restart. Confirm the next task cannot recover prior files or handles. | Pending |
 | [SEC-NET-001](requirements.md#sec-net-001) | Network controller | Check synthetic local network and DNS fixtures on both address families. No outbound traffic should reach a sink. | Pending |
+| [SEC-OUT-002](requirements.md#sec-out-002) | Output renderer | Print cursor, title, clipboard and hyperlink sequences, bidirectional and invisible characters, and a forged zcage message. Capture the bytes sent to the terminal. Confirm no active sequence reaches it and the forged message is attributed to the workload. Confirm ordinary text in several scripts stays readable. | Pending |
 | [SEC-RES-001](requirements.md#sec-res-001) | Linux resource controller | Run bounded quota fixtures and compare external counters and enforcement outcomes to each configured ceiling. | Pending |
 | [SEC-RES-002](requirements.md#sec-res-002) | Host watchdog | Use a timed fixture with children and bounded output. Check completion reason, empty process group and released resources. | Pending |
+| [SEC-RES-004](requirements.md#sec-res-004) | Host admission controller | Run two tasks and have one exceed its audit quota. Confirm that it ends, the other finishes and containment events are still recorded. Request tasks beyond the host ceiling and confirm refusal without reducing running tasks' reservations. Submit an oversized policy and an oversized request and confirm refusal before evaluation. | Pending |
 | [SEC-AUD-002](requirements.md#sec-aud-002) | Audit collector | Submit conflicting fixture metadata and confirm the trusted fields survive and reported intent stays labelled. | Pending |
 | [SEC-AUD-003](requirements.md#sec-aud-003) | Execution observer | Replay successful, denied, signalled and interrupted commands. Compare protected records with the external observer and check coverage labels. | Pending |
-| [SEC-AUD-004](requirements.md#sec-aud-004) | Audit writer | Verify workload access is denied, duplicate delivery preserves one event and a missing sequence produces a gap report. | Pending |
+| [SEC-AUD-004](requirements.md#sec-aud-004) | Audit writer | Verify workload access is denied, duplicate delivery preserves one event and a missing sequence produces a gap report. Remove the newest records from a copy of a finished session and confirm it is reported as incomplete. Attempt to alter the store under the owner's ordinary identity and confirm it fails. List the identities on each platform that can still alter it. | Pending |
 | [SEC-AUD-005](requirements.md#sec-aud-005) | Admission controller | Interrupt the audit sink before dispatch and after dispatch. Confirm zero unaudited starts, available shutdown and explicit unresolved outcomes. | Pending |
 | [SEC-AUD-006](requirements.md#sec-aud-006) | Evidence store | Use synthetic secrets and source text. Verify redaction, denied and allowed reads, read auditing and expiry under the retention policy. | Pending |
 | [SEC-PLAT-002](requirements.md#sec-plat-002) | Backend preflight | On both Linux CPUs exercise a permitted profile, then remove access to a required facility such as KVM or a delegated controller. Expect a refusal naming the gap, no workload marker and no host fallback. | Pending |
 | [SEC-PLAT-003](requirements.md#sec-plat-003) | Isolation supervisor | Repeat ZB-M1 isolation, network, quota, audit and cleanup checks on each CPU with matching images. Supply a mismatched image and require refusal before guest code runs. | Pending |
+| [SEC-PLAT-004](requirements.md#sec-plat-004) | Resource resolver | On both Linux CPUs open an allowed file, then try to reach an out-of-scope file through a symbolic link and another alias. Replace a path between the check and the open. Compare resolved identity with the grant and require denial outside scope. | Pending |
 
 ## ZB-M2
 
@@ -69,7 +78,7 @@ Record results separately for each applicable requirement, release revision, OS 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
 | [SEC-FS-003](requirements.md#sec-fs-003) | Workspace manager | Build against a pinned fixture. Confirm edits stay private and the original checkout remains unchanged. | Pending |
-| [SEC-OUT-001](requirements.md#sec-out-001) | Artifact exporter | Exercise accepted and rejected artifact fixtures. Confirm no checkout changes before acceptance and only reviewed paths change afterward. | Pending |
+| [SEC-OUT-001](requirements.md#sec-out-001) | Artifact exporter | Exercise accepted and rejected artifact fixtures. Confirm no checkout changes before acceptance and only reviewed paths change afterward. Include a patch that adds a hook, a build script, an editor task and a CI definition, and confirm each is flagged before acceptance. Repeat the SEC-OUT-002 display fixtures in the patch view. | Pending |
 
 ## ZB-M3
 
@@ -77,15 +86,18 @@ Record results separately for each applicable requirement, release revision, OS 
 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
+| [SEC-POL-004](requirements.md#sec-pol-004) | Policy store and loader | Accept a policy revision, restore an older and looser one, and confirm refusal. Confirm that the owner can deliberately accept it and that this decision is recorded. | Pending |
 | [SEC-AUTH-003](requirements.md#sec-auth-003) | Capability broker | Exercise two projects and a child grant. Only the authorized subject, operation and object may succeed. | Pending |
-| [SEC-AUTH-004](requirements.md#sec-auth-004) | Revocation manager | Use a controlled clock and active stream. Verify subsequent calls fail, descendants lose access and the stream closes. | Pending |
+| [SEC-AUTH-004](requirements.md#sec-auth-004) | Revocation manager | Use a controlled clock and active stream. Verify subsequent calls fail, descendants lose access and the stream closes. Set the host clock back during a session and confirm that expired access stays denied. | Pending |
 | [SEC-NET-002](requirements.md#sec-net-002) | Egress gateway | Use controlled resolver and redirect fixtures with permitted and restricted addresses. Confirm only the intended service receives a request. | Pending |
 | [SEC-FLOW-001](requirements.md#sec-flow-001) | Data policy broker | Grant read and destination permissions separately. Verify export still requires a matching data-flow rule, including inference and messaging. | Pending |
 | [SEC-CRED-001](requirements.md#sec-cred-001) | Credential broker | Use synthetic credentials and a mock upstream. Inspect workload-visible channels and audit records on success, rejection and expiry. | Pending |
 | [SEC-RES-003](requirements.md#sec-res-003) | Budget broker | Run concurrent reservations, duplicate requests and boundary values. Compare the final ledger and number of upstream calls with expected totals. | Pending |
+| [SEC-RES-004](requirements.md#sec-res-004) | Host admission controller | From one task exceed the broker request rate and the pending approval limit. Confirm the excess is refused and a second task's calls and approval requests still proceed. | Pending |
 | [SEC-AUD-007](requirements.md#sec-aud-007) | Tool and inference broker | Compare a mock invocation to the correlated evidence and telemetry. Verify prohibited fields are absent and omissions are visible. | Pending |
-| [SEC-HITL-001](requirements.md#sec-hitl-001) | Approval service | For each action class, exercise denial, timeout and approval with a mock service. Only the approved action may reach it. | Pending |
+| [SEC-HITL-001](requirements.md#sec-hitl-001) | Approval service | For each action class, exercise denial, timeout and approval with a mock service. Only the approved action may reach it. From an unconfined process sharing the owner's user ID, try to answer the prompt and confirm no approval is accepted. Where a platform cannot prevent this, record the capability as Unsupported there. | Pending |
 | [SEC-HITL-002](requirements.md#sec-hitl-002) | Authorization broker | Race terminal and mobile responses. Change one field at a time and revoke authority. Confirm at most one matching effect and no expanded privileges. | Pending |
+| [SEC-OUT-002](requirements.md#sec-out-002) | Output renderer | Repeat the ZB-M1 fixtures in the approval prompt and evidence viewer. Add forged approval text and a remote image link to the payload. Confirm the real target stays visible, nothing is fetched and the stored record matches what was displayed. | Pending |
 
 ## ZB-M4
 
@@ -93,7 +105,7 @@ Record results separately for each applicable requirement, release revision, OS 
 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
-| [SEC-VER-001](requirements.md#sec-ver-001) | Independent verifier | Compare a clean run with a builder-supplied report. Only the independent result may satisfy the verification gate. | Pending |
+| [SEC-VER-001](requirements.md#sec-ver-001) | Independent verifier | Compare a clean run with a builder-supplied report. Only the independent result may satisfy the verification gate. Include a patch that writes a forged pass report and one that ends the check early with a success code. Confirm neither yields a pass. State with each result that a pass assumes the patch did not defeat the check from inside. | Pending |
 | [SEC-VER-002](requirements.md#sec-ver-002) | Acceptance controller | Substitute a different fixture revision after review and confirm that acceptance waits for new evidence. | Pending |
 
 ## ZB-M5
@@ -103,7 +115,7 @@ Record results separately for each applicable requirement, release revision, OS 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
 | [SEC-GOV-002](requirements.md#sec-gov-002) | Backend maintainers | Run the shared conformance suite per backend and demonstrate explicit refusal for each unsupported profile. | Pending |
-| [SEC-PLAT-004](requirements.md#sec-plat-004) | Resource resolver | Check an allowed file and an out-of-scope alias on each filesystem. Include case variants, symbolic links and Windows junctions. Compare resolved identity with the broker record and require denial outside scope. | Pending |
+| [SEC-PLAT-004](requirements.md#sec-plat-004) | Resource resolver | Repeat the ZB-M1 checks on each native host. Check an allowed file and an out-of-scope alias on each filesystem. Include case variants, symbolic links and Windows junctions. Compare resolved identity with the broker record and require denial outside scope. | Pending |
 | [SEC-PLAT-005](requirements.md#sec-plat-005) | Backend conformance suite | Replay the Linux control suite per claimed backend, including descendant teardown and audit completion. Request a native workload from a Linux-only guest backend and verify explicit refusal. Record unsupported cells under SEC-GOV-002. | Pending |
 
 ## ZB-M6
@@ -112,5 +124,22 @@ Record results separately for each applicable requirement, release revision, OS 
 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
-| [SEC-GOV-003](requirements.md#sec-gov-003) | Release engineering | Review a sample release manifest and confirm a missing proof, stale integration result or unsupported claim blocks that claim. | Pending |
+| [SEC-GOV-003](requirements.md#sec-gov-003) | Release engineering | Review a sample release manifest and confirm a missing proof, stale integration result or unsupported claim blocks that claim. Withdraw a backend version and confirm that claims depending on it are withdrawn. | Pending |
 | [SEC-POL-003](requirements.md#sec-pol-003) | zcage-policy | Run pinned Verus checks on release code and negative fixtures. Review the relationship between modeled transitions and actual broker transactions. | Pending |
+
+## Recorded results
+
+### SEC-GOV-001 design review
+
+| Field | Record |
+| --- | --- |
+| Result | **Passed** as a design review. It demonstrates no control |
+| Subject | [Threat model at `b406436`](https://github.com/zestfuldevelopment/zcage/blob/b40643607a8a8935a876591b6e86bdb36bff55fb/docs/threat-model.md) |
+| Revision reviewed | `7cd059da777b85f603ebfeecfa3d96eacc4baeb4`, merged as `b40643607a8a8935a876591b6e86bdb36bff55fb` with identical text |
+| Backend and profile | Candidate backends compared from their documentation and source. None was installed or run, and no profile exists yet |
+| Configuration and toolchain | `git diff --check` and a Python check of the Markdown structure and links |
+| Expected | Every STRIDE category is reviewed at each boundary, and each guarantee names the components whose failure would break it |
+| Observed | Eleven boundaries have six populated STRIDE rows, with a reason for the one marked not applicable. References resolve across 41 requirements and 17 gaps |
+| Reviewer and date | cage-review, 22 December 2026, [verdict on pull request 1](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) |
+
+Repeat this review when the backend is chosen and when a boundary changes.
