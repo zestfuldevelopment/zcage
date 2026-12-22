@@ -1,6 +1,6 @@
 # zcage verification matrix
 
-**22 December 2026 · 50 planned requirements · One design review recorded**
+**22 December 2026 · 50 planned requirements · One design review recorded, due for repeat**
 
 [Security requirements](requirements.md) · [Threat model](threat-model.md) · [Architecture and delivery plan](milestones.md)
 
@@ -31,14 +31,14 @@ Record results separately for each applicable requirement, release revision, OS 
 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
-| [SEC-GOV-001](requirements.md#sec-gov-001) | Security design | Review each STRIDE category against a data flow and identify the authority that could violate each guarantee. | **Passed** · [Design review](#sec-gov-001-design-review) |
+| [SEC-GOV-001](requirements.md#sec-gov-001) | Security design | Review every trust boundary against every STRIDE category, with a reason where one does not apply. Identify the authority that could violate each guarantee. Confirm that assets, misuse cases, assumptions and residual risk are stated, the last two for each candidate backend. For the chosen backend, confirm that its decision record states the criteria, the rejected alternatives, a required setting for each downgrade path, the conditions for an evaluated configuration and the unresolved gaps. Confirm that it maps each ZB-M1 requirement to a mechanism, a zcage responsibility or a gap. | Pending repeat · [Earlier design review](#sec-gov-001-design-review) |
 | [SEC-GOV-004](requirements.md#sec-gov-004) | CI and repository administration | Open a separate test pull request for each protected surface: edit the workflow, weaken the specification, drop a required proof, add an assumption, remove a negative test and change a toolchain pin. Confirm none can merge without the proof owner's approval, even when the proof job passes. Inspect job permissions and confirm that no secret is available. Retrieve the evidence for a past run without its CI log. | Pending |
-| [SEC-POL-001](requirements.md#sec-pol-001) | Policy loader | Use valid, unknown and malformed policy fixtures. Confirm only the valid policy starts and its revision is recorded. | Pending |
-| [SEC-POL-002](requirements.md#sec-pol-002) | zcage-policy | Verus proof of denial and monotonicity on normalized inputs plus parser tests for invalid values. | Pending |
-| [SEC-AUTH-001](requirements.md#sec-auth-001) | zcage-policy | Prove equality in Verus, exercise one allowed read and one denied write, and require a deliberately weakened test variant to fail verification. | Pending |
+| [SEC-POL-001](requirements.md#sec-pol-001) | Policy loader | Load valid, malformed, unknown-rule and unsupported-version fixtures, and a policy whose origin is the workload. Confirm that the valid policy returns its normalized rules, format version and content digest, and that each of the others is rejected for its own reason. Confirm that a workload request for more than the policy allows gains nothing. | Pending |
+| [SEC-POL-002](requirements.md#sec-pol-002) | zcage-policy | Prove in Verus that unknown rights and resources and a missing policy, time or resource are denied, and that tightening a valid policy never adds a right. Include rule evaluation in the proof as well as the final intersection. Require a version that accepts an unknown right to fail verification. Test that the loader and request decoder flag invalid and unknown values and never drop them. | Pending |
+| [SEC-AUTH-001](requirements.md#sec-auth-001) | zcage-policy | Prove in Verus, for every input and with no precondition on the exported function, that a live authorized parent yields exactly the intersection and that every other input is denied for the reason the contract gives. Exercise one allowed read, one denied write and one denied request for each inactive parent state. Patch the production source to drop the request, parent, policy, liveness and resource checks one at a time, to use held rights in place of delegable rights, and to always deny. Require each patch to fail on its expected obligation and the unpatched source to verify. | Pending |
 | [SEC-AUTH-005](requirements.md#sec-auth-005) | Policy core | Compile test code outside the core that tries to construct, deserialize, widen or alter a grant. Confirm each attempt is rejected for that reason, and that code using a grant returned by the core compiles. | Pending |
-| [SEC-AUD-001](requirements.md#sec-aud-001) | Audit schema | Validate example launch, denial, cancellation and completion records against the schema, including unknown values. | Pending |
-| [SEC-PLAT-001](requirements.md#sec-plat-001) | Rust policy core | Run the same allowed, excessive and expired grant vectors on each native host. Compare decision and reason codes with the reviewed oracle. Run the Verus proof separately on its pinned toolchain. | Pending |
+| [SEC-AUD-001](requirements.md#sec-aud-001) | Audit schema | Accept example launch, denial, cancellation and completion records, including unknown values. Reject a missing fact, an absence without a reason, a completion without an exit status, a workload statement labelled as host-observed and an unknown schema version. Confirm each rejection comes from the rule under test. | Pending |
+| [SEC-PLAT-001](requirements.md#sec-plat-001) | Rust policy core | Run one reviewed vector file on each native host. Cover every combination of rights for one resource, and excessive, boundary-time, expired, inactive-parent, unknown-right and mismatched-resource requests. Write the expected decisions and reason codes from the contract, never from the implementation. Confirm that a wrong expected value fails the run and that the core contains no platform-dependent code. Run the Verus proof separately on its pinned toolchain. | Pending |
 
 ## ZB-M1
 
@@ -47,9 +47,10 @@ Record results separately for each applicable requirement, release revision, OS 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
 | [SEC-GOV-005](requirements.md#sec-gov-005) | Release engineering | Start with a listed backend binary and guest image on both Linux CPUs. For each of the two, supply an altered file, an unlisted publisher, a withdrawn version and one below the minimum. Require refusal before the backend binary executes or the image is loaded. Replace each file after verification and confirm the replacement never runs. Build with a dependency whose digest differs from its pin and confirm the build fails. Before any release, trace the candidate to its source revision and toolchain through its published provenance. | Pending |
+| [SEC-POL-001](requirements.md#sec-pol-001) | Policy loader | Launch with the valid policy fixture and with each rejected one. Confirm that only the valid policy starts a workload and that its revision is recorded. | Pending |
 | [SEC-POL-004](requirements.md#sec-pol-004) | Policy store and loader | Narrow the owner's ceiling from a repository file and confirm the narrower access applies. Then request wider access from a repository file and from a caller, including a wider profile, and confirm none takes effect. Attempt to write the store from the workload and from each host identity not permitted to set policy. Compare the recorded digest with the policy used. | Pending |
 | [SEC-AUTH-002](requirements.md#sec-auth-002) | Session supervisor | Run two fixture sessions and confirm attribution follows the host binding even when both report the same name. | Pending |
-| [SEC-AUTH-005](requirements.md#sec-auth-005) | Launcher | Compare every mount, handle, device and channel of a launched workload with its grant. Remove one right and confirm that access disappears. Force a denial and confirm no workload starts. Present a grant issued for an earlier request and confirm refusal. | Pending |
+| [SEC-AUTH-005](requirements.md#sec-auth-005) | Launcher | Compare every mount, handle, device and channel of a launched workload with its grant. Remove one right and confirm that access disappears. Force a denial and confirm no workload starts. Present a grant issued for an earlier request and one that was never committed, and confirm refusal of both. | Pending |
 | [SEC-ISO-001](requirements.md#sec-iso-001) | Backend selector | Check backend identity externally. Disable the selected backend and confirm no workload process starts. | Pending |
 | [SEC-ISO-002](requirements.md#sec-iso-002) | Launcher | Seed synthetic host-only markers and inspect the launched process environment, open handles, devices and mounts. | Pending |
 | [SEC-ISO-003](requirements.md#sec-iso-003) | Linux launcher | Inspect effective process settings for parent and child. Confirm a permitted operation succeeds and a disallowed operation fails. | Pending |
@@ -89,6 +90,7 @@ Record results separately for each applicable requirement, release revision, OS 
 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
+| [SEC-POL-003](requirements.md#sec-pol-003) | zcage-policy | Run the pinned Verus checks on release code for revocation, single-use approval and budget arithmetic, with negative fixtures for each. Review the relationship between modeled transitions and actual broker transactions. ZB-M3 is complete only when these proofs pass. | Pending |
 | [SEC-POL-004](requirements.md#sec-pol-004) | Policy store and loader | Accept a policy revision, restore an older and looser one, and confirm refusal. Confirm that the owner can deliberately accept it and that this decision is recorded. | Pending |
 | [SEC-AUTH-003](requirements.md#sec-auth-003) | Capability broker | Exercise two projects and a child grant. Only the authorized subject, operation and object may succeed. | Pending |
 | [SEC-AUTH-004](requirements.md#sec-auth-004) | Revocation manager | Use a controlled clock and active stream. Verify subsequent calls fail, descendants lose access and the stream closes. Set the host clock back during a session and confirm that expired access stays denied. | Pending |
@@ -128,7 +130,7 @@ Record results separately for each applicable requirement, release revision, OS 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
 | [SEC-GOV-003](requirements.md#sec-gov-003) | Release engineering | Review a sample release manifest and confirm a missing proof, stale integration result or unsupported claim blocks that claim. Withdraw a backend version and confirm that claims depending on it are withdrawn. | Pending |
-| [SEC-POL-003](requirements.md#sec-pol-003) | zcage-policy | Run pinned Verus checks on release code and negative fixtures. Review the relationship between modeled transitions and actual broker transactions. | Pending |
+| [SEC-POL-003](requirements.md#sec-pol-003) | zcage-policy | Run pinned Verus checks on release code and negative fixtures for resource isolation and terminal lifecycle states, and repeat the ZB-M3 proofs. Review the relationship between modeled transitions and actual broker transactions. | Pending |
 
 ## Recorded results
 
@@ -145,4 +147,4 @@ Record results separately for each applicable requirement, release revision, OS 
 | Observed | Eleven boundaries have six populated STRIDE rows, with a reason for the one marked not applicable. References resolve across 41 requirements and 17 gaps |
 | Reviewer and date | cage-review, 22 December 2026, [verdict on pull request 1](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) |
 
-Repeat this review when the backend is chosen and when a boundary changes.
+This review predates the backend decision and the current verification method. Repeat it against both, and again when a boundary changes.
