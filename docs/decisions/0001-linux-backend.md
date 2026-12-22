@@ -113,7 +113,7 @@ The helper must build the whole runtime configuration itself. It must accept no 
 | GV14 | Profiling loosens the Sentry's host seccomp filter, and debug, strace and packet logs can copy task data to the host [[G4]](#sources) | None of these, and no `--TESTONLY-*` flag |
 | GV15 | `--platform=auto` chooses by host. `--host-uds` and `--host-fifo` can open host endpoints [[G4]](#sources) | `--platform=systrap`, `--host-uds=none`, `--host-fifo=none`. Explicit even where it is the default |
 | GV16 | A memory limit alone does not set a swap limit [[G9]](#sources) | Set the spec's `memory.swap` equal to `memory.limit`, which allows no swap |
-| GV17 | Without a console socket, `runsc create` hands its own stdin, stdout and stderr to the workload. As root it also changes their owner to the sandbox user [[G26]](#sources). If one is the owner's terminal, the workload is connected to it | The helper gives `runsc` only pipes that the helper created, never a descriptor from the caller |
+| GV17 | Unless the spec sets `process.terminal` and a console socket is given, `runsc create` hands its own stdin, stdout and stderr to the workload. As root it also changes their owner to the sandbox user [[G26]](#sources). If one is the owner's terminal, the workload is connected to it | The helper gives `runsc` only pipes that the helper created, never a descriptor from the caller |
 | GV18 | `runsc` runs companion binaries, the Sentry among them, from a directory that `GVISOR_SIDECAR_BINARIES_DIR` can override. Its release check compares version labels, not digests [[G27]](#sources) | Clear the environment. Verify the digest of `runsc` and of every companion binary before launch |
 
 ### Cloud Hypervisor
