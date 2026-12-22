@@ -142,6 +142,7 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 
 | Requirement | A: gVisor mechanism (chosen) | B and C: Cloud Hypervisor mechanism (rejected) | zcage responsibility | Gap or caveat |
 | --- | --- | --- | --- | --- |
+| [SEC-GOV-004](../requirements.md#sec-gov-004) proof evidence | None | None | Repository settings that block a change to a proof file until the proof owner approves it | None backend-specific. [Not enforced yet](../threat-model.md#gap-09) |
 | [SEC-GOV-005](../requirements.md#sec-gov-005) reviewed artifacts | None | None | Keep the reviewed list of digest, publisher and version. Verify the helper, `runsc` and every binary that `runsc` executes before any of them runs | No list exists, and no pinned release has been run. Verification has to finish before root executes a file. See GV18 |
 | [SEC-POL-001](../requirements.md#sec-pol-001) valid policy | None | None | Refuse an invalid policy before asking the backend for anything | None backend-specific |
 | [SEC-POL-004](../requirements.md#sec-pol-004) owner policy | None | None | Provide the owner's store, record the digest and let only the owner choose a profile | The store's location and host identity are not designed. A process sharing the owner's user ID can change a file that the owner can write |
