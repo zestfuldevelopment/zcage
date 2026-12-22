@@ -18,8 +18,9 @@ version = 1
 # is a Linux tool and one of its tests does not compile on Windows. The
 # proof-gate job runs those tests.
 manifests = [
-  "Cargo.toml",                     # the product crates
-  "schemas/audit/check/Cargo.toml", # the audit record checker
+  "Cargo.toml",                                  # the product crates
+  "fixtures/decision-vectors/runner/Cargo.toml", # runs the decision vectors
+  "schemas/audit/check/Cargo.toml",              # the audit record checker
 ]
 
 # Build and tests only. There is no program to install or run yet. The proof
@@ -27,6 +28,10 @@ manifests = [
 build = [
   ["cargo", "build", "--workspace", "--locked"],
   ["cargo", "test", "--workspace", "--locked"],
+  # The shared decision vectors (SEC-PLAT-001): the runner's own tests, then
+  # every vector.
+  ["cargo", "test", "--locked", "--manifest-path", "fixtures/decision-vectors/runner/Cargo.toml"],
+  ["cargo", "run", "--locked", "--manifest-path", "fixtures/decision-vectors/runner/Cargo.toml"],
   # Checks the audit fixtures against the schema (SEC-AUD-001).
   ["cargo", "run", "--locked", "--manifest-path", "schemas/audit/check/Cargo.toml"],
 ]
