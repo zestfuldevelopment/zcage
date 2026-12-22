@@ -236,7 +236,7 @@ The five boundaries in [requirements](requirements.md#scope-and-trust-boundaries
 | STRIDE | Threat | Mitigation | Gap or residual risk |
 | --- | --- | --- | --- |
 | S | A guest image, backend binary or zcage download comes from someone other than its publisher | [SEC-PLAT-003] binds artifacts to the architecture. [SEC-GOV-005] verifies publisher and digest | A publisher can ship a flawed artifact that passes review: [GAP-08] |
-| T | A dependency, compiler, verifier or CI action is altered. A contributor weakens the specification or the proof job | [SEC-GOV-003] requires independently reviewed evidence. [SEC-GOV-004] requires a proof owner's review. [SEC-GOV-005] pins dependencies by digest | Nothing technically prevents an unreviewed merge before ZB-M1. Repository administrators and the CI provider stay trusted: [GAP-09] |
+| T | A dependency, compiler, verifier or CI action is altered. A contributor weakens the specification or the proof job | [SEC-GOV-003] requires independently reviewed evidence. [SEC-GOV-004] requires a proof owner's review. [SEC-GOV-005] pins dependencies by digest | Until GitHub enforces the approval, nothing technically prevents an unreviewed merge. Repository administrators and the CI provider stay trusted: [GAP-09] |
 | R | A published claim cannot be traced to a source revision and tool version | [SEC-GOV-003] requires evidence by requirement and release. [SEC-GOV-004] keeps the evidence with the release | None beyond release failure. See [GAP-09] |
 | I | A CI job exposes a release or repository credential to untrusted code | [SEC-GOV-004] allows no secrets and only read access to jobs that run unreviewed changes | Jobs that run reviewed changes can still hold credentials: [GAP-09] |
 | D | An upstream artifact disappears or a hosted runner is unavailable | [SEC-GOV-003] blocks a claim when evidence is missing or stale | Releases can stall. A missing result stays pending |
@@ -257,7 +257,7 @@ The five boundaries in [requirements](requirements.md#scope-and-trust-boundaries
 | A task writes audit events until the store is full | TB10 | That task ends and the others continue. [SEC-RES-004] | None identified |
 | An old approval is replayed for a new revision | TB7, TB8 | Refused and recorded. [SEC-HITL-002] | None identified |
 | The chosen backend is missing and the runtime offers a weaker mode | TB4 | The launch is refused. [SEC-ISO-001], [SEC-PLAT-002] | Each backend's own fallbacks must be turned off |
-| A pull request weakens the rule and edits the proof job so that it still passes | TB11 | The change needs review by someone responsible for the proof. [SEC-GOV-004] | GitHub does not enforce the review before ZB-M1, so such a change could be merged. See [GAP-09] |
+| A pull request weakens the rule and edits the proof job so that it still passes | TB11 | The change needs review by someone responsible for the proof. [SEC-GOV-004] | GitHub does not enforce the review yet, so such a change could be merged. See [GAP-09] |
 | A same-user process edits evidence after an incident | TB10 | The store belongs to another identity. [SEC-AUD-004] | Root-equivalent users can still change it. See [GAP-07] |
 
 ## Residual risk and assumptions by backend
@@ -390,7 +390,7 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 
 **Integrity of proof evidence.** Whoever can change the proof workflow can change what a passing result means.
 
-- **Covered by:** [SEC-GOV-004]. At ZB-M0 every change to a proof file has a recorded review, and the project owner looks over the full list. At ZB-M1, before the first public release, GitHub must enforce the proof owner's approval.
+- **Covered by:** [SEC-GOV-004]. At ZB-M0 every change to a proof file has a recorded review, and the project owner looks over the full list. GitHub must enforce the proof owner's approval before the first public release, which includes a preview. That check is at ZB-M1.
 - **What remains:** Since 22 December 2026 the proof check must pass before a change reaches `main`, with no bypass. Review is not enforced, so a pull request can still change the check that judges it. **Until GitHub enforces the approval, review can catch a weakened proof check, but nothing technically prevents one from being merged.** Agents work under the owner's login and have the owner's GitHub access. Any of them could merge a change or switch the protection off. A separate GitHub account for the agents would not fix this alone, because they could still use the owner's credentials to approve. They have to be separated from those credentials. How to do that is an [open decision](#open-decisions). Repository administrators, who can change these settings, and the CI provider stay trusted.
 
 ### GAP-10
