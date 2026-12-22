@@ -1,0 +1,12 @@
+[package]
+name = "zcage-policy"
+version = "0.0.0"
+description = "Decides whether an authority may pass rights to a child. Proved in Verus."
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# The proof gate allows no features, build script or other dependency here.
+[dependencies]
+vstd = "=0.0.0-2026-12-20-0236"
