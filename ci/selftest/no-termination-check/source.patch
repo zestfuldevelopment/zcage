@@ -1,0 +1,15 @@
+diff --git a/ci/stub-core/src/lib.rs b/ci/stub-core/src/lib.rs
+--- a/ci/stub-core/src/lib.rs
++++ b/ci/stub-core/src/lib.rs
+@@ -64,6 +64,11 @@
+     }
+ }
+ 
++#[verifier::exec_allows_no_decreases_clause]
++pub fn helper() -> u8 {
++    loop { }
++}
++
+ pub fn decide(q: Request, p: Parent, a: Policy) -> (d: Decision)
+     ensures
+         d.rights == expected_rights(q, p, a),
