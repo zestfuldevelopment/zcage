@@ -1,0 +1,7 @@
+{
+  "format": "zcage.request/v1alpha1",
+  "parent": "10",
+  "rights": ["write", "read", "write", "read"],
+  "delegable": ["read", "read"],
+  "expires_at_unix_ms": "150"
+}

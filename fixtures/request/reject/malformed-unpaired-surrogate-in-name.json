@@ -1,0 +1,8 @@
+{
+  "format": "zcage.request/v1alpha1",
+  "parent": "10",
+  "rights": ["read"],
+  "delegable": [],
+  "expires_at_unix_ms": "150",
+  "\udc00": 1
+}
