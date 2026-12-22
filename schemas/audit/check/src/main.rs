@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::{env, fmt, fs};
 
+use data_encoding::BASE64;
 use jsonschema::error::ValidationErrorKind;
 use jsonschema::{Registry, Validator};
 use serde::Deserialize;
@@ -20,7 +21,7 @@ const ENVELOPE: &str = include_str!("../../envelope.schema.json");
 const EVENT: &str = include_str!("../../event.schema.json");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/audit");
 
-/// Why a record was rejected: where, and which schema keyword refused it.
+/// Why a record was rejected: where, and which schema keyword refused it. `decoded` is the checker's own rule.
 #[derive(Debug, Deserialize, PartialEq)]
 struct Fault {
     path: String,
@@ -77,7 +78,7 @@ impl Schema {
             .as_str()
             .is_none_or(|t| self.event_types().contains(&t));
         let validator = if known { &self.event } else { &self.envelope };
-        let faults: Vec<Fault> = validator
+        let mut faults: Vec<Fault> = validator
             .iter_errors(record)
             .map(|e| {
                 let mut path = e.instance_path().as_str().to_owned();
@@ -90,6 +91,9 @@ impl Schema {
                 }
             })
             .collect();
+        if known {
+            check_encoded(record, "", &mut faults);
+        }
         match (faults.is_empty(), known) {
             (false, _) => Verdict::Rejected(faults),
             (true, true) => Verdict::Valid,
@@ -146,6 +150,47 @@ impl Schema {
             }
             _ => out.push(path.to_owned()),
         }
+    }
+}
+
+/// Checks what encoded arguments and paths decode to, which the schema cannot express.
+fn check_encoded(value: &Value, path: &str, faults: &mut Vec<Fault>) {
+    match value {
+        Value::Object(members) => {
+            if let (Some(encoding), Some(data)) =
+                (value["encoding"].as_str(), value["data"].as_str())
+                && !decodes(encoding, data)
+            {
+                faults.push(Fault {
+                    path: format!("{path}/data"),
+                    keyword: "decoded".into(),
+                });
+            }
+            members.iter().for_each(|(name, member)| {
+                check_encoded(member, &format!("{path}/{name}"), faults)
+            });
+        }
+        Value::Array(items) => {
+            items
+                .iter()
+                .enumerate()
+                .for_each(|(i, item)| check_encoded(item, &format!("{path}/{i}"), faults));
+        }
+        _ => {}
+    }
+}
+
+/// Encoded text must be canonical base64 of whole units, hold no NUL and be impossible to write as `utf8`.
+fn decodes(encoding: &str, data: &str) -> bool {
+    let bytes = BASE64.decode(data.as_bytes()).ok();
+    match encoding {
+        "base64" => bytes.is_some_and(|b| !b.contains(&0) && std::str::from_utf8(&b).is_err()),
+        "utf16le_base64" => bytes.is_some_and(|b| {
+            let (pairs, half) = b.as_chunks::<2>();
+            let units: Vec<u16> = pairs.iter().map(|u| u16::from_le_bytes(*u)).collect();
+            half.is_empty() && !units.contains(&0) && String::from_utf16(&units).is_err()
+        }),
+        _ => true,
     }
 }
 

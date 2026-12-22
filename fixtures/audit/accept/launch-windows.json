@@ -189,8 +189,8 @@
       "value": {
         "convention": "windows",
         "string": {
-          "encoding": "utf8",
-          "data": "C:\\workspace"
+          "encoding": "utf16le_base64",
+          "data": "QwA6AFwAANg="
         }
       },
       "source": "host_observed"

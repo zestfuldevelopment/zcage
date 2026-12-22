@@ -183,7 +183,8 @@
         "store": "evidence-fixture",
         "object": "payload-1",
         "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
-        "size_bytes": 212
+        "size_bytes": 212,
+        "omissions": []
       },
       "source": "workload_statement"
     },

@@ -103,6 +103,21 @@
     }
   },
   "body": {
+    "requested_at": {
+      "status": "present",
+      "value": "2026-01-01T00:00:02.100Z",
+      "source": "host_observed"
+    },
+    "payloads": {
+      "prompt": {
+        "status": "absent",
+        "reason": "not_applicable"
+      },
+      "tool_input": {
+        "status": "absent",
+        "reason": "not_applicable"
+      }
+    },
     "operation": {
       "status": "present",
       "value": "launch",
@@ -166,7 +181,8 @@
         "store": "evidence-fixture",
         "object": "payload-1",
         "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
-        "size_bytes": 212
+        "size_bytes": 212,
+        "omissions": []
       },
       "source": "workload_statement"
     },

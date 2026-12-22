@@ -108,12 +108,46 @@
     "payload_ref": {
       "description": "Points at a payload in the protected evidence store. The payload itself never appears in a record.",
       "type": "object",
-      "required": ["store", "object", "digest", "size_bytes"],
+      "required": ["store", "object", "digest", "size_bytes", "omissions"],
       "properties": {
         "store": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
         "object": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
         "digest": { "$ref": "#/$defs/digest" },
-        "size_bytes": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" }
+        "size_bytes": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" },
+        "omissions": {
+          "description": "Why parts of the captured payload are missing from the stored copy. Empty when the copy is whole. The digest and size describe the stored copy.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["suspected_credential", "declared_sensitive", "capture_policy", "exceeds_limit"] }
+        }
+      },
+      "additionalProperties": false
+    },
+    "operation_payloads": {
+      "description": "References to what a mediated operation was asked to send. The host or broker observed that these bytes were passed, not that their content is true.",
+      "type": "object",
+      "required": ["prompt", "tool_input"],
+      "properties": {
+        "prompt": {
+          "$ref": "#/$defs/fact",
+          "properties": {
+            "value": { "$ref": "#/$defs/payload_ref" },
+            "reason": {
+              "enum": ["not_applicable", "not_observed", "not_observable", "capture_policy", "redacted", "unknown"]
+            }
+          },
+          "x-sensitivity": "protected"
+        },
+        "tool_input": {
+          "$ref": "#/$defs/fact",
+          "properties": {
+            "value": { "$ref": "#/$defs/payload_ref" },
+            "reason": {
+              "enum": ["not_applicable", "not_observed", "not_observable", "capture_policy", "redacted", "unknown"]
+            }
+          },
+          "x-sensitivity": "protected"
+        }
       },
       "additionalProperties": false
     },
@@ -569,6 +603,8 @@
     "decision_body": {
       "type": "object",
       "required": [
+        "requested_at",
+        "payloads",
         "operation",
         "resource",
         "decision",
@@ -580,6 +616,15 @@
         "expires_at"
       ],
       "properties": {
+        "requested_at": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/timestamp" },
+            "reason": { "enum": ["not_observed", "unknown"] }
+          },
+          "x-sensitivity": "routine"
+        },
+        "payloads": { "$ref": "#/$defs/operation_payloads" },
         "operation": {
           "$ref": "#/$defs/fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/token" } },

@@ -164,8 +164,8 @@
       "value": {
         "convention": "posix",
         "string": {
-          "encoding": "utf8",
-          "data": "/workspace"
+          "encoding": "base64",
+          "data": "L3dvcmsv/w=="
         }
       },
       "source": "host_observed"

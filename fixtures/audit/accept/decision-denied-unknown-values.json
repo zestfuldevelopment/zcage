@@ -99,6 +99,20 @@
     }
   },
   "body": {
+    "requested_at": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
+    "payloads": {
+      "prompt": {
+        "status": "absent",
+        "reason": "not_applicable"
+      },
+      "tool_input": {
+        "status": "absent",
+        "reason": "not_applicable"
+      }
+    },
     "operation": {
       "status": "present",
       "value": "launch",

@@ -52,7 +52,7 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 
 | Event type | Phase | Must be present | May be absent with a reason |
 | --- | --- | --- | --- |
-| `authorization.decision` | standalone | Operation, decision, reason code, requested, granted and withheld rights | Resource, authority generation, expiry |
+| `authorization.decision` | standalone | Operation, decision, reason code, requested, granted and withheld rights | Request time, prompt and tool input references, resource, authority generation, expiry |
 | `launch.intent` | intent | Authorization event, profile, arguments, guest visibility | Executable, working directory |
 | `execution.started` | progress | Intent link | Start time |
 | `cancellation.request` | progress | Intent link | Trigger, requester |
@@ -69,8 +69,8 @@ The contract's dimensions map to the record as follows.
 | Dimension | Where it lives |
 | --- | --- |
 | Who | `who`, plus `claimed_identity` as a statement |
-| What | `event_type` and `body` |
-| When | `event_time`, `ingestion.ingested_at`, and start, end and elapsed time in the outcome |
+| What | `event_type` and `body`, including `payloads` in `authorization.decision` |
+| When | Request: `requested_at` in `authorization.decision`. Decision: that record's `event_time`. Start, end and elapsed time: the outcome. Ingestion: `ingestion.ingested_at` |
 | Where | `where`, plus `working_directory` in `launch.intent` |
 | Why | `why`, plus `rationale` as a statement |
 | Cost | `body.cost` in `execution.outcome` |
@@ -91,7 +91,7 @@ An intent with no outcome is open. Readers show it as unresolved and never as su
 
 ## Time, producers and gaps
 
-`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. Use `elapsed_us`, from a monotonic clock, for duration.
+`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. `requested_at` is when the host received the initiating request. Only the decision records it, and later events reach it through `request_id`. Use `elapsed_us`, from a monotonic clock, for duration.
 
 A producer has an `id`, a new random `epoch` each time it starts, and a `sequence` that begins at 1 in each epoch. A restart therefore looks like neither a gap nor a duplicate. `log_position` is the collector's own sequence across all producers.
 
@@ -110,7 +110,9 @@ A producer that never restarts and has no open intent can still lose its last re
 | `posix` | The argument vector, including argument zero | `utf8`, or `base64` of the raw bytes |
 | `windows` | The command line, as segments that concatenate to the exact string | `utf8`, or `utf16le_base64` for unpaired surrogates |
 
-A Windows process receives one string, so its vector is always derived. `method` says whether the launcher held the vector and quoted it, or which parser split the string. Writers use `utf8` whenever the text is well formed, so equal arguments have equal records.
+A Windows process receives one string, so its vector is always derived. `method` says whether the launcher held the vector and quoted it, or which parser split the string. `utf8` is required whenever the text is well formed, so equal arguments have equal records and readable text cannot hide behind base64.
+
+The schema checks base64 syntax only. The checker also decodes each argument and path. It refuses a NUL, half a UTF-16 code unit, base64 that is not canonical, and text that should have been `utf8`. Any other reader or collector must do the same.
 
 A sensitive argument is replaced in place by `{"encoding": "withheld", "withheld_reason": …}`. Position and count survive, and its length and digest are not recorded. The reasons are `suspected_credential`, `declared_sensitive`, `capture_policy` and `exceeds_limit`. On Windows, an argument withheld from the vector must also be withheld from the command line, and the reverse.
 
@@ -121,9 +123,22 @@ Detecting credentials in arguments is best effort. An undetected one will be rec
 Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester, snapshot digest, destination, executable, arguments, working directory and all workload statements.
+- `protected` fields stay in the evidence store: caller, requester, snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, and all workload statements.
 
-Prompts, tool inputs and rationale text never appear in a record. The record holds a reference with a digest and size. The digest is protected too, because it would let a reader confirm a guess at short content. Credentials belong in neither class.
+Credentials belong in neither class.
+
+## Prompts and tool inputs
+
+Prompts, tool inputs and rationale text never appear in a record. The record holds a reference to the evidence store: `store`, `object`, `digest`, `size_bytes` and `omissions`. The digest is protected too, because it would let a reader confirm a guess at short content.
+
+`authorization.decision` has a `payloads` member with `prompt` and `tool_input`. Their source is the host or the broker that passed the bytes on. That establishes what was sent, not that it is true. Agent rationale stays a workload statement.
+
+Omissions are recorded at two levels:
+
+- **Whole payload missing:** the reference is absent with a reason, such as `capture_policy` or `not_observable`. A launch with no prompt or tool input says `not_applicable`.
+- **Part of it missing:** `omissions` lists why, using the same reasons as withheld arguments. An empty list means the stored copy is whole. The digest and size describe the stored copy.
+
+The record's `producer` is the one asserting any omission. The `decision-mediated-operation` fixture shows both levels. Capturing the payloads is SEC-AUD-007 at ZB-M3, and event types added there for mediated operations use the same form.
 
 ## Versions and unknown types
 
@@ -135,7 +150,7 @@ When the version is known and the type is not, the reader checks the envelope on
 
 ## Provisional until the decision contract is stable
 
-Fields marked `x-provisional` follow the decision contract: the whole body of `authorization.decision`, `why.policy_revision` and `why.policy_rule`. Reason codes and rights are checked only as lowercase tokens for now, and the ones in the fixtures are placeholders. When the contract settles they become closed lists, and the version becomes `zcage.audit/v1`.
+Fields marked `x-provisional` follow the decision contract: the body of `authorization.decision` except `requested_at` and `payloads`, `why.policy_revision` and `why.policy_rule`. Reason codes and rights are checked only as lowercase tokens for now, and the ones in the fixtures are placeholders. When the contract settles they become closed lists, and the version becomes `zcage.audit/v1`.
 
 ## What this does not check
 
@@ -148,7 +163,6 @@ The schema judges one record at a time. A valid record can still be false. These
 | Sequences have no gaps, and links name records that exist and belong to the same request | SEC-AUD-004 |
 | Each intent has one final outcome | SEC-AUD-005 |
 | Withheld Windows segments and arguments cover the same text | SEC-AUD-003 |
-| `base64` is used only for text that is not valid UTF-8 | SEC-AUD-003 |
 | Stored records were not altered or removed. There is no hash chain in the record | SEC-AUD-004 |
 
 Readers must also refuse duplicate member names, because JSON parsers resolve them differently. The checker does. Viewers must escape workload text before showing it.
