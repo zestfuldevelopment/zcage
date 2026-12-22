@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:zcage:schema:audit:event:v1alpha1",
   "title": "zcage audit event",
-  "description": "A stored audit record of a known event type. Fields marked x-provisional follow the decision contract and may change until it is stable.",
+  "description": "A stored audit record of a known event type. Decision fields follow docs/design/decision-contract.md.",
   "$ref": "urn:zcage:schema:audit:envelope:v1alpha1",
   "properties": {
     "schema_version": true,
@@ -598,8 +598,7 @@
         "policy_revision": {
           "$ref": "#/$defs/host_fact",
           "properties": { "value": { "$ref": "#/$defs/digest" }, "reason": { "enum": ["not_observed", "unknown"] } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "policy_rules": {
           "$ref": "#/$defs/host_fact",
@@ -612,8 +611,7 @@
             },
             "reason": { "enum": ["not_applicable", "unknown"] }
           },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "approval": {
           "$ref": "#/$defs/host_fact",
@@ -757,14 +755,12 @@
         "operation": {
           "$ref": "#/$defs/fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/token" } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "decision": {
           "$ref": "#/$defs/fact",
           "properties": { "status": { "const": "present" }, "value": { "enum": ["granted", "denied"] } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "reason": {
           "$ref": "#/$defs/fact",
@@ -791,8 +787,7 @@
             },
             "reason": { "enum": ["not_applicable"] }
           },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "grant_id": {
           "$ref": "#/$defs/host_fact",
@@ -800,21 +795,18 @@
             "status": { "const": "present" },
             "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
           },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "requester": {
           "$ref": "#/$defs/host_fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/binding" } },
           "x-sensitivity": "protected",
-          "x-provisional": true,
           "description": "Who is asking. Protected like who.caller, because it can be the same identity."
         },
         "recipient": {
           "$ref": "#/$defs/host_fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/binding" } },
           "x-sensitivity": "routine",
-          "x-provisional": true,
           "description": "Would receive the grant."
         },
         "resource": {
@@ -831,68 +823,57 @@
             },
             "reason": { "enum": ["unknown"] }
           },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "rights_vocabulary": {
           "$ref": "#/$defs/fact",
           "properties": { "status": { "const": "present" }, "value": { "const": 1 } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "requested": {
           "$ref": "#/$defs/fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/requested_rights" } },
-          "x-sensitivity": "protected",
-          "x-provisional": true
+          "x-sensitivity": "protected"
         },
         "requested_delegable": {
           "$ref": "#/$defs/fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/requested_rights" } },
-          "x-sensitivity": "protected",
-          "x-provisional": true
+          "x-sensitivity": "protected"
         },
         "held": {
           "$ref": "#/$defs/fact",
           "properties": { "value": { "$ref": "#/$defs/rights" }, "reason": { "enum": ["not_applicable"] } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "delegable": {
           "$ref": "#/$defs/fact",
           "properties": { "value": { "$ref": "#/$defs/rights" }, "reason": { "enum": ["not_applicable"] } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "withheld": {
           "$ref": "#/$defs/fact",
           "properties": { "value": { "$ref": "#/$defs/rights" }, "reason": { "enum": ["not_applicable"] } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "generation": {
           "$ref": "#/$defs/host_fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/u64" } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "decided_at_unix_ms": {
           "$ref": "#/$defs/host_fact",
           "properties": { "value": { "$ref": "#/$defs/u64" }, "reason": { "enum": ["not_observed", "unknown"] } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "requested_expires_at_unix_ms": {
           "$ref": "#/$defs/fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/u64" } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         },
         "expires_at_unix_ms": {
           "$ref": "#/$defs/host_fact",
           "properties": { "value": { "$ref": "#/$defs/u64" }, "reason": { "enum": ["not_applicable"] } },
-          "x-sensitivity": "routine",
-          "x-provisional": true
+          "x-sensitivity": "routine"
         }
       },
       "additionalProperties": false,

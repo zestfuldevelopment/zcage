@@ -131,9 +131,9 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 
 ## Decisions
 
-> **Provisional.** These fields follow the draft decision contract (ZCAG-9), which has not been reviewed. They are marked `x-provisional` in the schema, as are `why.policy_revision` and `why.policy_rules`. Nothing writes these records yet, so the draft may change without a new version. The version becomes `zcage.audit/v1` when the contract is stable.
+`authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and the record gives the reason for what the core was given. If the loader rejects the document and the host supplies no accepted policy, the reason is `policy_unavailable`, with no policy revision. If the core receives a policy that holds an unknown right, the reason is `policy_invalid`, with that policy's revision.
 
-`authorization.decision` records what the policy core was given and what it returned.
+These records are still `zcage.audit/v1alpha1`. The version becomes `zcage.audit/v1` when the first writer ships at ZB-M1.
 
 | Contract field | In the record |
 | --- | --- |
@@ -141,6 +141,8 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 | `decided_at`, `requested_expires_at`, `expires_at` | `body`, with `_unix_ms` added to the name |
 | `parent_id` | `who.parent` |
 | `policy_revision` | `why.policy_revision` |
+
+`operation` is in `body` but is not a contract field. The host records it, and the policy core does not see it.
 
 - **A grant** has at least one held right, plus `delegable`, `withheld` and an expiry. It has no reason. A narrowed request is a grant with a non-empty `withheld`.
 - **A denial** has exactly one reason and none of those four fields.
