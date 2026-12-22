@@ -33,8 +33,8 @@ For each target under `ci/proofs/`:
    one that is not listed, turns the gate red, as does a patch that does not
    apply, does not compile or still verifies. The gate finds the function from
    where each error points and refuses a name that two functions share. Every
-   file in `mutants/` must be a break's `.patch`, `.expect` or `.control.patch`
-   under its exact name.
+   entry in `mutants/` must be a regular file (no links) that is a break's
+   `.patch`, `.expect` or `.control.patch` under its exact name.
 
 The self-tests under `ci/selftest/` then tamper with a copy of the stub and
 require the gate to fail for exactly the codes listed in each case's `expect`,

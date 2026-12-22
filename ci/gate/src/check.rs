@@ -326,52 +326,71 @@ fn verify_clean(core: &Path, library: &Library, target: &Path, log: bool) -> Vec
 }
 
 fn check_breaks(core: &Path, library: &Library, target: &Path) -> Vec<Finding> {
-    let entries = match files::entries(&target.join("mutants")) {
-        Ok(entries) => entries,
+    let (breaks, mut findings) = match list_breaks(&target.join("mutants")) {
+        Ok(listed) => listed,
         Err(error) => return vec![Finding::new("config.breaks", error)],
     };
-    let patches: Vec<&PathBuf> = entries
+    for case in breaks {
+        findings.extend(check_break(core, library, target, &case));
+    }
+    findings
+}
+
+struct Break {
+    patch: PathBuf,
+    control: Option<PathBuf>,
+}
+
+/// The breaks in `dir`, and what is wrong with the directory itself. Each entry
+/// must be a regular file that a break reads under its exact name: anything
+/// else would be skipped in silence.
+fn list_breaks(dir: &Path) -> Result<(Vec<Break>, Vec<Finding>), String> {
+    let entries = files::entries(dir)?;
+    let mut findings = Vec::new();
+    for path in &entries {
+        // Not followed: a dangling link would read as no file at all.
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            findings.push(Finding::new(
+                "config.not-a-file",
+                format!("{} is not a regular file", files::name(path)),
+            ));
+        }
+    }
+    let breaks: Vec<Break> = entries
         .iter()
         .filter(|p| {
             let name = files::name(p);
             name.ends_with(".patch") && !name.ends_with(".control.patch")
         })
+        .map(|patch| {
+            let control = patch.with_extension("control.patch");
+            Break {
+                patch: patch.clone(),
+                control: entries.contains(&control).then_some(control),
+            }
+        })
         .collect();
-    let present: BTreeSet<String> = patches.iter().map(|p| files::stem(p)).collect();
-    let mut findings: Vec<Finding> = REQUIRED_BREAKS
+    let present: BTreeSet<String> = breaks.iter().map(|b| files::stem(&b.patch)).collect();
+    findings.extend(
+        REQUIRED_BREAKS
+            .iter()
+            .filter(|id| !present.contains(**id))
+            .map(|id| Finding::new("config.break-missing", format!("no {id}.patch"))),
+    );
+    let used: BTreeSet<PathBuf> = breaks
         .iter()
-        .filter(|id| !present.contains(**id))
-        .map(|id| Finding::new("config.break-missing", format!("no {id}.patch")))
+        .flat_map(|b| ["patch", "expect", "control.patch"].map(|kind| b.patch.with_extension(kind)))
         .collect();
-    findings.extend(unused_files(&entries, &patches));
-    for patch in patches {
-        findings.extend(check_break(core, library, target, patch));
+    for path in entries.iter().filter(|path| !used.contains(*path)) {
+        let name = files::name(path);
+        let code = if name.ends_with(".control.patch") {
+            "config.orphan-control"
+        } else {
+            "config.unknown-file"
+        };
+        findings.push(Finding::new(code, format!("{name} belongs to no break")));
     }
-    findings
-}
-
-/// Every file among the breaks must be read by one, under its exact name. A
-/// misnamed control or expectation would otherwise be skipped in silence.
-fn unused_files(entries: &[PathBuf], patches: &[&PathBuf]) -> Vec<Finding> {
-    let used: BTreeSet<PathBuf> = patches
-        .iter()
-        .flat_map(|patch| {
-            ["patch", "expect", "control.patch"].map(|kind| patch.with_extension(kind))
-        })
-        .collect();
-    entries
-        .iter()
-        .filter(|path| !used.contains(*path))
-        .map(|path| {
-            let name = files::name(path);
-            let code = if name.ends_with(".control.patch") {
-                "config.orphan-control"
-            } else {
-                "config.unknown-file"
-            };
-            Finding::new(code, format!("{name} belongs to no break"))
-        })
-        .collect()
+    Ok((breaks, findings))
 }
 
 /// A break that needs a proof edit keeps it in `<id>.control.patch`. That edit
@@ -419,7 +438,8 @@ fn obligations(path: &Path) -> Result<Vec<Obligation>, String> {
     Ok(obligations)
 }
 
-fn check_break(core: &Path, library: &Library, target: &Path, patch: &Path) -> Vec<Finding> {
+fn check_break(core: &Path, library: &Library, target: &Path, case: &Break) -> Vec<Finding> {
+    let patch = &case.patch;
     let id = files::stem(patch);
     let fail = |code, detail: String| vec![Finding::new(code, format!("{id}: {detail}"))];
     let expected = match obligations(&patch.with_extension("expect")) {
@@ -433,9 +453,8 @@ fn check_break(core: &Path, library: &Library, target: &Path, patch: &Path) -> V
     if let Err(error) = files::copy_tree(core, copy.path()) {
         return fail("mutant.apply", error);
     }
-    let control = patch.with_extension("control.patch");
-    if control.exists() {
-        if let Err((code, detail)) = check_control(copy.path(), library, target, &control) {
+    if let Some(control) = &case.control {
+        if let Err((code, detail)) = check_control(copy.path(), library, target, control) {
             return fail(code, detail);
         }
         println!("break {id}: control verifies");
@@ -561,5 +580,26 @@ mod tests {
             ["manifest.dependency", "manifest.vstd-missing"]
         );
         assert!(check_dependencies(&json!([]), false).is_empty());
+    }
+
+    /// A control that cannot be read must not pass for no control at all. The
+    /// self-test copier refuses links, so this cannot be a self-test case.
+    #[test]
+    fn a_dangling_control_link_is_red() {
+        let dir = files::TempDir::new("dangling-control").unwrap();
+        for id in REQUIRED_BREAKS {
+            std::fs::write(dir.path().join(format!("{id}.patch")), "").unwrap();
+        }
+        let control = dir.path().join("drop-policy.control.patch");
+        std::os::unix::fs::symlink("no-such-fixture", &control).unwrap();
+
+        let (breaks, findings) = list_breaks(dir.path()).unwrap();
+        let codes: Vec<_> = findings.iter().map(|f| f.code).collect();
+        assert_eq!(codes, ["config.not-a-file"]);
+        let case = breaks
+            .iter()
+            .find(|b| files::stem(&b.patch) == "drop-policy")
+            .unwrap();
+        assert_eq!(case.control.as_deref(), Some(control.as_path()));
     }
 }

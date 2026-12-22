@@ -32,6 +32,9 @@ pub fn selftest(repo: &Path) -> Vec<Finding> {
 }
 
 fn run_case(repo: &Path, case: &Path) -> Result<(), String> {
+    // A dangling link would read as an absent patch, and a `pass` case would
+    // then pass without it.
+    files::tree(case)?;
     let copy = files::TempDir::new(&files::name(case))?;
     for part in STUB {
         files::copy_tree(&repo.join(part), &copy.path().join(part))?;
