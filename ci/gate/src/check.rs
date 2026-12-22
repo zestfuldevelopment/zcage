@@ -98,7 +98,7 @@ fn check_target(core: &Path, target: &Path, vstd_required: bool) -> Vec<Finding>
         Err(findings) => return findings,
     };
     let mut findings = lint_sources(core);
-    findings.extend(verify_clean(core, &library, target));
+    findings.extend(verify_clean(core, &library, target, true));
     if findings.is_empty() {
         findings.extend(check_breaks(core, &library, target));
     } else {
@@ -279,7 +279,8 @@ fn verify(crate_dir: &Path, library: &Library) -> Result<Run, String> {
     verus::run(crate_dir, &library.root, &library.name, &library.edition)
 }
 
-fn verify_clean(core: &Path, library: &Library, target: &Path) -> Vec<Finding> {
+/// Require `core` to verify completely, with every required function checked.
+fn verify_clean(core: &Path, library: &Library, target: &Path, log: bool) -> Vec<Finding> {
     let required = match required_functions(target) {
         Ok(required) => required,
         Err(error) => return vec![Finding::new("config.required-functions", error)],
@@ -306,7 +307,11 @@ fn verify_clean(core: &Path, library: &Library, target: &Path) -> Vec<Finding> {
     }
     for (mode, name) in required {
         match run.functions.get(&name) {
-            Some(f) if f.success && f.mode == mode => println!("verified {mode} {name}"),
+            Some(f) if f.success && f.mode == mode => {
+                if log {
+                    println!("verified {mode} {name}");
+                }
+            }
             Some(f) => findings.push(Finding::new(
                 "verify.required-failed",
                 format!("{name}: mode {}, success {}", f.mode, f.success),
@@ -321,23 +326,56 @@ fn verify_clean(core: &Path, library: &Library, target: &Path) -> Vec<Finding> {
 }
 
 fn check_breaks(core: &Path, library: &Library, target: &Path) -> Vec<Finding> {
-    let patches: Vec<PathBuf> = match files::entries(&target.join("mutants")) {
-        Ok(entries) => entries
-            .into_iter()
-            .filter(|p| p.extension().is_some_and(|e| e == "patch"))
-            .collect(),
-        Err(error) => return vec![Finding::new("config.breaks", error)],
-    };
+    let (controls, patches): (Vec<PathBuf>, Vec<PathBuf>) =
+        match files::entries(&target.join("mutants")) {
+            Ok(entries) => entries
+                .into_iter()
+                .filter(|p| p.extension().is_some_and(|e| e == "patch"))
+                .partition(|p| files::stem(p).ends_with(".control")),
+            Err(error) => return vec![Finding::new("config.breaks", error)],
+        };
     let present: BTreeSet<String> = patches.iter().map(|p| files::stem(p)).collect();
     let mut findings: Vec<Finding> = REQUIRED_BREAKS
         .iter()
         .filter(|id| !present.contains(**id))
         .map(|id| Finding::new("config.break-missing", format!("no {id}.patch")))
         .collect();
+    for control in &controls {
+        let id = files::stem(control);
+        let id = id.trim_end_matches(".control");
+        if !present.contains(id) {
+            findings.push(Finding::new(
+                "config.orphan-control",
+                format!("{id}.control.patch has no {id}.patch"),
+            ));
+        }
+    }
     for patch in patches {
-        findings.extend(check_break(core, library, &patch));
+        findings.extend(check_break(core, library, target, &patch));
     }
     findings
+}
+
+/// A break that needs a proof edit keeps it in `<id>.control.patch`. That edit
+/// must verify on its own, or the failure could come from the edit and not from
+/// the break. The break then applies on top of it.
+fn check_control(
+    copy: &Path,
+    library: &Library,
+    target: &Path,
+    control: &Path,
+) -> Result<(), (&'static str, String)> {
+    files::apply(copy, control).map_err(|e| ("mutant.apply", e))?;
+    let mut problems = lint_sources(copy);
+    problems.extend(verify_clean(copy, library, target, false));
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let problems: Vec<String> = problems
+        .iter()
+        .map(|f| format!("[{}] {}", f.code, f.detail.trim_end()))
+        .collect();
+    Err(("mutant.control-failed", problems.join("\n")))
 }
 
 fn obligations(path: &Path) -> Result<Vec<Obligation>, String> {
@@ -363,7 +401,7 @@ fn obligations(path: &Path) -> Result<Vec<Obligation>, String> {
     Ok(obligations)
 }
 
-fn check_break(core: &Path, library: &Library, patch: &Path) -> Vec<Finding> {
+fn check_break(core: &Path, library: &Library, target: &Path, patch: &Path) -> Vec<Finding> {
     let id = files::stem(patch);
     let fail = |code, detail: String| vec![Finding::new(code, format!("{id}: {detail}"))];
     let expected = match obligations(&patch.with_extension("expect")) {
@@ -374,7 +412,17 @@ fn check_break(core: &Path, library: &Library, patch: &Path) -> Vec<Finding> {
         Ok(copy) => copy,
         Err(error) => return fail("mutant.apply", error),
     };
-    if let Err(error) = files::patched_copy(core, copy.path(), patch) {
+    if let Err(error) = files::copy_tree(core, copy.path()) {
+        return fail("mutant.apply", error);
+    }
+    let control = patch.with_extension("control.patch");
+    if control.exists() {
+        if let Err((code, detail)) = check_control(copy.path(), library, target, &control) {
+            return fail(code, detail);
+        }
+        println!("break {id}: control verifies");
+    }
+    if let Err(error) = files::apply(copy.path(), patch) {
         return fail("mutant.apply", error);
     }
     let run = match verify(copy.path(), library) {

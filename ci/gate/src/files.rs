@@ -96,11 +96,6 @@ pub fn apply(dir: &Path, patch: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn patched_copy(from: &Path, to: &Path, patch: &Path) -> Result<(), String> {
-    copy_tree(from, to)?;
-    apply(to, patch)
-}
-
 pub struct TempDir(PathBuf);
 
 impl TempDir {

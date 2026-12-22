@@ -35,8 +35,22 @@ For each target under `ci/proofs/`:
    where each error points and refuses a name that two functions share.
 
 The self-tests under `ci/selftest/` then tamper with a copy of the stub and
-require the gate to fail for exactly the codes listed in each case's `expect`.
-Their output in the CI log shows each red result.
+require the gate to fail for exactly the codes listed in each case's `expect`,
+or to pass where it says `pass`. Their output in the CI log shows each result.
+
+## Breaks that need a proof edit
+
+Some breaks fail at an `assert` or a loop invariant inside the function, before
+they reach the contract. Listing that step as the obligation is allowed. To show
+that the contract itself rejects the broken rule, the proof step has to be
+weakened as well, and a failure then proves something only if the same edit is
+harmless to the correct code. Removing an `assert` that the correct code needs
+fails with or without the break.
+
+Put every proof edit in `<id>.control.patch`. The gate applies it first and
+requires the result to pass the source rules and verify completely. `<id>.patch`
+is then a diff against that result and should change behaviour only. The gate
+does not check that it leaves proof steps alone, so review does.
 
 ## Add a target
 
@@ -44,6 +58,7 @@ Their output in the CI log shows each red result.
 ci/proofs/<name>/core                     path of the crate, e.g. crates/zcage-policy
 ci/proofs/<name>/required-functions.txt   `exec <path>` or `proof <path>` per line
 ci/proofs/<name>/mutants/<id>.patch       paths relative to the crate (a/src/...)
+ci/proofs/<name>/mutants/<id>.control.patch   optional, see below
 ci/proofs/<name>/mutants/<id>.expect      `function | diagnostic | failed clause`, the full set
 ```
 

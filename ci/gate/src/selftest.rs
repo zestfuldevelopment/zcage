@@ -1,7 +1,8 @@
 //! Tamper with a copy of the stub and require the gate to go red for exactly
 //! the stated reasons. A case under `ci/selftest/<name>/` has:
 //!
-//! - `expect`: the finding codes the gate must report, one per line
+//! - `expect`: the finding codes the gate must report, one per line, or `pass`
+//!   for a change the gate must accept
 //! - `source.patch` (optional): applied to the copied repository
 //! - `mutants/` (optional): copied over the stub's deliberate breaks
 
@@ -21,9 +22,9 @@ pub fn selftest(repo: &Path) -> Vec<Finding> {
     let mut findings = Vec::new();
     for case in cases {
         let name = files::name(&case);
-        println!("==== self-test {name}: the gate must fail");
+        println!("==== self-test {name}");
         match run_case(repo, &case) {
-            Ok(()) => println!("==== self-test {name}: failed as expected"),
+            Ok(()) => println!("==== self-test {name}: as expected"),
             Err(error) => findings.push(Finding::new("selftest.case", format!("{name}: {error}"))),
         }
     }
@@ -44,9 +45,12 @@ fn run_case(repo: &Path, case: &Path) -> Result<(), String> {
         files::copy_tree(&breaks, &copy.path().join("ci/proofs/stub-core/mutants"))?;
     }
     let expected = std::fs::read_to_string(case.join("expect")).map_err(|e| e.to_string())?;
-    let expected: BTreeSet<&str> = expected.split_whitespace().collect();
+    let mut expected: BTreeSet<&str> = expected.split_whitespace().collect();
     if expected.is_empty() {
         return Err("expect lists no codes".into());
+    }
+    if expected == BTreeSet::from(["pass"]) {
+        expected.clear();
     }
     let observed = check::check_all(copy.path());
     for finding in &observed {
