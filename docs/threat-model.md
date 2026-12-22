@@ -53,6 +53,7 @@ A guarantee holds only while every component in the second column behaves correc
 | --- | --- | --- |
 | A child receives rights only when the contract's whole [grant condition](design/decision-contract.md#theorem) holds, and then exactly those requested, delegable by the parent and allowed by policy. Every other request is denied. A live authorized parent and a shared right are not enough. For example, an expired request or a reused grant ID is denied | Policy core. Also the caller that supplies the request, grant ID, time, state, parent, policy and resource, and the Verus, solver and Rust compiler versions behind the proof | [SEC-AUTH-001], [SEC-POL-002], [SEC-PLAT-001] |
 | Only authorized policy is used | Policy store permissions, policy loader and the launcher's choice of source. Any process running as the owner, if the owner can write the store | [SEC-POL-001], [SEC-POL-004] |
+| The source of each setting is known. Stored policy, settings and audit data in an unknown format are refused unchanged, never replaced by defaults or an older copy | Settings loader, policy loader and audit writer, and the format check that each makes on its store | [SEC-CFG-001], [SEC-CFG-002] |
 | The proved decision is the one enforced | Launcher, brokers and resource resolver. The privileged helper, which acts on the launcher's instructions. No proof covers this link | [SEC-AUTH-005], [SEC-POL-003] |
 | A grant refers to the resource actually opened | Resource resolver and mount manager | [SEC-PLAT-004] |
 | A workload identity is genuine | Session supervisor and the host mechanism that identifies the caller | [SEC-AUTH-002] |
@@ -65,6 +66,7 @@ A guarantee holds only while every component in the second column behaves correc
 | No unmediated network traffic leaves | Launcher's network configuration, the backend and any host channel offered to the guest | [SEC-NET-001] |
 | Mediated traffic goes only to approved services | Egress gateway and its name resolution | [SEC-NET-002] |
 | Data leaves only for approved purposes | Data policy broker, the source classification it is given and the owner's permission | [SEC-FLOW-001] |
+| An answer about a destination is never taken as permission when it is unknown, expired or meant for another session, destination or purpose | Data policy broker, host clock and the notice of changes. Also the program that asked, because zcage does not enforce what that program then sends | [SEC-FLOW-002] |
 | Host credentials and brokered secrets stay out of the sandbox. A secret inside a selected input is not covered | Launcher's allowlist and credential broker | [SEC-ISO-002], [SEC-CRED-001] |
 | CPU, memory, disk I/O and storage stay within the task's limits | Host cgroup controllers or VMM limiters, the mount manager for storage size, and the launcher that configures them | [SEC-RES-001], [SEC-FS-001] |
 | The number of processes across the task and its descendants stays within its limit | gVisor: the Sentry and the launcher that sets its limit. MicroVM: the guest kernel and the guest init that sets its limit. A host cgroup alone cannot enforce this. [Unresolved for every backend](#process-count-limit-by-backend) | [SEC-RES-001], [SEC-PLAT-002] |
@@ -81,6 +83,7 @@ A guarantee holds only while every component in the second column behaves correc
 | A verification result is independent | Independent verifier, its check definitions and its own sandbox | [SEC-VER-001] |
 | Unsupported guarantees are refused | Backend preflight, backend selector and the conformance suite | [SEC-ISO-001], [SEC-PLAT-002], [SEC-PLAT-003], [SEC-PLAT-005], [SEC-GOV-002] |
 | Published claims match the evidence | Release engineering, CI and the reviewers | [SEC-GOV-003], [SEC-GOV-004], [SEC-GOV-005] |
+| A released artifact can be rebuilt from its record | Release engineering, the record itself, and the toolchain and locked dependencies it names | [SEC-GOV-006] |
 
 ## Host processes able to bypass zcage
 
@@ -390,8 +393,8 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 
 **Integrity of proof evidence.** Whoever can change the proof workflow can change what a passing result means.
 
-- **Covered by:** [SEC-GOV-004]. At ZB-M0 every change to a proof file has the proof owner's recorded approval, and the project owner looks over the full list. GitHub must enforce the proof owner's approval before the first public release, which includes a preview. That check is at ZB-M1.
-- **What remains:** Since 22 December 2026 the proof check must pass before a change reaches `main`, with no bypass. Review is not enforced, so a pull request can still change the check that judges it. **Until GitHub enforces the approval, review can catch a weakened proof check, but nothing technically prevents one from being merged.** Agents work under the owner's login and have the owner's GitHub access. Any of them could merge a change or switch the protection off. A separate GitHub account for the agents would not fix this alone, because they could still use the owner's credentials to approve. They have to be separated from those credentials. How to do that is an [open decision](#open-decisions). Repository administrators, who can change these settings, and the CI provider stay trusted.
+- **Covered by:** [SEC-GOV-004]. At ZB-M0 every change to a proof file has the proof owner's recorded approval, and the project owner looks over the full list. GitHub must enforce the proof owner's approval before the first public release, which includes a preview. That check is at ZB-M1. The proof owner is the project's independent reviewer at ZB-M0 and the project owner from the first public release.
+- **What remains:** The independent reviewer was designated on 22 December 2026, after the earlier approvals were given. The reviewer is independent by role but shares the authors' login, so GitHub cannot tell their approvals apart. Since 22 December 2026 the proof check must pass before a change reaches `main`, with no bypass. Review is not enforced, so a pull request can still change the check that judges it. **Until GitHub enforces the approval, review can catch a weakened proof check, but nothing technically prevents one from being merged.** Agents work under the owner's login and have the owner's GitHub access. Any of them could merge a change or switch the protection off. A separate GitHub account for the agents would not fix this alone, because they could still use the owner's credentials to approve. They have to be separated from those credentials. How to do that is an [open decision](#open-decisions). Repository administrators, who can change these settings, and the CI provider stay trusted.
 
 ### GAP-10
 
@@ -465,6 +468,7 @@ Answered on 22 December 2026:
 | How is a policy that contains an unknown right treated? | It is rejected whole. The loader refuses it, and the core denies every request under it. See the [decision contract](design/decision-contract.md#tightening-a-policy) |
 | Must the proof check pass before a change reaches `main`? | Yes, with no bypass for administrators. Independent review is not enforced yet. See [GAP-09] |
 | When must GitHub enforce the proof owner's approval? | Before the first public release, no longer at ZB-M0. Until then each approval is recorded, and the owner looks over the list of proof-file changes before ZB-M0 closes. See [SEC-GOV-004] |
+| Who is the proof owner? | The project's independent reviewer for ZB-M0, and the project owner from the first public release. See [GAP-09] |
 
 ## Keeping this current
 
@@ -475,10 +479,13 @@ Review this document when a boundary, backend, privileged component or external 
 [SEC-GOV-003]: requirements.md#sec-gov-003
 [SEC-GOV-004]: requirements.md#sec-gov-004
 [SEC-GOV-005]: requirements.md#sec-gov-005
+[SEC-GOV-006]: requirements.md#sec-gov-006
 [SEC-POL-001]: requirements.md#sec-pol-001
 [SEC-POL-002]: requirements.md#sec-pol-002
 [SEC-POL-003]: requirements.md#sec-pol-003
 [SEC-POL-004]: requirements.md#sec-pol-004
+[SEC-CFG-001]: requirements.md#sec-cfg-001
+[SEC-CFG-002]: requirements.md#sec-cfg-002
 [SEC-AUTH-001]: requirements.md#sec-auth-001
 [SEC-AUTH-002]: requirements.md#sec-auth-002
 [SEC-AUTH-003]: requirements.md#sec-auth-003
@@ -495,6 +502,7 @@ Review this document when a boundary, backend, privileged component or external 
 [SEC-NET-001]: requirements.md#sec-net-001
 [SEC-NET-002]: requirements.md#sec-net-002
 [SEC-FLOW-001]: requirements.md#sec-flow-001
+[SEC-FLOW-002]: requirements.md#sec-flow-002
 [SEC-CRED-001]: requirements.md#sec-cred-001
 [SEC-RES-001]: requirements.md#sec-res-001
 [SEC-RES-002]: requirements.md#sec-res-002
