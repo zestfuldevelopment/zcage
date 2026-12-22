@@ -191,7 +191,7 @@ pub enum Decision {
 pub struct Outcome { pub decision: Decision, pub next: State }
 ```
 
-Only the core can make a `Grant`. Its fields are private, and it has no default, copy or deserialization. Enforcement code must accept a `Grant` and nothing weaker.
+Only the core can make a `Grant`. Its fields are private, and it has no default, copy or deserialization. The core provides functions that return its contents, and none that change them. Enforcement code must accept a `Grant` and nothing weaker.
 
 - The child expires at the requested time or with its parent, whichever is earlier.
 - The child's delegable rights are those the request asked to make delegable, limited to the rights the child holds.
@@ -551,6 +551,8 @@ The scratch implementation was then broken in 26 ways, one at a time. Each one c
 Of these, 24 failed on a stated postcondition. The other two stopped first at a proof step inside the scratch code: allowing everything when there are no rules, and counting rules for another subject. With that step relaxed, both failed on the postcondition.
 
 A change to the contract's own meaning also fails. `decide` meets the contract and `one_outcome` allows one answer for each input, so a contract that means something else breaks one of the two. As a check, 48 single changes were made to it: dropping one condition, moving the expiry boundary, reading a missing time as zero, or making one reason never apply. All but one failed verification. The exception drops `!grantable` from `correct`, which `first_reason` implies. It stays because it states the rule directly.
+
+Code outside the core was compiled against the same types. Code that uses a grant returned by `decide` compiles. Nine attempts to get one another way do not: building it, building it from another grant, taking a default, copying, cloning, changing its rights, changing its expiry, converting a stored `Authority` and parsing text.
 
 This shows that the theorem can be proved and that it rejects these mistakes. It is not evidence for the production core, which does not exist yet, so the matrix rows stay Pending.
 
