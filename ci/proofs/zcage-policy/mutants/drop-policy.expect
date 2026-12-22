@@ -1,0 +1,2 @@
+zcage_policy::decision::judge | postcondition not satisfied | correct(*state, *request, Outcome { decision, next: *state })
+zcage_policy::decision::judge | assertion failed | exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)

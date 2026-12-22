@@ -1,0 +1,1 @@
+zcage_policy::rights::RightSet::with | postcondition not satisfied | forall|other: Right| #[trigger] set.has(other) <==> self.has(other) || other == right

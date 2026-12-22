@@ -1,0 +1,15 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -124,11 +124,6 @@
+     if !(parent.holder == request.requester) { return Decision::Denied(Reason::ParentNotHeld); }
+     if !(parent.resource == resource) { return Decision::Denied(Reason::ParentResourceMismatch); }
+     if !parent.is_well_formed() { return Decision::Denied(Reason::ParentInvalid); }
+-    match parent.standing {
+-        Standing::Terminated => return Decision::Denied(Reason::ParentTerminated),
+-        Standing::Revoked => return Decision::Denied(Reason::ParentRevoked),
+-        Standing::Active => {},
+-    }
+     if parent.expires_at.0 <= now.0 { return Decision::Denied(Reason::ParentExpired); }
+     if request.expires_at.0 <= now.0 { return Decision::Denied(Reason::RequestExpired); }
+ 

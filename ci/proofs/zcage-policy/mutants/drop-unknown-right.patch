@@ -1,0 +1,13 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -114,9 +114,6 @@
+         None => return Decision::Denied(Reason::ResourceUnresolved),
+         Some(resource) => resource,
+     };
+-    if request.rights.0.unknown_for(resource.kind) || request.delegable.0.unknown_for(resource.kind) {
+-        return Decision::Denied(Reason::RightUnknown);
+-    }
+     let parent = match state.sole(request.parent) {
+         None => return Decision::Denied(Reason::ParentUnknown),
+         Some(parent) => parent,
