@@ -157,7 +157,7 @@ Isolate task memory, processes, IPC, storage and control channels from peers. Gi
 
 ### SEC-ISO-005
 
-Where a backend needs a privileged component on the host, limit it to a fixed set of operations. Authenticate its callers, reject caller-supplied paths and options, and read its inputs only from locations that unprivileged users cannot write. Review it separately.
+Where a backend needs a privileged component on the host, limit it to a fixed set of operations. Authenticate its callers, reject caller-supplied paths and options, and read its own binaries and configuration only from locations that unprivileged users cannot write. Never open task files with its own privilege. Review it separately.
 
 *Project decision, 22 December 2026: zcage may use root on the host at run time through a small helper.*
 
