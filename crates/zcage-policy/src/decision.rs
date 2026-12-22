@@ -8,38 +8,8 @@ use vstd::prelude::*;
 verus! {
 
 /// Proof that `decide` allowed a delegation. It takes effect only once the host
-/// commits it. No code outside this module can make or change one:
-///
-/// ```
-/// use zcage_policy::*;
-/// fn holder(grant: &Grant) -> Holder { grant.get_authority().holder }
-/// ```
-/// ```compile_fail,E0451
-/// use zcage_policy::*;
-/// fn build(authority: Authority, policy_revision: PolicyRevision, generation: Generation) -> Grant {
-///     Grant { authority, policy_revision, generation }
-/// }
-/// ```
-/// ```compile_fail,E0616
-/// use zcage_policy::*;
-/// fn change(grant: &mut Grant, authority: Authority) { grant.authority = authority; }
-/// ```
-/// ```compile_fail,E0507
-/// use zcage_policy::*;
-/// fn copy(grant: &Grant) -> Grant { *grant }
-/// ```
-/// ```compile_fail,E0277
-/// fn is_clone<T: Clone>() {}
-/// fn check() { is_clone::<zcage_policy::Grant>() }
-/// ```
-/// ```compile_fail,E0277
-/// fn is_default<T: Default>() {}
-/// fn check() { is_default::<zcage_policy::Grant>() }
-/// ```
-/// ```compile_fail,E0277
-/// use zcage_policy::*;
-/// fn convert(authority: Authority) -> Grant { authority.into() }
-/// ```
+/// commits it. No code outside this module can make or change one. The examples in
+/// `seal.rs` test that.
 pub struct Grant { authority: Authority, policy_revision: PolicyRevision, generation: Generation }
 
 impl Grant {
