@@ -4,7 +4,7 @@
 
 The first target is a Linux sandbox that can read selected inputs, write to private scratch space and finish without modifying the original files. A small Rust authorization core will use Verus to check delegation rules.
 
-> **Design stage.** This repository contains specifications and acceptance criteria. There is no runnable release yet. Never rely on this design alone to run untrusted code. No isolation backend or proof has been delivered.
+> **Design stage.** This repository contains specifications and acceptance criteria. There is no runnable release yet. Never rely on this design alone to run untrusted code. The authorization core is proved against its contract, but nothing calls it yet, so it protects nothing. No isolation backend has been delivered.
 
 ## Proposed usage
 

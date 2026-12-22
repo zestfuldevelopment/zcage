@@ -234,6 +234,8 @@ The record's `producer` is the one asserting any omission. The `decision-mediate
 
 A reader refuses a record whose `schema_version` it does not know, reports it, and keeps the original bytes.
 
+A writer refuses as well. It adds nothing to a store whose format it does not know, and leaves its bytes unchanged. It never starts a new store or uses an older copy instead ([SEC-CFG-002](../requirements.md#sec-cfg-002)). Without a usable store no workload starts, and preflight names the store as the unmet prerequisite ([SEC-PLAT-002](../requirements.md#sec-plat-002)). Running work can still be cancelled and stopped ([SEC-AUD-005](../requirements.md#sec-aud-005)). No writer exists before ZB-M1.
+
 A new event type does not change the version. Any change to the envelope or an existing type does, including a new decision reason or any other enum value. The reason list therefore needs no version of its own. A new type must not change the meaning of an existing record.
 
 When the version is known and the type is not, the reader checks the envelope only and gives a third verdict, `Unrecognised`. It then keeps the record, counts its sequence, treats its contents as protected and draws no conclusion from it. An unrecognised record never closes an intent. The collector must refuse unrecognised types from its own producers, because a misspelt type looks the same as a new one.
