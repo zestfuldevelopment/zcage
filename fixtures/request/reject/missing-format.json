@@ -1,0 +1,6 @@
+{
+  "parent": "10",
+  "rights": ["read"],
+  "delegable": [],
+  "expires_at_unix_ms": "150"
+}

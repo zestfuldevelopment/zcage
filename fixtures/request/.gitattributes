@@ -1,0 +1,2 @@
+# Some fixtures hold deliberate bytes, so git must not convert line endings.
+* -text

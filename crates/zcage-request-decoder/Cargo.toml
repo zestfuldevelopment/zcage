@@ -1,0 +1,13 @@
+[package]
+name = "zcage-request-decoder"
+version = "0.0.0"
+description = "Turns untrusted request text into a request for the policy core, or refuses it. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+serde = "1"
+serde_json = "1"
+zcage-policy = { path = "../zcage-policy" }
