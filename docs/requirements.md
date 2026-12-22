@@ -81,7 +81,9 @@ Publish independently reviewed evidence, trusted assumptions, unverified gaps an
 
 Require independent review by a designated proof owner before merging any change to the proof workflow, specifications, required-proof list, assumption list, negative tests or toolchain pins. Give jobs that run unreviewed changes read-only access and no secrets. Keep proof evidence with the release it supports.
 
-[CI and repository administration · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `TRIE`
+*Project decision, 22 December 2026: GitHub must enforce the proof owner's approval before the first public release, no longer at ZB-M0. Any build offered to people outside the project counts as a public release, including a preview. Until then the approval is recorded, but nothing technically prevents an unreviewed merge.*
+
+[CI and repository administration · ZB-M0, ZB-M1](verification-matrix.md#zb-m0) · STRIDE `TRIE`
 
 ### SEC-GOV-005
 
@@ -405,7 +407,7 @@ The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requ
 | [GAP-06](threat-model.md#gap-06) | [SEC-RES-004](#sec-res-004) | None identified |
 | [GAP-07](threat-model.md#gap-07) | [SEC-AUD-008](#sec-aud-008) and a stronger check for [SEC-AUD-004](#sec-aud-004) | Root and equivalent users can alter evidence |
 | [GAP-08](threat-model.md#gap-08) | [SEC-GOV-005](#sec-gov-005) | A publisher can ship a flawed artifact that passes review |
-| [GAP-09](threat-model.md#gap-09) | [SEC-GOV-004](#sec-gov-004) | Repository administrators and the CI provider stay trusted |
+| [GAP-09](threat-model.md#gap-09) | [SEC-GOV-004](#sec-gov-004), enforced by GitHub before the first public release | Until then nothing technically prevents an unreviewed merge. Repository administrators and the CI provider stay trusted |
 | [GAP-10](threat-model.md#gap-10) | [SEC-AUTH-005](#sec-auth-005) | The integration check is planned for ZB-M1. Callers remain unproved |
 | [GAP-11](threat-model.md#gap-11) | Accepted residual risk, published with [SEC-ISO-004](#sec-iso-004) results | Hardware side channels between tasks. Do not run tasks that must not share hardware at the same time on one host |
 | [GAP-12](threat-model.md#gap-12) | [SEC-RES-004](#sec-res-004) | None identified |
