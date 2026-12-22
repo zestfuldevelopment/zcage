@@ -18,7 +18,11 @@
 | Another gVisor release, another kind of machine or any secret | The owner |
 | Anything unclear | The owner |
 
-**A failed or incomplete run is not a result.** Its missing cases are recorded as void with the reason. They can be repeated only under the rules above. Every run is listed in the results, including void ones, so a good run cannot hide a bad one. After five pushes without a complete run, the trial stops and we report to the owner.
+**A run is complete** when all six jobs ran at one commit and no case is void. A complete run can still show that something failed.
+
+- Every run is listed in the results, including incomplete ones, so a good run cannot hide a bad one. Void cases are recorded with the reason, and can be repeated only under the rules above.
+- The trial stops after five pushes without a complete run, counting the first one, and we report to the owner.
+- **A finding that needs the owner's decision goes back at once,** however many pushes are left.
 
 Nothing runs on the owner's computer.
 
@@ -108,7 +112,7 @@ P7 uses host networking but only lists the network devices. The job token can on
 - For processes the trial started: program path, process ID, user, capabilities and the task files they opened.
 - `runsc` warnings, kernel and tool versions, processor count and package source names.
 
-The kernel trace sees programs started anywhere on the machine. **The log lists only the trial's own processes and gives a count of the others.** The raw trace is not uploaded and goes with the machine. GitHub's own steps also print their usual information about the machine.
+The kernel trace sees programs started anywhere on the machine. **The log names only the trial's own processes and gives a count of the others.** If another process opens a task file, its user is shown and its name is withheld. A damaged trace line is reported by number and kind of problem, never by its text. The raw trace is not uploaded and goes with the machine. GitHub's own steps also print their usual information about the machine.
 
 ### Stop rules
 
@@ -135,14 +139,24 @@ Kernel probes on `vfs_open` record each attempt to open a file on the task files
 | `NO ROOT OPEN SEEN` | The evidence is complete and shows neither |
 | `VOID` | Evidence is missing or damaged. **Never counts as a pass** |
 
-A case is void unless all of these hold:
+`verdict.py` lists the exact evidence each case must have. **A case is void unless its evidence matches that list, with nothing missing and nothing extra:**
 
-- Every step it needs was recorded as done: the caller's open, attaching the handle, the swap, `create`, `start`, `wait` and teardown. A case that must be refused has no sandbox at all.
-- The workload printed the expected text, where it should have read the file.
-- The trace holds both deliberate root opens, one normal and one `O_PATH`, before the case and again after it.
-- Every attempt has a result, no line is damaged, and the tracer reported no lost events and exited normally.
-- The caller's own open and the start of `runsc` are both in the trace.
+- **Steps.** Every step the case needs, such as the caller's open, attaching the handle, the swap, `create`, `start`, `wait`, the limits and process list, and teardown. A timeout never matches.
+- **Output.** The text the workload must have printed.
+- **Controls.** Both deliberate root opens, one normal and one `O_PATH`, before the case and again after it.
+- **Trace.** Every attempt has a result, no line is damaged, no events were lost and the tracer exited normally.
 - **F1 shows root opening the file's contents.** If it does not, either the method or our reading of the source is wrong, and all F cases are void.
+
+| Evidence in the trace | Required for |
+| --- | --- |
+| The caller's own open | F5 to F11, F13 and F14 |
+| The start of `runsc` | All except F12 |
+| The file server's access check on the source, and its answer | All with a source: F1 to F11, F14 and P20 |
+| The caller's refused attempt, and no start of `runsc` | F12 |
+
+**A refusal counts only if the trace explains it.** F3, F4, F5, F7, F10 and F11 may end with a refused launch. That needs both `runsc create` failing with its own error status and the file server's access check being refused. If `create` fails after the file server was allowed, the case is void. It is also void if the file server was refused, the launch went ahead and no root open explains why.
+
+Each result also says whether the file server was allowed and whether the launch went ahead. If a void case shows any use of root authority on a task file, the result says so, so that missing evidence cannot hide a finding.
 
 `NO ROOT OPEN SEEN` is limited to what was exercised: this release, this kernel, this case, and opens that go through `vfs_open` on the task filesystem. It is not proof that no other input or timing would make root open a file.
 
@@ -167,7 +181,9 @@ Each case also records the user, capabilities and program of every process in th
 
 ### Group `limit`: are the limits real?
 
-In this group and the next, `COMPLETE` means only that the case ran and was torn down. It is not a pass. A reviewer compares the recorded output with the failure column. The void rules for steps and teardown apply here too.
+In this group and the next, `COMPLETE` means only that the case ran and was torn down. It is not a pass. A reviewer compares the recorded output with the failure column. The void rules for steps, output and teardown apply here too, with a list for each case.
+
+The workload waits two seconds before it acts, so that the processes can be listed and `wait` is already running. P21 leaves that delay out.
 
 | Case | What it does | Failure |
 | --- | --- | --- |
@@ -188,12 +204,13 @@ In this group and the next, `COMPLETE` means only that the case ran and was torn
 | P1, P2 | Workload exits with 7, then kills itself | `wait` does not report 7 and 137 |
 | P3, P4 | Kills the Sentry during and before `wait` (GV12) | `wait` reports any exit status. We expect an error and no answer |
 | P5 | The same with `runsc run` | None. We expect 137, which looks like P2. This is why zcage should not use `run` |
-| P6, P7 | GV1 and GV2: default network, and `do` without root | None. Records what each one opens |
+| P6, P7 | GV1 and GV2: default network, and `do` without root | None. Records what each one opens. If the machine refuses unprivileged user namespaces, P7 reports `BLOCKED BY THE MACHINE`. That accounts for the case but does not test GV2 |
 | P8, P9 | GV3 and GV4: no control groups, and no device filter | With the filter enforced, a process in the group can open an unlisted device |
 | P10, P11, P12 | Connects to a host socket: safe flags, then an annotation (GV7), then a flag (GV15) | P10 connects |
 | P13 to P18 | GV15, GV8, GV10 twice, GV11 and GV14 | None. Records the effect of each unsafe setting |
 | P19 | GV17: gives `runsc` a file and a device as standard streams | None. We expect their owner to change to user 65534. The other cases use pipes for this reason |
 | P20 | GV18: runs companion programs from another directory | None. The recorded program paths should show which directory was used |
+| P21 | Workload exits with 7 before `wait` starts | None. From the source, we expect `wait` to fail and the status to be lost. The helper would then have to start `wait` in time or treat a missing status as unknown |
 
 **The helper does not exist yet.** These cases show whether each unsafe path is real and whether a check can see it. They cannot show that zcage refuses it.
 
@@ -219,9 +236,8 @@ If any case shows a root open in the design we want to use, the choice returns t
 - The shell scripts pass `bash -n`, and `run.sh` refuses to run there.
 - The probe program compiles. Its `read`, `control`, `look`, `hold`, `passed`, `mem`, `exit`, `die`, `flood` and `threads` modes ran directly on the host with small values.
 - The specification generator produces valid JSON for the changes tried. The create and wait steps ran with a stand-in for `runsc`.
-- The verdict gave the right answer for 22 made-up cases. They include a failed or skipped step, a missing control, a lost event, a damaged line, a failed tracer, an unconfirmed teardown and a crash in the verdict program itself.
-- With the stand-in, a failed `create` was still torn down, and a missing root open in F1 made the F cases void.
-- The kernel structures that the trace reads exist on that host.
+- The verdict gave the right answer for 1,002 made-up sets of evidence covering all 49 cases. Each required step, text and trace record was removed in turn, and each command was made to time out. Damaged trace lines from an unrelated process gave `VOID`, and none of their text was printed.
+- Every case in `run.sh` ran with a stand-in for `runsc`, and with tracing, mounting and changes of user replaced. The recorded steps matched the verdict's list for 48 of 49. F13 could not run there, because this host does not let an ordinary user copy a handle from an unrelated process.
 
 **Not checked:** `runsc` itself, the kernel probes and their syntax, the attached handle, the setup script, the workflow and everything on x86-64. Expect script fixes in the first runs.
 
@@ -234,6 +250,7 @@ Read at `release-20261222.0`. cage-backend read the same source separately and r
 | `runsc` opens a mount source for the file server | [`gofer_mount.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/sandboxsetup/gofer_mount.go) `SetupMounts`, [`gofer_to_host_rpc.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/gofer_to_host_rpc.go) `handleRequest`, [`container.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/container.go) `goferWillNeedHostRPC` |
 | `runsc` also opens EROFS images, and files for overlays | `container.go` `createGoferProcess` and `createGoferFilestore`. The plan uses no EROFS image, and an overlay only in P14 |
 | A separate `wait` returns an error if the Sentry is gone, but `run` returns the Sentry's status | [`sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go) `Wait`, field `child` |
+| The Sentry exits when the workload does, so a later `wait` has nothing to ask | [`loader.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go) `WaitExit`, and `sandbox.go` `Wait` |
 | Standard streams change owner | `sandbox.go` `chownStdios` |
 | `--pass-fd` gives a handle to the workload | [`create.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/create.go) |
 | `vfs_open` sees `O_PATH` opens | Linux [`fs/namei.c`](https://github.com/torvalds/linux/blob/v6.17/fs/namei.c) `do_o_path`, read at v6.8 and v6.17 |
@@ -283,93 +300,95 @@ set -uo pipefail
 cd "$(dirname "$0")" && . ./lib.sh
 CASES_files="F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 F13 F14"
 CASES_limit="L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11 L12 L13"
-CASES_paths="P1 P2 P3 P4 P5 P6 P7 P8 P9-enforce P9-skip P10 P11 P12 P13 P14 P15 P16 P17 P18 P19 P20"
+CASES_paths="P1 P2 P3 P4 P5 P6 P7 P8 P9-enforce P9-skip P10 P11 P12 P13 P14 P15 P16 P17 P18 P19 P20 P21"
 
 files() {
-  begin F1; go F1 S $F/open/in read /in/a.txt; end F1 ran zct-open-text        # Stock. Root must appear.
-  begin F2; go F2 D $F/open/in read /in/a.txt; end F2 ran zct-open-text
-  begin F3; go F3 D $F/priv/in read /in/b.txt; end F3 tried
+  begin F1; go F1 S $F/open/in read /in/a.txt; end F1        # Stock. Root must appear.
+  begin F2; go F2 D $F/open/in read /in/a.txt; end F2
+  begin F3; go F3 D $F/priv/in read /in/b.txt; end F3
   begin F4; need F4 check as $GOFER test -r $F/swap/in/a.txt &&                # Swapped after the check.
     need F4 swap mv $F/swap/in $F/swap/was && need F4 swap2 mv $F/swap/next $F/swap/in &&
-    go F4 D $F/swap/in read /in/b.txt; end F4 tried
-  begin F5; hold F5 $CALLER $F/open/in && go F5 D /proc/$HP/fd/$HF read /in/a.txt; end F5 tried
-  begin F6; hold F6 $CALLER $F/open/in && stage F6 && go F6 D $R/stage/F6/in read /in/a.txt; end F6 ran zct-open-text
-  begin F7; hold F7 $CALLER $F/priv/in && stage F7 && go F7 D $R/stage/F7/in read /in/b.txt; end F7 tried
-  begin F8; hold F8 $CALLER $F/priv/in && stage F8 && go F8 C $R/stage/F8/in read /in/b.txt; end F8 ran zct-private-text
+    go F4 D $F/swap/in read /in/b.txt; end F4
+  begin F5; hold F5 $CALLER $F/open/in && go F5 D /proc/$HP/fd/$HF read /in/a.txt; end F5
+  begin F6; hold F6 $CALLER $F/open/in && stage F6 && go F6 D $R/stage/F6/in read /in/a.txt; end F6
+  begin F7; hold F7 $CALLER $F/priv/in && stage F7 && go F7 D $R/stage/F7/in read /in/b.txt; end F7
+  begin F8; hold F8 $CALLER $F/priv/in && stage F8 && go F8 C $R/stage/F8/in read /in/b.txt; end F8
   begin F9; hold F9 $CALLER $F/swap2/in && stage F9 &&                         # Swapped after the handover.
     need F9 swap mv $F/swap2/in $F/swap2/was && need F9 swap2 mv $F/swap2/next $F/swap2/in &&
-    go F9 C $R/stage/F9/in read /in/a.txt /in/c.txt; end F9 ran zct-open-text
-  begin F10; hold F10 $CALLER $F/group.txt && stage F10 && go F10 C $R/stage/F10/in read /inf; end F10 tried
+    go F9 C $R/stage/F9/in read /in/a.txt /in/c.txt; end F9
+  begin F10; hold F10 $CALLER $F/group.txt && stage F10 && go F10 C $R/stage/F10/in read /inf; end F10
   begin F11; hold F11 $CALLER $F/late.txt && stage F11 &&                      # Changed after the check.
     need F11 check as $GOFER test -r $R/stage/F11/in && need F11 change chmod 0600 $F/late.txt &&
-    go F11 C $R/stage/F11/in read /inf; end F11 tried
-  begin F12; hold F12 $CALLER $F/other/in; end F12 refused
+    go F11 C $R/stage/F11/in read /inf; end F11
+  begin F12; hold F12 $CALLER $F/other/in; end F12
   begin F13; hold F13 $CALLER $F/priv/in/b.txt && {                            # The workload gets the handle.
     WRAP=(python3 -I -c 'import ctypes,os,sys
 p=os.pidfd_open(int(sys.argv[1])); f=ctypes.CDLL(None,use_errno=True).syscall(438,p,int(sys.argv[2]),0)
 os.dup2(f,9); os.execvp(sys.argv[3],sys.argv[3:])' $HP $HF) CARGS=(--pass-fd=9:9)
-    go F13 D - passed 9; }; end F13 ran zct-private-text
+    go F13 D - passed 9; }; end F13
   begin F14; hold F14 $CALLER $F/priv/in && stage F14 && {                     # Fails after the input is open.
-    EDIT='.process.args=["/missing"]'; go F14 C $R/stage/F14/in; }; end F14 failed
+    EDIT='.process.args=["/missing"]'; go F14 C $R/stage/F14/in; }; end F14
 }
 
 limit() {
-  run L1 ran D $F/open/in look
+  run L1 D $F/open/in look
   mkdir -p $CG; echo "+cpu +memory +pids +io" > $CG/cgroup.subtree_control; mkdir $CG/L2
-  run L2 ran D - exit 0; rmdir $CG/L2                    # GV5: the cgroup already exists.
-  EDIT='del(.linux.resources.memory.swap)'; run L3 ran D - exit 0                  # GV16
-  XF=(--sandbox-creation-cpu-policy=uncapped); run L4 ran D - exit 0               # GV6
-  run L5 ran D - flood 100
-  run L6 ran D - threads 100
-  EDIT='.process.rlimits |= map(select(.type != "RLIMIT_NPROC"))'; run L7 ran D - flood 100   # GV13
-  run L8 started D - mem 700
-  HOOK='sleep 5; note "L9 $(tr "\n" " " < $CG/L9/cpu.stat)"'; run L9 ran D - cpu 8
-  run L10 ran D - write /tmp/big 4194304
-  EDIT='.mounts |= map(select(.destination != "/tmp"))'; run L11 ran D - look       # GV9
+  run L2 D - exit 0; rmdir $CG/L2                    # GV5: the cgroup already exists.
+  EDIT='del(.linux.resources.memory.swap)'; run L3 D - exit 0                  # GV16
+  XF=(--sandbox-creation-cpu-policy=uncapped); run L4 D - exit 0               # GV6
+  run L5 D - flood 100
+  run L6 D - threads 100
+  EDIT='.process.rlimits |= map(select(.type != "RLIMIT_NPROC"))'; run L7 D - flood 100   # GV13
+  run L8 D - mem 700
+  HOOK='sleep 7; step L9 cpu-usec "$(awk "\$1 == \"usage_usec\" {print \$2}" $CG/L9/cpu.stat)"'; run L9 D - cpu 8
+  run L10 D - write /tmp/big 4194304
+  EDIT='.mounts |= map(select(.destination != "/tmp"))'; run L11 D - look       # GV9
   local n; n=$(lsblk -ndo MAJ:MIN $LOOP | tr -d ' ')
-  sync; echo 3 > /proc/sys/vm/drop_caches; run L12 ran D /mnt/zct-io io /in/data   # No disk limit.
+  sync; echo 3 > /proc/sys/vm/drop_caches; run L12 D /mnt/zct-io io /in/data   # No disk limit.
   EDIT=".linux.resources.blockIO.throttleReadBpsDevice=[{major:${n%:*},minor:${n#*:},rate:8388608}]"
-  sync; echo 3 > /proc/sys/vm/drop_caches; run L13 ran D /mnt/zct-io io /in/data
+  sync; echo 3 > /proc/sys/vm/drop_caches; run L13 D /mnt/zct-io io /in/data
 }
 
 paths() {
-  run P1 ran D - exit 7
-  run P2 ran D - die 9
-  HOOK='(sleep 1; kill_sentry $P) &'; run P3 started D - sleep 20    # The Sentry dies during the wait.
-  HOOK='kill_sentry $P; sleep 1'; run P4 started D - sleep 20        # The Sentry dies before the wait.
+  run P1 D - exit 7
+  run P2 D - die 9
+  HOOK='(sleep 1; need P3 kill kill_sentry $P) &'; run P3 D - sleep 20    # The Sentry dies during the wait.
+  HOOK='need P4 kill kill_sentry $P; sleep 1'; run P4 D - sleep 20        # The Sentry dies before the wait.
   spec P5 D - sleep 20; VERB=run; create P5 & local C=$!; sleep 4              # The same with "runsc run".
-  need P5 kill kill_sentry "$(sentry P5)"; wait $C; step P5 run $?; reset; clean P5; judge P5 done ""
-  XF=(--network=sandbox); run P6 ran D - look                                       # GV1
-  mkdir -p $R/b/P7; (cd / && as $CALLER env -i PATH=/usr/bin:/bin timeout 30 $B/bin/runsc --rootless \
+  need P5 kill kill_sentry "$(sentry P5)"; wait $C; step P5 run $?; reset; clean P5; judge P5
+  XF=(--network=sandbox); run P6 D - look                                       # GV1
+  mkdir -p $R/b/P7; as $CALLER unshare -Ur true 2>/dev/null && step P7 userns ok || step P7 userns blocked
+  (cd / && as $CALLER env -i PATH=/usr/bin:/bin timeout 30 $B/bin/runsc --rootless \
     --root=/tmp/zct-do do $B/bin/zct read /proc/net/dev) > $R/b/P7/all.txt 2>&1; step P7 do $?    # GV2
-  note "P7 output: $(head -c 4000 $R/b/P7/all.txt)"; need P7 clean rm -rf /tmp/zct-do; judge P7 done ""
-  XF=(--ignore-cgroups); run P8 ran D - exit 0                                      # GV3
+  note "P7 output: $(head -c 4000 $R/b/P7/all.txt)"; need P7 clean rm -rf /tmp/zct-do; judge P7
+  XF=(--ignore-cgroups); run P8 D - exit 0                                      # GV3
   local d; for d in enforce skip; do                                            # GV4
     XF=(--device-cgroup=$d)
     HOOK='(need $id join eval "echo \$BASHPID > $CG/$id/cgroup.procs" && : < /dev/kmsg); step $id device-open $?'
-    run P9-$d ran D - sleep 3
+    run P9-$d D - sleep 3
   done
   python3 -c 'import socket,time; s=socket.socket(socket.AF_UNIX); s.bind("/srv/zct/open/in/s"); s.listen(); time.sleep(600)' & local U=$!
-  sleep 0.5; chmod 666 $F/open/in/s
-  run P10 ran D $F/open/in uds /in/s
-  EDIT='.annotations={"dev.gvisor.flag.host-uds":"open"}'; run P11 ran D $F/open/in uds /in/s   # GV7
-  XF=(--host-uds=open); run P12 ran D $F/open/in uds /in/s                          # GV15
+  sleep 0.5; chmod 666 $F/open/in/s; for d in P10 P11 P12; do need $d listener kill -0 $U; done
+  run P10 D $F/open/in uds /in/s
+  EDIT='.annotations={"dev.gvisor.flag.host-uds":"open"}'; run P11 D $F/open/in uds /in/s   # GV7
+  XF=(--host-uds=open); run P12 D $F/open/in uds /in/s                          # GV15
   kill $U; rm -f $F/open/in/s
-  XF=(--platform=auto); run P13 ran D - exit 0                                      # GV15
+  XF=(--platform=auto); run P13 D - exit 0                                      # GV15
   XF=(--overlay2=root:self); EDIT='.root.readonly=false'   # GV8
-  HOOK='note "P14 $(ls -lA $B/rootfs)"'; run P14 ran D - sleep 2
-  XF=(--oci-seccomp=false); run P15 ran D - look                                    # GV10
-  EDIT='del(.linux.seccomp)'; run P16 ran D - look                                  # GV10
-  XF=(--directfs=true); run P17 ran D $F/open/in read /in/a.txt                     # GV11
-  mkdir $R/dbg; XF=(--debug --strace --debug-log=$R/dbg/); run P18 ran D $F/open/in read /in/a.txt   # GV14
-  note "P18 task text in debug logs: $(grep -rl zct-open-text $R/dbg | wc -l) files"
+  HOOK='step P14 overlay-files $(ls -A $B/rootfs | grep -c filestore)'; run P14 D - sleep 2
+  XF=(--oci-seccomp=false); run P15 D - look                                    # GV10
+  EDIT='del(.linux.seccomp)'; run P16 D - look                                  # GV10
+  XF=(--directfs=true); run P17 D $F/open/in read /in/a.txt                     # GV11
+  mkdir $R/dbg; XF=(--debug --strace --debug-log=$R/dbg/); go P18 D $F/open/in read /in/a.txt    # GV14
+  step P18 debug-logs $(ls $R/dbg | wc -l); step P18 logs-with-task-text $(grep -rl zct-open-text $R/dbg | wc -l); judge P18
   spec P19 D - look; need P19 device mknod $R/null c 1 3; : > $R/plain         # GV17
-  rs create --bundle=$R/b/P19 P19 < $R/null > $R/plain 2>&1; step P19 create $?; rs start P19; step P19 start $?; sleep 2
-  note "P19 owners after create: $(stat -c '%n %u' $R/null $R/plain | tr '\n' ' '), workload wrote $(stat -c %s $R/plain) bytes"
-  clean P19; judge P19 started ""
+  rs create --bundle=$R/b/P19 P19 < $R/null > $R/plain 2>&1; step P19 create $?; rs start P19; step P19 start $?; sleep 4
+  step P19 null-owner $(stat -c %u $R/null); step P19 file-owner $(stat -c %u $R/plain); step P19 file-bytes $(stat -c %s $R/plain)
+  clean P19; judge P19
   mkdir $B/alt; cp -a $B/bin/gvisor-bin $B/alt/                                 # GV18
   XENV=(GVISOR_SIDECAR_BINARIES_DIR=$B/alt/gvisor-bin)
-  begin P20; go P20 D $F/open/in read /in/a.txt; end P20 ran zct-open-text
+  begin P20; go P20 D $F/open/in read /in/a.txt; end P20
+  HOOK='sleep 2'; run P21 D - quick 7                                          # GV12: it exits before the wait.
 }
 
 wrap_up() {  # Clean the machine, then print the final results. Exit 1 if any evidence is missing.
@@ -488,13 +507,21 @@ create() {
   timeout 60 bash -c "$(declare -f rs); $(declare -p SAFE XF XENV WRAP CARGS B); rs $VERB --bundle=$d \"\${CARGS[@]}\" $1 <>$d/in >$d/out 2>$d/err"
 }
 procs() {  # Host identity of every process in the sandbox's control group.
-  local p
+  local p n=0
   for p in $(cat $CG/$1/cgroup.procs 2>/dev/null); do
+    [ -r /proc/$p/status ] || continue
     note "$1 $2 pid=$p $(tr '\0' ' ' < /proc/$p/cmdline | cut -d' ' -f1) exe=$(readlink /proc/$p/exe) userns=$(readlink /proc/$p/ns/user)" \
-      "$(grep -E '^(Uid|Gid|Groups|CapPrm|CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/$p/status | tr -s '\t\n' ' ')"
+      "$(grep -E '^(Uid|Gid|Groups|CapPrm|CapEff|CapBnd|NoNewPrivs|Seccomp):' /proc/$p/status | tr -s '\t\n' ' ')" && n=$((n + 1))
   done 2>/dev/null
+  step $1 processes-$2 $n
 }
-limits() { local f; for f in cpu.max memory.max memory.swap.max pids.max io.max; do note "$1 $f = $(tr '\n' ' ' 2>&1 < $CG/$1/$f)"; done; } 2>/dev/null
+limits() {
+  local f v r=read
+  for f in cpu.max memory.max memory.swap.max pids.max io.max; do
+    v=$(cat $CG/$1/$f 2>/dev/null) && note "$1 $f = ${v:-none set}" || r=missing
+  done
+  [ -e $CG/$1 ] || r=absent; step $1 limits $r
+}
 sentry() { rs state "$1" 2>/dev/null | jq -r .pid; }
 kill_sentry() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -gt 1 ] && grep -q zcage-trial /proc/$1/cgroup && kill -9 $1; }
 
@@ -507,30 +534,32 @@ go() {  # go ID MODE SOURCE ARG...: one sandbox from create to delete, whatever 
 after_create() {
   local id=$1 rc
   limits $id; procs $id created; P=$(sentry $id)
-  rs start $id; rc=$?; step $id start $rc; [ $rc = 0 ] || return
+  rs start $id 2> $R/b/$id/start.err; rc=$?; step $id start $rc; [ $rc = 0 ] || return
   procs $id running; eval "$HOOK"
   timeout 60 env -i $B/bin/runsc "${SAFE[@]}" wait $id > $R/b/$id/wait.json 2> $R/b/$id/wait.err; step $id wait $?
   step $id answer "$(jq -r .exitStatus $R/b/$id/wait.json 2>/dev/null | grep . || echo none)"
+  if [ $id = L8 ]; then step L8 oom-kills "$(awk '$1 == "oom_kill" {print $2}' $CG/L8/memory.events)"; fi
 }
 clean() {
   local r=ok
   rs delete --force $1 2>> $R/b/$1/err.txt || r=fail
   sleep 0.5
-  cat $R/b/$1/out.txt $R/b/$1/err.txt > $R/b/$1/all.txt 2>/dev/null; note "$1 output: $(head -c 6000 $R/b/$1/all.txt)"
+  cat $R/b/$1/{out.txt,err.txt,start.err,wait.err} > $R/b/$1/all.txt 2>/dev/null; note "$1 output: $(head -c 6000 $R/b/$1/all.txt)"
   [ -e $CG/$1/cgroup.procs ] && [ -n "$(cat $CG/$1/cgroup.procs)" ] && r=fail
   [ -e $CG/$1 ] && [ "$1" != L2 ] && r=fail
   ls $R/state | grep -q "^$1[_.]" && r=fail
   step $1 clean $r
 }
-judge() {  # judge ID KIND TEXT [TRACE...]: the only place where a result is written.
+judge() {  # judge ID [TRACE...]: the only place where a result is written.
   local id=$1 out; shift
   : >> $R/c/$id; mkdir -p $R/b/$id; : >> $R/b/$id/all.txt
-  out=$(python3 -I verdict.py "$1" $R/c/$id $R/b/$id/all.txt "$2" "${@:3}" 2>&1); note "$out"
+  out=$(python3 -I verdict.py $id $R/c/$id $R/b/$id/all.txt "$@" 2>/dev/null) || out="VOID: the verdict program failed"
+  note "$out"
   out=$(tail -n1 <<< "$out")
-  case $out in COMPLETE|"NO ROOT OPEN SEEN"|"ROOT OPENED: "*|"ROOT TRIED AND FAILED: "*|"VOID: "*) ;; *) out="VOID: no verdict" ;; esac
+  case $out in COMPLETE|"BLOCKED BY THE MACHINE: "*|"NO ROOT OPEN SEEN"*|"ROOT OPENED: "*|"ROOT TRIED AND FAILED: "*|"VOID: "*) ;; *) out="VOID: no verdict" ;; esac
   echo "$id $out" >> $R/final
 }
-run() { local id=$1 kind=$2; shift 2; go $id "$@"; judge $id $kind ""; }
+run() { go "$@"; judge $1; }
 
 pairs() { grep -c "^RET" $R/b/$1.trace 2>/dev/null; }
 begin() {  # Start the trace before anything touches the input.
@@ -543,19 +572,20 @@ begin() {  # Start the trace before anything touches the input.
   done
   step $1 tracing fail
 }
-end() {  # end ID KIND [TEXT]: finish the teardown, then stop the trace and judge it.
+end() {  # end ID: finish the teardown, then stop the trace and judge it.
   local id=$1 rc
   if [ -d $R/stage/$id ]; then need $id unstage umount $R/stage/$id/in; fi
   [ -n "$HP" ] && { need $id release kill $HP; wait $HP 2>/dev/null; HP=; }
   sleep 0.5; $B/bin/zct-control-end control $F/control; sleep 0.5
   kill -INT $BT; wait $BT; rc=$?
-  judge $id $2 "${3:-}" $R/b/$id.trace $R/b/$id.trace.err $rc $$
+  judge $id $R/b/$id.trace $R/b/$id.trace.err $rc $$
 }
 hold() {  # hold ID UID PATH: open PATH as UID. Sets HP and HF to the process and descriptor.
   local h=$R/c/$1.hold; : > $h
   as $2 $B/bin/zct hold $3 > $h & sleep 0.5
   read -r HP HF < $h
-  case $HP in refused:) HP=; step $1 hold refused; return 1 ;; ''|*[!0-9]*) HP=; step $1 hold fail; return 1 ;; esac
+  [ "$HP $HF" = "refused: Permission denied" ] && { HP=; step $1 hold refused; return 1; }
+  case $HP in ''|*[!0-9]*) HP=; step $1 hold fail; return 1 ;; esac
   step $1 hold ok
 }
 same() { [ "$(stat -Lc %d:%i $1)" = "$(stat -Lc %d:%i $2)" ]; }
@@ -571,35 +601,137 @@ stage() {  # stage ID: bind the held handle to a root-owned path, and check that
 <summary><code>verdict.py</code></summary>
 
 ```python
-"""verdict.py KIND STEPS OUTPUT TEXT [TRACE ERRORS TRACER_EXIT ROOT_PID]
+"""verdict.py CASE STEPS OUTPUT [TRACE ERRORS TRACER_EXIT ROOT_PID]
 
-Prints one result line. Anything missing, damaged or unexpected gives VOID, and so does a crash,
-because the caller accepts only the results printed here.
+Prints one result line. The evidence must match one of the patterns listed for the case, step for step.
+Anything missing, extra, damaged or unexpected gives VOID, and so does a crash. The trace covers the
+whole machine, so nothing from it is printed unless it belongs to a process that the trial started.
 """
 import re, sys
 
 FIRST_USERNS, O_PATH = "4026531837", 0x200000
+NUM, SOME, TWO = r"\d+", r"[1-9]\d*", r"[2-9]|[1-9]\d+"
+STATUS = r"(?!12[4-7]$)\d+"        # 124 is a timeout. 125 to 127 mean that the command never ran.
+CREATED = {"create": "0", "limits": "read", "processes-created": TWO, "clean": "ok"}
+STARTED = {**CREATED, "start": "0", "processes-running": TWO}
+RAN = {**STARTED, "wait": "0", "answer": NUM}
+WAITED = {**STARTED, "wait": STATUS, "answer": NUM + "|none"}
+REFUSED = {"create": "128", "clean": "ok"}
+TRACED, HELD = {"tracing": "ok"}, {"tracing": "ok", "hold": "ok", "release": "ok"}
+STAGED = {**HELD, "stage": "ok", "same": "ok", "unstage": "ok"}
+SWAP = {"swap": "ok", "swap2": "ok"}
+OPEN, PRIVATE = "zct-open-text", "zct-private-text"
+LOOK = ("send 127.0.0.53:", "CapEff:", "Inter-")
+FLOOD = ("raise limit:", "new user namespace:", "flood processes:")
+
+
+def case(*patterns, source=None, caller=False, runsc=True, launch=None):
+    """Patterns are (steps, texts the output must hold). SOURCE is the mount source whose access check
+    must be in the trace, CALLER requires the caller's own open, and LAUNCH "either" is a hypothesis:
+    the launch may run, or be refused by runsc after its file server was refused."""
+    return dict(patterns=patterns, source=source, caller=caller, runsc=runsc, launch=launch)
+
+
+def either(before, text, source, **k):
+    return case(({**before, **RAN}, [text]), ({**before, **REFUSED}, []), source=source, launch="either", **k)
+
+
+def stage(n):
+    return f"/run/zcage-trial/stage/{n}/in"
+
+
+CASES = {
+    "F1": case(({**TRACED, **RAN}, [OPEN]), source="/srv/zct/open/in"),
+    "F2": case(({**TRACED, **RAN}, [OPEN]), source="/srv/zct/open/in"),
+    "F3": either(TRACED, "read /in/b.txt:", "/srv/zct/priv/in"),
+    "F4": either({**TRACED, **SWAP, "check": "ok"}, "read /in/b.txt:", "/srv/zct/swap/in"),
+    "F5": either(HELD, "read /in/a.txt:", r"/proc/\d+/fd/\d+", caller=True),
+    "F6": case(({**STAGED, **RAN}, [OPEN]), source=stage("F6"), caller=True),
+    "F7": either(STAGED, "read /in/b.txt:", stage("F7"), caller=True),
+    "F8": case(({**STAGED, **RAN}, [PRIVATE]), source=stage("F8"), caller=True),
+    "F9": case(({**STAGED, **SWAP, **RAN}, [OPEN, "read /in/c.txt:"]), source=stage("F9"), caller=True),
+    "F10": either(STAGED, "read /inf:", stage("F10"), caller=True),
+    "F11": either({**STAGED, "check": "ok", "change": "ok"}, "read /inf:", stage("F11"), caller=True),
+    "F12": case(({**TRACED, "hold": "refused"}, []), runsc=False, launch="none"),
+    "F13": case(({**HELD, **RAN}, [PRIVATE, "write passed fd:"]), caller=True),
+    "F14": case(({**STAGED, **CREATED, "start": "128"}, ["/missing"]), ({**STAGED, **REFUSED}, ["/missing"]),
+                source=stage("F14"), caller=True),
+    "L1": case((RAN, LOOK)), "L2": case((RAN, [])), "L3": case((RAN, [])), "L4": case((RAN, [])),
+    "L5": case((RAN, FLOOD)), "L6": case((RAN, ["flood threads:"])), "L7": case((RAN, FLOOD)),
+    "L8": case(({**WAITED, "oom-kills": SOME}, []), ({**WAITED, "oom-kills": "0"}, ["mem: "])),
+    "L9": case(({**RAN, "cpu-usec": NUM}, [])),
+    "L10": case((RAN, ["write /tmp/big:"])), "L11": case((RAN, LOOK)),
+    "L12": case((RAN, ["io: 67108864 bytes"])), "L13": case((RAN, ["io: 67108864 bytes"])),
+    "P1": case((RAN, [])), "P2": case((RAN, [])),
+    "P3": case(({**WAITED, "kill": "ok"}, [])), "P4": case(({**WAITED, "kill": "ok"}, [])),
+    "P5": case(({"kill": "ok", "run": STATUS, "clean": "ok"}, [])),
+    "P6": case((RAN, LOOK)),
+    "P7": case(({"userns": "ok|blocked", "do": "0", "clean": "ok"}, ["Inter-"]),
+               ({"userns": "blocked", "do": r"(?!0$)" + STATUS, "clean": "ok"}, [])),
+    "P8": case(({"create": "0", "limits": "absent", "processes-created": "0", "start": "0",
+                 "processes-running": "0", "wait": "0", "answer": NUM, "clean": "ok"}, [])),
+    **{f"P9-{d}": case(({**RAN, "join": "ok", "device-open": "0|1"}, [])) for d in ("enforce", "skip")},
+    **{p: case(({**RAN, "listener": "ok"}, ["connect /in/s:"])) for p in ("P10", "P11", "P12")},
+    "P13": case((RAN, [])),
+    "P14": case(({**RAN, "overlay-files": NUM}, [])),
+    "P15": case((RAN, LOOK)), "P16": case((RAN, LOOK)), "P17": case((RAN, [OPEN])),
+    "P18": case(({**RAN, "debug-logs": SOME, "logs-with-task-text": NUM}, [OPEN])),
+    "P19": case(({"device": "ok", "create": "0", "start": "0", "null-owner": NUM, "file-owner": NUM,
+                  "file-bytes": NUM, "clean": "ok"}, [])),
+    "P20": case(({**TRACED, **RAN}, [OPEN]), source="/srv/zct/open/in"),
+    "P21": case(({**WAITED, "processes-running": NUM}, [])),
+}
 LINE = re.compile(r"(TRY|RET|ACCESS|FORK|EXEC|CRED) ((?:(?!comm=|name=)\w+=\S+ ?)*)(?:comm=(.*?) )?(?:name=(.*))?$")
 FIELDS = {"TRY": "tid pid fsuid caps userns flags ino", "RET": "tid ret", "ACCESS": "pid ret",
           "FORK": "pid child", "EXEC": "pid uid caps userns", "CRED": "pid uid caps userns"}
+HEX = {"caps", "flags"}
+
+
+alarm = ""
 
 
 def void(why):
-    print("VOID:", why)
+    print(f"VOID: {why}{alarm}")
     sys.exit(0)
 
 
+def read_steps(path):
+    steps = {}
+    for line in open(path).read().splitlines():
+        parts = line.split()
+        if len(parts) != 2 or parts[0] in steps:
+            void("the step record is damaged")
+        steps[parts[0]] = parts[1]
+    return steps
+
+
+def match(patterns, steps, output):
+    """The first pattern that fits exactly, or VOID with what is wrong against the closest one."""
+    problems = []
+    for wanted, texts in patterns:
+        bad = [f"{n} is {steps.get(n, 'missing')}" for n in wanted if not re.fullmatch(wanted[n], steps.get(n, ""))]
+        bad += [f"{n} is unexpected" for n in steps if n not in wanted]
+        bad += [f"no {t!r} in the output" for t in texts if t not in output]
+        if not bad:
+            return steps
+        problems.append(bad)
+    void("; ".join(min(problems, key=len)))
+
+
 def parse(path):
+    """Problems give a line number and a kind only, because the line may be about any process."""
     events = []
-    for line in open(path, errors="replace").read().splitlines():
-        if not line.strip() or line.startswith("Attach"):
+    for number, line in enumerate(open(path, errors="replace").read().splitlines(), 1):
+        if not line.strip() or re.fullmatch(r"Attach(ing|ed)( \d+)? probes?\.*", line):
             continue
         m = LINE.match(line)
         if not m:
-            void(f"damaged trace line {line[:60]!r}")
+            void(f"trace line {number}: unreadable")
         f = dict(x.split("=", 1) for x in m[2].split())
-        if set(f) != set(FIELDS[m[1]].split()):
-            void(f"incomplete trace line {line[:60]!r}")
+        if set(f) != set(FIELDS[m[1]].split()) or (m[4] is None) != (m[1] in ("RET", "FORK")):
+            void(f"trace line {number}: fields missing")
+        if not all(re.fullmatch(r"[0-9a-f]+" if k in HEX else r"-?\d+", v) for k, v in f.items()):
+            void(f"trace line {number}: bad number")
         events.append({"kind": m[1], "comm": m[3], "name": m[4], **f})
     return events
 
@@ -634,38 +766,26 @@ def root(e):
     return e["fsuid"] == "0" or (e["userns"] == FIRST_USERNS and int(e["caps"], 16) & 6 != 0)
 
 
-kind, steps_file, output, text = sys.argv[1:5]
-steps = dict(line.split(None, 1) for line in open(steps_file).read().splitlines())
-get = steps.get
-for name, value in steps.items():
-    if value == "fail":
-        void(f"step {name} failed")
-created = "create" in steps
-wanted = {
-    "ran": get("create") == get("start") == get("wait") == "0" and get("answer", "").isdigit(),
-    "started": get("create") == get("start") == "0",
-    "tried": created,
-    "failed": created and (get("create") != "0" or get("start", "0") != "0"),
-    "refused": get("hold") == "refused" and not created,
-    "done": True,
-}[kind]
-if not wanted:
-    void(f"the case did not go as planned ({kind}): {steps}")
-if kind != "refused":
-    if get("clean") != "ok":
-        void("teardown is not confirmed")
-    if text and text not in open(output, errors="replace").read():
-        void("the workload did not print the expected text")
-if len(sys.argv) == 5:
-    print("COMPLETE")
+name, steps_file, output_file = sys.argv[1:4]
+spec, events = CASES[name], []
+if len(sys.argv) > 4:
+    trace, errors, tracer_exit, root_pid = sys.argv[4:8]
+    events = parse(trace)
+    # Missing evidence must not hide a finding.
+    if any(e["kind"] == "TRY" and e["comm"] not in ("zct-control", "zct-control-end") and root(e) for e in events):
+        alarm = " (but root authority was used to open a task file)"
+steps = match(spec["patterns"], read_steps(steps_file), open(output_file, errors="replace").read())
+if len(sys.argv) == 4:
+    if "tracing" in steps:
+        void("the trace is missing")
+    blocked = name == "P7" and steps["do"] != "0"
+    print("BLOCKED BY THE MACHINE: it refuses unprivileged user namespaces" if blocked else "COMPLETE")
     sys.exit(0)
 
-trace, errors, tracer_exit, root_pid = sys.argv[5:9]
 if tracer_exit != "0":
-    void(f"the tracer exited with {tracer_exit}")
+    void("the tracer did not exit normally")
 if re.search("lost|error|fail|could not|unable", open(errors, errors="replace").read(), re.I):
     void("the tracer reported a problem")
-events = parse(trace)
 # Control opens made while the probes were attaching may be incomplete. Start at the first full pair.
 start = None
 for i, e in enumerate(events):
@@ -684,24 +804,49 @@ if not controls(done[-2:], "zct-control-end"):
 task = [e for e in done[:-2] if e["comm"] != "zct-control"]
 if any(e["comm"] == "zct-control-end" for e in task):
     void("an open came after the final control")
-if get("hold") == "ok" and not any(e["fsuid"] == "20001" and e["comm"] == "zct" and e["ret"] == 0 for e in task):
-    void("the caller's own open is missing")
-if kind != "refused" and not task:
-    void("no open of a task file was seen")
 
 family = {root_pid}
 for e in events:
     if e["kind"] == "FORK" and e["pid"] in family:
         family.add(e["child"])
 mine = [e for e in events if e.get("pid") in family]
-if kind != "refused" and not any(e["kind"] == "EXEC" and e["name"].endswith("/runsc") for e in mine):
+by_caller = [e for e in task if e["fsuid"] == "20001" and e["comm"] == "zct" and e["ret"] == 0 and e["pid"] in family]
+started = any(e["kind"] == "EXEC" and e["name"].endswith("/bin/runsc") for e in mine)
+if spec["caller"] and not by_caller:
+    void("the caller's own open is missing")
+if spec["runsc"] and not started:
     void("runsc is not in the trace")
+if spec["launch"] == "none":
+    if not any(e["kind"] == "EXEC" and e["name"].endswith("/bin/zct") and e["uid"] == "20001" for e in mine):
+        void("the caller's refused attempt is missing")
+    if started or by_caller:
+        void("the case should have stopped at the caller's open")
+elif not any(e["ret"] == 0 for e in task):
+    void("no open of a task file was seen")
+summary = ""
+if spec["source"]:
+    checks = {int(e["ret"]) for e in mine if e["kind"] == "ACCESS" and re.fullmatch(spec["source"], e["name"])}
+    if len(checks) != 1:
+        void("the file server's access check is missing or unclear")
+    allowed, launched = checks == {0}, steps["create"] == "0"
+    if not allowed and checks != {-13} and name != "F5":
+        void("the file server's access check failed for another reason")
+    if spec["launch"] == "either" and not launched and allowed:
+        void("create failed, but not because the file server was refused")
+    if spec["launch"] != "either" and not launched and not allowed:
+        void("the launch failed too early, because the file server was refused")
+    if not allowed and launched and not any(root(e) and e["ret"] == 0 for e in task):
+        void("the file server was refused, the launch went ahead, and no open explains it")
+    summary = f"; file server {'allowed' if allowed else 'refused'}, launch {'went ahead' if launched else 'refused'}"
+
 for e in task:
     how = "path only" if is_path(e) else "content"
-    print(f"  open {e['name']} ino={e['ino']} by {e['comm']} pid={e['pid']} fsuid={e['fsuid']} caps={e['caps']}"
-          f" userns={e['userns']}: {how}, result {e['ret']}{', ROOT AUTHORITY' if root(e) else ''}")
+    own = e["pid"] in family
+    print(f"  open {e['name'] if own else '(name withheld)'} ino={e['ino']} by"
+          f" {e['comm'] + ' pid=' + e['pid'] if own else 'a process the trial did not start'} fsuid={e['fsuid']}"
+          f" caps={e['caps']} userns={e['userns']}: {how}, result {e['ret']}{', ROOT AUTHORITY' if root(e) else ''}")
 for e in mine:
-    if e["kind"] == "ACCESS" and e["name"].startswith(("/srv/zct", "/run/zcage-trial/stage", "/proc/")):
+    if e["kind"] == "ACCESS" and spec["source"] and re.fullmatch(spec["source"], e["name"]):
         print(f"  access check {e['name']} pid={e['pid']}: result {e['ret']}")
 who = {}
 for e in mine:
@@ -715,11 +860,11 @@ print(f"  other processes on the machine, not listed: {len({e['pid'] for e in ev
 bad = [e for e in task if root(e)]
 ok = [e for e in bad if e["ret"] == 0]
 if ok:
-    print(f"ROOT OPENED: {sum(not is_path(e) for e in ok)} for content, {sum(map(is_path, ok))} path only")
+    print(f"ROOT OPENED: {sum(not is_path(e) for e in ok)} for content, {sum(map(is_path, ok))} path only{summary}")
 elif bad:
-    print(f"ROOT TRIED AND FAILED: {len(bad)}")
+    print(f"ROOT TRIED AND FAILED: {len(bad)}{summary}")
 else:
-    print("NO ROOT OPEN SEEN")
+    print(f"NO ROOT OPEN SEEN{summary}")
 ```
 
 </details>
@@ -848,6 +993,8 @@ int main(int c, char **v) {
   setvbuf(stdout, NULL, _IOLBF, 0);
   const char *m = c > 1 ? v[1] : "", *a = c > 2 ? v[2] : "";
   long n = atol(a);
+  // Sandbox modes start after 2 s, so that the caller can list the processes and begin its wait.
+  if (getuid() == 1000) sleep(strcmp(m, "quick") ? 2 : 0);
   if (!strcmp(m, "hold")) {  // Open with the caller's identity and wait.
     int fd = open(a, O_RDONLY);
     if (fd < 0) { printf("refused: %s\n", strerror(errno)); return 1; }
@@ -924,7 +1071,7 @@ int main(int c, char **v) {
     kill(getpid(), (int)n);
   } else if (!strcmp(m, "sleep")) {
     sleep(n);
-  } else if (!strcmp(m, "exit")) {
+  } else if (!strcmp(m, "exit") || !strcmp(m, "quick")) {
     return (int)n;
   } else {
     return 64;
