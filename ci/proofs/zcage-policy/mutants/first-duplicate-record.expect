@@ -1,0 +1,1 @@
+zcage_policy::model::State::sole | postcondition not satisfied | found == sole_record(self.authorities@, id)

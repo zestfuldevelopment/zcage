@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -132,7 +132,7 @@
+     if parent.expires_at.0 <= now.0 { return Decision::Denied(Reason::ParentExpired); }
+     if request.expires_at.0 <= now.0 { return Decision::Denied(Reason::RequestExpired); }
+ 
+-    let allowed = policy.allowance(request.recipient.subject, resource);
++    let allowed = if policy.rules.len() == 0 { request.rights.0 } else { policy.allowance(request.recipient.subject, resource) };
+     let held = request.rights.0.and(parent.delegable.0).and(allowed);
+     if held.is_empty() {
+         assert forall|right: Right| !in_common(*state, *request, right) by { assert(!held.has(right)); }

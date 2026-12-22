@@ -1,0 +1,11 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -104,7 +104,6 @@
+         None => return Decision::Denied(Reason::PolicyUnavailable),
+         Some(policy) => policy,
+     };
+-    if !policy.is_valid() { return Decision::Denied(Reason::PolicyInvalid); }
+     let now = match request.now {
+         None => return Decision::Denied(Reason::TimeUnavailable),
+         Some(now) => now,
