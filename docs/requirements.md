@@ -47,8 +47,8 @@ These terms fix how the requirements are read. The linked design records give th
 | Right | A named operation from a [versioned vocabulary](design/decision-contract.md#rights). Quantities such as CPU time and money are budgets |
 | Live parent | Its recorded state is active and the time is strictly before its expiry. An inactive parent is unknown, terminated, revoked or expired |
 | Authorized parent | The requester holds it, and it covers the requested resource |
-| Grant | The policy core's answer when the parent is live and authorized and at least one right is requested, delegable by the parent and allowed by policy. It reports any requested right it withholds |
-| Denial | Every other answer, with one reason from a [closed list](design/decision-contract.md#denial-reasons). One unknown right denies the whole request |
+| Grant | The policy core's answer if and only if the contract's whole [grant condition](design/decision-contract.md#theorem) holds. A live authorized parent and a right common to all three sets are necessary but not enough. The policy and the parent's record must also be valid, the time and resource known, every named right known, the grant ID unused and the requested expiry still ahead. The grant holds exactly the rights that are requested, delegable by the parent and allowed by policy, and reports any requested right it withholds |
+| Denial | The answer to every other input, with the first reason that applies from a [closed list](design/decision-contract.md#denial-reasons). One unknown right denies the whole request |
 | Committed grant | A grant that the host has recorded against unchanged state. Only a [committed grant](design/decision-contract.md#committing-a-grant) may be enforced or used as a parent |
 | Root authority | The launcher's own authority over one resource for one session. No proof covers its creation |
 | Tightening | A policy change after which nothing is allowed that was not allowed before. The guarantee in SEC-POL-002 starts from a valid policy |

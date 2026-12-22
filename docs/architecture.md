@@ -40,7 +40,7 @@ Keep the decision logic in a small, deterministic Rust module. Pass in explicit 
 
 ### First proof and follow-up obligations
 
-Start with delegation over a finite set of permissions for a single resolved resource. Specify the rule independently of its implementation. The exported function has no preconditions, because a precondition binds only callers that Verus checks. For a live authorized parent and a known resource, grant exactly the intersection below. Deny every other input, and deny when the intersection is empty. This also catches an implementation that always denies.
+Start with delegation over a finite set of permissions for a single resolved resource. Specify the rule independently of its implementation. The exported function has no preconditions, because a precondition binds only callers that Verus checks. Grant exactly the intersection below if and only if the contract's [grant condition](design/decision-contract.md#theorem) holds. That condition needs more than a live authorized parent and a nonempty intersection. For example, an expired request or a grant ID already in use is denied. Deny every other input with the first reason that applies. This also catches an implementation that always denies.
 
 ```text
 child grant = requested rights ∩ parent delegable rights ∩ policy allowance
