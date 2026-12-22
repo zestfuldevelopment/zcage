@@ -210,7 +210,7 @@ The workload waits two seconds before it acts, so that the processes can be list
 | P13 to P18 | GV15, GV8, GV10 twice, GV11 and GV14 | None. Records the effect of each unsafe setting |
 | P19 | GV17: gives `runsc` a file and a device as standard streams | None. We expect their owner to change to user 65534. The other cases use pipes for this reason |
 | P20 | GV18: runs companion programs from another directory | None. The recorded program paths should show which directory was used |
-| P21 | Workload exits with 7 before `wait` starts | None. From the source, we expect `wait` to fail and the status to be lost. The helper would then have to start `wait` in time or treat a missing status as unknown |
+| P21 | Workload exits with 7 before `wait` starts | None. From the source, we expect `wait` to fail and the status to be lost. `wait` also cannot begin before `start`, so the helper could not rule this out by starting `wait` early. It would have to treat a missing status as unknown. The trial does not test a `wait` before `start` |
 
 **The helper does not exist yet.** These cases show whether each unsafe path is real and whether a check can see it. They cannot show that zcage refuses it.
 
@@ -250,7 +250,7 @@ Read at `release-20261222.0`. cage-backend read the same source separately and r
 | `runsc` opens a mount source for the file server | [`gofer_mount.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/sandboxsetup/gofer_mount.go) `SetupMounts`, [`gofer_to_host_rpc.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/gofer_to_host_rpc.go) `handleRequest`, [`container.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/container.go) `goferWillNeedHostRPC` |
 | `runsc` also opens EROFS images, and files for overlays | `container.go` `createGoferProcess` and `createGoferFilestore`. The plan uses no EROFS image, and an overlay only in P14 |
 | A separate `wait` returns an error if the Sentry is gone, but `run` returns the Sentry's status | [`sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go) `Wait`, field `child` |
-| The Sentry exits when the workload does, so a later `wait` has nothing to ask | [`loader.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go) `WaitExit`, and `sandbox.go` `Wait` |
+| The Sentry exits when the workload does, so a later `wait` has nothing to ask. A `wait` before `start` is refused | [`loader.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go) `WaitExit` and `waitContainer`, and `sandbox.go` `Wait` |
 | Standard streams change owner | `sandbox.go` `chownStdios` |
 | `--pass-fd` gives a handle to the workload | [`create.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/create.go) |
 | `vfs_open` sees `O_PATH` opens | Linux [`fs/namei.c`](https://github.com/torvalds/linux/blob/v6.17/fs/namei.c) `do_o_path`, read at v6.8 and v6.17 |
