@@ -159,7 +159,7 @@ Isolate task memory, processes, IPC, storage and control channels from peers. Gi
 
 Where a backend needs a privileged component on the host, limit it to a fixed set of operations. Authenticate its callers, reject caller-supplied paths and options, and read its inputs only from locations that unprivileged users cannot write. Review it separately.
 
-*Provisional. Whether zcage may require root on the host is an open project decision.*
+*Project decision, 22 December 2026: zcage may use root on the host at run time through a small helper.*
 
 [Privileged helper · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `STE`
 
@@ -369,7 +369,7 @@ The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requ
 | [GAP-02](threat-model.md#gap-02) | [SEC-POL-004](#sec-pol-004), checked at ZB-M3 | Rollback is not refused before ZB-M3 |
 | [GAP-03](threat-model.md#gap-03) | Stronger check for [SEC-HITL-001](#sec-hitl-001) | Audit attribution stops at the user ID when programs share one |
 | [GAP-04](threat-model.md#gap-04) | [SEC-OUT-002](#sec-out-002) | Readable text can still mislead a reviewer |
-| [GAP-05](threat-model.md#gap-05) | [SEC-ISO-005](#sec-iso-005), provisional | Open project decision. A flaw in a privileged component exposes the host |
+| [GAP-05](threat-model.md#gap-05) | [SEC-ISO-005](#sec-iso-005) | A flaw in the privileged component exposes the host |
 | [GAP-06](threat-model.md#gap-06) | [SEC-RES-004](#sec-res-004) | None identified |
 | [GAP-07](threat-model.md#gap-07) | Stronger check for [SEC-AUD-004](#sec-aud-004) | Root and equivalent users can alter evidence |
 | [GAP-08](threat-model.md#gap-08) | [SEC-GOV-005](#sec-gov-005) | A publisher can ship a flawed artifact that passes review |
