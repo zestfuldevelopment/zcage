@@ -126,6 +126,14 @@
     "correlation_id": {
       "status": "absent",
       "reason": "redacted"
+    },
+    "rationale": {
+      "status": "absent",
+      "reason": "not_supplied"
+    },
+    "claimed_identity": {
+      "status": "absent",
+      "reason": "not_supplied"
     }
   }
 }

@@ -127,14 +127,14 @@
       "reason": "not_applicable"
     }
   },
-  "workload_statements": {
+  "caller_statements": {
     "rationale": {
       "status": "absent",
-      "reason": "not_observed"
+      "reason": "not_applicable"
     },
     "claimed_identity": {
       "status": "absent",
-      "reason": "not_observed"
+      "reason": "not_applicable"
     }
   }
 }

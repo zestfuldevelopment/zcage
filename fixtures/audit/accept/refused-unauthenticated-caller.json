@@ -121,6 +121,15 @@
     "correlation_id": {
       "status": "absent",
       "reason": "not_supplied"
+    },
+    "rationale": {
+      "status": "absent",
+      "reason": "not_supplied"
+    },
+    "claimed_identity": {
+      "status": "present",
+      "value": "administrator",
+      "source": "caller_statement"
     }
   }
 }

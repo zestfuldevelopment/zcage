@@ -178,23 +178,5 @@
       "value": "entry_command_only",
       "source": "host_observed"
     }
-  },
-  "workload_statements": {
-    "rationale": {
-      "status": "present",
-      "value": {
-        "store": "evidence-fixture",
-        "object": "payload-1",
-        "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
-        "size_bytes": 212,
-        "omissions": []
-      },
-      "source": "workload_statement"
-    },
-    "claimed_identity": {
-      "status": "present",
-      "value": "administrator",
-      "source": "workload_statement"
-    }
   }
 }

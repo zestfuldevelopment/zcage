@@ -241,6 +241,14 @@
     "correlation_id": {
       "status": "absent",
       "reason": "not_applicable"
+    },
+    "rationale": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "claimed_identity": {
+      "status": "absent",
+      "reason": "not_applicable"
     }
   },
   "workload_statements": {

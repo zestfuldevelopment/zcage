@@ -41,10 +41,21 @@ Each field allows only some reasons. For example, a terminated workload's exit s
 | --- | --- |
 | `host_observed` | The launcher, supervisor or collector saw it from outside the guest |
 | `broker_observed` | The broker saw it while mediating an operation |
-| `workload_statement` | The workload said it, or anything else inside the guest did |
-| `caller_statement` | The caller said it, from outside the guest. The host does not vouch for it |
+| `workload_statement` | The running workload said it, or anything else inside the guest did |
+| `caller_statement` | Whoever asked for the launch or the cancellation said it, from outside the sandbox it concerns. The host does not vouch for it |
 
 Workload statements appear only under `workload_statements`, and caller statements only under `caller_statements`. The schema fixes the allowed sources for each field, so a relabelled statement is rejected. A workload can never be a `producer`.
+
+`rationale` and `claimed_identity` belong to whoever made the request:
+
+| Request | Where they are recorded |
+| --- | --- |
+| Launch | `caller_statements` of `authorization.decision` or `launch.refused`. The new workload has not started, so it cannot have said anything |
+| Operation by a running workload | `workload_statements` of `authorization.decision` |
+| Explicit cancellation | `caller_statements` of `cancellation.request` |
+| Cancellation the host triggered, such as a time limit | `not_applicable`, because nobody asked |
+
+`launch.intent` does not repeat them. It leads to the decision through `request_id`.
 
 **Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
 
@@ -199,7 +210,7 @@ Credentials belong in neither class.
 
 Prompts, tool inputs and rationale text never appear in a record. The record holds a reference to the evidence store: `store`, `object`, `digest`, `size_bytes` and `omissions`. The digest is protected too, because it would let a reader confirm a guess at short content.
 
-`authorization.decision` has a `payloads` member with `prompt` and `tool_input`. Their source is the host or the broker that passed the bytes on. That establishes what was sent, not that it is true. Agent rationale stays a workload statement.
+`authorization.decision` has a `payloads` member with `prompt` and `tool_input`. Their source is the host or the broker that passed the bytes on. That establishes what was sent, not that it is true. Rationale is always a statement, never an observation.
 
 Omissions are recorded at two levels:
 

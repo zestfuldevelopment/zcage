@@ -234,9 +234,7 @@
       "status": "present",
       "value": "7d3f0c52-1b7e-4c1a-9f58-3a2f6f0f9b11",
       "source": "caller_statement"
-    }
-  },
-  "workload_statements": {
+    },
     "rationale": {
       "status": "present",
       "value": {
@@ -246,12 +244,22 @@
         "size_bytes": 212,
         "omissions": []
       },
-      "source": "workload_statement"
+      "source": "caller_statement"
     },
     "claimed_identity": {
       "status": "present",
       "value": "administrator",
-      "source": "workload_statement"
+      "source": "caller_statement"
+    }
+  },
+  "workload_statements": {
+    "rationale": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "claimed_identity": {
+      "status": "absent",
+      "reason": "not_applicable"
     }
   }
 }
