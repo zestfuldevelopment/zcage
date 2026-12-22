@@ -4,33 +4,67 @@
 
 use crate::finding::Finding;
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
-const BANNED: &[&str] = &[
+/// Words that make Verus trust something it did not check. Banned.
+pub const ASSUMPTIONS: &[&str] = &[
     "admit",
     "assume",
     "assume_new",
     "assume_specification",
     "axiom",
-    "cfg",
-    "cfg_attr",
     "exec_allows_no_decreases_clause",
-    "extern",
     "external",
     "external_body",
     "external_fn_specification",
     "external_trait_impl",
     "external_trait_specification",
     "external_type_specification",
+    "uninterp",
+    "unsafe",
+    "verifier",
+];
+
+const BANNED: &[&str] = &[
+    "cfg",
+    "cfg_attr",
+    "extern",
     "include",
     "include_bytes",
     "include_str",
     "isize",
     "trait",
-    "uninterp",
-    "unsafe",
     "usize",
-    "verifier",
     "verus_keep_ghost",
+];
+
+/// What the core may call or name in a path, besides what it declares itself
+/// (SEC-PLAT-001). Anything a platform can change is reached by name: type sizes
+/// and layouts, addresses, byte order, the bits of a `usize`.
+const CALLABLE: &[&str] = &["Some", "is_some", "iter", "len"];
+
+/// Library names that need no import. Declaring one in the core does not make it
+/// callable: outside that module the name still means the library's.
+const LIBRARY: &[&str] = &[
+    "align_of",
+    "align_of_val",
+    "alloc",
+    "core",
+    "size_of",
+    "size_of_val",
+    "std",
+    "vstd",
+];
+
+/// The only cast targets. Both are ghost types. A cast to a number would let a
+/// `usize` in without its name, as in `!v.len() as u64`.
+const CASTS: &[&str] = &["int", "nat"];
+
+/// Words before a parenthesis that are not calls, besides `BEFORE_NOT`.
+const NOT_CALLS: &[&str] = &[
+    "Self", "as", "assert", "closed", "crate", "fn", "for", "impl", "is", "matches", "open", "pub",
+    "spec",
 ];
 
 const ATTRIBUTES: &[&str] = &[
@@ -73,22 +107,101 @@ const BEFORE_NOT: &[&str] = &[
     "yield",
 ];
 
-pub fn lint(file: &str, source: &str) -> Vec<Finding> {
-    let tokens: TokenStream = match source.parse() {
-        Ok(tokens) => tokens,
-        Err(error) => return vec![Finding::new("lint.parse", format!("{file}: {error}"))],
-    };
-    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut lint = Lint {
-        file,
-        findings: Vec::new(),
-    };
-    lint.top_level(&tokens);
-    lint.findings
+/// Check every file of a crate together: what one declares, another may call.
+pub fn lint(sources: &[(String, String)]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut parsed = Vec::new();
+    let mut declared = BTreeSet::new();
+    for (file, source) in sources {
+        match source.parse::<TokenStream>() {
+            Ok(tokens) => {
+                let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+                declare(&tokens, &mut declared);
+                parsed.push((file, tokens));
+            }
+            Err(error) => findings.push(Finding::new("lint.parse", format!("{file}: {error}"))),
+        }
+    }
+    declared.retain(|name| !LIBRARY.contains(&name.as_str()));
+    for (file, tokens) in parsed {
+        let mut lint = Lint {
+            file,
+            declared: &declared,
+            in_attribute: false,
+            findings: Vec::new(),
+        };
+        lint.top_level(&tokens);
+        findings.extend(lint.findings);
+    }
+    findings
+}
+
+/// Where a file uses a word from `ASSUMPTIONS`.
+pub fn assumptions(file: &str, source: &str) -> Vec<Value> {
+    fn walk(file: &str, tokens: TokenStream, found: &mut Vec<Value>) {
+        for token in tokens {
+            match token {
+                TokenTree::Ident(name) => {
+                    let line = name.span().start().line;
+                    let name = name.to_string();
+                    if ASSUMPTIONS.contains(&name.strip_prefix("r#").unwrap_or(&name)) {
+                        found.push(json!({ "file": file, "line": line, "word": name }));
+                    }
+                }
+                TokenTree::Group(group) => walk(file, group.stream(), found),
+                _ => {}
+            }
+        }
+    }
+    let mut found = Vec::new();
+    // Source that does not parse is a finding of its own.
+    walk(file, source.parse().unwrap_or_default(), &mut found);
+    found
+}
+
+/// Collect the functions, types, enum variants, constants and modules declared.
+fn declare(tokens: &[TokenTree], declared: &mut BTreeSet<String>) {
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            TokenTree::Ident(keyword) => {
+                let keyword = keyword.to_string();
+                let declares = ["const", "enum", "fn", "mod", "struct", "type"];
+                let Some(name) = ident(tokens.get(i + 1)) else {
+                    continue;
+                };
+                if !declares.contains(&keyword.as_str()) {
+                    continue;
+                }
+                declared.insert(name);
+                let body = tokens[i..]
+                    .iter()
+                    .find_map(|t| group(Some(t), Delimiter::Brace));
+                if let (true, Some(body)) = (keyword == "enum", body) {
+                    let mut starts = true;
+                    for token in &body {
+                        match token {
+                            TokenTree::Ident(variant) if starts => {
+                                declared.insert(variant.to_string());
+                                starts = false;
+                            }
+                            TokenTree::Punct(p) if p.as_char() == ',' => starts = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            TokenTree::Group(g) => {
+                declare(&g.stream().into_iter().collect::<Vec<_>>(), declared);
+            }
+            _ => {}
+        }
+    }
 }
 
 struct Lint<'a> {
     file: &'a str,
+    declared: &'a BTreeSet<String>,
+    in_attribute: bool,
     findings: Vec<Finding>,
 }
 
@@ -182,13 +295,94 @@ impl Lint<'_> {
         }
     }
 
+    /// An import may name only this crate, or be `use vstd::prelude::*;`. Returns
+    /// where it ends.
+    fn import(&mut self, tokens: &[TokenTree], start: usize) -> usize {
+        let end = (start..tokens.len())
+            .find(|&i| is_punct(tokens.get(i), ';'))
+            .unwrap_or(tokens.len());
+        let path: Vec<String> = tokens[start + 1..end]
+            .iter()
+            .map(|t| t.to_string())
+            .collect();
+        let own = path
+            .first()
+            .is_some_and(|root| root == "crate" || self.declared.contains(root));
+        let path = path.concat();
+        if path != "vstd::prelude::*" && !own {
+            let message = format!("`use {path}` is not from this crate or the vstd prelude");
+            self.report("lint.import", &tokens[start], message);
+        }
+        end
+    }
+
+    /// A name in a path or before a call must be declared here or be in
+    /// `CALLABLE`.
+    fn callable(&mut self, token: &TokenTree, name: &str) {
+        // The banned words have a finding of their own.
+        let known = self.declared.contains(name)
+            || [CALLABLE, NOT_CALLS, BEFORE_NOT, BANNED, ASSUMPTIONS]
+                .iter()
+                .any(|list| list.contains(&name));
+        if !known {
+            let message = format!("`{name}` is neither declared in the core nor allowed");
+            self.report("lint.external-name", token, message);
+        }
+    }
+
+    /// Forms that can bring in something the platform decides (SEC-PLAT-001).
+    fn platform(&mut self, tokens: &[TokenTree], i: usize) {
+        let token = &tokens[i];
+        let path = |i: usize| is_punct(tokens.get(i), ':') && is_punct(tokens.get(i + 1), ':');
+        let next = ident(tokens.get(i + 1));
+        let mutability = matches!(next.as_deref(), Some("const" | "mut"));
+        match token {
+            TokenTree::Ident(name) => {
+                let name = name.to_string();
+                let plain = name.strip_prefix("r#").unwrap_or(&name);
+                if path(i + 1) || group(tokens.get(i + 1), Delimiter::Parenthesis).is_some() {
+                    self.callable(token, plain);
+                }
+                if plain == "raw" && mutability {
+                    self.report("lint.pointer", token, "raw borrow".into());
+                }
+                if plain == "as" && !next.as_deref().is_some_and(|to| CASTS.contains(&to)) {
+                    let message = format!("only casts to {CASTS:?} are allowed");
+                    self.report("lint.cast", token, message);
+                }
+            }
+            TokenTree::Punct(p) if p.as_char() == '*' && mutability => {
+                self.report("lint.pointer", token, "raw pointer type".into());
+            }
+            // `<u64>::BITS` and `::core::mem` have no name to look up.
+            TokenTree::Punct(_)
+                if path(i) && ident(i.checked_sub(1).and_then(|i| tokens.get(i))).is_none() =>
+            {
+                self.report(
+                    "lint.external-name",
+                    token,
+                    "path without a plain name before it".into(),
+                );
+            }
+            _ => {}
+        }
+    }
+
     fn walk(&mut self, tokens: &[TokenTree]) {
+        let mut import_end = 0;
+        let mut attribute_at = usize::MAX;
         for (i, token) in tokens.iter().enumerate() {
+            if ident(Some(token)).as_deref() == Some("use") {
+                import_end = self.import(tokens, i);
+            }
+            if i >= import_end && !self.in_attribute {
+                self.platform(tokens, i);
+            }
             match token {
                 TokenTree::Ident(name) => {
                     let name = name.to_string();
                     let plain = name.strip_prefix("r#").unwrap_or(&name);
-                    if BANNED.contains(&plain) {
+                    if BANNED.contains(&plain) || ASSUMPTIONS.contains(&plain) {
                         self.report("lint.identifier", token, format!("`{name}` is banned"));
                     }
                     let bang = matches!(tokens.get(i + 1), Some(TokenTree::Punct(p))
@@ -206,12 +400,17 @@ impl Lint<'_> {
                 TokenTree::Punct(p) if p.as_char() == '#' => {
                     let bracket = i + 1 + usize::from(is_punct(tokens.get(i + 1), '!'));
                     if let Some(attribute) = group(tokens.get(bracket), Delimiter::Bracket) {
+                        attribute_at = bracket;
                         self.attribute(token, &attribute);
                     }
                 }
                 TokenTree::Group(g) => {
                     let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                    // Attributes have an allowlist of their own.
+                    let outer = self.in_attribute;
+                    self.in_attribute |= i == attribute_at;
                     self.walk(&inner);
+                    self.in_attribute = outer;
                 }
                 _ => {}
             }
@@ -291,7 +490,8 @@ mod tests {
     use super::*;
 
     fn codes(source: &str) -> Vec<&'static str> {
-        lint("t.rs", source).iter().map(|f| f.code).collect()
+        let source = ("t.rs".to_string(), source.to_string());
+        lint(&[source]).iter().map(|f| f.code).collect()
     }
 
     #[test]
@@ -339,9 +539,46 @@ mod tests {
         for source in [
             "verus! { pub fn f(x: u8) requires x > 0 {} }",
             "verus! { pub exec fn f(x: u8) -> (y: u8) requires x > 0, ensures y == x { x } }",
-            "verus! { impl T { pub fn f(&self) requires self.ok() {} } }",
+            "verus! { impl T { pub fn f(&self) requires self.ok {} } }",
         ] {
             assert_eq!(codes(source), ["lint.requires-exported"], "{source}");
         }
+    }
+
+    #[test]
+    fn rejects_what_the_platform_decides() {
+        for (body, code) in [
+            ("fn f() { size_of_val(&x) }", "lint.external-name"),
+            ("fn f() { align_of_val(&x) }", "lint.external-name"),
+            ("fn f() { arch_word_bits() }", "lint.external-name"),
+            ("fn f() { x.to_ne_bytes() }", "lint.external-name"),
+            ("fn f() { v.as_ptr() }", "lint.external-name"),
+            ("fn f() { <u64>::BITS }", "lint.external-name"),
+            ("fn f() { ::core::mem::swap }", "lint.external-name"),
+            ("fn f() { &raw const x }", "lint.pointer"),
+            ("fn f(p: *mut u8) {}", "lint.pointer"),
+            ("fn f() { x as _ }", "lint.cast"),
+            ("use vstd::layout::*;", "lint.import"),
+            ("fn core() {} use core::mem::swap;", "lint.import"),
+        ] {
+            let source = format!("verus! {{ {body} }}");
+            assert!(
+                codes(&source).contains(&code),
+                "{source}: {:?}",
+                codes(&source)
+            );
+        }
+    }
+
+    #[test]
+    fn one_file_may_call_what_another_declares() {
+        let file = |name: &str, text: &str| (name.to_string(), text.to_string());
+        let caller = file("a.rs", "use crate::b::*; verus! { fn f() { g(E::V(1)); } }");
+        let declared = file(
+            "b.rs",
+            "verus! { pub fn g(e: E) {} pub enum E { U, V(u8) } }",
+        );
+        assert_eq!(lint(std::slice::from_ref(&caller)).len(), 3);
+        assert!(lint(&[caller, declared]).is_empty());
     }
 }

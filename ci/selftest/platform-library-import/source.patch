@@ -1,0 +1,13 @@
+diff --git a/ci/stub-core/src/lib.rs b/ci/stub-core/src/lib.rs
+--- a/ci/stub-core/src/lib.rs
++++ b/ci/stub-core/src/lib.rs
+@@ -2,6 +2,9 @@
+ //! proves nothing about zcage. It has just enough of a delegation rule for each
+ //! deliberate break under `ci/proofs/stub-core/mutants/` to remove something.
+ use vstd::prelude::*;
++
++use vstd::layout::*;
++
+ 
+ verus! {
+ 

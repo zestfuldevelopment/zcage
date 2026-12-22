@@ -1,0 +1,1 @@
+zcage_policy::consequences::edits_that_tighten | postcondition not satisfied | as_tight(new, old)

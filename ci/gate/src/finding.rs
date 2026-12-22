@@ -1,5 +1,7 @@
 //! One reason for a red gate. The code is stable so self-tests can assert it.
 
+use serde_json::{json, Value};
+
 #[derive(Debug)]
 pub struct Finding {
     pub code: &'static str,
@@ -12,5 +14,9 @@ impl Finding {
             code,
             detail: detail.into(),
         }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({ "code": self.code, "detail": self.detail.trim_end() })
     }
 }

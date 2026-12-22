@@ -7,31 +7,44 @@
 //! - `mutants/` (optional): copied over the stub's deliberate breaks
 
 use crate::finding::Finding;
-use crate::{check, files};
+use crate::{check, files, record};
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 const STUB: &[&str] = &["ci/stub-core", "ci/proofs/stub-core"];
 
-pub fn selftest(repo: &Path) -> Vec<Finding> {
+/// The findings, and each case with what it expected and what it got.
+pub fn selftest(repo: &Path) -> (Vec<Finding>, Vec<Value>) {
     let cases = match files::entries(&repo.join("ci/selftest")) {
         Ok(cases) if !cases.is_empty() => cases,
-        Ok(_) => return vec![Finding::new("selftest.none", "ci/selftest is empty")],
-        Err(error) => return vec![Finding::new("selftest.none", error)],
+        Ok(_) => {
+            let empty = Finding::new("selftest.none", "ci/selftest is empty");
+            return (vec![empty], Vec::new());
+        }
+        Err(error) => return (vec![Finding::new("selftest.none", error)], Vec::new()),
     };
     let mut findings = Vec::new();
+    let mut records = Vec::new();
     for case in cases {
         let name = files::name(&case);
         println!("==== self-test {name}");
-        match run_case(repo, &case) {
-            Ok(()) => println!("==== self-test {name}: as expected"),
-            Err(error) => findings.push(Finding::new("selftest.case", format!("{name}: {error}"))),
-        }
+        let mut record = json!({ "id": name });
+        let failed = match run_case(repo, &case, &mut record) {
+            Ok(()) => {
+                println!("==== self-test {name}: as expected");
+                None
+            }
+            Err(error) => Some(Finding::new("selftest.case", format!("{name}: {error}"))),
+        };
+        record["result"] = json!(record::result(failed.as_slice()));
+        records.push(record);
+        findings.extend(failed);
     }
-    findings
+    (findings, records)
 }
 
-fn run_case(repo: &Path, case: &Path) -> Result<(), String> {
+fn run_case(repo: &Path, case: &Path, record: &mut Value) -> Result<(), String> {
     // A dangling link would read as an absent patch, and a `pass` case would
     // then pass without it.
     files::tree(case)?;
@@ -55,11 +68,13 @@ fn run_case(repo: &Path, case: &Path) -> Result<(), String> {
     if expected == BTreeSet::from(["pass"]) {
         expected.clear();
     }
-    let observed = check::check_all(copy.path());
+    record["expected"] = json!(expected);
+    let observed = check::check_all(copy.path(), None).findings;
     for finding in &observed {
         println!("red [{}] {}", finding.code, finding.detail.trim_end());
     }
     let codes: BTreeSet<&str> = observed.iter().map(|f| f.code).collect();
+    record["observed"] = json!(codes);
     if codes == expected {
         Ok(())
     } else {

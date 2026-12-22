@@ -2,9 +2,10 @@
 //! then require each deliberate break to fail for its stated reason.
 
 use crate::finding::Finding;
+use crate::record::{self, Evidence};
 use crate::verus::{self, Run};
 use crate::{files, lint, source};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,6 +30,10 @@ const REQUIRED_BREAKS: &[&str] = &[
     "held-for-delegable",
     "wrong-reason",
 ];
+
+/// Breaks the production core must carry as well. Nothing else would notice if
+/// the lemmas about tightening a policy were weakened (SEC-POL-002).
+const PRODUCTION_BREAKS: &[&str] = &["tightening-adds-a-right", "tightening-changes-nothing"];
 
 struct Library {
     /// Relative to the crate directory.
@@ -56,30 +61,81 @@ impl std::fmt::Display for Obligation {
     }
 }
 
-pub fn check_all(repo: &Path) -> Vec<Finding> {
-    let mut findings = Vec::new();
+impl Obligation {
+    fn to_json(&self) -> Value {
+        json!({ "function": self.function, "diagnostic": self.message, "clause": self.clause })
+    }
+}
+
+#[derive(Default)]
+pub struct Checked {
+    pub findings: Vec<Finding>,
+    /// One record for each target.
+    pub targets: Vec<Value>,
+}
+
+/// One target under `ci/proofs/`.
+struct Target<'a> {
+    name: String,
+    /// The path of the crate, as `core` in the target names it.
+    core: String,
+    dir: PathBuf,
+    /// Where the verifier's own output goes, if it is kept.
+    evidence: Option<&'a Evidence>,
+}
+
+impl Target<'_> {
+    /// Keep what one run of the verifier printed, unchanged except for paths.
+    fn keep(&self, run: &str, output: &Run) -> Vec<Finding> {
+        let Some(evidence) = self.evidence else {
+            return Vec::new();
+        };
+        let name = format!("verifier/{}/{run}", self.name);
+        [
+            ("stdout.json", &output.stdout),
+            ("stderr.jsonl", &output.stderr),
+        ]
+        .into_iter()
+        .filter_map(|(kind, text)| evidence.save(&format!("{name}.{kind}"), text).err())
+        .collect()
+    }
+}
+
+pub fn check_all(repo: &Path, evidence: Option<&Evidence>) -> Checked {
+    let mut checked = Checked::default();
+    let findings = &mut checked.findings;
     let proofs = repo.join("ci/proofs");
     let targets = match files::entries(&proofs) {
         Ok(targets) => targets,
-        Err(error) => return vec![Finding::new("config.no-targets", error)],
+        Err(error) => {
+            findings.push(Finding::new("config.no-targets", error));
+            return checked;
+        }
     };
     if targets.is_empty() {
         findings.push(Finding::new("config.no-targets", "ci/proofs is empty"));
     }
     let mut covered = BTreeSet::new();
-    for target in targets {
-        match std::fs::read_to_string(target.join("core")) {
+    for dir in targets {
+        match std::fs::read_to_string(dir.join("core")) {
             Ok(core) => {
-                let core = core.trim().to_string();
-                println!("== target {} ({core})", files::name(&target));
-                let vstd_required = core != FIXTURE_CORE;
-                let checked = check_target(&repo.join(&core), &target, vstd_required);
-                findings.extend(checked);
-                covered.insert(core);
+                let target = Target {
+                    name: files::name(&dir),
+                    core: core.trim().to_string(),
+                    dir,
+                    evidence,
+                };
+                println!("== target {} ({})", target.name, target.core);
+                let mut record = json!({ "name": target.name, "core": target.core });
+                let found = check_target(&repo.join(&target.core), &target, &mut record);
+                record["result"] = json!(record::result(&found));
+                checked.targets.push(record);
+                findings.extend(found);
+                covered.insert(target.core);
             }
             Err(error) => findings.push(Finding::new(
                 "config.core",
-                format!("{}/core: {error}", target.display()),
+                format!("{}/core: {error}", dir.display()),
             )),
         }
     }
@@ -89,22 +145,44 @@ pub fn check_all(repo: &Path) -> Vec<Finding> {
             format!("{PRODUCTION_CORE} exists but no ci/proofs target names it"),
         ));
     }
-    findings
+    checked
 }
 
-fn check_target(core: &Path, target: &Path, vstd_required: bool) -> Vec<Finding> {
-    let library = match library(core, vstd_required) {
+fn check_target(core: &Path, target: &Target, record: &mut Value) -> Vec<Finding> {
+    record["assumptions"] = assumptions(core);
+    record["breaks"] = json!("not run");
+    let library = match library(core, target.core != FIXTURE_CORE) {
         Ok(library) => library,
         Err(findings) => return findings,
     };
     let mut findings = lint_sources(core);
-    findings.extend(verify_clean(core, &library, target, true));
+    findings.extend(verify_clean(core, &library, target, Some(record)));
     if findings.is_empty() {
-        findings.extend(check_breaks(core, &library, target));
+        let (found, breaks) = check_breaks(core, &library, target);
+        findings.extend(found);
+        record["breaks"] = json!(breaks);
     } else {
         println!("breaks not run: the clean source must pass first");
     }
     findings
+}
+
+/// What the source takes on trust. A passing core has none, so `searched_for`
+/// says what an empty list means. The trusted library and the assumptions about
+/// callers are not in the source: see the crate's README.
+fn assumptions(core: &Path) -> Value {
+    let found = sources(core).map(|sources| {
+        let found = sources
+            .iter()
+            .flat_map(|(file, source)| lint::assumptions(file, source));
+        found.collect::<Vec<_>>()
+    });
+    json!({
+        "searched_for": lint::ASSUMPTIONS,
+        // Null when the source could not be read, which is a finding too.
+        "found_in_source": found.ok(),
+        "trusted_library": format!("vstd {PINNED_VSTD}"),
+    })
 }
 
 /// Ask cargo what it would build, so the gate proves that file and no other.
@@ -229,30 +307,29 @@ fn check_dependencies(dependencies: &Value, vstd_required: bool) -> Vec<Finding>
     findings
 }
 
-fn lint_sources(core: &Path) -> Vec<Finding> {
-    let sources = match files::tree(&core.join("src")) {
-        Ok(sources) => sources,
-        Err(error) => return vec![Finding::new("lint.read", error)],
-    };
-    let mut findings = Vec::new();
-    for path in sources {
+/// Each Rust file of the crate, by its path from the crate directory.
+fn sources(core: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut sources = Vec::new();
+    for path in files::tree(&core.join("src"))? {
         if path.extension().is_some_and(|e| e == "rs") {
-            let shown = path
-                .strip_prefix(core)
-                .unwrap_or(&path)
-                .display()
-                .to_string();
-            match std::fs::read_to_string(&path) {
-                Ok(source) => findings.extend(lint::lint(&shown, &source)),
-                Err(error) => findings.push(Finding::new("lint.read", format!("{shown}: {error}"))),
-            }
+            let shown = path.strip_prefix(core).unwrap_or(&path);
+            let shown = shown.display().to_string();
+            let source = std::fs::read_to_string(&path).map_err(|e| format!("{shown}: {e}"))?;
+            sources.push((shown, source));
         }
     }
-    findings
+    Ok(sources)
 }
 
-fn required_functions(target: &Path) -> Result<Vec<(String, String)>, String> {
-    let path = target.join("required-functions.txt");
+fn lint_sources(core: &Path) -> Vec<Finding> {
+    match sources(core) {
+        Ok(sources) => lint::lint(&sources),
+        Err(error) => vec![Finding::new("lint.read", error)],
+    }
+}
+
+fn required_functions(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let path = dir.join("required-functions.txt");
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut required = Vec::new();
     for line in data_lines(&text) {
@@ -280,8 +357,14 @@ fn verify(crate_dir: &Path, library: &Library) -> Result<Run, String> {
 }
 
 /// Require `core` to verify completely, with every required function checked.
-fn verify_clean(core: &Path, library: &Library, target: &Path, log: bool) -> Vec<Finding> {
-    let required = match required_functions(target) {
+/// `record` is for the clean source. A control has none.
+fn verify_clean(
+    core: &Path,
+    library: &Library,
+    target: &Target,
+    record: Option<&mut Value>,
+) -> Vec<Finding> {
+    let required = match required_functions(&target.dir) {
         Ok(required) => required,
         Err(error) => return vec![Finding::new("config.required-functions", error)],
     };
@@ -289,10 +372,31 @@ fn verify_clean(core: &Path, library: &Library, target: &Path, log: bool) -> Vec
         Ok(run) => run,
         Err(error) => return vec![Finding::new("verify.not-run", error)],
     };
-    if !run.verified_something {
-        return vec![Finding::new("verify.not-run", run.diagnostics())];
-    }
     let mut findings = Vec::new();
+    if let Some(record) = record {
+        findings.extend(target.keep("clean", &run));
+        record["verus"] = json!({
+            "commit": run.commit,
+            "toolchain": run.toolchain,
+            "verified": run.verified_count,
+            "errors": run.errors.iter().map(|e| e.rendered.as_str()).collect::<Vec<_>>(),
+            "entire_crate": run.entire_crate,
+        });
+        let proofs = required.iter().map(|(mode, name)| {
+            let result = match run.functions.get(name) {
+                Some(f) if f.success && f.mode == *mode => "verified",
+                Some(_) => "failed",
+                None => "missing",
+            };
+            println!("{result} {mode} {name}");
+            json!({ "mode": mode, "name": name, "result": result })
+        });
+        record["required_proofs"] = proofs.collect();
+    }
+    if !run.verified_something {
+        findings.push(Finding::new("verify.not-run", run.diagnostics()));
+        return findings;
+    }
     if run.commit != verus::PINNED_COMMIT || !run.toolchain.starts_with(verus::PINNED_RUST) {
         findings.push(Finding::new(
             "verify.toolchain",
@@ -307,11 +411,7 @@ fn verify_clean(core: &Path, library: &Library, target: &Path, log: bool) -> Vec
     }
     for (mode, name) in required {
         match run.functions.get(&name) {
-            Some(f) if f.success && f.mode == mode => {
-                if log {
-                    println!("verified {mode} {name}");
-                }
-            }
+            Some(f) if f.success && f.mode == mode => {}
             Some(f) => findings.push(Finding::new(
                 "verify.required-failed",
                 format!("{name}: mode {}, success {}", f.mode, f.success),
@@ -325,15 +425,30 @@ fn verify_clean(core: &Path, library: &Library, target: &Path, log: bool) -> Vec
     findings
 }
 
-fn check_breaks(core: &Path, library: &Library, target: &Path) -> Vec<Finding> {
-    let (breaks, mut findings) = match list_breaks(&target.join("mutants")) {
+/// The findings, and each break with what it expected and what failed.
+fn check_breaks(core: &Path, library: &Library, target: &Target) -> (Vec<Finding>, Vec<Value>) {
+    let required = [
+        REQUIRED_BREAKS,
+        if target.core == PRODUCTION_CORE {
+            PRODUCTION_BREAKS
+        } else {
+            &[]
+        },
+    ];
+    let listed = list_breaks(&target.dir.join("mutants"), &required.concat());
+    let (breaks, mut findings) = match listed {
         Ok(listed) => listed,
-        Err(error) => return vec![Finding::new("config.breaks", error)],
+        Err(error) => return (vec![Finding::new("config.breaks", error)], Vec::new()),
     };
+    let mut records = Vec::new();
     for case in breaks {
-        findings.extend(check_break(core, library, target, &case));
+        let mut record = json!({ "id": files::stem(&case.patch) });
+        let found = check_break(core, library, target, &case, &mut record);
+        record["result"] = json!(record::result(&found));
+        records.push(record);
+        findings.extend(found);
     }
-    findings
+    (findings, records)
 }
 
 struct Break {
@@ -344,7 +459,7 @@ struct Break {
 /// The breaks in `dir`, and what is wrong with the directory itself. Each entry
 /// must be a regular file that a break reads under its exact name: anything
 /// else would be skipped in silence.
-fn list_breaks(dir: &Path) -> Result<(Vec<Break>, Vec<Finding>), String> {
+fn list_breaks(dir: &Path, required: &[&str]) -> Result<(Vec<Break>, Vec<Finding>), String> {
     let entries = files::entries(dir)?;
     let mut findings = Vec::new();
     for path in &entries {
@@ -372,7 +487,7 @@ fn list_breaks(dir: &Path) -> Result<(Vec<Break>, Vec<Finding>), String> {
         .collect();
     let present: BTreeSet<String> = breaks.iter().map(|b| files::stem(&b.patch)).collect();
     findings.extend(
-        REQUIRED_BREAKS
+        required
             .iter()
             .filter(|id| !present.contains(**id))
             .map(|id| Finding::new("config.break-missing", format!("no {id}.patch"))),
@@ -399,12 +514,12 @@ fn list_breaks(dir: &Path) -> Result<(Vec<Break>, Vec<Finding>), String> {
 fn check_control(
     copy: &Path,
     library: &Library,
-    target: &Path,
+    target: &Target,
     control: &Path,
 ) -> Result<(), (&'static str, String)> {
     files::apply(copy, control).map_err(|e| ("mutant.apply", e))?;
     let mut problems = lint_sources(copy);
-    problems.extend(verify_clean(copy, library, target, false));
+    problems.extend(verify_clean(copy, library, target, None));
     if problems.is_empty() {
         return Ok(());
     }
@@ -438,7 +553,13 @@ fn obligations(path: &Path) -> Result<Vec<Obligation>, String> {
     Ok(obligations)
 }
 
-fn check_break(core: &Path, library: &Library, target: &Path, case: &Break) -> Vec<Finding> {
+fn check_break(
+    core: &Path,
+    library: &Library,
+    target: &Target,
+    case: &Break,
+    record: &mut Value,
+) -> Vec<Finding> {
     let patch = &case.patch;
     let id = files::stem(patch);
     let fail = |code, detail: String| vec![Finding::new(code, format!("{id}: {detail}"))];
@@ -446,6 +567,7 @@ fn check_break(core: &Path, library: &Library, target: &Path, case: &Break) -> V
         Ok(expected) => expected,
         Err(error) => return fail("config.expect", error),
     };
+    record["expected"] = expected.iter().map(Obligation::to_json).collect();
     let copy = match files::TempDir::new(&id) {
         Ok(copy) => copy,
         Err(error) => return fail("mutant.apply", error),
@@ -458,6 +580,7 @@ fn check_break(core: &Path, library: &Library, target: &Path, case: &Break) -> V
             return fail(code, detail);
         }
         println!("break {id}: control verifies");
+        record["control"] = json!("verified");
     }
     if let Err(error) = files::apply(copy.path(), patch) {
         return fail("mutant.apply", error);
@@ -466,6 +589,10 @@ fn check_break(core: &Path, library: &Library, target: &Path, case: &Break) -> V
         Ok(run) => run,
         Err(error) => return fail("mutant.did-not-verify", error),
     };
+    let unwritten = target.keep(&id, &run);
+    if !unwritten.is_empty() {
+        return unwritten;
+    }
     if run.exit_ok || run.success {
         return fail("mutant.passed", "the broken source verified".into());
     }
@@ -478,6 +605,7 @@ fn check_break(core: &Path, library: &Library, target: &Path, case: &Break) -> V
     if !run.verified_something || failed.is_empty() {
         return fail("mutant.did-not-verify", run.diagnostics());
     }
+    record["failed_functions"] = json!(failed);
     let wanted: BTreeSet<&str> = expected.iter().map(|o| o.function.as_str()).collect();
     if failed != wanted {
         return fail(
@@ -509,6 +637,7 @@ fn check_break(core: &Path, library: &Library, target: &Path, case: &Break) -> V
             clause: e.clause.clone(),
         });
     }
+    record["observed"] = observed.iter().map(Obligation::to_json).collect();
     let expected: BTreeSet<Obligation> = expected.into_iter().collect();
     let findings: Vec<Finding> = expected
         .difference(&observed)
@@ -534,17 +663,14 @@ fn check_break(core: &Path, library: &Library, target: &Path, case: &Break) -> V
 
 fn source_functions(core: &Path, library: &Library) -> Result<Vec<source::Function>, String> {
     let mut functions = Vec::new();
-    for path in files::tree(&core.join("src"))? {
-        if path.extension().is_some_and(|e| e == "rs") {
-            let file = path.strip_prefix(core).map_err(|e| e.to_string())?;
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            functions.extend(source::functions(
-                &library.name,
-                &library.root,
-                file,
-                &text,
-            )?);
-        }
+    for (file, text) in sources(core)? {
+        let file = Path::new(&file);
+        functions.extend(source::functions(
+            &library.name,
+            &library.root,
+            file,
+            &text,
+        )?);
     }
     Ok(functions)
 }
@@ -582,6 +708,18 @@ mod tests {
         assert!(check_dependencies(&json!([]), false).is_empty());
     }
 
+    /// The self-tests only have the stub, so they cannot show this.
+    #[test]
+    fn the_production_core_needs_its_own_breaks() {
+        let dir = files::TempDir::new("production-breaks").unwrap();
+        for id in REQUIRED_BREAKS {
+            std::fs::write(dir.path().join(format!("{id}.patch")), "").unwrap();
+        }
+        let (_, findings) = list_breaks(dir.path(), PRODUCTION_BREAKS).unwrap();
+        let codes: Vec<_> = findings.iter().map(|f| f.code).collect();
+        assert_eq!(codes, ["config.break-missing"; 2]);
+    }
+
     /// A control that cannot be read must not pass for no control at all. The
     /// self-test copier refuses links, so this cannot be a self-test case.
     #[test]
@@ -593,7 +731,7 @@ mod tests {
         let control = dir.path().join("drop-policy.control.patch");
         std::os::unix::fs::symlink("no-such-fixture", &control).unwrap();
 
-        let (breaks, findings) = list_breaks(dir.path()).unwrap();
+        let (breaks, findings) = list_breaks(dir.path(), REQUIRED_BREAKS).unwrap();
         let codes: Vec<_> = findings.iter().map(|f| f.code).collect();
         assert_eq!(codes, ["config.not-a-file"]);
         let case = breaks

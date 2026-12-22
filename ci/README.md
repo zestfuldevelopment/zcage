@@ -12,7 +12,7 @@ the verification matrix stays pending until that review.
 
 ```sh
 bin=$(ci/install-verus.sh "$(mktemp -d)")   # Linux x86-64 or ARM64
-VERUS="$bin/verus" ci/proof-gate.sh
+VERUS="$bin/verus" ci/proof-gate.sh [evidence directory]
 ```
 
 ## What a green result means
@@ -25,8 +25,14 @@ For each target under `ci/proofs/`:
    only the stub, which cargo never builds, may omit it.
 2. The source has nothing outside `verus!` except `use`, `mod x;` and
    attributes. It has no `cfg`, `assume`, `admit`, `external*`, `unsafe`,
-   `usize`, traits or macros, and no exported exec function with `requires`.
-   Attributes and derives come from an allowlist in `ci/gate/src/lint.rs`.
+   `usize`, `isize`, traits or macros, and no exported exec function with
+   `requires`. Attributes and derives come from an allowlist in
+   `ci/gate/src/lint.rs`.
+   The core may call, or name in a path, only what it declares itself and the
+   few names in `CALLABLE` there. It may import only from itself and
+   `vstd::prelude`, cast only to the ghost types `int` and `nat`, and use no raw
+   pointer. This keeps out type sizes and layouts, addresses, byte order and a
+   `usize` that is never named (SEC-PLAT-001).
 3. The pinned Verus verifies the entire crate with `--no-cheating`, and every
    function in `required-functions.txt` appears in the results as checked.
 4. Each break patch in `mutants/`, applied to a copy of that source, fails exactly the
@@ -39,7 +45,38 @@ For each target under `ci/proofs/`:
 
 The self-tests under `ci/selftest/` then tamper with a copy of the stub and
 require the gate to fail for exactly the codes listed in each case's `expect`,
-or to pass where it says `pass`. Their output in the CI log shows each result.
+or to pass where it says `pass`.
+
+## Evidence
+
+Each run of `proof.yml` and `audit.yml` uploads an artifact, also when it fails:
+`proof-evidence-<attempt>`, or `audit-evidence-<os>-<attempt>` for each platform.
+`record.json` holds:
+
+| Field | Content |
+| --- | --- |
+| `result`, `findings` | `pass`, `fail` or `incomplete`, and every reason for a failure |
+| `source` | Commit and tree. A pull request run tests a merge commit, so `ci.pull_request_head` names the reviewed head. `uncommitted` is empty in CI |
+| `ci` | Repository, workflow, run, attempt and runner image |
+| `tools` | Versions of Rust and Verus, and the SHA-256 digest of each of their main files, with the solver and `vstd` |
+| `targets` | For each core: every required proof with its result, every break with the expected and observed failures, and the assumptions found in the source |
+| `selftests` | For each case, the expected and observed finding codes |
+| `checks` | Audit runs only: each check with its result |
+
+`verifier/` holds what Verus printed for the clean source and each break.
+`checker.*.txt` is the audit checker's output. Local paths are replaced by
+`<repo>`, `<tmp>` and `<home>`. The self-tests' Verus output is not kept.
+
+A run that stops before the gate finishes leaves `incomplete`, which is not a
+pass. A run that cannot write or upload its record fails.
+
+**GitHub deletes an artifact after 90 days**, the longest it allows for a public
+repository, and only signed-in users can download it. So an artifact is not
+lasting evidence. Proposed for ZB-M0, not yet decided: before the milestone
+closes, download the artifacts of the `main` runs at the milestone commit and
+commit each `record.json` under `docs/evidence/zb-m0/`, with the run's URL and
+the artifact's SHA-256 digest, in a reviewed pull request. From the first release
+on, attach the whole artifacts to the release (SEC-GOV-004).
 
 ## Breaks that need a proof edit
 
@@ -66,7 +103,11 @@ ci/proofs/<name>/mutants/<id>.expect      `function | diagnostic | failed clause
 ```
 
 Every target needs the breaks named in `REQUIRED_BREAKS` in
-`ci/gate/src/check.rs`. It may add more.
+`ci/gate/src/check.rs`. It may add more. The production core also needs those in
+`PRODUCTION_BREAKS`. They target the two lemmas about tightening a policy
+(SEC-POL-002). Those lemmas follow from the contract alone, so no edit to the
+production code can make them fail. The breaks edit the definition of a tighter
+policy instead.
 
 ## What it does not establish
 
@@ -78,6 +119,12 @@ Every target needs the breaks named in `REQUIRED_BREAKS` in
   unless a break targets it, as `empty-policy-allows-all` does in the stub.
 - That a break does what its name says. The gate requires the names; review
   checks the patches.
+- That no platform difference is left. `Vec::len` returns a `usize`, and the core
+  may still compare one. A core function that shares its name with a library
+  method also hides that method from the name rule. Review covers both. The
+  native vectors check the compiled code.
+- That the record is genuine. The run writes it, so it is only as good as the
+  reviewed workflow and gate.
 - That callers use the proved function, or that enforcement follows it.
 - Anything about build settings outside the crate, such as `.cargo/config.toml`,
   a workspace `[patch]` or release profile flags.
