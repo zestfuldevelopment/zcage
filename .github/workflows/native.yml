@@ -65,23 +65,26 @@ jobs:
           cargo run --locked --manifest-path "$RUNNER"
           cargo run --locked --release --manifest-path "$RUNNER"
 
-      # Exit status 1 means a mismatch. Status 2, a file the runner could not
-      # use, would not show that a wrong value is caught.
-      - name: Check that a wrong expected value fails the run
+      # Exit status 1 means a mismatch. Status 2 means the runner could not use
+      # the file, so it would not show that a wrong value is caught.
+      - name: Check that a wrong or missing vector fails the run
         shell: bash
         run: |
-          must_fail() {
-            sed "$1" "$VECTORS" > "$RUNNER_TEMP/wrong.json"
+          must_exit() {
+            want=$1
+            sed "$2" "$VECTORS" > "$RUNNER_TEMP/wrong.json"
             if cmp -s "$VECTORS" "$RUNNER_TEMP/wrong.json"; then
-              echo "this edit changed nothing: $1"
+              echo "this edit changed nothing: $2"
               exit 1
             fi
             status=0
             cargo run -q --locked --manifest-path "$RUNNER" -- "$RUNNER_TEMP/wrong.json" || status=$?
             echo "exit status $status"
-            test "$status" -eq 1
+            test "$status" -eq "$want"
           }
           # A reason code, a grant and a combination row.
-          must_fail '/"example 6: time 200, ask until 500"/,/"expect"/ s/"parent_expired"/"request_expired"/'
-          must_fail '/"example 1: the base request"/,/"expect"/ s/"held": \["read"\]/"held": ["read", "write"]/'
-          must_fail 's|\["r", "r", "r", "r", "-", "r/-/-"\]|["r", "r", "r", "r", "-", "no_common_rights"]|'
+          must_exit 1 '/"example 6: time 200, ask until 500"/,/"expect"/ s/"parent_expired"/"request_expired"/'
+          must_exit 1 '/"example 1: the base request"/,/"expect"/ s/"held": \["read"\]/"held": ["read", "write"]/'
+          must_exit 1 's|\["r", "r", "r", "r", "-", "r/-/-"\]|["r", "r", "r", "r", "-", "no_common_rights"]|'
+          # A whole case removed, which leaves every reason and combination.
+          must_exit 2 '/"name": "example 4: /,/"expect"/d'

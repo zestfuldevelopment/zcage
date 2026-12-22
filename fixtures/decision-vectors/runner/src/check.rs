@@ -30,6 +30,10 @@ const REASONS: [&str; 15] = [
     "no_common_rights",
 ];
 
+/// The cases the file must hold, no more and no fewer. It is kept apart from the
+/// file, so that a case cannot leave the file unnoticed.
+const REQUIRED_CASES: &str = include_str!("../required-cases.txt");
+
 /// The notation the combination rows use for a set of defined rights.
 const SETS: [&str; 4] = ["-", "r", "w", "rw"];
 
@@ -266,6 +270,18 @@ pub fn vectors(file: &File) -> Result<Vec<Vector>, String> {
     }
     if let Some(missing) = REASONS.iter().find(|reason| !reasons.contains(*reason)) {
         return Err(format!("no case expects {missing}"));
+    }
+    // Losing a case can leave every reason and combination in place.
+    let required: BTreeSet<&str> = REQUIRED_CASES.lines().collect();
+    let missing: Vec<_> = required.difference(&names).collect();
+    if let Some(first) = missing.first() {
+        return Err(format!(
+            "{} required cases are missing, such as {first:?}",
+            missing.len()
+        ));
+    }
+    if let Some(name) = names.difference(&required).next() {
+        return Err(format!("case {name:?} is not in required-cases.txt"));
     }
 
     // Every requested set, against every parent that holds what it may delegate,
@@ -610,6 +626,44 @@ mod tests {
         assert!(vectors(&file)
             .unwrap_err()
             .contains("no case expects parent_terminated"));
+    }
+
+    #[test]
+    fn removing_any_one_case_is_refused() {
+        for i in 0..file().cases.len() {
+            let mut file = file();
+            let name = file.cases.remove(i).name;
+            assert!(vectors(&file).is_err(), "not missed: {name}");
+        }
+    }
+
+    /// Every reason, a grant and every combination survive, so only the list of
+    /// names can notice.
+    #[test]
+    fn keeping_one_case_for_each_result_is_refused() {
+        let mut file = file();
+        let all = file.cases.len();
+        let mut seen = BTreeSet::new();
+        file.cases.retain(|c| {
+            seen.insert(match &c.expect {
+                Expect::Denied { reason } => reason.clone(),
+                Expect::Granted { .. } => "granted".into(),
+            })
+        });
+        assert_eq!(file.cases.len(), REASONS.len() + 1);
+        let want = format!("{} required cases are missing", all - file.cases.len());
+        assert!(vectors(&file).unwrap_err().contains(&want));
+    }
+
+    #[test]
+    fn an_unlisted_case_is_refused() {
+        let mut file = file();
+        let extra =
+            r#"{"name": "extra", "expect": {"decision": "denied", "reason": "parent_revoked"}}"#;
+        file.cases.push(serde_json::from_str(extra).unwrap());
+        assert!(vectors(&file)
+            .unwrap_err()
+            .contains("not in required-cases.txt"));
     }
 
     #[test]

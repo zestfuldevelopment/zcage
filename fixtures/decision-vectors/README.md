@@ -15,6 +15,11 @@ cannot be read or no longer covers what is listed below. Pass a path to run
 another file. CI runs it on Linux x86-64 and ARM64, macOS ARM64 and Windows
 x86-64: see [`native.yml`](../../.github/workflows/native.yml).
 
+[`runner/required-cases.txt`](runner/required-cases.txt) names every case, and
+the file must hold exactly those. Adding, renaming or removing a case therefore
+changes both. This catches a case that goes missing, not one whose inputs are
+weakened under the same name. Review has to catch that.
+
 ## Where the expected results come from
 
 They are written from the
@@ -31,7 +36,7 @@ delegable = requested delegable ∩ granted
 withheld  = requested − granted
 ```
 
-The script is not kept, and the runner never works out an expected result.
+The script is not committed, and the runner never works out an expected result.
 
 ## What it covers
 
