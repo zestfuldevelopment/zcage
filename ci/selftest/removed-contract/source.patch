@@ -1,0 +1,13 @@
+diff --git a/ci/stub-core/src/lib.rs b/ci/stub-core/src/lib.rs
+--- a/ci/stub-core/src/lib.rs
++++ b/ci/stub-core/src/lib.rs
+@@ -65,9 +65,6 @@
+ }
+ 
+ pub fn decide(q: Request, p: Parent, a: Policy) -> (d: Decision)
+-    ensures
+-        d.rights == expected_rights(q, p, a),
+-        d.reason == expected_reason(q, p, a),
+ {
+     if !p.live {
+         return Decision { rights: 0, reason: Reason::ParentInactive };

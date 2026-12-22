@@ -1,0 +1,7 @@
+diff --git a/crates/zcage-policy/Cargo.toml b/crates/zcage-policy/Cargo.toml
+new file mode 100644
+--- /dev/null
++++ b/crates/zcage-policy/Cargo.toml
+@@ -0,0 +1,2 @@
++[package]
++name = "zcage-policy"

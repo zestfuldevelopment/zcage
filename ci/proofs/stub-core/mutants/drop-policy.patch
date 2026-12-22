@@ -1,0 +1,11 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -78,7 +78,7 @@
+     if q.rights & !KNOWN != 0 || p.held & !KNOWN != 0 || p.delegable & !KNOWN != 0 || a.rights & !KNOWN != 0 {
+         return Decision { rights: 0, reason: Reason::UnknownRight };
+     }
+-    let granted = q.rights & p.delegable & a.rights;
++    let granted = q.rights & p.delegable;
+     if granted == 0 {
+         Decision { rights: 0, reason: Reason::EmptyIntersection }
+     } else {
