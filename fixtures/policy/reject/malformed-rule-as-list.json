@@ -1,0 +1,6 @@
+{
+  "format": "zcage.policy/v1alpha1",
+  "rules": [
+    ["a", "builder", { "kind": "file_tree", "name": "source" }, ["read"]]
+  ]
+}
