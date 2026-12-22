@@ -283,6 +283,12 @@ Capture mediated prompt and tool inputs, model identity, operation, provider res
 
 [Tool and inference broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `RI`
 
+### SEC-AUD-008
+
+Detect loss of the newest audit records. Give each audit session a verifiable end, and report a session whose end is missing or unconfirmed as incomplete.
+
+[Audit collector · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TR`
+
 ## Human approval
 
 ### SEC-HITL-001
@@ -309,7 +315,13 @@ Treat outputs as inert data. Validate paths, file types, sizes and destinations 
 
 When displaying workload content, neutralize control sequences and misleading characters, attribute the content visibly and keep it apart from zcage's own messages. Never fetch remote content in order to display it. Apply this to the terminal, approval prompt, patch view and evidence viewer. Record what each approval prompt displayed.
 
-[Output renderer · ZB-M1, ZB-M3](verification-matrix.md#zb-m1) · STRIDE `STRI`
+[Output renderer · ZB-M1, ZB-M2, ZB-M3](verification-matrix.md#zb-m1) · STRIDE `STRI`
+
+### SEC-OUT-003
+
+Before acceptance, identify proposed files that can later run with the owner's authority, including hooks, build scripts, editor tasks and CI definitions. Show them separately from other changes and state that the list may be incomplete.
+
+[Artifact exporter · ZB-M2](verification-matrix.md#zb-m2) · STRIDE `TE`
 
 ## Independent verification
 
@@ -361,9 +373,9 @@ Distinguish host support, guest OS and native execution. Require equivalent obse
 
 ## Threat-model gaps
 
-The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requirements did not fully cover. Each one is resolved by a new requirement, a stronger check under an existing ID or an accepted residual risk.
+The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requirements did not fully cover. Each one is addressed by a new requirement, a stronger check under an existing ID or an accepted residual risk.
 
-| Gap | Resolution | What remains |
+| Gap | Planned response | What remains |
 | --- | --- | --- |
 | [GAP-01](threat-model.md#gap-01) | [SEC-POL-004](#sec-pol-004), provisional | Open project decision. An agent sharing the owner's user ID can edit any policy file the owner can write |
 | [GAP-02](threat-model.md#gap-02) | [SEC-POL-004](#sec-pol-004), checked at ZB-M3 | Rollback is not refused before ZB-M3 |
@@ -371,15 +383,15 @@ The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requ
 | [GAP-04](threat-model.md#gap-04) | [SEC-OUT-002](#sec-out-002) | Readable text can still mislead a reviewer |
 | [GAP-05](threat-model.md#gap-05) | [SEC-ISO-005](#sec-iso-005) | A flaw in the privileged component exposes the host |
 | [GAP-06](threat-model.md#gap-06) | [SEC-RES-004](#sec-res-004) | None identified |
-| [GAP-07](threat-model.md#gap-07) | Stronger check for [SEC-AUD-004](#sec-aud-004) | Root and equivalent users can alter evidence |
+| [GAP-07](threat-model.md#gap-07) | [SEC-AUD-008](#sec-aud-008) and a stronger check for [SEC-AUD-004](#sec-aud-004) | Root and equivalent users can alter evidence |
 | [GAP-08](threat-model.md#gap-08) | [SEC-GOV-005](#sec-gov-005) | A publisher can ship a flawed artifact that passes review |
 | [GAP-09](threat-model.md#gap-09) | [SEC-GOV-004](#sec-gov-004) | Repository administrators and the CI provider stay trusted |
-| [GAP-10](threat-model.md#gap-10) | [SEC-AUTH-005](#sec-auth-005) | Caller integration is tested. No proof covers it |
+| [GAP-10](threat-model.md#gap-10) | [SEC-AUTH-005](#sec-auth-005) | The integration check is planned for ZB-M1. Callers remain unproved |
 | [GAP-11](threat-model.md#gap-11) | Accepted residual risk, published with [SEC-ISO-004](#sec-iso-004) results | Hardware side channels between tasks. Do not run tasks that must not share hardware at the same time on one host |
 | [GAP-12](threat-model.md#gap-12) | [SEC-RES-004](#sec-res-004) | None identified |
 | [GAP-13](threat-model.md#gap-13) | Linux checks for [SEC-PLAT-004](#sec-plat-004) move to ZB-M1 | macOS and Windows stay at ZB-M5 |
 | [GAP-14](threat-model.md#gap-14) | Stronger check for [SEC-AUTH-004](#sec-auth-004) | Clock accuracy when a session starts is an assumption |
-| [GAP-15](threat-model.md#gap-15) | Stronger check for [SEC-OUT-001](#sec-out-001) | Accepted content runs with the owner's authority, and no list of such files is complete. Build accepted changes inside zcage first |
+| [GAP-15](threat-model.md#gap-15) | [SEC-OUT-003](#sec-out-003) | Accepted content runs with the owner's authority, and no list of such files is complete. Build accepted changes inside zcage first |
 | [GAP-16](threat-model.md#gap-16) | [SEC-GOV-005](#sec-gov-005) and a stronger check for [SEC-GOV-003](#sec-gov-003) | Flaws nobody has reported |
 | [GAP-17](threat-model.md#gap-17) | Stronger check for [SEC-VER-001](#sec-ver-001) | A pass assumes the patch did not defeat the check from inside |
 
