@@ -10,3 +10,8 @@ publish = false
 # The proof gate allows no features, build script or other dependency here.
 [dependencies]
 vstd = "=0.0.0-2026-12-20-0236"
+
+# Never shipped. The seal tests need the real trait to show that a grant does not
+# implement it.
+[dev-dependencies]
+serde = { version = "=1.0.230", default-features = false }
