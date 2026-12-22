@@ -1,0 +1,30 @@
+# Initiative ZB — zcage
+
+Use the [verification matrix](verification-matrix.md) to derive acceptance checks for each milestone. Keep the corresponding SEC identifiers on tickets and test results.
+
+**Outcome.** Run untrusted workloads under independently enforced and documented limits.
+
+**Scope**
+
+- **Security architecture** — Protected assets, threat model and trusted components
+- **Formal verification** — Verus specifications, proofs and regression checks
+- **Execution isolation** — Filesystems, processes, networks and resource ceilings
+- **Capability management** — Delegation, authorization, revocation and approvals
+- **Credential isolation** — Brokered access to permitted external services
+- **Workspace isolation** — Snapshots, disposable environments and artifact extraction
+- **Platform backends** — Linux, macOS, Windows and microVM options
+- **Assurance** — Audit records, reproducibility and published guarantees
+
+| Milestone | Demonstration required |
+| --- | --- |
+| ZB-M0 · First proof | Document the STRIDE threat model, trust boundaries, audit schema and backend choices. Prove the production Rust delegation rule in CI. Show that removing a policy check breaks the proof. |
+| ZB-M1 · Linux preview | Run a restricted, non-root workload in a dedicated microVM or evaluated gVisor sandbox. Demonstrate immutable inputs, private scratch, default-deny networking, no inherited credentials, enforced quotas, external append-only audit and cleanup. |
+| ZB-M2 · Disposable workspaces | Build in a snapshot with controlled dependencies. Extract changes and artifacts, discard the workspace and confirm the original checkout stays unchanged until explicit acceptance. |
+| ZB-M3 · Agent execution | Exercise supported coding agents with data-flow controls, brokered egress and credentials, out-of-band approvals, spending limits, revocation and protected audit evidence. Document incompatibilities and review security before general release. |
+| ZB-M4 · Independent verification | Apply the exact patch to a clean base, run independent checks and bind the report to the inputs. Reject a changed revision or builder-issued certification. |
+| ZB-M5 · Platform coverage | Evaluate additional isolation backends and native toolchains. Run common policy fixtures on macOS and Windows alongside Linux. Publish the capability matrix and refuse unsupported guarantees. |
+| ZB-M6 · Assurance review | Complete the planned budget, approval, isolation, revocation and lifecycle proofs. Independently review enforcement and publish proof coverage, assumptions and gaps per backend. |
+
+Continue verification at each milestone. Track zero undocumented trust assumptions, zero silent downgrades and a passing result for every required proof. Aim for fewer than 3,000 lines of executable policy code, excluding proofs. Keep local isolation independent of external services.
+
+These are planned acceptance criteria. Link implementation work to its milestone and [requirement IDs](requirements.md). Record the result in the [verification matrix](verification-matrix.md) before claiming support.

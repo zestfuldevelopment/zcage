@@ -1,0 +1,301 @@
+# zcage security requirements
+
+**22 December 2026 · Proposed specification · No implementation claims**
+
+[Architecture](architecture.md#security-model) · [Verification matrix](verification-matrix.md)
+
+zcage runs a task on the assumption that its code, model, agent and tools can behave arbitrarily. The central question for each guarantee is which code would have to behave correctly for that guarantee to hold. Minimize that code and identify it explicitly.
+
+## Scope and trust boundaries
+
+Protect the host, other tasks, project data, identities, credentials, budgets, audit evidence and the integrity of accepted changes. A task receives scoped inputs and returns proposed outputs. It cannot authorize its own external effects.
+
+| Boundary | Trusted decision or observation | Outside the guarantee |
+| --- | --- | --- |
+| Owner to launcher | Authenticate the caller, select the profile, bind inputs and reserve limits before starting user code | The truth of a model's stated intent |
+| Workload to host | The supervisor controls isolation, resource limits and teardown. Treat guest output as untrusted | A compromised host administrator, kernel or hypervisor |
+| Workload to external service | The broker authorizes each operation and data flow. The approval service binds human decisions to the action | A provider's subsequent handling of data it was authorized to receive |
+| Builder to verifier | An independent verifier runs controlled checks on the proposed revision | Correctness beyond the checks performed |
+| Observer to evidence store | Trusted observers record operations they mediate. The collector attributes and persists them | Complete visibility into arbitrary guest computation |
+
+A process outside the sandbox with ambient host authority can bypass its controls. Record which components run inside each profile and enumerate every external component with authority. A sandboxed tool call alone cannot establish confinement of its caller. Until a capability is implemented, keep it unavailable in profiles that depend on it.
+
+## Requirement identifiers and STRIDE
+
+Each **SEC** identifier denotes one durable obligation. Keep the identifier when changing ownership, milestone or wording without changing intent. Allocate a fresh number for a new obligation. Retain retired identifiers with a reason and successor. Never renumber on sorting or reuse an ID. The matrix links every ID to its first acceptance milestone, responsible component and verification method.
+
+| Code | Threat | Example question |
+| --- | --- | --- |
+| S | Spoofing | Who established the caller's identity? |
+| T | Tampering | Who can change the policy, output or evidence? |
+| R | Repudiation | Can the operator reconstruct an action independently? |
+| I | Information disclosure | Which data may leave the task, and to whom? |
+| D | Denial of service | Can the task consume resources beyond its allocation? |
+| E | Elevation of privilege | Can a child or approved action exceed its authority? |
+
+Tags identify relevant threats. STRIDE denotes all six. The following obligations apply to the profiles offering each capability.
+
+## Assurance and backend coverage
+
+### SEC-GOV-001
+
+Document assets, trust boundaries, misuse cases, assumptions and residual risk per backend, including any host process able to bypass the broker.
+
+[Security design · ZB-M0](verification-matrix.md#zb-m0) · All STRIDE categories
+
+### SEC-GOV-002
+
+Publish a per-platform guarantee matrix for Linux, macOS and Windows. Refuse profiles whose required properties lack backend support.
+
+[Backend maintainers · ZB-M5](verification-matrix.md#zb-m5) · All STRIDE categories
+
+### SEC-GOV-003
+
+Publish independently reviewed evidence, trusted assumptions, unverified gaps and backend limitations by requirement and release. Block a claimed guarantee if required evidence is missing or stale.
+
+[Release engineering · ZB-M6](verification-matrix.md#zb-m6) · All STRIDE categories
+
+## Policy integrity and formal verification
+
+### SEC-POL-001
+
+Accept only host-selected, versioned policy. Reject malformed, unknown or unsupported rules before launch. Workload input may narrow requested access only.
+
+[Policy loader · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `TE`
+
+### SEC-POL-002
+
+Deny unknown rights, resources and failed evaluations. Tightening policy must never add rights.
+
+[zcage-policy · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `E`
+
+### SEC-POL-003
+
+Extend machine-checked proofs to resource isolation, revocation, single-use approval, budget arithmetic and terminal lifecycle states. Keep external assumptions explicit.
+
+[zcage-policy · ZB-M6](verification-matrix.md#zb-m6) · STRIDE `TE`
+
+## Identity and delegated authority
+
+### SEC-AUTH-001
+
+For a live authorized parent and resolved resource, grant exactly the intersection of requested, parent-delegable and policy rights. Deny grants from inactive parents.
+
+[zcage-policy · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `SE`
+
+### SEC-AUTH-002
+
+Bind the authenticated caller to a host-issued workload identity, project, session and parent. Ignore workload claims of identity or role.
+
+[Session supervisor · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `S`
+
+### SEC-AUTH-003
+
+Scope grants to one principal, sandbox, resource, operation and lifetime. Recheck current authority at use, including across nested delegation.
+
+[Capability broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `SE`
+
+### SEC-AUTH-004
+
+Deny new uses after expiry or committed revocation. Invalidate descendant grants and close active access or terminate the workload if the backend cannot revoke it.
+
+[Revocation manager · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `TE`
+
+## Isolation and execution privileges
+
+### SEC-ISO-001
+
+Run each untrusted task in its own microVM or evaluated gVisor sandbox. Refuse startup if requested guarantees cannot be met. Never automatically fall back to a host process or ordinary container.
+
+[Backend selector · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TE`
+
+### SEC-ISO-002
+
+Start with an explicit environment and handle allowlist. Exclude host credentials, unrelated descriptors, control sockets, devices and host mounts.
+
+[Launcher · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `IE`
+
+### SEC-ISO-003
+
+Run user code as non-root with no Linux capabilities, no-new-privileges and a reviewed seccomp allowlist for its profile. Apply controls before the first user instruction.
+
+[Linux launcher · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TE`
+
+### SEC-ISO-004
+
+Isolate task memory, processes, IPC, storage and control channels from peers. Give each task only its assigned inputs.
+
+[Sandbox supervisor · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `IT`
+
+## Filesystem and lifecycle
+
+### SEC-FS-001
+
+Expose a read-only root and scoped read-only inputs. Confine writes to private, size-capped ephemeral storage.
+
+[Mount manager · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TI`
+
+### SEC-FS-002
+
+Destroy task-local state on completion, timeout, failure or cancellation. Reconcile interrupted teardown after host restart before reuse. Retain only explicitly exported artifacts and protected audit evidence.
+
+[Lifecycle supervisor · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `I`
+
+### SEC-FS-003
+
+Create a private writable workspace from an identified snapshot. Bind dependencies to approved inputs and exclude unselected files and credentials.
+
+[Workspace manager · ZB-M2](verification-matrix.md#zb-m2) · STRIDE `TI`
+
+## Network egress
+
+### SEC-NET-001
+
+Default to no external connectivity for the workload, including DNS, IPv4 and IPv6. Permit only explicitly provisioned host mediation channels.
+
+[Network controller · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `I`
+
+### SEC-NET-002
+
+Mediate every permitted outbound call. Authorize the destination, API operation and resolved address at connection time and on each redirect. Deny metadata, loopback, private and link-local destinations including IPv6 equivalents.
+
+[Egress gateway · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `IE`
+
+## Information flow
+
+### SEC-FLOW-001
+
+Authorize the combination of source classification, destination, purpose and operation. Treat all data readable by a workload as potentially present in its output. Deny external transfer when classification is unknown.
+
+[Data policy broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `I`
+
+## Credential brokering
+
+### SEC-CRED-001
+
+Keep secrets outside the workload. Attach scoped short-lived credentials only to approved upstream requests. Never return credentials in responses, errors or logs. Reject incompatible integrations.
+
+[Credential broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `IS`
+
+## Resource and spending limits
+
+### SEC-RES-001
+
+Enforce aggregate CPU, memory, process-count and disk I/O limits across the task and descendants. Use cgroup v2 or documented backend equivalents. Bound storage separately.
+
+[Linux resource controller · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `D`
+
+### SEC-RES-002
+
+Enforce wall time and output limits outside the task. Stop all descendants and reclaim resources on timeout or cancellation.
+
+[Host watchdog · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `D`
+
+### SEC-RES-003
+
+Reserve inference, financial and delegation budgets before dispatch. Prevent concurrent overcommit, double charging on retry and arithmetic overflow. Deny operations whose maximum cost cannot be bounded under a hard cap.
+
+[Budget broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `D`
+
+## Audit and forensic evidence
+
+### SEC-AUD-001
+
+Define a versioned event envelope for the five Ws, host enrichment, provenance and outcome. Represent missing evidence explicitly.
+
+[Audit schema · ZB-M0](verification-matrix.md#zb-m0) · STRIDE `SR`
+
+### SEC-AUD-002
+
+Enrich events at ingestion with trusted identities, host time, policy revision, correlation IDs and observation source. Keep agent-supplied intent separate.
+
+[Audit collector · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `SR`
+
+### SEC-AUD-003
+
+Record every launch, authorization decision, mediated operation and termination with exact executable and argument boundaries when observed, plus exit code, signal or unknown outcome. Declare gaps in guest visibility.
+
+[Execution observer · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `R`
+
+### SEC-AUD-004
+
+Send mandatory events outside the sandbox to append-only storage under a separate identity. Prevent workloads from altering, deleting or disabling records. Deduplicate retries and expose sequence gaps.
+
+[Audit writer · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `TR`
+
+### SEC-AUD-005
+
+Require durable acknowledgement of a mandatory intent record before launch or external action. Block new effects during audit failure. Keep cancellation and containment available and reconcile pending outcomes after recovery.
+
+[Admission controller · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `RD`
+
+### SEC-AUD-006
+
+Keep sensitive payloads out of routine telemetry. Protect authorized forensic records with encryption, scoped read access, access logging and explicit retention. Exclude credentials from both stores.
+
+[Evidence store · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `I`
+
+### SEC-AUD-007
+
+Capture mediated prompt and tool inputs, model identity, operation, provider response status and usage in the protected evidence path subject to capture policy. Record omissions and reasons.
+
+[Tool and inference broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `RI`
+
+## Human approval
+
+### SEC-HITL-001
+
+Require an authenticated human decision outside the workload for publishing, pushing code, external messages, production changes and financial commitments. Show the exact target, action, data or revision and maximum cost before consent.
+
+[Approval service · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `STE`
+
+### SEC-HITL-002
+
+Bind approval to the actor, task, operation, immutable payload, destination, policy revision and expiry. Consume once atomically, recheck policy and reject stale or changed requests.
+
+[Authorization broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `TE`
+
+## Artifact handling
+
+### SEC-OUT-001
+
+Treat outputs as inert data. Validate paths, file types, sizes and destinations before export. Prevent writes beyond the approved scope and require explicit acceptance before modifying the checkout.
+
+[Artifact exporter · ZB-M2](verification-matrix.md#zb-m2) · STRIDE `TE`
+
+## Independent verification
+
+### SEC-VER-001
+
+Apply the exact proposed changes to a clean base in a separate isolation domain. Use independently controlled checks. Record base, patch identity, toolchain, environment, checks and outcome outside the builder.
+
+[Independent verifier · ZB-M4](verification-matrix.md#zb-m4) · STRIDE `TR`
+
+### SEC-VER-002
+
+Bind acceptance to the verified base, patch and check set. Invalidate the decision when any binding changes and require fresh verification.
+
+[Acceptance controller · ZB-M4](verification-matrix.md#zb-m4) · STRIDE `TE`
+
+## Audit field contract
+
+Use a stable event ID, schema version, per-producer sequence and correlation chain from initiating request through decision, dispatch and outcome. Distinguish host-observed facts, broker-observed facts and workload statements. Store event time and ingestion time separately.
+
+| Dimension | Enrichment and evidence |
+| --- | --- |
+| Who | Authenticated human or service, agent, parent, workload, model and provider when known |
+| What | Operation, executable and argument vector, tool and prompt evidence references, resource, outcome and exit status |
+| When | Request, decision, start, end and ingestion timestamps, plus elapsed time |
+| Where | Host, backend, sandbox, repository snapshot, working directory and destination |
+| Why | Task, delegation chain, policy version, rule and approval ID. Label agent rationale as reported |
+| Cost | Resource counters, token usage and spend where measured |
+
+Preserve argument boundaries. A shell launch record describes the shell invocation. It does not establish every subsequent guest command. Label coverage per backend and reject a profile requiring unavailable observation. For missing or redacted fields, record the reason. Never infer success from a missing completion event.
+
+**Example.** A builder asks to publish a patch. The broker checks the current policy and asks the owner to approve the exact destination and revision. If the patch changes before dispatch, refuse the request, record the mismatch and request new verification and approval. A replacement approval cannot override the project policy.
+
+## Design references
+
+- [gVisor security model](https://gvisor.dev/docs/architecture_guide/security/) and [Firecracker production host guidance](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md)
+- [Linux cgroup v2 controllers](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+- OWASP guidance on [logging](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html), [destination validation](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html) and [transaction authorization](https://cheatsheetseries.owasp.org/cheatsheets/Transaction_Authorization_Cheat_Sheet.html)
