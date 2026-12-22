@@ -1,6 +1,6 @@
 # 0001: Linux isolation backend for ZB-M1
 
-**Status: proposed. Decision pending.** · 22 December 2026 · [SEC-GOV-001](../requirements.md#sec-gov-001), informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-PLAT-002](../requirements.md#sec-plat-002) and [SEC-PLAT-003](../requirements.md#sec-plat-003)
+**Status: accepted. Not verified.** · 22 December 2026 · [SEC-GOV-001](../requirements.md#sec-gov-001), informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-PLAT-002](../requirements.md#sec-plat-002) and [SEC-PLAT-003](../requirements.md#sec-plat-003)
 
 [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Architecture](../architecture.md) · [Threat model](../threat-model.md)
 
@@ -8,19 +8,21 @@
 
 ## Decision
 
-The choice depends on one open question: **may zcage require root on the host?**
+**ZB-M1 is built on gVisor `runsc` with the `systrap` platform, started by a small privileged helper.** zcage may use root at run time for that helper.
 
-| Option | When zcage may use root | Backend for ZB-M1 |
-| --- | --- | --- |
-| **A** | At run time, through a small helper | gVisor `runsc`, `systrap` platform, started by that helper |
-| **B** | At installation only | Cloud Hypervisor under a service with its own user ID |
-| **C** | Never | Cloud Hypervisor running as the owner, with [unmet obligations](#b-and-c-cloud-hypervisor) |
+| Option | When zcage may use root | Backend for ZB-M1 | Outcome |
+| --- | --- | --- | --- |
+| **A** | At run time, through a small helper | gVisor `runsc`, `systrap` platform, started by that helper | **[Chosen](#the-chosen-design-gvisor-with-a-privileged-helper)** |
+| **B** | At installation only | Cloud Hypervisor under a service with its own user ID | [Rejected](#rejected-alternatives) |
+| **C** | Never | Cloud Hypervisor running as the user who owns the task | [Rejected](#rejected-alternatives) |
 
-The working recommendation is **A**. It is not decided.
+### Project owner's answer on host root
 
-### Owner's answer on host root
+The choice depended on whether zcage may require root on the host. On 22 December 2026 the project owner answered **A**: at run time, through a small helper, with ZB-M1 on gVisor.
 
-**Pending. No answer is recorded.** Do not treat either outcome as accepted until it is recorded here.
+The answer decides the design. **It does not approve running anything as root on any host.** A trial run needs the project owner's separate approval. No configuration is [evaluated](#what-evaluated-means), and this record verifies no requirement.
+
+The decision covers the Linux backend for ZB-M1. It does not choose a macOS or Windows backend.
 
 ## Criteria
 
@@ -32,12 +34,12 @@ The working recommendation is **A**. It is not decided.
 | K4 | Architecture support and the artifacts to pin for each |
 | K5 | Which trusted component enforces each resource limit, including guest process count |
 | K6 | What the host can observe, including workload exit status |
-| K7 | What an escape reaches, and whether other processes of the owner can interfere |
+| K7 | What an escape reaches, and whether other processes of the same user can interfere |
 | K8 | How many silent downgrades and unsafe defaults zcage must close |
 
-The two finalists compare as follows. The sections below give the detail and sources.
+The two finalists compared as follows. The sections below give the detail and sources.
 
-| | A: gVisor with helper | B and C: Cloud Hypervisor |
+| | A: gVisor with helper (chosen) | B and C: Cloud Hypervisor (rejected) |
 | --- | --- | --- |
 | K1 | Sentry, then the host system calls it is allowed | KVM and emulated devices, then the VMM |
 | K2 | Root helper at every launch | B: installer and a service user. C: none |
@@ -45,7 +47,7 @@ The two finalists compare as follows. The sections below give the detail and sou
 | K4 | One binary set per CPU | Also a guest kernel, guest init and root image per CPU |
 | K5 | Host cgroup, plus the Sentry for process count | Host cgroup and VMM limiter, plus the guest kernel for process count |
 | K6 | Sentry reports exit status. Optional lossy trace points | No host-side exit status |
-| K7 | Sandbox can run under another user ID | B: another user ID. C: the owner's |
+| K7 | Sandbox can run under another user ID | B: another user ID. C: the user's own |
 | K8 | [16 entries](#gvisor) | [11 entries](#cloud-hypervisor) |
 
 Termination is the only revocation this record relies on. Revoking access from a running task is a [ZB-M3 obligation](../requirements.md#sec-auth-004) and was not assessed.
@@ -54,19 +56,19 @@ Termination is the only revocation this record relies on. Revoking access from a
 
 | Candidate | Assessment | Outcome |
 | --- | --- | --- |
-| gVisor `systrap`, rootful | Needs no `/dev/kvm` [[G1]](#sources). Takes a host directory as a root filesystem, so there is no guest kernel to build. The boundary is software, and a helper that can act as root joins the trusted base | **A** |
+| gVisor `systrap`, rootful | Needs no `/dev/kvm` [[G1]](#sources). Takes a host directory as a root filesystem, so there is no guest kernel to build. The boundary is software, and a helper that can act as root joins the trusted base | Chosen for ZB-M1 |
 | gVisor rootless | A gVisor maintainer calls it best-effort and generally less secure [[G2]](#sources). It has downgrade paths of its own, including a switch to host networking [[G3]](#sources) | Rejected |
-| Cloud Hypervisor | Hardware virtualization. Needs `/dev/kvm` and a guest kernel and image per architecture. Built-in seccomp, optional Landlock and disk rate limits [[C1]](#sources) | **B, C** |
+| Cloud Hypervisor | Hardware virtualization. Needs `/dev/kvm` and a guest kernel and image per architecture. Built-in seccomp, optional Landlock and disk rate limits [[C1]](#sources) | Rejected. [Options B and C](#rejected-alternatives) |
 | Firecracker with jailer | Strong design, and production use goes through its jailer or equal constraints [[F1]](#sources). Inputs must be packed into block images [[F2]](#sources). Validated host kernels are 5.10, 6.1 and 6.18 [[F3]](#sources), and tested Arm hardware is AWS Graviton [[F4]](#sources) | Not chosen |
 | libkrun | A library that zcage would embed and have to confine itself. Its file export is not a sandbox, and its socket proxying uses the host's network [[L1]](#sources). Version 2.0.0 was released on 18 December 2026 | Not chosen for M1. Assess for M5 |
 
-**Why A over a microVM.** It avoids a guest kernel and image per CPU, serves selected directories without building disk images, and can be tested without KVM. Recent reports say GitHub's ARM64 hosted runners offer no KVM device [[R1]](#sources).
+**Why gVisor over a microVM.** It avoids a guest kernel and image per CPU, serves selected directories without building disk images, and can be tested without KVM. Recent reports say GitHub's ARM64 hosted runners offer no KVM device [[R1]](#sources).
 
-**The strongest case against A.** The workload attacks a user-space kernel and then the host kernel, with no hardware virtualization boundary. A flaw in the helper gives root.
+**Firecracker once run-time root is allowed.** The permission also covers Firecracker's jailer. It is still not chosen, because it needs the same guest kernels and images as other microVMs, and its validated host kernels and tested Arm hardware are narrow [[F3]](#sources) [[F4]](#sources).
 
-**Why Cloud Hypervisor over Firecracker for B and C.** Firecracker's jailer creates device nodes, namespaces and cgroups before it drops privileges [[F1]](#sources), so we infer it needs privilege at each launch, which B and C both rule out. Without it, zcage would have to supply equal constraints, and the validated kernel and Arm hardware lists are narrow. The cost is that B and C must supply the confinement a jailer would (CH3).
+**The strongest case against this choice.** The workload attacks a user-space kernel and then the host kernel, with no hardware virtualization boundary. A flaw in the helper gives root.
 
-**What would change this.** A spike showing that gVisor breaks required ARM64 workloads or cannot enforce the limits below. ARM64 CI with KVM would remove most of the testing advantage of A.
+**What would reopen this.** A trial showing that gVisor breaks required ARM64 workloads or cannot enforce the limits below. Option B would be the next candidate, because permission to use root at run time also covers root at installation only. ARM64 CI with KVM would remove most of gVisor's testing advantage. Reopening is a new decision. It is never a run-time fallback.
 
 ## What "evaluated" means
 
@@ -111,6 +113,8 @@ The helper must build the whole runtime configuration itself. It must accept no 
 
 ### Cloud Hypervisor
 
+This list belongs to the rejected alternative. It is kept in case the decision is reopened.
+
 | # | Default or path | Required setting or control |
 | --- | --- | --- |
 | CH1 | `--seccomp false`, `log` or `errno` weakens filtering. The default is `true` [[C2]](#sources) | `--seccomp true` |
@@ -131,9 +135,9 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 
 "zcage" marks work the backend does not do. "Gap" marks something neither has been shown to do. Every mechanism is untested.
 
-| Requirement | A: gVisor mechanism | B and C: Cloud Hypervisor mechanism | zcage responsibility | Gap or caveat |
+| Requirement | A: gVisor mechanism (chosen) | B and C: Cloud Hypervisor mechanism (rejected) | zcage responsibility | Gap or caveat |
 | --- | --- | --- | --- | --- |
-| [SEC-AUTH-002](../requirements.md#sec-auth-002) session identity | None | None | Authenticate the caller and bind a host-issued identity | A user ID cannot tell the owner from the owner's agent |
+| [SEC-AUTH-002](../requirements.md#sec-auth-002) session identity | None | None | Authenticate the caller and bind a host-issued identity | A user ID cannot tell a person from that person's agent |
 | [SEC-ISO-001](../requirements.md#sec-iso-001) isolation | One sandbox per task | One VM per task | Select, preflight, refuse. No fallback | No evaluated configuration yet |
 | [SEC-ISO-002](../requirements.md#sec-iso-002) allowlist | Environment and mounts come from the spec | Only configured devices exist | Clear environment, close descriptors, choose every mount or image | Helper must open inputs with the caller's authority |
 | [SEC-ISO-003](../requirements.md#sec-iso-003) privilege | Sentry applies user, capabilities, no-new-privileges and seccomp from the spec | Guest kernel and guest init apply them | Write and review the profile | B and C trust the guest kernel for these |
@@ -182,32 +186,38 @@ Whether a Sentry report counts as `host_observed` or needs its own source label 
 
 **Executions inside the sandbox.** A has optional trace points that stream system calls from the Sentry to a host process [[G21]](#sources). The sender drops events when the receiver cannot keep up, and counts them, so it cannot be the only record where completeness is required. B and C offer nothing comparable without an agent inside the guest, and its reports would be workload statements.
 
-## The outcomes
+## The chosen design: gVisor with a privileged helper
 
-### A: gVisor with a privileged helper
-
-The helper is the most sensitive code zcage would add. No requirement covers it yet (threat model [GAP-05](../threat-model.md#gap-05)). It needs at least:
+The helper is the most sensitive code this choice adds. No requirement covers it yet (threat model [GAP-05](../threat-model.md#gap-05)), and this decision makes that gap apply. This record recommends adding a requirement before helper code is written. The helper needs at least:
 
 - a fixed set of operations, with the peer authenticated by the kernel
 - root-owned binaries and configuration
 - a runtime spec that it generates itself, with a cleared environment
 - input files opened with the caller's authority, never with root's, to avoid reading files the caller cannot
 
+Root is allowed for this helper. The decision does not allow the workload, the supervisor or any other component to run as root.
+
 Residual risk: a Sentry flaw exposes the host system calls the sandbox is allowed. A helper flaw exposes root.
 
-### B and C: Cloud Hypervisor
+## Rejected alternatives
 
-**B, root at installation only.** Installation creates a dedicated user, grants it `/dev/kvm`, installs a service and delegates cgroup controllers, including `io` if disk limits use it. Run time needs no root. An escaped VMM lands in the dedicated account, not the owner's. The same caution about opening inputs applies.
+Both use Cloud Hypervisor, which puts a hardware virtualization boundary between the workload and the host. That is their advantage over the chosen design.
 
-**C, never root.** The VMM runs as the owner, and these follow:
+Both also need a guest kernel, guest init and root image for each CPU, and a trusted image builder. ARM64 tests likely need real hardware, the host cannot learn the workload's exit status without the guest, and observing executions needs an agent inside the guest. What recommended them was avoiding root, and the project owner allowed root at run time.
 
-- An escaped VMM has the owner's files within Landlock's limits, and can reach the owner's Unix sockets (CH3). A session bus or a container daemon socket can turn that into much more.
-- Any process of the owner can stop or alter the sandbox and, on the same user ID, the audit store.
-- [SEC-AUD-004](../requirements.md#sec-aud-004) asks for a separate identity. If that means a user other than the owner, C cannot meet it locally, and the threat model leaves the meaning open ([GAP-07](../threat-model.md#gap-07)).
-- Disk limits can rely on the VMM limiter, but CPU, memory and process limits on the VMM need controllers the host has already delegated to the user.
+**B, root at installation only. Rejected for the costs above.** Installation would create a dedicated user, grant it `/dev/kvm`, install a service and delegate cgroup controllers, including `io` if disk limits used it. Run time would need no root. An escaped VMM would land in the dedicated account, not the user's. The same caution about opening inputs would apply.
+
+**C, never root. Rejected for those costs and for weaker separation.** The VMM would run as the user who owns the task, and these would follow:
+
+- An escaped VMM has that user's files within Landlock's limits, and can reach their Unix sockets (CH3). A session bus or a container daemon socket can turn that into much more.
+- Any process of that user can stop or alter the sandbox and, on the same user ID, the audit store.
+- [SEC-AUD-004](../requirements.md#sec-aud-004) asks for a separate identity. If that means another operating system user, C cannot meet it locally, and the threat model leaves the meaning open ([GAP-07](../threat-model.md#gap-07)).
+- Disk limits could rely on the VMM limiter, but CPU, memory and process limits on the VMM need controllers the host has already delegated to the user.
 - Extra namespace confinement of the VMM depends on unprivileged user namespaces, which some distributions restrict. The one Ubuntu 24.04 host checked has that AppArmor restriction on.
 
-C therefore refuses any profile whose obligations it cannot meet. That may include all of ZB-M1.
+C would have to refuse any profile whose obligations it cannot meet. That may include all of ZB-M1.
+
+**Why B and C used Cloud Hypervisor rather than Firecracker.** Firecracker's jailer creates device nodes, namespaces and cgroups before it drops privileges [[F1]](#sources), so we infer it needs privilege at each launch, which B and C rule out. Cloud Hypervisor without a jailer means zcage supplies that confinement itself (CH3).
 
 ## Testing and evidence
 
@@ -222,17 +232,17 @@ On one ARM64 Ubuntu 24.04 development host, read-only checks on 22 December 2026
 
 ## macOS and Windows
 
-Neither outcome runs natively on macOS or Windows: gVisor needs a Linux host [[G1]](#sources), and Cloud Hypervisor runs on KVM or Microsoft Hypervisor [[C6]](#sources). Until ZB-M5 these hosts run policy and refusal checks only, as the [matrix](../verification-matrix.md#native-targets) states.
+Neither gVisor nor Cloud Hypervisor runs natively on macOS or Windows: gVisor needs a Linux host [[G1]](#sources), and Cloud Hypervisor runs on KVM or Microsoft Hypervisor [[C6]](#sources). Until ZB-M5 these hosts run policy and refusal checks only, as the [matrix](../verification-matrix.md#native-targets) states.
 
 - [SEC-ISO-001](../requirements.md#sec-iso-001) stays in force. Process sandboxes built into either system cannot replace a microVM or evaluated gVisor, though they may add a layer around a virtual machine.
 - A Linux guest on those hosts would establish Linux guest guarantees only. Native macOS or Windows toolchains would need a guest of that system, which this record does not provide.
 - Virtualization.framework, Hyper-V and libkrun are candidates to assess at ZB-M5. None is assessed here.
 
-## Before this becomes accepted
+## What remains before this is verified
 
-1. Record the owner's answer on host root.
-2. With the owner's approval, run a spike. It needs `sudo`, and nothing may be installed without that approval. For A: start a pinned `runsc` on each CPU, force each downgrade path, read back cgroup limits, run the process flood and break the wait call. For B and C: the same for the VMM settings, and a minimal guest init.
-3. Add the ZB-M1 results to the verification matrix. This record does not change the matrix.
+1. Get the project owner's approval for a trial run. It needs `sudo`, and nothing may be installed or run as root without that approval.
+2. In the trial, start a pinned `runsc` on each CPU, force each [gVisor downgrade path](#gvisor), read back cgroup limits, run the process flood and break the wait call.
+3. Build the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
 
 ## Sources
 
