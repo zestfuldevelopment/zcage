@@ -1,0 +1,1 @@
+zcage_policy::model::Policy::allowance | invariant not satisfied at end of loop body | forall|right: Right| #[trigger] set.has(right) <==> exists|i: int| 0 <= i < it.index@ && (#[trigger] self.rules@[i]).subject == subject && self.rules@[i].resource == resource && self.rules@[i].allow.0.has(right)

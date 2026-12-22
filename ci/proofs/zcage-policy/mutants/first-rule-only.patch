@@ -1,0 +1,12 @@
+diff --git a/src/model.rs b/src/model.rs
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -208,7 +208,7 @@
+                     && self.rules@[i].resource == resource
+                     && self.rules@[i].allow.0.has(right),
+         {
+-            if rule.subject == subject && rule.resource == resource { set = set.or(rule.allow.0); }
++            if rule.subject == subject && rule.resource == resource { set = set.or(rule.allow.0); return set; }
+         }
+         set
+     }

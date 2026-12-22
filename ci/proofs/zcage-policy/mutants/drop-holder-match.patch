@@ -1,0 +1,11 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -121,7 +121,6 @@
+         None => return Decision::Denied(Reason::ParentUnknown),
+         Some(parent) => parent,
+     };
+-    if !(parent.holder == request.requester) { return Decision::Denied(Reason::ParentNotHeld); }
+     if !(parent.resource == resource) { return Decision::Denied(Reason::ParentResourceMismatch); }
+     if !parent.is_well_formed() { return Decision::Denied(Reason::ParentInvalid); }
+     match parent.standing {

@@ -1,0 +1,12 @@
+diff --git a/src/rights.rs b/src/rights.rs
+--- a/src/rights.rs
++++ b/src/rights.rs
+@@ -53,7 +53,7 @@
+     {
+         match right {
+             Right::Read => RightSet { read: true, ..self },
+-            Right::Write => RightSet { write: true, ..self },
++            Right::Write => RightSet { read: true, ..self },
+         }
+     }
+ 

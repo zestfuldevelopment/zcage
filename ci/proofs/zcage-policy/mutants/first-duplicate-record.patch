@@ -1,0 +1,12 @@
+diff --git a/src/model.rs b/src/model.rs
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -248,7 +248,7 @@
+                         assert(self.authorities@[at].id == id && self.authorities@[k].id == id);
+                         assert forall|i: int| !only_at(self.authorities@, id, i) by {}
+                     }
+-                    return None;
++                    return found;
+                 }
+                 found = Some(*record);
+                 proof { at = it.index@ as int; }
