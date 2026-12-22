@@ -1,0 +1,5 @@
+{
+  "format": "zcage.policy/v1alpha1",
+  "rules": [],
+  "default": "allow"
+}

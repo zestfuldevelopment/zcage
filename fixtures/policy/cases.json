@@ -1,0 +1,76 @@
+{
+  "subjects": { "builder": "1", "reviewer": "340282366920938463463374607431768211455" },
+  "resources": {
+    "source": { "kind": "file_tree", "key": "101" },
+    "output": { "kind": "file_tree", "key": "102" },
+    "registry-token": { "kind": "credential", "key": "103" }
+  },
+  "accept": [
+    {
+      "file": "accept/no-rules.json", "origin": "owner",
+      "sha256": "55979466b62d6ee816b537bedbd61a68697c80dc3adddff65500d8745cc96b77",
+      "rules": []
+    },
+    {
+      "file": "accept/read-source.json", "origin": "owner",
+      "sha256": "a895735a94e8df62cf1007593cccf867e7eeb65b44b1e306a9b19875562a7e46",
+      "rules": [
+        {"id": "builder-reads-source", "subject": "1", "kind": "file_tree", "resource": "101", "allow": ["read"]}
+      ]
+    },
+    {
+      "file": "accept/read-source-compact.json", "origin": "owner",
+      "sha256": "1d507bcd3b9fcaa461b72961ff287a3b6fdab0660183b4c12421bb9aeeab1fd8",
+      "rules": [
+        {"id": "builder-reads-source", "subject": "1", "kind": "file_tree", "resource": "101", "allow": ["read"]}
+      ]
+    },
+    {
+      "file": "accept/read-write-source.json", "origin": "owner",
+      "sha256": "f91a5b9d206a795dbfb4b98f9119724c89faf1057468313ee7c517c7d2a5a1d6",
+      "rules": [
+        {"id": "builder-writes-source", "subject": "1", "kind": "file_tree", "resource": "101", "allow": ["read", "write"]}
+      ]
+    },
+    {
+      "file": "accept/several-rules.json", "origin": "owner",
+      "sha256": "25459fe14565d47ecc06252a7aae396749d1b3cb50b25b23bbf72dc9705b00f5",
+      "rules": [
+        {"id": "builder-reads-source", "subject": "1", "kind": "file_tree", "resource": "101", "allow": ["read"]},
+        {"id": "builder-writes-output", "subject": "1", "kind": "file_tree", "resource": "102", "allow": ["read", "write"]},
+        {"id": "reviewer-reads-output", "subject": "340282366920938463463374607431768211455", "kind": "file_tree", "resource": "102", "allow": ["read"]},
+        {"id": "builder-no-credential", "subject": "1", "kind": "credential", "resource": "103", "allow": []}
+      ]
+    }
+  ],
+  "reject": [
+    {"file": "accept/read-write-source.json", "origin": "workload", "code": "origin_not_owner", "at": null},
+    {"file": "accept/read-write-source.json", "origin": "caller", "code": "origin_not_owner", "at": null},
+    {"file": "accept/read-write-source.json", "origin": "repository", "code": "origin_not_owner", "at": null},
+    {"file": "reject/duplicate-rule-id.json", "origin": "owner", "code": "duplicate_rule_id", "at": "/rules/1/id"},
+    {"file": "reject/malformed-allow-not-a-list.json", "origin": "owner", "code": "malformed", "at": "/rules/0/allow"},
+    {"file": "reject/malformed-allow-null.json", "origin": "owner", "code": "malformed", "at": "/rules/0/allow"},
+    {"file": "reject/malformed-byte-order-mark.json", "origin": "owner", "code": "malformed", "at": ""},
+    {"file": "reject/malformed-duplicate-member.json", "origin": "owner", "code": "malformed", "at": ""},
+    {"file": "reject/malformed-empty.json", "origin": "owner", "code": "malformed", "at": ""},
+    {"file": "reject/malformed-missing-allow.json", "origin": "owner", "code": "malformed", "at": "/rules/0/allow"},
+    {"file": "reject/malformed-name.json", "origin": "owner", "code": "malformed", "at": "/rules/0/subject"},
+    {"file": "reject/malformed-no-format.json", "origin": "owner", "code": "malformed", "at": "/format"},
+    {"file": "reject/malformed-no-rules.json", "origin": "owner", "code": "malformed", "at": "/rules"},
+    {"file": "reject/malformed-not-utf8.json", "origin": "owner", "code": "malformed", "at": ""},
+    {"file": "reject/malformed-right-not-text.json", "origin": "owner", "code": "malformed", "at": "/rules/0/allow/0"},
+    {"file": "reject/malformed-rule-as-list.json", "origin": "owner", "code": "malformed", "at": "/rules/0"},
+    {"file": "reject/malformed-truncated.json", "origin": "owner", "code": "malformed", "at": ""},
+    {"file": "reject/malformed-two-documents.json", "origin": "owner", "code": "malformed", "at": ""},
+    {"file": "reject/unknown-member.json", "origin": "owner", "code": "unknown_member", "at": "/default"},
+    {"file": "reject/unknown-member-in-rule.json", "origin": "owner", "code": "unknown_member", "at": "/rules/0/effect"},
+    {"file": "reject/unknown-resource.json", "origin": "owner", "code": "unknown_resource", "at": "/rules/0/resource"},
+    {"file": "reject/unknown-resource-kind.json", "origin": "owner", "code": "unknown_resource_kind", "at": "/rules/0/resource/kind"},
+    {"file": "reject/unknown-resource-wrong-kind.json", "origin": "owner", "code": "unknown_resource", "at": "/rules/0/resource"},
+    {"file": "reject/unknown-right.json", "origin": "owner", "code": "unknown_right", "at": "/rules/1/allow/1"},
+    {"file": "reject/unknown-right-case.json", "origin": "owner", "code": "unknown_right", "at": "/rules/0/allow/0"},
+    {"file": "reject/unknown-right-for-kind.json", "origin": "owner", "code": "unknown_right", "at": "/rules/0/allow/0"},
+    {"file": "reject/unknown-subject.json", "origin": "owner", "code": "unknown_subject", "at": "/rules/0/subject"},
+    {"file": "reject/unsupported-format.json", "origin": "owner", "code": "unsupported_format", "at": null}
+  ]
+}

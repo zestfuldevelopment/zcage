@@ -1,0 +1,4 @@
+{
+  "format": "zcage.policy/v2",
+  "grants": { "builder": ["everything"] }
+}

@@ -1,0 +1,2 @@
+# Digests in cases.json cover exact bytes, so git must not convert line endings.
+* -text
