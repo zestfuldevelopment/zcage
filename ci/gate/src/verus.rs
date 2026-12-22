@@ -20,6 +20,8 @@ pub struct Error {
     /// rustc errors carry a code. Verification failures do not.
     pub has_code: bool,
     pub rendered: String,
+    /// Where the primary span starts: file, line and column, counted from 1.
+    pub at: Option<(String, usize, usize)>,
 }
 
 #[derive(Default)]
@@ -87,6 +89,7 @@ fn parse(exit_ok: bool, stdout: &str, stderr: &str) -> Run {
         run.errors.push(Error {
             message: message.to_string(),
             clause: primary_text(&d),
+            at: primary_start(&d),
             has_code: !d["code"].is_null(),
             rendered: d["rendered"].as_str().unwrap_or(message).to_string(),
         });
@@ -146,6 +149,19 @@ fn primary_text(diagnostic: &Value) -> String {
         }
     }
     normalize(&text)
+}
+
+fn primary_start(diagnostic: &Value) -> Option<(String, usize, usize)> {
+    let span = diagnostic["spans"]
+        .as_array()?
+        .iter()
+        .find(|s| s["is_primary"] == true)?;
+    let file = span["file_name"].as_str()?;
+    Some((
+        file.trim_start_matches("./").to_string(),
+        span["line_start"].as_u64()? as usize,
+        span["column_start"].as_u64()? as usize,
+    ))
 }
 
 pub fn normalize(text: &str) -> String {

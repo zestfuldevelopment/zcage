@@ -3,7 +3,7 @@
 
 use crate::finding::Finding;
 use crate::verus::{self, Run};
-use crate::{files, lint};
+use crate::{files, lint, source};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,9 @@ use std::process::Command;
 const PRODUCTION_CORE: &str = "crates/zcage-policy";
 /// The crates.io release matching the pinned Verus.
 const PINNED_VSTD: &str = "=0.0.0-2026-12-20-0236";
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+/// The one core that may omit `vstd`, because cargo never builds it.
+const FIXTURE_CORE: &str = "ci/stub-core";
 
 /// Every target must carry at least these breaks.
 const REQUIRED_BREAKS: &[&str] = &[
@@ -34,10 +37,23 @@ struct Library {
     edition: String,
 }
 
+/// One failed obligation and the function it failed in.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Obligation {
     function: String,
     message: String,
     clause: String,
+}
+
+impl std::fmt::Display for Obligation {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Obligation {
+            function,
+            message,
+            clause,
+        } = self;
+        write!(f, "{function}: {message} at `{clause}`")
+    }
 }
 
 pub fn check_all(repo: &Path) -> Vec<Finding> {
@@ -56,7 +72,9 @@ pub fn check_all(repo: &Path) -> Vec<Finding> {
             Ok(core) => {
                 let core = core.trim().to_string();
                 println!("== target {} ({core})", files::name(&target));
-                findings.extend(check_target(&repo.join(&core), &target));
+                let vstd_required = core != FIXTURE_CORE;
+                let checked = check_target(&repo.join(&core), &target, vstd_required);
+                findings.extend(checked);
                 covered.insert(core);
             }
             Err(error) => findings.push(Finding::new(
@@ -74,8 +92,8 @@ pub fn check_all(repo: &Path) -> Vec<Finding> {
     findings
 }
 
-fn check_target(core: &Path, target: &Path) -> Vec<Finding> {
-    let library = match library(core) {
+fn check_target(core: &Path, target: &Path, vstd_required: bool) -> Vec<Finding> {
+    let library = match library(core, vstd_required) {
         Ok(library) => library,
         Err(findings) => return findings,
     };
@@ -90,7 +108,7 @@ fn check_target(core: &Path, target: &Path) -> Vec<Finding> {
 }
 
 /// Ask cargo what it would build, so the gate proves that file and no other.
-fn library(core: &Path) -> Result<Library, Vec<Finding>> {
+fn library(core: &Path, vstd_required: bool) -> Result<Library, Vec<Finding>> {
     let fail = |code, detail: String| vec![Finding::new(code, detail)];
     let core = core
         .canonicalize()
@@ -165,7 +183,22 @@ fn library(core: &Path) -> Result<Library, Vec<Finding>> {
             )),
         }
     }
-    for dependency in package["dependencies"].as_array().into_iter().flatten() {
+    findings.extend(check_dependencies(&package["dependencies"], vstd_required));
+    match library {
+        Some(library) if findings.is_empty() => Ok(library),
+        Some(_) => Err(findings),
+        None => {
+            findings.push(Finding::new("manifest.target", "no library under src/"));
+            Err(findings)
+        }
+    }
+}
+
+/// Only the pinned `vstd` from crates.io may ship with the core.
+fn check_dependencies(dependencies: &Value, vstd_required: bool) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    let mut has_vstd = false;
+    for dependency in dependencies.as_array().into_iter().flatten() {
         if dependency["kind"] == "dev" {
             continue;
         }
@@ -174,10 +207,10 @@ fn library(core: &Path) -> Result<Library, Vec<Finding>> {
             && dependency["req"] == PINNED_VSTD
             && dependency["rename"].is_null()
             && dependency["target"].is_null()
-            && dependency["source"]
-                .as_str()
-                .is_some_and(|s| s.starts_with("registry+"));
-        if !pinned {
+            && dependency["source"] == CRATES_IO;
+        if pinned {
+            has_vstd = true;
+        } else {
             findings.push(Finding::new(
                 "manifest.dependency",
                 format!(
@@ -187,14 +220,13 @@ fn library(core: &Path) -> Result<Library, Vec<Finding>> {
             ));
         }
     }
-    match library {
-        Some(library) if findings.is_empty() => Ok(library),
-        Some(_) => Err(findings),
-        None => {
-            findings.push(Finding::new("manifest.target", "no library under src/"));
-            Err(findings)
-        }
+    if vstd_required && !has_vstd {
+        findings.push(Finding::new(
+            "manifest.vstd-missing",
+            format!("the core must depend on crates.io vstd {PINNED_VSTD}"),
+        ));
     }
+    findings
 }
 
 fn lint_sources(core: &Path) -> Vec<Finding> {
@@ -368,39 +400,100 @@ fn check_break(core: &Path, library: &Library, patch: &Path) -> Vec<Finding> {
             format!("failed {failed:?}, expected {wanted:?}"),
         );
     }
-    let mut findings = Vec::new();
-    for o in &expected {
-        if !run
-            .errors
-            .iter()
-            .any(|e| e.message == o.message && e.clause == o.clause)
-        {
-            findings.push(Finding::new(
-                "mutant.missing-obligation",
-                format!(
-                    "{id}: no `{}` at `{}`\n{}",
-                    o.message,
-                    o.clause,
-                    run.diagnostics()
-                ),
-            ));
-        }
-    }
+    let functions = match source_functions(copy.path(), library) {
+        Ok(functions) => functions,
+        Err(error) => return fail("mutant.unattributed", error),
+    };
+    let mut observed = BTreeSet::new();
     for e in &run.errors {
-        if !expected.iter().any(|o| o.message == e.message) {
-            findings.push(Finding::new(
-                "mutant.unexpected-error",
-                format!("{id}: {}", e.rendered),
-            ));
+        let owner =
+            e.at.as_ref()
+                .and_then(|(file, line, column)| source::owner(&functions, file, *line, *column));
+        let Some(owner) = owner else {
+            return fail("mutant.unattributed", e.rendered.clone());
+        };
+        if functions.iter().filter(|f| f.name == owner.name).count() > 1 {
+            return fail(
+                "mutant.ambiguous-function",
+                format!("two functions are named {}", owner.name),
+            );
         }
+        observed.insert(Obligation {
+            function: owner.name.clone(),
+            message: e.message.clone(),
+            clause: e.clause.clone(),
+        });
     }
+    let expected: BTreeSet<Obligation> = expected.into_iter().collect();
+    let findings: Vec<Finding> = expected
+        .difference(&observed)
+        .map(|o| {
+            Finding::new(
+                "mutant.missing-obligation",
+                format!("{id}: did not fail: {o}"),
+            )
+        })
+        .chain(
+            observed
+                .difference(&expected)
+                .map(|o| Finding::new("mutant.unexpected-error", format!("{id}: not listed: {o}"))),
+        )
+        .collect();
     if findings.is_empty() {
-        let observed: BTreeSet<String> = run
-            .errors
-            .iter()
-            .map(|e| format!("{} at `{}`", e.message, e.clause))
-            .collect();
-        println!("break {id}: failed {failed:?}: {observed:?}");
+        for o in &observed {
+            println!("break {id}: {o}");
+        }
     }
     findings
+}
+
+fn source_functions(core: &Path, library: &Library) -> Result<Vec<source::Function>, String> {
+    let mut functions = Vec::new();
+    for path in files::tree(&core.join("src"))? {
+        if path.extension().is_some_and(|e| e == "rs") {
+            let file = path.strip_prefix(core).map_err(|e| e.to_string())?;
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            functions.extend(source::functions(
+                &library.name,
+                &library.root,
+                file,
+                &text,
+            )?);
+        }
+    }
+    Ok(functions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn codes(dependencies: Value) -> Vec<&'static str> {
+        check_dependencies(&dependencies, true)
+            .iter()
+            .map(|f| f.code)
+            .collect()
+    }
+
+    fn vstd(source: &str) -> Value {
+        json!({ "name": "vstd", "req": PINNED_VSTD, "source": source, "kind": null })
+    }
+
+    #[test]
+    fn requires_the_pinned_vstd_from_crates_io() {
+        assert_eq!(codes(json!([vstd(CRATES_IO)])), Vec::<&str>::new());
+        assert_eq!(codes(json!([])), ["manifest.vstd-missing"]);
+        assert_eq!(
+            codes(json!([vstd("registry+https://example.invalid/index")])),
+            ["manifest.dependency", "manifest.vstd-missing"]
+        );
+        let mut other = vstd(CRATES_IO);
+        other["req"] = json!("^0.0.0");
+        assert_eq!(
+            codes(json!([other])),
+            ["manifest.dependency", "manifest.vstd-missing"]
+        );
+        assert!(check_dependencies(&json!([]), false).is_empty());
+    }
 }

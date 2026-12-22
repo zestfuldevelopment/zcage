@@ -5,6 +5,7 @@ mod files;
 mod finding;
 mod lint;
 mod selftest;
+mod source;
 mod verus;
 
 use std::path::PathBuf;
