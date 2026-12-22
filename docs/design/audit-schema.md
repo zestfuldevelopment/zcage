@@ -131,9 +131,9 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 
 ## Decisions
 
-`authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and each request under it is denied with `policy_invalid`.
+`authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and the record gives the reason for what the core was given. If the loader rejects the document and the host supplies no accepted policy, the reason is `policy_unavailable`, with no policy revision. If the core receives a policy that holds an unknown right, the reason is `policy_invalid`, with that policy's revision.
 
-These records are still `zcage.audit/v1alpha1`. The version becomes `zcage.audit/v1` when the contract is stable.
+These records are still `zcage.audit/v1alpha1`. The version becomes `zcage.audit/v1` when the first writer ships at ZB-M1.
 
 | Contract field | In the record |
 | --- | --- |
