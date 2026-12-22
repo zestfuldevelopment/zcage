@@ -32,7 +32,7 @@ This defines the policy document an owner writes, and which documents the loader
 | `allow` | Rights from the [vocabulary](decision-contract.md#rights). An empty list allows nothing |
 
 - Every member is required, and no other member is allowed.
-- Rules only allow. There are no deny rules, defaults, wildcards or inheritance, so removing a rule or a right can never add access.
+- Rules only allow. There are no deny rules, defaults, wildcards or inheritance, so removing a rule or a right from a policy that loads can never add access. Removing the fault from a rejected document can, because the document may then load.
 - The order of rules and any repeats make no difference.
 - A rule ID, subject or resource name has 1 to 128 ASCII letters, digits, `.`, `_`, `:` or `-`, and starts with a letter or digit. Audit IDs use the same characters.
 - The document holds no paths. The host decides which directory `source` is.
@@ -49,7 +49,7 @@ pub fn load(origin: Origin, document: &[u8], bindings: &Bindings) -> Result<Load
 | Input | Supplied by the host |
 | --- | --- |
 | `origin` | Where the document came from: `Owner`, `Caller`, `Repository` or `Workload` |
-| `document` | The exact bytes. The loader opens no file, so it cannot pick up a policy from the workspace |
+| `document` | The exact bytes. The loader opens no file, so it cannot pick up a policy from the workspace. The host must limit how much it reads, because the loader checks the size only after that |
 | `bindings` | The ID issued for each subject and resource name. A name has one ID, and a second one is refused |
 
 `LoadedPolicy` holds the format version, the core's `Policy` and the rule IDs in the same order as the rules. The policy's `revision` is the SHA-256 digest of the bytes that were parsed, so any edit changes it, including one that only moves whitespace.
@@ -58,7 +58,7 @@ pub fn load(origin: Origin, document: &[u8], bindings: &Bindings) -> Result<Load
 
 Only the owner may set policy. A document from any other origin is refused before it is read. Callers, repositories and workloads narrow access by [asking for less](decision-contract.md#launch-requests), not by supplying a policy. If they ask for more, the core withholds what the owner's policy does not allow.
 
-`origin` is an explicit input because the loader cannot check it. The host must set it from the channel it read, never from the document. The owner-controlled store and the rollback check are later work under SEC-POL-004.
+`origin` is an explicit input because the loader cannot check it. The host must set it from the channel it read, never from the document. The owner-controlled store and the rollback check are later work under [SEC-POL-004](../requirements.md#sec-pol-004).
 
 ### Unknown rights
 
@@ -70,7 +70,13 @@ One unknown right rejects the whole policy, so a policy written for a newer vers
 
 ## Rejections
 
-The loader accepts the whole document or none of it. It reports the first fault it finds. The first six checks run in this order, and then each rule is checked in document order.
+The loader accepts the whole document or none of it. It reports the first fault it finds, in this order:
+
+1. The origin, then the size.
+2. JSON syntax and repeated member names, anywhere in the document.
+3. `format`: that it is there, then that its version is supported.
+4. The other top-level members: unknown ones, then a missing `rules`, then the number of rules.
+5. Each rule in document order. In any object, unknown members are reported before missing ones. The values are then checked in the order `id`, `subject`, `resource`, `allow`.
 
 | Code | Applies when |
 | --- | --- |
@@ -86,7 +92,7 @@ The loader accepts the whole document or none of it. It reports the first fault 
 | `unknown_resource` | The host has no resource with that name and kind |
 | `unknown_right` | See [Unknown rights](#unknown-rights) |
 
-`malformed` and `unknown_member` can also apply inside a rule. Most rejections give the place as a JSON Pointer, such as `/rules/1/allow/0`. Text copied from the document is shortened to 64 characters, and messages escape it.
+Most rejections give the place as a JSON Pointer, such as `/rules/1/allow/0`. Text copied from the document is shortened to 64 characters, and messages escape it.
 
 A policy that names a subject or resource the host has not bound is refused, so the host must bind every name in the policy before it loads it. That catches misspelt names.
 
@@ -107,5 +113,5 @@ cargo test --locked -p zcage-policy-loader
 | Nothing starts at ZB-M0, so the tests do not show that only a valid policy starts a workload | SEC-POL-001 at ZB-M1 |
 | No audit writer exists. The loader returns the revision, and nothing records it | SEC-POL-001 at ZB-M1 |
 | The host states the true origin, and the bindings are right | Assumptions about the launcher and the resource resolver |
-| The owner's store is protected, and an older policy is refused | SEC-POL-004 |
+| The owner's store is protected, and an older policy is refused | [SEC-POL-004](../requirements.md#sec-pol-004) at ZB-M1 and ZB-M3 |
 | The rules are what the owner intended | Nothing checks this. A valid policy can still allow too much |
