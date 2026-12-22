@@ -1,8 +1,11 @@
 //! Run the pinned Verus on one crate root and read its machine-readable output.
 
-use serde_json::Value;
+use crate::finding::Finding;
+use crate::{files, record};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const PINNED_COMMIT: &str = "7c69201dc9760da87be2306d74fc2f281a4fbf50";
@@ -30,12 +33,14 @@ pub struct Run {
     /// Verus reached verification and reported results for the crate.
     pub verified_something: bool,
     pub success: bool,
+    pub verified_count: Option<u64>,
     pub errors_count: u64,
     pub entire_crate: bool,
     pub commit: String,
     pub toolchain: String,
     pub functions: BTreeMap<String, Function>,
     pub errors: Vec<Error>,
+    pub stdout: String,
     pub stderr: String,
 }
 
@@ -49,8 +54,38 @@ impl Run {
     }
 }
 
+fn binary() -> OsString {
+    std::env::var_os("VERUS").unwrap_or_else(|| "verus".into())
+}
+
+/// What the installed release says it is, and the digest of each of its files.
+/// They include the solver and the library whose specifications are trusted.
+pub fn release() -> Result<Value, Finding> {
+    let failed = |e: String| Finding::new("record.tool", e);
+    let binary = PathBuf::from(binary());
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    // A name without a directory comes from PATH, as `Command` would find it.
+    let path = if binary.components().count() > 1 {
+        binary
+    } else {
+        std::env::split_paths(&search)
+            .map(|dir| dir.join(&binary))
+            .find(|path| path.is_file())
+            .ok_or_else(|| failed("verus is not on PATH".into()))?
+    };
+    let path = path.canonicalize().map_err(|e| failed(e.to_string()))?;
+    let dir = path.parent().unwrap_or(&path);
+    let version = std::fs::read_to_string(dir.join("version.json"))
+        .map_err(|e| failed(format!("version.json: {e}")))?;
+    let version: Value = serde_json::from_str(&version).map_err(|e| failed(e.to_string()))?;
+    Ok(json!({
+        "version": version,
+        "sha256": record::digests(&files::entries(dir).map_err(failed)?)?,
+    }))
+}
+
 pub fn run(crate_dir: &Path, root: &Path, crate_name: &str, edition: &str) -> Result<Run, String> {
-    let binary = std::env::var_os("VERUS").unwrap_or_else(|| "verus".into());
+    let binary = binary();
     let output = Command::new(&binary)
         .current_dir(crate_dir)
         // Each of these would swap the solver behind the pinned verifier.
@@ -75,6 +110,7 @@ pub fn run(crate_dir: &Path, root: &Path, crate_name: &str, edition: &str) -> Re
 fn parse(exit_ok: bool, stdout: &str, stderr: &str) -> Run {
     let mut run = Run {
         exit_ok,
+        stdout: stdout.to_string(),
         stderr: stderr.to_string(),
         ..Run::default()
     };
@@ -104,6 +140,7 @@ fn parse(exit_ok: bool, stdout: &str, stderr: &str) -> Run {
         .into();
     let results = &json["verification-results"];
     run.success = results["success"] == true;
+    run.verified_count = results["verified"].as_u64();
     run.errors_count = results["errors"].as_u64().unwrap_or(u64::MAX);
     run.entire_crate = results["is-verifying-entire-crate"] == true;
     let modules = json["times-ms"]["smt"]["smt-run-module-times"].as_array();

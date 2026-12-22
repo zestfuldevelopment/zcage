@@ -1,0 +1,2 @@
+zcage_policy::consequences::tightening_adds_nothing | postcondition not satisfied | forall|right: Right| #[trigger] grants_hold(after, right) ==> grants_hold(before, right)
+zcage_policy::consequences::tightening_adds_nothing | postcondition not satisfied | forall|right: Right| #[trigger] grants_delegation(after, right) ==> grants_delegation(before, right)

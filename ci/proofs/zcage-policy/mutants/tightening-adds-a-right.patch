@@ -1,0 +1,13 @@
+diff --git a/src/contract.rs b/src/contract.rs
+--- a/src/contract.rs
++++ b/src/contract.rs
+@@ -138,7 +138,8 @@
+ /// `new` allows nothing that `old` does not.
+ pub open spec fn as_tight(new: Policy, old: Policy) -> bool {
+     forall|subject: SubjectId, resource: ResourceId, right: Right|
+-        #[trigger] allows(new, subject, resource, right) ==> allows(old, subject, resource, right)
++        #[trigger] allows(new, subject, resource, right)
++            ==> allows(old, subject, resource, Right::Read) || allows(old, subject, resource, Right::Write)
+ }
+ 
+ } // verus!

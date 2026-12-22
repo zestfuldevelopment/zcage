@@ -28,6 +28,10 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Start the evidence record
+        shell: bash
+        run: ci/start-record.sh "$RUNNER_TEMP/evidence"
+
       - name: Install the pinned Rust
         run: rustup toolchain install
 
@@ -39,4 +43,20 @@ jobs:
           rustc -vV
 
       - name: Check the audit schema and fixtures
-        run: cargo run --locked --manifest-path schemas/audit/check/Cargo.toml
+        shell: bash
+        env:
+          PULL_REQUEST_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: >-
+          cargo run --locked --manifest-path ci/gate/Cargo.toml --
+          audit . "$RUNNER_TEMP/evidence"
+
+      # A failed run keeps its evidence too. No file means no record, so that
+      # fails the job. 90 days is the longest GitHub keeps it: see ci/README.md.
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-evidence-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 90

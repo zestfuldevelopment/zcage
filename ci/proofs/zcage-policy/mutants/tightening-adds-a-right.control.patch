@@ -1,0 +1,15 @@
+diff --git a/src/consequences.rs b/src/consequences.rs
+--- a/src/consequences.rs
++++ b/src/consequences.rs
+@@ -63,8 +63,9 @@
+         forall|right: Right| #[trigger] grants_delegation(after, right) ==> grants_delegation(before, right),
+ {
+     if after.decision is Granted {
+-        assert forall|right: Right| in_common(new, q, right) implies in_common(old, q, right) by {}
+-        assert(grantable(old, q));
++        if forall|right: Right| in_common(new, q, right) ==> in_common(old, q, right) {
++            assert(grantable(old, q));
++        }
+     }
+ }
+ 
