@@ -6,8 +6,6 @@ This defines the policy document an owner writes, and which documents the loader
 
 **The loader is not covered by the proof.** It parses untrusted text. The proof holds for whatever rules the core is given, so it says nothing about whether they are the rules the owner wrote. The evidence for that is this crate's tests.
 
-**Pending.** The maintainer has not yet confirmed what to do with a policy that contains an unknown right. The loader [rejects the whole policy](#unknown-rights).
-
 ## Document
 
 ```json
@@ -66,7 +64,9 @@ Only the owner may set policy. A document from any other origin is refused befor
 
 A right is unknown if the vocabulary does not define it for that kind of resource. Names are case-sensitive. No kind except `file_tree` has any rights yet, so a rule on another kind is accepted only with an empty `allow`.
 
-One unknown right rejects the whole policy. This follows the draft reading in the [decision contract](decision-contract.md#tightening-a-policy), and the core would also deny every request under such a policy. The alternative is to ignore the unknown right and apply the rest. That would change one function, `rights_at`, together with its tests and fixtures. `LoadedPolicy` would also need to report what was ignored.
+One unknown right rejects the whole policy, so a policy written for a newer version is never applied in part. The core would also [deny every request](decision-contract.md#denial-reasons) under such a policy.
+
+*Project decision, 22 December 2026: reject a policy that contains an unknown right.*
 
 ## Rejections
 

@@ -192,8 +192,8 @@ fn resource_at(node: &Node, at: &str, bindings: &Bindings) -> Result<ResourceId,
         .ok_or_else(|| Rejection::UnknownResource { at: at.to_owned() })
 }
 
-/// The one place that decides what an unknown right does to a policy. It rejects
-/// the whole policy. The maintainer has not yet confirmed that choice.
+/// One unknown right rejects the whole policy. Dropping it would apply a policy
+/// written for a newer version in part.
 fn rights_at(node: &Node, at: &str, kind: ResourceKind) -> Result<RightSet, Rejection> {
     let mut set = RightSet::none();
     for (i, node) in node.items(at)?.iter().enumerate() {
