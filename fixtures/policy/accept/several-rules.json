@@ -1,0 +1,9 @@
+{
+  "format": "zcage.policy/v1alpha1",
+  "rules": [
+    { "id": "builder-reads-source", "subject": "builder", "resource": { "kind": "file_tree", "name": "source" }, "allow": ["read"] },
+    { "id": "builder-writes-output", "subject": "builder", "resource": { "kind": "file_tree", "name": "output" }, "allow": ["read", "write"] },
+    { "id": "reviewer-reads-output", "subject": "reviewer", "resource": { "kind": "file_tree", "name": "output" }, "allow": ["read"] },
+    { "id": "builder-no-credential", "subject": "builder", "resource": { "kind": "credential", "name": "registry-token" }, "allow": [] }
+  ]
+}
