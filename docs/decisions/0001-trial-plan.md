@@ -143,15 +143,18 @@ Kernel probes on `vfs_open` record each attempt to open a file on the task files
 
 - **Steps.** Every step the case needs, such as the caller's open, attaching the handle, the swap, `create`, `start`, `wait`, the limits and process list, and teardown. A timeout never matches.
 - **Output.** The text the workload must have printed.
-- **Controls.** Both deliberate root opens, one normal and one `O_PATH`, before the case and again after it.
+- **Controls.** Both deliberate root opens, one normal and one `O_PATH`, and one access check, before the case and again after it. The case starts only once every probe has recorded something.
 - **Trace.** Every attempt has a result, no line is damaged, no events were lost and the tracer exited normally.
 - **F1 shows root opening the file's contents.** If it does not, either the method or our reading of the source is wrong, and all F cases are void.
+
+**Only processes that the trial's own script started count as evidence.** The trace covers the whole machine, so a similar event from another program is ignored. The exception is root authority: if another process uses it on a task file, the result says so, and the case is void unless the trial's own processes also did.
 
 | Evidence in the trace | Required for |
 | --- | --- |
 | The caller's own open, before `runsc` starts | F5 to F11, F13 and F14 |
 | The start of `runsc` | All except F12 |
 | The file server's own access check on the source during `create`, and its answer | All with a source: F1 to F11, F14 and P20 |
+| A successful open of the task files after `runsc` starts | Cases with a source whose workload ran. A refused launch needs none |
 | The caller's refused attempt, and no start of `runsc` | F12 |
 
 **The access check has to be the file server's.** F4 and F11 check the same path themselves before they change it, so a matching path is not enough. The check counts only if all of these hold:
@@ -245,7 +248,7 @@ If any case shows a root open in the design we want to use, the choice returns t
 - The shell scripts pass `bash -n`, and `run.sh` refuses to run there.
 - The probe program compiles. Its `read`, `control`, `look`, `hold`, `passed`, `mem`, `exit`, `die`, `flood` and `threads` modes ran directly on the host with small values.
 - The specification generator produces valid JSON for the changes tried. The create and wait steps ran with a stand-in for `runsc`.
-- The verdict gave the right answer for 1,179 made-up sets of evidence covering all 49 cases. Each required step, text and trace record was removed in turn, and each command was made to time out. They include access checks made before `create`, after it, by `runsc` itself and by unrelated processes, and damaged replies from `wait`. Damaged trace lines from an unrelated process gave `VOID`, and none of their text was printed.
+- The verdict gave the right answer for 1,217 made-up sets of evidence covering all 49 cases. Each required step, text and trace record was removed in turn, and each command was made to time out. They include access checks made before `create`, after it, by `runsc` itself and by unrelated processes, another `runsc` on the same machine, and damaged replies from `wait`. Damaged trace lines from an unrelated process gave `VOID`, and none of their text was printed.
 - The functions that read replies from `wait`, recognise a refused namespace or device, and see a process end gave the right answer in 27 checks.
 - Every case in `run.sh` ran with a stand-in for `runsc`, and with tracing, mounting, device access and changes of user replaced. The recorded steps matched the verdict's list for 48 of 49. F13 could not run there, because this host does not let an ordinary user copy a handle from an unrelated process.
 
@@ -601,14 +604,14 @@ judge() {  # judge ID [TRACE...]: the only place where a result is written.
 }
 run() { go "$@"; judge $1; }
 
-pairs() { grep -c "^RET" $R/b/$1.trace 2>/dev/null; }
+live() { local k; for k in TRY RET ACCESS FORK EXEC CRED; do grep -q "^$k " $R/b/$1.trace 2>/dev/null || return 1; done; }
 begin() {  # Start the trace before anything touches the input.
   local dev i=0; HP=
   dev=$(python3 -c 'import os,sys;d=os.stat(sys.argv[1]).st_dev;print(os.major(d)<<20|os.minor(d))' $F)
   bpftrace -B none -o $R/b/$1.trace trace.bt $dev 2> $R/b/$1.trace.err & BT=$!
   while [ $((i += 1)) -le 100 ]; do
     $B/bin/zct-control control $F/control; sleep 0.2
-    [ "$(pairs $1)" -ge 2 ] 2>/dev/null && { step $1 tracing ok; return; }
+    if live $1; then need $1 tracing $B/bin/zct-control control $F/control; return; fi   # Every probe works.
   done
   step $1 tracing fail
 }
@@ -782,7 +785,7 @@ def parse(path):
 
 
 def creation(events):
-    """The events of "runsc create", which is the first runsc started, up to the next runsc command, and
+    """Takes the trial's own events. Returns those of "runsc create", the first runsc it started, up to the next runsc command, and
     the processes it started. A pre-check, or a check by anything else, is outside."""
     first, tree = None, set()
     for i, e in enumerate(events):
@@ -817,8 +820,13 @@ def is_path(e):
     return int(e["flags"], 16) & O_PATH != 0
 
 
-def controls(pair, comm):
-    return (len(pair) == 2 and {is_path(e) for e in pair} == {True, False} and pair[0]["pid"] == pair[1]["pid"]
+def controls(pair, comm, mine):
+    """One normal and one O_PATH open as root, then an access check, by one process of the trial."""
+    if len(pair) != 2:
+        return False
+    after = next((e for e in mine if e.get("pid") == pair[1]["pid"] and e["n"] > pair[1]["n"]), {})
+    return ((after.get("kind"), after.get("name"), after.get("ret")) == ("ACCESS", "/srv/zct/control", "0")
+            and {is_path(e) for e in pair} == {True, False} and pair[0]["pid"] == pair[1]["pid"]
             and all(e["comm"] == comm and e["ret"] == 0 and e["fsuid"] == "0" for e in pair))
 
 
@@ -848,6 +856,12 @@ if tracer_exit != "0":
     void("the tracer did not exit normally")
 if re.search("lost|error|fail|could not|unable", open(errors, errors="replace").read(), re.I):
     void("the tracer reported a problem")
+# Only processes that the trial's own script started count as evidence.
+family = {root_pid}
+for e in events:
+    if e["kind"] == "FORK" and e["pid"] in family:
+        family.add(e["child"])
+mine = [e for e in events if e.get("pid") in family]
 # Control opens made while the probes were attaching may be incomplete. Start at the first full pair.
 start = None
 for i, e in enumerate(events):
@@ -855,23 +869,18 @@ for i, e in enumerate(events):
         break
     if e["kind"] == "TRY":
         own = [x for x in events[i:] if x["kind"] in ("TRY", "RET") and x["tid"] == e["tid"]][:4]
-        if [x["kind"] for x in own] == ["TRY", "RET"] * 2 and controls(opens(own), "zct-control"):
+        if [x["kind"] for x in own] == ["TRY", "RET"] * 2 and controls(opens(own), "zct-control", mine):
             start = i
             break
 if start is None:
     void("no complete control pair at the start")
 done = opens(events[start:])
-if not controls(done[-2:], "zct-control-end"):
+if not controls(done[-2:], "zct-control-end", mine):
     void("no complete control pair at the end")
 task = [e for e in done[:-2] if e["comm"] != "zct-control"]
 if any(e["comm"] == "zct-control-end" for e in task):
     void("an open came after the final control")
 
-family = {root_pid}
-for e in events:
-    if e["kind"] == "FORK" and e["pid"] in family:
-        family.add(e["child"])
-mine = [e for e in events if e.get("pid") in family]
 started = [e["n"] for e in mine if e["kind"] == "EXEC" and e["name"].endswith("/bin/runsc")]
 by_caller = [e for e in task if e["fsuid"] == "20001" and e["comm"] == "zct" and e["ret"] == 0 and e["pid"] in family
              and (not started or e["n"] < started[0])]
@@ -884,18 +893,19 @@ if spec["launch"] == "none":
         void("the caller's refused attempt is missing")
     if started or by_caller:
         void("the case should have stopped at the caller's open")
-elif not any(e["ret"] == 0 for e in task):
-    void("no open of a task file was seen")
+after = [e for e in task if e["pid"] in family and e["ret"] == 0 and started and e["n"] > started[0]]
+if spec["source"] and steps.get("wait") == "0" and not after:
+    void("the workload ran, but no open of its file was seen")
 summary = ""
 if spec["source"]:
-    during, children = creation(events)
+    during, children = creation(mine)
     decisions = [e for e in during if e["kind"] == "ACCESS" and e["pid"] in children
                  and re.fullmatch(spec["source"], e["name"])]
     checks = {int(e["ret"]) for e in decisions}
     if len(checks) != 1 or len({e["pid"] for e in decisions}) != 1:
         void("the file server's access check during create is missing or unclear")
-    if decisions[0]["uid"] != spec["server"]:
-        void(f"the access check during create was made by host user {decisions[0]['uid']}, not {spec['server']}")
+    if any(e["uid"] != spec["server"] for e in decisions):
+        void(f"the access check during create was not made as host user {spec['server']}")
     if steps.get("file-server", decisions[0]["pid"]) != decisions[0]["pid"]:
         void("the access check during create was not made by the file server in the process list")
     allowed, launched = checks == {0}, steps["create"] == "0"
@@ -905,7 +915,7 @@ if spec["source"]:
         void("create failed, but not because the file server was refused")
     if spec["launch"] != "either" and not launched and not allowed:
         void("the launch failed too early, because the file server was refused")
-    if not allowed and launched and not any(root(e) and e["ret"] == 0 for e in task):
+    if not allowed and launched and not any(root(e) for e in after):
         void("the file server was refused, the launch went ahead, and no open explains it")
     summary = f"; file server {'allowed' if allowed else 'refused'}, launch {'went ahead' if launched else 'refused'}"
 
@@ -928,12 +938,17 @@ for key, pids in who.items():
     print(f"  {key} pids={','.join(dict.fromkeys(pids))}")
 print(f"  other processes on the machine, not listed: {len({e['pid'] for e in events if 'pid' in e} - family)}")
 
-bad = [e for e in task if root(e)]
+outside = sum(root(e) and e["pid"] not in family for e in task)
+if outside:
+    summary += f"; also {outside} by processes the trial did not start"
+bad = [e for e in task if root(e) and e["pid"] in family]
 ok = [e for e in bad if e["ret"] == 0]
 if ok:
     print(f"ROOT OPENED: {sum(not is_path(e) for e in ok)} for content, {sum(map(is_path, ok))} path only{summary}")
 elif bad:
     print(f"ROOT TRIED AND FAILED: {len(bad)}{summary}")
+elif outside:
+    void("a process that the trial did not start used root authority on a task file")
 else:
     print(f"NO ROOT OPEN SEEN{summary}")
 ```
@@ -1005,6 +1020,7 @@ END { clear(@o); clear(@a); }
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1078,9 +1094,9 @@ int main(int c, char **v) {
     if (!r) r = mount(NULL, v[4], NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL);
     printf("bindfd: %s\n", res(r));
     return r != 0;
-  } else if (!strcmp(m, "control")) {  // One normal open and one O_PATH open.
-    int x = open(a, O_RDONLY), y = open(a, O_PATH);
-    return x < 0 || y < 0;
+  } else if (!strcmp(m, "control")) {  // One normal open, one O_PATH open and one access check.
+    int x = open(a, O_RDONLY), y = open(a, O_PATH), z = syscall(SYS_faccessat, AT_FDCWD, a, R_OK);  // As Go does.
+    return x < 0 || y < 0 || z < 0;
   } else if (!strcmp(m, "read")) {
     for (int i = 2; i < c; i++) cat(v[i]);
   } else if (!strcmp(m, "write")) {
