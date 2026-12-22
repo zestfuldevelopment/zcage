@@ -51,7 +51,7 @@ A guarantee holds only while every component in the second column behaves correc
 
 | Guarantee | Components whose failure breaks it | Requirements |
 | --- | --- | --- |
-| A child never receives more than its parent and policy allow | Policy core. Also the caller that supplies the parent, policy and resource, and the Verus, solver and Rust compiler versions behind the proof | [SEC-AUTH-001], [SEC-POL-002], [SEC-PLAT-001] |
+| For a live authorized parent and a resolved resource, a child receives exactly the rights that are requested, delegable by the parent and allowed by policy. An inactive parent yields no grant | Policy core. Also the caller that supplies the request, parent, liveness inputs, policy and resource, and the Verus, solver and Rust compiler versions behind the proof | [SEC-AUTH-001], [SEC-POL-002], [SEC-PLAT-001] |
 | Only authorized policy is used | Policy store permissions, policy loader and the launcher's choice of source | [SEC-POL-001] |
 | The proved decision is the one enforced | Launcher, brokers and resource resolver. No proof covers this link | [GAP-10], [SEC-POL-003] |
 | A grant refers to the resource actually opened | Resource resolver and mount manager | [SEC-PLAT-004], [GAP-13] |
@@ -61,16 +61,19 @@ A guarantee holds only while every component in the second column behaves correc
 | User code runs without privilege inside the sandbox | gVisor Sentry, or the guest kernel and guest init in a microVM | [SEC-ISO-003] |
 | Tasks cannot reach each other | Sandbox supervisor, backend boundary and host kernel. CPU for side channels | [SEC-ISO-004], [GAP-11] |
 | Inputs stay unchanged and scratch stays private | Mount manager, plus the gofer, block device or file-sharing daemon that serves the files | [SEC-FS-001], [SEC-FS-003] |
-| Nothing survives the task | Lifecycle supervisor and host storage | [SEC-FS-002] |
+| Task-local state is destroyed when the task ends, however it ends. Explicitly exported artifacts and protected audit evidence are kept | Lifecycle supervisor, including its reconciliation after a host restart, and host storage | [SEC-FS-002] |
 | No unmediated network traffic leaves | Launcher's network configuration, the backend and any host channel offered to the guest | [SEC-NET-001] |
 | Mediated traffic goes only to approved services | Egress gateway and its name resolution | [SEC-NET-002] |
 | Data leaves only for approved purposes | Data policy broker, the source classification it is given and the owner's permission | [SEC-FLOW-001] |
-| Secrets stay out of the sandbox | Launcher's allowlist and credential broker | [SEC-ISO-002], [SEC-CRED-001] |
-| Resource use is bounded | Host cgroup controllers or VMM limiters, host watchdog and budget broker | [SEC-RES-001], [SEC-RES-002], [SEC-RES-003] |
+| Host credentials and brokered secrets stay out of the sandbox. A secret inside a selected input is not covered | Launcher's allowlist and credential broker | [SEC-ISO-002], [SEC-CRED-001] |
+| CPU, memory, disk I/O and storage stay within the task's limits | Host cgroup controllers or VMM limiters, the mount manager for storage size, and the launcher that configures them | [SEC-RES-001], [SEC-FS-001] |
+| The number of processes across the task and its descendants stays within its limit | gVisor: the Sentry and the launcher that sets its limit. MicroVM: the guest kernel and the guest init that sets its limit. A host cgroup alone cannot enforce this. [Unresolved for every backend](#process-count-limit-by-backend) | [SEC-RES-001], [SEC-PLAT-002] |
+| Wall time and output stay within limits, and descendants stop with the task | Host watchdog and the backend's teardown | [SEC-RES-002] |
+| Inference, financial and delegation budgets are not overcommitted | Budget broker | [SEC-RES-003] |
 | The record of mediated actions is trustworthy | Execution observer, audit collector, audit writer and the identity that owns the store | [SEC-AUD-001], [SEC-AUD-002], [SEC-AUD-003], [SEC-AUD-004], [SEC-AUD-007] |
-| Nothing runs unaudited | Admission controller and audit store | [SEC-AUD-005] |
+| No launch or external action starts before its intent record is durably acknowledged. This does not cover what the workload does inside the sandbox | Admission controller and audit store | [SEC-AUD-005] |
 | Sensitive evidence stays confidential | Evidence store, its key management and redaction | [SEC-AUD-006] |
-| External effects need the owner's decision | Approval service, the display that shows the request and authorization broker | [SEC-HITL-001], [SEC-HITL-002] |
+| Publishing, pushing code, external messages, production changes and financial commitments need an authenticated human decision | Approval service, the display that shows the request and authorization broker | [SEC-HITL-001], [SEC-HITL-002] |
 | Only reviewed output changes the checkout | Artifact exporter and acceptance controller | [SEC-OUT-001], [SEC-VER-002] |
 | A verification result is independent | Independent verifier, its check definitions and its own sandbox | [SEC-VER-001] |
 | Unsupported guarantees are refused | Backend preflight, backend selector and the conformance suite | [SEC-ISO-001], [SEC-PLAT-002], [SEC-PLAT-003], [SEC-PLAT-005], [SEC-GOV-002] |
@@ -166,7 +169,7 @@ The five boundaries in [requirements](requirements.md#scope-and-trust-boundaries
 | T | The workload changes source, host files or its own limits | [SEC-FS-001] makes inputs read-only. [SEC-ISO-001] and [SEC-ISO-003] confine the code | A flaw in the backend or host kernel defeats this. See [backends](#residual-risk-and-assumptions-by-backend) |
 | R | The workload hides what it did inside the sandbox | [SEC-AUD-003] requires gaps in guest visibility to be declared | The host sees mediated operations only. Complete guest history is not claimed |
 | I | The workload reads host credentials, devices or unselected files | [SEC-ISO-002] and [SEC-FS-001] expose selected items only. [SEC-NET-001] removes the direct way out | Anything selected as input must be treated as readable by the workload |
-| D | The workload exhausts CPU, memory, processes, disk, output or time | [SEC-RES-001] and [SEC-RES-002] | Process count and disk I/O enforcement vary by backend. See [backends](#residual-risk-and-assumptions-by-backend) |
+| D | The workload exhausts CPU, memory, processes, disk, output or time | [SEC-RES-001] and [SEC-RES-002] | Host limits do not bound the number of workload processes. See the [process-count limit](#process-count-limit-by-backend). Disk I/O enforcement varies by [backend](#linux-candidates) |
 | E | The workload escapes through the kernel, Sentry, VMM or an inherited handle | [SEC-ISO-001], [SEC-ISO-002] and [SEC-ISO-003] | One undiscovered escape is enough. Patch speed matters: [GAP-16] |
 
 ### TB6: Task to task
@@ -285,7 +288,7 @@ No backend has been installed or run for this review. The statements below come 
 | **Residual risk: tampering by same-user processes** | Lower. The sandbox can run under another identity | High. Sandbox processes can belong to the owner | Lower with a dedicated user ID | High if the VMM runs as the owner | High if the VMM runs as the owner. Anyone who can open its optional control socket can run commands in the guest |
 | **Residual risk: files** | `directfs` is on by default and gives the Sentry direct file access. Turning it off sends access through the gofer | The same | Inputs must be packed into images. The builder that reads host files becomes trusted | Images as for Firecracker. `virtiofsd` adds a host daemon that parses guest requests | The virtio-fs export is not a sandbox for the VMM |
 | **Residual risk: network** | Turn networking off explicitly. The default is a sandboxed network, not none | A bare rootless `do` run without a supported `passt` switches to the host network with a warning. This would break [SEC-NET-001] | No device means no network. With a device, Firecracker does no filtering | No device means no network | Socket proxying uses the host's network and can reach host Unix sockets. It must stay off |
-| **Residual risk: resources** | Relies on host cgroups. Host process counts do not equal guest process counts | Limits depend on which controllers are delegated. Disk I/O often is not | The host cannot count guest processes. Disk I/O has a VMM limiter. Guest console and log volume must be bounded | The host cannot count guest processes. Disk I/O has a VMM limiter | The host cannot count guest processes. No disk I/O limiter was found |
+| **Residual risk: resources** | CPU, memory and disk I/O rely on host cgroups | Limits depend on which controllers are delegated. Disk I/O often is not | Disk I/O has a VMM limiter. Guest console and log volume must be bounded | Disk I/O has a VMM limiter | No disk I/O limiter was found |
 | **Residual risk: ARM64 and x86-64** | Both are supported. System call coverage differs by CPU | The same | Host kernels and CPUs outside the validated list have no vendor assurance | Both are supported. Not checked on mixed-core ARM hosts | Both are supported. The 2.0 interface is new |
 | **Downgrades to refuse** | Host networking, `--ignore-cgroups`, `--device-cgroup=best-effort` or `skip` | All of those, plus running at all when isolation is best effort | Running without the jailer or an equal, or with `--no-seccomp` | `--seccomp false`, `log` or `errno`, or Landlock missing | Socket proxying, or an unconfined VMM |
 
@@ -294,6 +297,19 @@ Sources: gVisor [security model](https://gvisor.dev/docs/architecture_guide/secu
 **The choice this leaves.** gVisor with a helper adds a root component and keeps the sandbox away from the owner's identity. An unprivileged microVM avoids root and adds a hardware boundary, but its host processes belong to the owner, so any same-user agent can interfere with them and an escape lands in the owner's account. A microVM under a dedicated user ID combines the benefits and needs privileged setup. Whether zcage may require root on the host is an open owner decision.
 
 In a microVM the non-root, capability and seccomp controls of [SEC-ISO-003] are applied by the guest kernel. They limit code inside the guest. They add nothing to the host boundary once the guest kernel is compromised.
+
+### Process-count limit by backend
+
+[SEC-RES-001] limits processes across the task and its descendants. Host counts do not establish that number. gVisor's documentation says processes in the sandbox [do not appear as host processes](https://gvisor.dev/docs/architecture_guide/resources/#processes), and a virtual machine's host threads follow its virtual CPUs and devices. A host `pids.max` still protects the host from the runtime or VMM. It is a second layer, not the workload limit.
+
+| Backend | Trusted enforcement point | Component that sets the limit | Status |
+| --- | --- | --- | --- |
+| gVisor, both modes | The Sentry. Its source contains a [per-user process limit](https://github.com/google/gvisor/blob/master/pkg/sentry/kernel/task_start.go) and an [in-sandbox process controller](https://github.com/google/gvisor/blob/master/pkg/sentry/fsimpl/cgroupfs/pids.go) | Launcher, through the sandbox specification | Unresolved. The [default per-user limit is unlimited](https://github.com/google/gvisor/blob/master/runsc/boot/limits.go). This review did not test whether either mechanism covers all descendants or whether the workload can raise it |
+| Firecracker, Cloud Hypervisor and libkrun | The guest kernel's process controller | zcage's guest init, before the first user instruction | Unresolved. zcage has to supply the guest init. A workload that compromises the guest kernel removes this limit, while the virtual machine's CPU and memory limits remain |
+| macOS with a Linux guest | The guest kernel, as for the Linux microVMs | zcage's guest init | Unresolved until ZB-M5 |
+| Windows guest | Not identified | Not identified | Unresolved until ZB-M5 |
+
+Until the enforcement point for a backend is demonstrated, treat its process-count limit as unsupported. Preflight must report it as an unmet prerequisite under [SEC-PLAT-002], and the launch must be refused under [SEC-ISO-001] for any profile that requires it. A host process limit must not be reported as meeting it.
 
 ### macOS and Windows candidates for ZB-M5
 
@@ -308,7 +324,7 @@ Until ZB-M5 these hosts run policy and refusal checks only. Assess each one agai
 
 ## Gaps
 
-These threats have no requirement that fully covers them. Each entry proposes a resolution for review. New or materially changed obligations need new SEC IDs, which this document does not allocate. A gap stays open until a requirement or an accepted residual risk replaces it.
+These threats have no requirement that fully covers them. The exception is [GAP-13], where the requirement exists and its evidence is planned too late. Each entry proposes a resolution for review. New or materially changed obligations need new SEC IDs, which this document does not allocate. A gap stays open until a requirement or an accepted residual risk replaces it.
 
 ### GAP-01
 
@@ -360,7 +376,7 @@ These threats have no requirement that fully covers them. Each entry proposes a 
 
 ### GAP-13
 
-**Resource identity before ZB-M5.** [SEC-PLAT-004] first requires grants to bind to the opened resource at ZB-M5, while Linux inputs ship at ZB-M1. Proposed: test symbolic links, aliases and replacement of a checked path on Linux at ZB-M1. *Needed at ZB-M1.*
+**Evidence for resource identity before ZB-M5.** [SEC-PLAT-004] already requires grants to bind to the resource actually opened. Its first planned demonstration is ZB-M5, while Linux inputs ship at ZB-M1. This is a gap in evidence timing, so it needs no new SEC ID. Proposed: bring the Linux checks for symbolic links, aliases and replacement of a checked path forward to ZB-M1 under the same ID. *Needed at ZB-M1.*
 
 ### GAP-14
 
