@@ -81,7 +81,7 @@ Publish independently reviewed evidence, trusted assumptions, unverified gaps an
 
 Require independent review by a designated proof owner before merging any change to the proof workflow, specifications, required-proof list, assumption list, negative tests or toolchain pins. Give jobs that run unreviewed changes read-only access and no secrets. Keep proof evidence with the release it supports.
 
-*Project decision, 22 December 2026: GitHub must enforce the proof owner's approval before the first public release, no longer at ZB-M0. Any build offered to people outside the project counts as a public release, including a preview. Until then the review is recorded, but nothing technically prevents an unreviewed merge.*
+*Project decision, 22 December 2026: GitHub must enforce the proof owner's approval before the first public release, no longer at ZB-M0. Any build offered to people outside the project counts as a public release, including a preview. Until then the approval is recorded, but nothing technically prevents an unreviewed merge.*
 
 [CI and repository administration · ZB-M0, ZB-M1](verification-matrix.md#zb-m0) · STRIDE `TRIE`
 

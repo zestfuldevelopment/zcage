@@ -390,7 +390,7 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 
 **Integrity of proof evidence.** Whoever can change the proof workflow can change what a passing result means.
 
-- **Covered by:** [SEC-GOV-004]. At ZB-M0 every change to a proof file has a recorded review, and the project owner looks over the full list. GitHub must enforce the proof owner's approval before the first public release, which includes a preview. That check is at ZB-M1.
+- **Covered by:** [SEC-GOV-004]. At ZB-M0 every change to a proof file has the proof owner's recorded approval, and the project owner looks over the full list. GitHub must enforce the proof owner's approval before the first public release, which includes a preview. That check is at ZB-M1.
 - **What remains:** Since 22 December 2026 the proof check must pass before a change reaches `main`, with no bypass. Review is not enforced, so a pull request can still change the check that judges it. **Until GitHub enforces the approval, review can catch a weakened proof check, but nothing technically prevents one from being merged.** Agents work under the owner's login and have the owner's GitHub access. Any of them could merge a change or switch the protection off. A separate GitHub account for the agents would not fix this alone, because they could still use the owner's credentials to approve. They have to be separated from those credentials. How to do that is an [open decision](#open-decisions). Repository administrators, who can change these settings, and the CI provider stay trusted.
 
 ### GAP-10
@@ -464,7 +464,7 @@ Answered on 22 December 2026:
 | Who may set policy and choose a profile? | Only the owner. Callers and repositories may only narrow access. See [SEC-POL-004] |
 | How is a policy that contains an unknown right treated? | It is rejected whole. The loader refuses it, and the core denies every request under it. See the [decision contract](design/decision-contract.md#tightening-a-policy) |
 | Must the proof check pass before a change reaches `main`? | Yes, with no bypass for administrators. Independent review is not enforced yet. See [GAP-09] |
-| When must GitHub enforce the proof owner's approval? | Before the first public release, no longer at ZB-M0. Until then each review is recorded, and the owner looks over the list of proof-file changes before ZB-M0 closes. See [SEC-GOV-004] |
+| When must GitHub enforce the proof owner's approval? | Before the first public release, no longer at ZB-M0. Until then each approval is recorded, and the owner looks over the list of proof-file changes before ZB-M0 closes. See [SEC-GOV-004] |
 
 ## Keeping this current
 
