@@ -14,6 +14,7 @@ pub mod contract;
 mod decision;
 mod model;
 mod rights;
+mod seal;
 
 pub use decision::{decide, Decision, Grant, Outcome, Reason};
 pub use model::{
