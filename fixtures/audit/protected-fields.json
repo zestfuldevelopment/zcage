@@ -1,0 +1,20 @@
+[
+  "body.arguments",
+  "body.executable",
+  "body.payloads.prompt",
+  "body.payloads.tool_input",
+  "body.requested",
+  "body.requested_by",
+  "body.requested_delegable",
+  "body.requester",
+  "body.working_directory",
+  "caller_statements.claimed_identity",
+  "caller_statements.correlation_id",
+  "caller_statements.rationale",
+  "where.destination",
+  "where.snapshot",
+  "who.caller",
+  "workload_statements.claimed_identity",
+  "workload_statements.rationale",
+  "workload_statements.reported_exit_status"
+]

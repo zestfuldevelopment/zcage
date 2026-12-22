@@ -1,0 +1,28 @@
+{
+  "schema_version": "zcage.audit/v1alpha1",
+  "event_id": "00000000-0000-4000-8000-000000000019",
+  "event_type": "budget.reservation",
+  "phase": "standalone",
+  "producer": {
+    "id": "supervisor-fixture",
+    "role": "supervisor",
+    "epoch": "00000000-0000-4000-8000-000000000901",
+    "sequence": 4
+  },
+  "event_time": "2026-01-01T00:00:19.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:19.750Z",
+    "log_position": 19
+  },
+  "future_member": {
+    "any": "shape"
+  },
+  "body": {
+    "amount": {
+      "status": "present",
+      "value": 5,
+      "source": "host_observed"
+    }
+  }
+}
