@@ -55,7 +55,7 @@ These terms fix how the requirements are read. The linked design records give th
 | Missing evidence | An audit fact recorded as [absent, with a reason](design/audit-schema.md#present-or-absent-with-a-reason) from a closed list |
 | Evaluated sandbox | One exact backend configuration that meets every condition in the [backend decision](decisions/0001-linux-backend.md#what-evaluated-means). None does today |
 
-*Open project decision: whether a policy that contains an unknown right is rejected whole. The definitions of tightening and of a valid policy assume that it is. The unknown right is denied either way.*
+*Project decision, 22 December 2026: a policy that contains an unknown right is rejected whole. Such a policy is not valid, so nothing is allowed under it.*
 
 ## Assurance and backend coverage
 
