@@ -200,7 +200,7 @@ pub enum Decision {
 pub struct Outcome { pub decision: Decision, pub next: State }
 ```
 
-Only the core can make a `Grant`. Its fields are private, and it has no default, copy or deserialization. The core provides functions that return its contents, and none that change them. Enforcement code must accept a `Grant` and nothing weaker.
+Only the core can make a `Grant`. Its fields are private, and it has no default, copy or deserialization. The core provides functions that return its contents, and none that change them. Enforcement code must accept a `Grant` and nothing weaker. The type protects nothing outside the process that called the core, so a [privileged helper](#assumptions-and-unproved-callers) needs a rule of its own.
 
 - The child expires at the requested time or with its parent, whichever is earlier.
 - The child's delegable rights are those the request asked to make delegable, limited to the rights the child holds.
@@ -503,6 +503,7 @@ Nothing calls `decide` yet. The proof covers only its answer for a given input. 
 | Launcher | It creates roots only for resources the owner selected, and never gives one away. It asks for no more than the selected profile and any narrower choice | A child can reach another resource that policy also allows, or get more than was chosen |
 | Committer | It follows [Committing a grant](#committing-a-grant), and acts only after the commit succeeds | A grant can take effect after a revocation that raced with it |
 | Enforcement | It acts only on a committed `Grant`, for that holder, resource and rights. It checks the expiry against a fresh time and ends open access when the grant expires | The decision protects nothing, or access outlives the grant |
+| Privileged helper ([backend decision](../decisions/0001-linux-backend.md), [GAP-05](../threat-model.md#gap-05)) | It runs in another process, so it cannot receive a `Grant`. It calls the core itself, or acts only on instructions the launcher built from a committed grant | Root gives access that no grant allows. The compiler cannot check this link |
 | Every path that gives access ([GAP-10](../threat-model.md#gap-10)) | It calls `decide` | Access is given without a decision. ZB-M1 must show that launch rights come from this function |
 | Audit writer (SEC-AUD-003) | It records every decision. The core does no I/O | Access is given without evidence |
 | Build | The release is built from the verified source and configuration. Verus, its solver and the Rust compiler are correct. No unsafe code in the process forges a `Grant` | The proof does not describe the running code |
