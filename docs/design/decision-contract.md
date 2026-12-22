@@ -12,7 +12,7 @@ This document fixes the function that decides whether an authority may pass righ
 pub fn decide(state: State, request: &Request) -> Outcome
 ```
 
-`State` holds the current policy and the recorded authorities. `Request` says who wants to pass which rights to whom. `Outcome` is a decision and the next state. At ZB-M0 the next state is always the state that was passed in.
+`State` holds the current policy and the recorded authorities. `Request` says who wants to pass which rights to whom. `Outcome` is a decision and the next state. At ZB-M0 the next state is always the state that was passed in. A grant counts only once it is [committed](#committing-a-grant).
 
 The child receives the rights that are in all three sets:
 
@@ -144,13 +144,13 @@ pub struct State {
 
 A rule lists what one subject may do with one resource. There are no deny rules and no precedence. Every rule that names the recipient and the resource counts, so order and duplicates make no difference.
 
-Every committed change to the policy or the authorities raises `generation`. The core copies it into the grant. The caller commits the next state and acts on the grant only if the stored generation is still the same. Otherwise it decides again.
+Every committed change to the policy or the authorities raises `generation`. The core copies it into the grant, and [committing the grant](#committing-a-grant) depends on it.
 
 ### Root authority
 
-A root is the launcher's own authority over one resource for one session. It has no parent. It holds, and may delegate, every right defined for that resource's kind. Only the launcher creates roots, and no proof covers its choice of resource.
+A root is the launcher's own authority over one resource for one session. It has no parent. It holds, and may delegate, every right defined for that resource's kind. Only the launcher creates and holds roots, and no proof covers its choice of resource. A workload never holds one, so its rights always come from a decision that applied the current policy to that workload.
 
-A root is not a copy of the policy. Every decision applies the current policy to the recipient anyway. Copying it would evaluate policy a second time, outside the proof, and would keep an old revision alive. `Authority::root` in the [scratch proof](#scratch-proof) gives the exact definition.
+A root is not a copy of the policy. Copying it would evaluate policy a second time, outside the proof, and would keep an old revision alive. `Authority::root` in the [scratch proof](#scratch-proof) gives the exact definition.
 
 ## Request
 
@@ -168,9 +168,18 @@ pub struct Request {
 }
 ```
 
-A workload may influence `parent`, `rights`, `delegable` and `expires_at`. The host sets everything else.
+A workload may influence `parent`, `rights`, `delegable` and `expires_at`. The host sets everything else. The request must hold exactly what was asked for, because the proof covers the request it is given and not the one that was meant.
 
 A caller that lacks a time, resource or policy must pass `None`, which is denied. Passing zero for the time would make every authority look unexpired.
+
+### Launch requests
+
+For a launch, the launcher is the requester and its root is the parent.
+
+- The session supervisor authenticates whoever asks for the launch, and binds them to the recipient's identity, project, session and parent (SEC-AUTH-002).
+- The launcher takes the rights, delegable rights and expiry from the selected profile. The owner, or whoever asked, may narrow them and never widen them (SEC-POL-001).
+
+The core sees neither the profile nor the narrower choice. The root holds every right, so if the launcher asks for too much, only policy limits the child. Who may select a profile is still open ([GAP-01](../threat-model.md#gap-01)).
 
 ## Outcome
 
@@ -196,6 +205,19 @@ Only the core can make a `Grant`. Its fields are private, and it has no default,
 - The child expires at the requested time or with its parent, whichever is earlier.
 - The child's delegable rights are those the request asked to make delegable, limited to the rights the child holds.
 - `withheld` lists the requested rights that the child does not hold. A caller that needs all of them must refuse to continue when it is not empty.
+
+### Committing a grant
+
+A returned grant is an answer about one snapshot of the state. It becomes an authority only when the host commits it. Only a committed grant may be enforced or used as a parent.
+
+1. In one atomic step, the committer checks that the stored generation is still the one in the grant. It then stores the state with the new authority added and the generation raised.
+2. If the generation has changed, the committer discards the grant, and the request is decided again. A discarded grant is never enforced and never appears in a later state.
+
+At ZB-M0 `next` is the state that was passed in, so the committer makes both changes itself. It must refuse if the generation is already at its maximum. From ZB-M3 `next` contains both changes, and the core denies at the maximum.
+
+The `Grant` type does not show whether it was committed, so only the committer may pass one to enforcement.
+
+A committed grant can expire while the generation stays the same, because time passes without a change to the state. Enforcement must check the expiry against a fresh time before each use. It must also end access that stays open, such as a mount, when the grant expires (SEC-AUTH-004). From ZB-M3 each use is a separate decision, so the core checks the expiry too.
 
 ## Denial reasons
 
@@ -434,7 +456,7 @@ A root over one file tree expires at 200. Policy lets the recipient `read` the t
 | None | Granted `read` until 150 |
 | Ask for `write` | Denied, `no_common_rights` |
 | Ask for `read` and `write`, both delegable | Granted `read`, delegable. `write` withheld |
-| The root may delegate only `read`. Policy allows both. Ask for both | Granted `read`. `write` withheld |
+| The parent is a child of the root that may delegate only `read`. Its holder asks for both, and policy allows both | Granted `read`. `write` withheld |
 | Time 199, ask until 500 | Granted `read` until 200 |
 | Time 200, ask until 500 | Denied, `parent_expired` |
 | Ask for `read` and a right the vocabulary does not know | Denied, `right_unknown` |
@@ -471,15 +493,16 @@ Nothing calls `decide` yet. The proof covers only its answer for a given input. 
 
 | Component | Assumption | If it is wrong |
 | --- | --- | --- |
-| Session supervisor (SEC-AUTH-002) | `requester` and `recipient` are identities the host authenticated | A workload can use an authority it does not hold |
-| Resource resolver (SEC-PLAT-004) | An ID always means one resource, the one that will be opened, and is never reused | A grant for one resource works on another |
+| Session supervisor (SEC-AUTH-002) | It authenticates whoever makes a request. `requester` and `recipient` are identities it issued, and no workload gets the launcher's | A workload can use an authority it does not hold |
+| ID issuer | An ID names one thing for good. It is never reused, even after the record is removed | A revocation or an audit record can refer to the wrong thing |
+| Resource resolver (SEC-PLAT-004) | An ID always means one resource, and it is the one that will be opened | A grant for one resource works on another |
 | Clock ([GAP-14](../threat-model.md#gap-14)) | `now` is the current time, or `None` if the clock cannot be read or has gone backwards | A clock that is behind keeps expired authorities alive |
 | Policy loader (SEC-POL-001) | The rules match the selected document, names are bound to the right IDs and unknown names are flagged | The proof holds for the wrong policy |
-| Request decoder | Unknown right names are flagged | An unknown right is ignored when it should be denied |
-| State owner | The state is one complete, consistent snapshot, with only roots the launcher made and authorities the core granted. Every change raises the generation | A forged or altered record can cause a grant. A missing one can hide a grant ID that is in use. A change that keeps the generation can let a grant commit after a revocation |
-| Launcher | It creates roots only for resources the owner selected | A child can reach another resource that policy also allows |
-| Committer | It checks the generation and commits in one atomic step, and only then acts | A grant can take effect after a revocation that raced with it |
-| Enforcement | It acts only on a `Grant`, for that holder, resource, rights and expiry | The decision protects nothing |
+| Request decoder | The request holds exactly what was asked for: the chosen parent, each rights set separately, the resolved resource and the expiry. Nothing is added or extended, and unknown names are flagged | The proof holds for a request nobody made. If `read` is copied into both sets, the child may pass it on |
+| State owner | The state is one complete, consistent snapshot, with only roots the launcher made and grants that were committed. Every change raises the generation | A forged record or a discarded grant can act as a parent. A missing record can hide a grant ID that is in use. A change that keeps the generation can let a grant commit after a revocation |
+| Launcher | It creates roots only for resources the owner selected, and never gives one away. It asks for no more than the selected profile and any narrower choice | A child can reach another resource that policy also allows, or get more than was chosen |
+| Committer | It follows [Committing a grant](#committing-a-grant), and acts only after the commit succeeds | A grant can take effect after a revocation that raced with it |
+| Enforcement | It acts only on a committed `Grant`, for that holder, resource and rights. It checks the expiry against a fresh time and ends open access when the grant expires | The decision protects nothing, or access outlives the grant |
 | Every path that gives access ([GAP-10](../threat-model.md#gap-10)) | It calls `decide` | Access is given without a decision. ZB-M1 must show that launch rights come from this function |
 | Audit writer (SEC-AUD-003) | It records every decision. The core does no I/O | Access is given without evidence |
 | Build | The release is built from the verified source and configuration. Verus, its solver and the Rust compiler are correct. No unsafe code in the process forges a `Grant` | The proof does not describe the running code |
@@ -487,7 +510,7 @@ Nothing calls `decide` yet. The proof covers only its answer for a given input. 
 Known limits at ZB-M0:
 
 - The core checks only the direct parent, so it does not see a revoked grandparent. Expiry is covered, because a child never outlives its parent. SEC-AUTH-004 closes this at ZB-M3.
-- A tighter policy limits every new child but does not shrink the parent's recorded rights. SEC-AUTH-003 rechecks authority at use from ZB-M3.
+- A tighter policy limits every new child, but it does not shrink the parent's recorded rights or a grant that was already committed. SEC-AUTH-003 rechecks authority at use from ZB-M3.
 - A decision reads every rule and every authority, and the contract does not limit how many there are. The loader and the state owner must cap both. The request decoder must cap the number and length of right names, because records keep unknown names as received ([GAP-12](../threat-model.md#gap-12)).
 
 ## How ZB-M3 fits
@@ -507,6 +530,8 @@ A policy must express "needs approval" as a second, weaker kind of permission. A
 
 ## Vectors and audit records
 
+The [audit schema](audit-schema.md#decisions) defines how a decision is recorded.
+
 - `decision` is `granted` or `denied`. A reason is present only on a denial.
 - Codes, kinds and rights use the snake_case names above. `held`, `delegable` and `withheld` are lists of right names.
 - Record a right name that was not recognised exactly as it was received. The core reports only that there was one.
@@ -518,8 +543,8 @@ A policy must express "needs approval" as a second, weaker kind of permission. A
 
 These apply to zcage's own components and to any other system that stores a decision.
 
-- **A record carries no authority.** Nothing may be allowed because a record says `granted`. Access needs a `Grant` that the core returned for that request, and a record cannot be turned back into one.
-- **A `granted` record does not show that access was given.** The grant may have lost the race to commit, expired or been revoked. The launch record names the decision it acted on.
+- **A record carries no authority.** Nothing may be allowed because a record says `granted`. Access needs the `Grant` itself, returned for that request and committed. A record cannot be turned back into one.
+- **A `granted` record does not show that access was given.** The grant may have been discarded, expired or been revoked. The [launch record](audit-schema.md#launch-requests) names the decision it acted on.
 - **Refer to one decision by its audit record's `event_id`.** `request_id` links every decision made for one request, because a request can be decided again. `grant_id` names the authority, and several decisions can carry the same one. The core returns no decision ID, because it could only copy one that the host already has.
 - **Treat a stored `event_id`, policy revision, generation and reason code as opaque.** Keep them as received, and decide nothing from them.
 
@@ -961,7 +986,16 @@ fn main() {
     let (r, w) = (none.with(Right::Read), none.with(Right::Write));
     let (rw, odd) = (r.with(Right::Write), r.with_unrecognised());
     let root = Authority::root(AuthorityId(10), who(1), tree(7), Timestamp(200));
+    let child = Authority {
+        id: AuthorityId(12),
+        parent: Some(root.id),
+        holder: who(4),
+        delegable: DelegableRights(r),
+        ..root
+    };
     let revoked = Authority { standing: Standing::Revoked, expires_at: Timestamp(50), ..root };
+    // A record that neither the launcher nor the core would make.
+    let malformed = Authority { held: HeldRights(r), ..root };
     let base = || Request {
         now: Some(Timestamp(100)),
         requester: who(1),
@@ -993,7 +1027,7 @@ fn main() {
         (ask(Request { rights: RequestedRights(w), ..base() }), "NoCommonRights"),
         (ask(Request { delegable: RequestedDelegable(rw), ..both() }),
             "hold read, delegate read, withheld write, until 150, generation 5"),
-        (run(vec![Authority { delegable: DelegableRights(r), ..root }], Some(vec![rw]), both()),
+        (run(vec![root, child], Some(vec![rw]), Request { requester: who(4), parent: child.id, ..both() }),
             "hold read, delegate none, withheld write, until 150, generation 5"),
         (run(vec![root], Some(vec![r, w]), both()),
             "hold read+write, delegate none, withheld none, until 150, generation 5"),
@@ -1013,7 +1047,7 @@ fn main() {
         (ask(Request { requester: who(2), ..base() }), "ParentNotHeld"),
         (ask(Request { resource: Some(tree(8)), ..base() }), "ParentResourceMismatch"),
         (ask(Request { recipient: who(3), ..base() }), "NoCommonRights"),
-        (under(Authority { held: HeldRights(r), ..root }), "ParentInvalid"),
+        (under(malformed), "ParentInvalid"),
         (under(Authority { standing: Standing::Terminated, ..root }), "ParentTerminated"),
         (under(revoked), "ParentRevoked"),
         (run(vec![root], None, base()), "PolicyUnavailable"),
