@@ -129,14 +129,21 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 - **Large integers** are decimal strings, because JSON readers round them. Times stay in the milliseconds the core was given.
 - **Policy rules** come from the host, because the core does not report them. `why.policy_rules` lists every rule that matches the recipient's subject and the resource. It is empty when none does.
 
-Reasons are checked in the contract's precedence order, so some contradictions are visible in one record and are refused:
+Some contradictions are visible in one record, because the contract fixes what a grant contains and the order of the reasons. They are refused:
 
 | Record says | Must also hold |
 | --- | --- |
 | `policy_unavailable` | No policy revision. Every other decision has one |
 | `time_unavailable` | No decision time. Every later reason, and every grant, has one |
 | `resource_unresolved` | No resource. Every later reason, and every grant, has one |
-| A reason after `right_unknown`, or a grant | No unknown right name in the request |
+| `right_unknown` | A requested right that vocabulary 1 does not define for that kind of resource. Every later reason, and every grant, has none |
+| `request_expired` | A decision time at or after the requested expiry. For `no_common_rights` and every grant, it is before |
+| A grant | `held` is within `requested`, `withheld` is the rest of `requested`, and `delegable` is what `requested_delegable` and `held` share |
+| A grant | Its expiry is after the decision time and no later than the requested expiry |
+
+Only `file_tree` has rights in vocabulary 1, so any right requested on another kind is unknown. A reason hides the ones after it. A record with `grant_id_in_use`, for example, may also hold an unknown right or a past expiry.
+
+The checker enforces the last three rows and the per-kind part of `right_unknown`, because they compare fields. A schema-only validator does not.
 
 ## Intent and outcome
 
@@ -181,10 +188,10 @@ Detecting credentials in arguments is best effort. An undetected one will be rec
 
 ## Sensitivity
 
-Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it.
+Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it. `fixtures/audit/protected-fields.json` lists the protected fields, and the checker fails if the schema differs.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester, snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all caller and workload statements.
+- `protected` fields stay in the evidence store: caller, requester (of a decision or a cancellation), snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all caller and workload statements.
 
 Credentials belong in neither class.
 
@@ -219,7 +226,7 @@ The schema judges one record at a time. A valid record can still be false. These
 | `event_id` is stable across retries. The same ID with different content is a conflict, and both are kept | SEC-AUD-004 |
 | Sequences have no gaps, and links name records that exist and belong to the same request | SEC-AUD-004 |
 | Each intent has one final outcome | SEC-AUD-005 |
-| The decision matches what the core returned, `held` is within `requested`, and `withheld` is the rest | SEC-AUD-003 |
+| The decision matches what the core returned, including anything that depends on the parent or the policy | SEC-AUD-003 |
 | `policy_rules` lists every matching rule | SEC-AUD-002 |
 | `unmet` lists every missing item | SEC-PLAT-002 |
 | Every launch request leaves one of the records above, and a refusal after a grant repeats the same correlation ID | SEC-AUD-003 |

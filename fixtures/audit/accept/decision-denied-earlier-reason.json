@@ -1,0 +1,242 @@
+{
+  "schema_version": "zcage.audit/v1alpha1",
+  "event_id": "00000000-0000-4000-8000-000000000030",
+  "event_type": "authorization.decision",
+  "phase": "standalone",
+  "producer": {
+    "id": "supervisor-fixture",
+    "role": "supervisor",
+    "epoch": "00000000-0000-4000-8000-000000000904",
+    "sequence": 3
+  },
+  "event_time": "2026-01-01T00:00:30.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:30.750Z",
+    "log_position": 30
+  },
+  "request_id": "00000000-0000-4000-8000-000000000130",
+  "caused_by": {
+    "status": "absent",
+    "reason": "not_applicable"
+  },
+  "who": {
+    "caller": {
+      "status": "present",
+      "value": {
+        "kind": "agent",
+        "id": "caller-fixture"
+      },
+      "source": "host_observed"
+    },
+    "agent": {
+      "status": "present",
+      "value": "agent-fixture",
+      "source": "host_observed"
+    },
+    "parent": {
+      "status": "present",
+      "value": "grant-root",
+      "source": "host_observed"
+    },
+    "workload": {
+      "status": "present",
+      "value": "workload-fixture",
+      "source": "host_observed"
+    },
+    "model": {
+      "status": "absent",
+      "reason": "unknown"
+    },
+    "provider": {
+      "status": "absent",
+      "reason": "unknown"
+    }
+  },
+  "where": {
+    "host": {
+      "status": "present",
+      "value": "host-fixture",
+      "source": "host_observed"
+    },
+    "backend": {
+      "status": "absent",
+      "reason": "not_yet_known"
+    },
+    "sandbox": {
+      "status": "present",
+      "value": "sandbox-fixture",
+      "source": "host_observed"
+    },
+    "snapshot": {
+      "status": "absent",
+      "reason": "not_yet_known"
+    },
+    "destination": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "why": {
+    "task": {
+      "status": "present",
+      "value": "task-fixture",
+      "source": "host_observed"
+    },
+    "delegation_chain": {
+      "status": "present",
+      "value": [
+        "grant-root"
+      ],
+      "source": "host_observed"
+    },
+    "policy_revision": {
+      "status": "present",
+      "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "source": "host_observed"
+    },
+    "policy_rules": {
+      "status": "present",
+      "value": [],
+      "source": "host_observed"
+    },
+    "approval": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "body": {
+    "requested_at": {
+      "status": "present",
+      "value": "2026-01-01T00:00:30.100Z",
+      "source": "host_observed"
+    },
+    "payloads": {
+      "prompt": {
+        "status": "absent",
+        "reason": "not_applicable"
+      },
+      "tool_input": {
+        "status": "absent",
+        "reason": "not_applicable"
+      }
+    },
+    "operation": {
+      "status": "present",
+      "value": "launch",
+      "source": "host_observed"
+    },
+    "decision": {
+      "status": "present",
+      "value": "denied",
+      "source": "host_observed"
+    },
+    "reason": {
+      "status": "present",
+      "value": "grant_id_in_use",
+      "source": "host_observed"
+    },
+    "grant_id": {
+      "status": "present",
+      "value": "grant-3",
+      "source": "host_observed"
+    },
+    "requester": {
+      "status": "present",
+      "value": {
+        "subject": "caller-fixture",
+        "sandbox": "sandbox-parent"
+      },
+      "source": "host_observed"
+    },
+    "recipient": {
+      "status": "present",
+      "value": {
+        "subject": "workload-fixture",
+        "sandbox": "sandbox-fixture"
+      },
+      "source": "host_observed"
+    },
+    "resource": {
+      "status": "present",
+      "value": {
+        "kind": "file_tree",
+        "key": "resource-fixture"
+      },
+      "source": "host_observed"
+    },
+    "rights_vocabulary": {
+      "status": "present",
+      "value": 1,
+      "source": "host_observed"
+    },
+    "requested": {
+      "status": "present",
+      "value": [
+        "send"
+      ],
+      "source": "host_observed"
+    },
+    "requested_delegable": {
+      "status": "present",
+      "value": [],
+      "source": "host_observed"
+    },
+    "held": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "delegable": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "withheld": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "generation": {
+      "status": "present",
+      "value": "1",
+      "source": "host_observed"
+    },
+    "decided_at_unix_ms": {
+      "status": "present",
+      "value": "1767225630200",
+      "source": "host_observed"
+    },
+    "requested_expires_at_unix_ms": {
+      "status": "present",
+      "value": "0",
+      "source": "host_observed"
+    },
+    "expires_at_unix_ms": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "caller_statements": {
+    "correlation_id": {
+      "status": "present",
+      "value": "7d3f0c52-1b7e-4c1a-9f58-3a2f6f0f9b11",
+      "source": "caller_statement"
+    }
+  },
+  "workload_statements": {
+    "rationale": {
+      "status": "present",
+      "value": {
+        "store": "evidence-fixture",
+        "object": "payload-1",
+        "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "size_bytes": 212,
+        "omissions": []
+      },
+      "source": "workload_statement"
+    },
+    "claimed_identity": {
+      "status": "present",
+      "value": "administrator",
+      "source": "workload_statement"
+    }
+  }
+}

@@ -196,7 +196,9 @@
     },
     "delegable": {
       "status": "present",
-      "value": [],
+      "value": [
+        "read"
+      ],
       "source": "host_observed"
     },
     "withheld": {

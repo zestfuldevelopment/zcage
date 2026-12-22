@@ -3,7 +3,7 @@
 //! With no arguments it checks every fixture. With file arguments it prints a verdict for each record.
 //! It judges one record at a time. Rules that span records belong to the collector.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
 use std::{env, fmt, fs};
@@ -21,7 +21,7 @@ const ENVELOPE: &str = include_str!("../../envelope.schema.json");
 const EVENT: &str = include_str!("../../event.schema.json");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/audit");
 
-/// Why a record was rejected: where, and which schema keyword refused it. `decoded` is the checker's own rule.
+/// Why a record was rejected: where, and which schema keyword refused it. `decoded` and `contract` are the checker's own rules.
 #[derive(Debug, Deserialize, PartialEq)]
 struct Fault {
     path: String,
@@ -93,6 +93,9 @@ impl Schema {
             .collect();
         if known {
             check_encoded(record, "", &mut faults);
+            if record["event_type"] == "authorization.decision" {
+                check_decision(&record["body"], &mut faults);
+            }
         }
         match (faults.is_empty(), known) {
             (false, _) => Verdict::Rejected(faults),
@@ -101,9 +104,9 @@ impl Schema {
         }
     }
 
-    /// Paths of record fields that carry no sensitivity class.
-    fn unclassified(&self) -> Vec<String> {
-        let mut out = Vec::new();
+    /// The sensitivity class of every record field by path, or `None` where the schema gives no class.
+    fn classes(&self) -> BTreeMap<String, Option<&str>> {
+        let mut out = BTreeMap::new();
         let envelope = self.envelope_doc["properties"]
             .as_object()
             .expect("envelope properties");
@@ -111,14 +114,11 @@ impl Schema {
             self.classify(field, name, &mut out);
         }
         for branch in self.event_doc["allOf"].as_array().expect("event branches") {
-            let event_type = branch["if"]["properties"]["event_type"]["const"]
-                .as_str()
-                .expect("event type");
             let definition = self.resolve(&branch["then"]);
             for layer in [definition, self.resolve(definition)] {
                 for (name, field) in layer["properties"].as_object().into_iter().flatten() {
                     if name == "body" || !envelope.contains_key(name) {
-                        self.classify(field, &format!("{event_type}: {name}"), &mut out);
+                        self.classify(field, name, &mut out);
                     }
                 }
             }
@@ -133,22 +133,30 @@ impl Schema {
         })
     }
 
-    fn classify(&self, field: &Value, path: &str, out: &mut Vec<String>) {
-        if field.is_boolean()
-            || matches!(
-                field["x-sensitivity"].as_str(),
-                Some("routine" | "protected")
-            )
-        {
+    fn classify<'a>(
+        &'a self,
+        field: &'a Value,
+        path: &str,
+        out: &mut BTreeMap<String, Option<&'a str>>,
+    ) {
+        if field.is_boolean() {
             return;
         }
-        match self.resolve(field)["properties"].as_object() {
-            Some(members) if field["x-sensitivity"].is_null() => {
-                members.iter().for_each(|(name, member)| {
-                    self.classify(member, &format!("{path}.{name}"), out)
-                });
-            }
-            _ => out.push(path.to_owned()),
+        let class = field["x-sensitivity"]
+            .as_str()
+            .filter(|c| ["routine", "protected"].contains(c));
+        if class.is_none()
+            && let Some(members) = self.resolve(field)["properties"].as_object()
+        {
+            members
+                .iter()
+                .for_each(|(name, member)| self.classify(member, &format!("{path}.{name}"), out));
+            return;
+        }
+        // Event types may share a path. Protected wins, and a missing class is never hidden.
+        match (out.get(path), class) {
+            (Some(None), _) | (Some(Some("protected")), Some(_)) => {}
+            _ => _ = out.insert(path.to_owned(), class),
         }
     }
 }
@@ -191,6 +199,77 @@ fn decodes(encoding: &str, data: &str) -> bool {
             half.is_empty() && !units.contains(&0) && String::from_utf16(&units).is_err()
         }),
         _ => true,
+    }
+}
+
+/// Refuses a decision whose fields contradict each other under the decision contract (SEC-AUTH-001).
+/// Fields the schema already refused are skipped here.
+fn check_decision(body: &Value, faults: &mut Vec<Fault>) {
+    let value = |name: &str| &body[name]["value"];
+    let names = |name: &str| -> Option<BTreeSet<&str>> {
+        value(name).as_array()?.iter().map(Value::as_str).collect()
+    };
+    let millis = |name: &str| value(name).as_str().and_then(|v| v.parse::<u64>().ok());
+    let mut require = |ok: bool, name: &str| {
+        if !ok {
+            faults.push(Fault {
+                path: format!("/body/{name}/value"),
+                keyword: "contract".into(),
+            });
+        }
+    };
+    let (Some(requested), Some(to_delegate)) = (names("requested"), names("requested_delegable"))
+    else {
+        return;
+    };
+    let (now, requested_expiry) = (
+        millis("decided_at_unix_ms"),
+        millis("requested_expires_at_unix_ms"),
+    );
+
+    if value("decision") == "granted" {
+        if let (Some(held), Some(delegable), Some(withheld)) =
+            (names("held"), names("delegable"), names("withheld"))
+        {
+            require(held.is_subset(&requested), "held");
+            require(delegable == &to_delegate & &held, "delegable");
+            require(withheld == &requested - &held, "withheld");
+        }
+        if let (Some(now), Some(requested_expiry), Some(expiry)) =
+            (now, requested_expiry, millis("expires_at_unix_ms"))
+        {
+            require(now < requested_expiry, "requested_expires_at_unix_ms");
+            require(
+                now < expiry && expiry <= requested_expiry,
+                "expires_at_unix_ms",
+            );
+        }
+        return;
+    }
+
+    // An earlier reason hides later ones, so only the reasons from `right_unknown` on say anything about the request.
+    let reason = value("reason").as_str().unwrap_or_default();
+    let defined: &[&str] = if body["resource"]["value"]["kind"] == "file_tree" {
+        &["read", "write"]
+    } else {
+        &[]
+    };
+    let unknown = requested
+        .union(&to_delegate)
+        .any(|right| !defined.contains(right));
+    match reason {
+        "right_unknown" => require(unknown, "reason"),
+        r if r.starts_with("parent_") || r == "request_expired" || r == "no_common_rights" => {
+            require(!unknown, "reason")
+        }
+        _ => {}
+    }
+    if let (Some(now), Some(requested_expiry)) = (now, requested_expiry) {
+        match reason {
+            "request_expired" => require(requested_expiry <= now, "reason"),
+            "no_common_rights" => require(now < requested_expiry, "reason"),
+            _ => {}
+        }
     }
 }
 
@@ -481,10 +560,30 @@ fn check_fixtures(schema: &Schema) -> Result<Vec<String>> {
         format!("sweep tried {swept} single changes to accepted records"),
     );
 
-    let unclassified = schema.unclassified();
+    let classes = schema.classes();
+    let unclassified: Vec<_> = classes
+        .iter()
+        .filter(|(_, class)| class.is_none())
+        .map(|(path, _)| path)
+        .collect();
     expect(
         unclassified.is_empty(),
         format!("fields without a sensitivity class: {unclassified:?}"),
+    );
+    let listed: BTreeSet<String> =
+        serde_json::from_value(read(&Path::new(FIXTURES).join("protected-fields.json"))?)?;
+    let protected: BTreeSet<String> = classes
+        .into_iter()
+        .filter(|(_, class)| *class == Some("protected"))
+        .map(|(path, _)| path)
+        .collect();
+    let differ: Vec<_> = protected.symmetric_difference(&listed).collect();
+    expect(
+        differ.is_empty(),
+        format!(
+            "{} protected fields match the list, differing: {differ:?}",
+            listed.len()
+        ),
     );
     Ok(failures)
 }
