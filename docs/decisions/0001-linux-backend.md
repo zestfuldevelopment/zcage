@@ -108,7 +108,7 @@ The helper must build the whole runtime configuration itself. It must accept no 
 | GV9 | An absent or empty `/tmp` gets a writable tmpfs automatically [[G14]](#sources), sized by default at half the sandbox memory | Declare `/tmp` explicitly with a size |
 | GV10 | `--oci-seccomp=false` ignores the spec's seccomp profile with a warning, and a spec without a profile gets none [[G15]](#sources) | `--oci-seccomp=true`. Refuse to launch without the profile |
 | GV11 | `--directfs` is on by default and runs the Sentry with more host file access [[G16]](#sources) | `--directfs=false`. Its performance cost is unmeasured |
-| GV12 | If the wait call to the sandbox fails, `runsc` reports the sandbox process's exit status as the workload's [[G17]](#sources) | Record exit status as `unknown` unless the sandbox itself answered. The only signal found is a log warning, so how zcage tells them apart is open |
+| GV12 | If the wait call to the sandbox fails, a `runsc` process that created the sandbox itself, such as `runsc run`, reports the sandbox process's exit status as the workload's. A separate `runsc wait` returns an error instead, unless the sandbox was created with `--no-root-container`, when it reports 0 [[G17]](#sources) | Use separate `create`, `start` and `wait` commands, and never `--no-root-container`. Record exit status as `unknown` when `wait` fails |
 | GV13 | The guest process limit is unlimited unless the spec sets `RLIMIT_NPROC` [[G18]](#sources) | Set it. See [process count](#process-count) |
 | GV14 | Profiling loosens the Sentry's host seccomp filter, and debug, strace and packet logs can copy task data to the host [[G4]](#sources) | None of these, and no `--TESTONLY-*` flag |
 | GV15 | `--platform=auto` chooses by host. `--host-uds` and `--host-fifo` can open host endpoints [[G4]](#sources) | `--platform=systrap`, `--host-uds=none`, `--host-fifo=none`. Explicit even where it is the default |
@@ -196,7 +196,7 @@ Until a test shows a fork and thread flood stopping at the limit, profiles that 
 | A | **Through the Sentry.** The Sentry is the kernel the workload runs on, and it runs as a host process. The status reaches `runsc` over the sandbox's control channel [[G17]](#sources). The workload chooses its exit code but cannot forge the report without compromising the Sentry. The host kernel sees only the sandbox process. GV12 applies |
 | B, C | **No.** We found no Cloud Hypervisor device that carries a workload exit status. A guest program must report it. Record `not_observable` and keep the code as a workload statement |
 
-The [audit schema](../design/audit-schema.md#who-said-it) defines `host_observed` as seen from outside the guest and leaves it to this record whether a backend can do that for exit status. **For gVisor it can.** The Sentry runs outside the workload and is part of the boundary zcage trusts. A status is `host_observed` only where zcage can show that the sandbox itself answered, and is `unknown` otherwise. How to show that is open (GV12). The label is no proof against a compromised Sentry, and the event's backend field is what tells a reader that the Sentry was trusted.
+The [audit schema](../design/audit-schema.md#who-said-it) defines `host_observed` as seen from outside the guest and leaves it to this record whether a backend can do that for exit status. **For gVisor it can.** The Sentry runs outside the workload and is part of the boundary zcage trusts. A status is `host_observed` only where zcage can show that the sandbox itself answered, and is `unknown` otherwise. From the source, a separate `runsc wait` that succeeds is that answer when the GV12 settings are used. This is untested. The label is no proof against a compromised Sentry, and the event's backend field is what tells a reader that the Sentry was trusted.
 
 **Executions inside the sandbox.** A has optional trace points that stream system calls from the Sentry to a host process [[G21]](#sources). The sender drops events when the receiver cannot keep up, and counts them, so it cannot be the only record where completeness is required. B and C offer nothing comparable without an agent inside the guest, and its reports would be workload statements.
 
@@ -224,6 +224,8 @@ This is what the pinned source does when root invokes `runsc` with the flags abo
 | Gofer, the file server for the sandbox | **Host root**, unless the spec defines a user namespace. Keeps `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_DAC_READ_SEARCH`, `CAP_FOWNER`, `CAP_FSETID` and `CAP_SYS_CHROOT`, inside its own mount, PID and other namespaces, a chroot and a seccomp filter [[G23]](#sources) [[G24]](#sources). With a user namespace in the spec it joins that one, and the mapping sets its host identity | Whole task |
 | Sentry, with `--directfs=false` | Host user 65534 in a new user namespace. Holds `CAP_SYS_ADMIN`, `CAP_SYS_CHROOT` and `CAP_SETPCAP` inside it while building an empty root, then drops all capabilities [[G25]](#sources) | Whole task |
 
+`runsc` also starts short-lived companion processes. One is the gofer's `/proc` unmounter, which starts with the gofer's identity [[G24]](#sources). The identity check has to cover every companion.
+
 Sentries of different tasks share host user 65534, so [SEC-ISO-004](../requirements.md#sec-iso-004) needs a test of what an escaped one could reach.
 
 ### Blocking gap: runtime and gofer privileges
@@ -234,6 +236,8 @@ Started directly by the helper, `runsc` and, without a user namespace, its gofer
 2. The helper does only the privileged setup and starts `runsc` as an unprivileged user, with ID mappings in the spec. That uses `runsc`'s rootless code paths [[G3]](#sources), which a maintainer calls generally less secure [[G2]](#sources), and may add the `newuidmap` setuid programs to the trusted base.
 
 **A user namespace does not settle file access.** When the namespace does not map every ID to itself, when a mount is ID-mapped or when a source is under `/proc/`, `runsc` offers to open mount sources for the gofer with its own identity [[G23]](#sources). The gofer uses the offer when a mount is ID-mapped or when it cannot read the source itself [[G28]](#sources). So root opens a source that the mapped user cannot read, where the launch should fail. File reads inside the mount still use the gofer's identity. We found no flag that turns this off. The helper can avoid it by using no ID-mapped mounts and refusing any source that the mapped user cannot read. The source could change between that check and its use.
+
+**`runsc` also opens EROFS images itself.** During `create` it opens the image with its own identity, for a mount of type `erofs` or a root filesystem annotation that asks for one [[G23]](#sources). A user namespace does not change this. The helper must emit neither.
 
 **The trial must prove the condition.** Trace every open of a task file by every process, from `create` to `delete`, and show that none uses root's authority. Include a source that the mapped user cannot read, and one swapped after the helper's check. If root opens either, the condition fails. [SEC-ISO-005](../requirements.md#sec-iso-005) requires the same of the helper.
 
