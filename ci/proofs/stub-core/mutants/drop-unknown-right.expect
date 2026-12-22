@@ -1,0 +1,2 @@
+# function | diagnostic | failed clause
+stub_core::decide | postcondition not satisfied | d.rights == expected_rights(q, p, a)
