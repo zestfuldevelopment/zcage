@@ -174,22 +174,30 @@ fn sec_pol_001_only_the_owner_sets_policy() {
     }
 }
 
-/// The owner allows `read`. The workload sends a policy that adds `write`, then
-/// asks for both. The document is refused, and the core withholds `write`.
+/// The owner allows `read`. The workload sends a policy that adds `write`, which is
+/// refused. Asking for more than the owner's policy allows gains nothing either.
 #[test]
 fn sec_pol_001_a_workload_cannot_widen_access() {
     let wider = fixture("accept/read-write-source.json");
     let refused = load(Origin::Workload, &wider, &bindings()).err();
     assert_eq!(refused.map(|e| e.code()), Some("origin_not_owner"));
 
-    assert_eq!(ask_for_both("accept/read-source.json"), (true, false));
+    let none = RightSet::none();
+    let (read, write) = (none.with(Right::Read), none.with(Right::Write));
+    let both = read.with(Right::Write);
+    // Part of the request is allowed. The rest is reported as withheld.
+    let narrowed = ask("accept/read-source.json", both);
+    assert!(narrowed == Ok((read, write)));
+    let denied = ask("accept/read-source.json", write);
+    assert!(denied == Err(Reason::NoCommonRights));
     // The same document from the owner does give `write`, so origin is what stopped it.
-    assert_eq!(ask_for_both("accept/read-write-source.json"), (true, true));
+    let allowed = ask("accept/read-write-source.json", both);
+    assert!(allowed == Ok((both, none)));
 }
 
-/// Whether the builder gets `read` and `write` on the source tree when it asks for
-/// both under this policy.
-fn ask_for_both(file: &str) -> (bool, bool) {
+/// What the builder holds, and what is withheld, when it asks for these rights on
+/// the source tree under this policy.
+fn ask(file: &str, rights: RightSet) -> Result<(RightSet, RightSet), Reason> {
     let policy = owner(&fixture(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
     let holder = |n| Holder {
         subject: SubjectId::new(n),
@@ -199,7 +207,6 @@ fn ask_for_both(file: &str) -> (bool, bool) {
         kind: ResourceKind::FileTree,
         key: ResourceKey::new(101),
     };
-    let both = RightSet::none().with(Right::Read).with(Right::Write);
     let state = State {
         generation: Generation(1),
         policy: Some(policy.into_policy()),
@@ -217,16 +224,13 @@ fn ask_for_both(file: &str) -> (bool, bool) {
         recipient: holder(1),
         grant_id: AuthorityId::new(11),
         resource: Some(source),
-        rights: RequestedRights(both),
+        rights: RequestedRights(rights),
         delegable: RequestedDelegable(RightSet::none()),
         expires_at: Timestamp(150),
     };
     match decide(state, &request).decision {
-        Decision::Granted { grant, .. } => {
-            let held = grant.get_authority().held.0;
-            (held.contains(Right::Read), held.contains(Right::Write))
-        }
-        Decision::Denied(reason) => panic!("denied: {reason:?}"),
+        Decision::Granted { grant, withheld } => Ok((grant.get_authority().held.0, withheld.0)),
+        Decision::Denied(reason) => Err(reason),
     }
 }
 
