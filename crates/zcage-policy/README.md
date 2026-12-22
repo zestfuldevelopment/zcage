@@ -18,7 +18,7 @@ A policy that names an unknown right is refused whole, with `policy_invalid`.
 
 ```sh
 cargo test --locked                # from the repository root, needs no Verus
-VERUS=<path> ci/proof-gate.sh      # the proof, once a gate target covers this crate
+VERUS=<path> ci/proof-gate.sh      # the proof, and each deliberate break
 ```
 
 To run the proof alone, from this directory:
