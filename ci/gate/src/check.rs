@@ -722,6 +722,7 @@ mod tests {
 
     /// A control that cannot be read must not pass for no control at all. The
     /// self-test copier refuses links, so this cannot be a self-test case.
+    #[cfg(unix)]
     #[test]
     fn a_dangling_control_link_is_red() {
         let dir = files::TempDir::new("dangling-control").unwrap();
