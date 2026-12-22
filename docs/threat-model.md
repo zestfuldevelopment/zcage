@@ -360,7 +360,7 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 **Privileged helper.** The chosen Linux backend starts through a root helper, the most sensitive component in zcage.
 
 - **Covered by:** [SEC-ISO-005], from ZB-M1. The project owner decided on 22 December 2026 that zcage may use root at run time through a small helper.
-- **What remains:** A flaw in the helper gives root. Stock `runsc` and its file server would also run as root when the helper starts them directly. Whether that is allowed is an [open decision](#open-decisions), and the [backend decision](decisions/0001-linux-backend.md#blocking-gap-runtime-and-gofer-privileges) treats it as blocking. The file server would open task files as root, which [SEC-ISO-005] forbids, so allowing root for `runsc` alone would not settle that.
+- **What remains:** A flaw in the helper gives root. Stock `runsc` and its file server would also run as root when the helper starts them directly. Whether that is allowed is an [open decision](#open-decisions), and the [backend decision](decisions/0001-linux-backend.md#blocking-gap-runtime-and-gofer-privileges) treats it as blocking. Without a user namespace, the file server would open task files as root, which [SEC-ISO-005] forbids. With one, `runsc` can still open a mount source as root when the file server cannot read it. Allowing root for `runsc` would not settle either.
 
 ### GAP-06
 
