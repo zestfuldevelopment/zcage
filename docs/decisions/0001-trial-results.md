@@ -11,7 +11,7 @@ The project owner's condition is that **`runsc` may run as root only if it never
 - **Giving the sandbox the original files does not meet the condition.** In F10 and F11, `runsc` opened the input file itself as root, on both CPUs, in both runs that gave them a verdict. It opened the path only and did not read the contents.
 - **Giving the sandbox copies met it in the one case we ran.** In F15 no root open or attempt was seen on either CPU, and the workload read both copies.
 - **No run was complete.** By the plan's rule, every run had at least one void case. Runs 3 and 4 together give every case a verdict on both CPUs, but not at one commit.
-- **The file server and the Sentry keep root's supplementary group.** Nothing we ran depended on it, but the helper must [drop it](#supplementary-groups).
+- **The file server and the Sentry keep root's supplementary group.** With original files, this could let the sandbox read a file that its caller cannot, which would break [SEC-AUTH-001](../requirements.md#sec-auth-001). The helper must [drop it](#finding-the-sandbox-keeps-roots-supplementary-group). This comes from the source and the process lists. No case tested it.
 
 No [matrix](../verification-matrix.md) entry changes. The helper does not exist yet, so nothing here shows that zcage enforces anything.
 
@@ -168,7 +168,7 @@ The `exe` lines are the file server. Its capabilities count only inside its own 
 
 **What F15 does not show.** It is one launch per CPU with two small text files. Large inputs, folder trees, links, special files and an input that changes during the copy are untested. The trial's script made the copies, not a real launcher. The file server's user owned the copies while it wrote them, so whatever writes them is trusted until root takes them over.
 
-## Supplementary groups
+## Finding: the sandbox keeps root's supplementary group
 
 **The file server and the Sentry keep host group 0.** Their user and group change, but their list of extra groups does not. This is the file server in F15 on x86-64:
 
@@ -178,9 +178,13 @@ created pid=7957 runsc-gofer ... Uid: 700000 700000 700000 700000 Gid: 700000 70
 
 **Cause, from the source.** `runsc` starts both with ID mappings and does not allow `setgroups` in the new user namespace ([`container.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/container.go) `createGoferProcess`, [`sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go) `createSandboxProcess`). Go then skips clearing the list, so each child keeps the one `runsc` has (read at Go 1.27.4, the version gVisor's `go.mod` names: [`exec_linux.go`](https://github.com/golang/go/blob/go1.27.4/src/syscall/exec_linux.go) `forkAndExecInChild1`). The file server clears it only with `--host-uds=open` ([`gofer.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/gofer.go)). The runs agree: only the file servers in P11 and P12, which use that setting, show an empty list. zcage must not use it, because it opens host sockets.
 
-**What it allows.** The kernel lets either process read a host file that group 0 may read, if the process can reach it. Without an escape, the file server reaches only what is mounted for it. So a file in a granted folder that belongs to `root:root` with mode 0640 could be read by the sandbox, although the caller cannot read it. No case tested this. Copies avoid it, because the caller reads each original.
+**What it means.** The kernel lets either process read a host file that group 0 may read, if the process can reach it. Without an escape, the file server reaches only what is mounted for it. **If zcage granted an original folder, the sandbox could read a `root:root` file with mode 0640 inside it, although the caller cannot.** The sandbox would then have more than its caller has, which breaks [SEC-AUTH-001](../requirements.md#sec-auth-001). This follows from the source and the process lists. No case tested it.
 
-**Where to drop them.** The helper should set an empty list just before it starts `runsc`. Everything `runsc` starts then inherits an empty list, and gVisor needs no change. **This is untested.** The check of every process's identity has to include its groups.
+**Copies avoid it for inputs,** because the caller reads each original.
+
+**What the helper must do.** Empty its supplementary groups just before it starts `runsc`, and never use `--host-uds=open`. From the source, everything `runsc` starts then inherits an empty list, and gVisor needs no change. **This is untested.**
+
+**What ZB-M1 has to check.** Grant a folder with a file that only group 0 can read, and confirm that the sandbox cannot read it. Confirm an empty list for every process in the sandbox.
 
 ## Limits, exit status and downgrades
 
@@ -218,7 +222,7 @@ The recorded values below are the same in runs 3 and 4 on both CPUs, except for 
 | --- | --- |
 | `runsc` opens a source its file server cannot read | Do not give the sandbox original files. Give it copies that the caller's identity read, that the file server can read and that no one but root can change |
 | `/proc/<pid>/fd/<n>` is refused to the file server, and root then opens it | Do not pass inputs that way |
-| Host group 0 is kept | The helper clears its supplementary groups before it starts `runsc`, and a test checks them |
+| Host group 0 is kept | The helper empties its supplementary groups just before it starts `runsc`, and never uses `--host-uds=open`. ZB-M1 checks both (GV19) |
 | `HOME=/` is added | The specification must set `HOME` itself. gVisor adds it only when it is missing ([`user.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/fsimpl/user/user.go) `MaybeAddExecUserHome`). Untested |
 | GV2 is untested | The rule stands: never use `do` or `--rootless` |
 | A short task's status can be lost | Seen in P21. Report it as `unknown`, never as success |
