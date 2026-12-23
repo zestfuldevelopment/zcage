@@ -62,7 +62,8 @@ pub struct Open {
     pub identity: Identity,
     pub program: String,
     pub name: String,
-    pub result: i32,
+    /// `None` only for an open that began after the last control.
+    pub result: Option<i32>,
     /// The two lines of the trace, for the evidence.
     pub lines: String,
 }
@@ -89,6 +90,8 @@ pub struct Seen {
     /// How many lines were printed after a later one, and how many of those after
     /// a later one of the same thread.
     pub late: [usize; 2],
+    /// How many opens began after the last control and have no result.
+    pub unfinished: usize,
 }
 
 impl Seen {
@@ -109,7 +112,9 @@ impl Seen {
         }
         let [late, in_thread] = self.late;
         text += &format!("# other opens, left out: {}\n", self.left_out);
-        text + &format!("# lines printed late: {late}, within one thread: {in_thread}\n")
+        text += &format!("# lines printed late: {late}, within one thread: {in_thread}\n");
+        let unfinished = self.unfinished;
+        text + &format!("# opens after the last control without a result: {unfinished}\n")
     }
 }
 
@@ -150,9 +155,9 @@ fn judge_complete(trace: &Trace, controls: &Controls, task: &Task) -> Result<See
     if let Some(first) = complaints.first() {
         return Err(format!("the tracer said: {}", first.escape_debug()));
     }
-    let (opens, late) = opens(&trace.output, task)?;
+    let (opens, late) = opens(&trace.output, &controls.after, task)?;
     let control = |name: &str| {
-        let found = |o: &Open| o.name == name && o.uid == 0 && o.result == 0;
+        let found = |o: &Open| o.name == name && o.uid == 0 && o.result == Some(0);
         opens.iter().position(found)
     };
     let before = control(&controls.before).ok_or("the first control open is missing")?;
@@ -163,6 +168,7 @@ fn judge_complete(trace: &Trace, controls: &Controls, task: &Task) -> Result<See
     // Opens outside the two controls count as well. They can only add a finding.
     let controls = [opens[before].clone(), opens[after].clone()];
     let all = opens.len();
+    let unfinished = opens.iter().filter(|o| o.result.is_none()).count();
     let (as_root, by_others): (Vec<_>, Vec<_>) = (opens.into_iter())
         .filter(|o| task.has(o))
         .partition(Open::as_root);
@@ -173,6 +179,7 @@ fn judge_complete(trace: &Trace, controls: &Controls, task: &Task) -> Result<See
         controls,
         left_out,
         late,
+        unfinished,
     })
 }
 
@@ -225,8 +232,8 @@ fn no_result(why: &str, open: &Open, task: &Task) -> String {
     )
 }
 
-/// Every open in the order in which it happened. Each must have its result.
-fn opens(output: &str, task: &Task) -> Result<(Vec<Open>, [usize; 2]), String> {
+/// Every open in the order in which it happened.
+fn opens(output: &str, last: &str, task: &Task) -> Result<(Vec<Open>, [usize; 2]), String> {
     // Before the first line `bpftrace` may say how many probes it has.
     let mut lines = Vec::new();
     for whole in (output.trim_end_matches('\n').lines())
@@ -238,11 +245,16 @@ fn opens(output: &str, task: &Task) -> Result<(Vec<Open>, [usize; 2]), String> {
     let late = late(&lines);
     // Lines of the same moment stay as they were printed.
     lines.sort_by_key(|l| l.at);
-    Ok((in_order(&lines, task)?, late))
+    Ok((in_order(&lines, last, task)?, late))
 }
 
 /// Joins each open with its result. It trusts the order of `lines`.
-fn in_order(lines: &[Line], task: &Task) -> Result<Vec<Open>, String> {
+///
+/// Every open must have its result, whoever it is by, unless it began after root
+/// had opened `last`. The launch is over by then. To end, `bpftrace` removes the
+/// probe for results first (`BPFtrace::run` in `src/bpftrace.cpp`), so an open just
+/// after that has none. Who tried, and with which rights, still counts.
+fn in_order(lines: &[Line], last: &str, task: &Task) -> Result<Vec<Open>, String> {
     let is = |l: Option<&Line>, kind| l.is_some_and(|l| l.kind == kind && l.rest.is_empty());
     if !is(lines.first(), "BEGIN") {
         return Err("the trace has no beginning".to_owned());
@@ -252,6 +264,8 @@ fn in_order(lines: &[Line], task: &Task) -> Result<Vec<Open>, String> {
     }
     let mut opens: Vec<Open> = Vec::new();
     let mut waiting: BTreeMap<u32, usize> = BTreeMap::new();
+    // The first open after the last control.
+    let mut over = usize::MAX;
     for line in &lines[1..lines.len() - 1] {
         let bad = || format!("a line cannot be read: {}", line.whole.escape_debug());
         match line.kind {
@@ -261,7 +275,9 @@ fn in_order(lines: &[Line], task: &Task) -> Result<Vec<Open>, String> {
                 if open.name.len() >= NAME_MAX {
                     return Err("a name may be cut off".to_owned());
                 }
-                if let Some(before) = waiting.insert(thread, opens.len()) {
+                if let Some(before) = waiting.insert(thread, opens.len())
+                    && before < over
+                {
                     let why = "a thread opened again before the result of an open";
                     return Err(no_result(why, &opens[before], task));
                 }
@@ -270,13 +286,16 @@ fn in_order(lines: &[Line], task: &Task) -> Result<Vec<Open>, String> {
             "RET" => {
                 let (thread, result) = returned(line.rest).ok_or_else(bad)?;
                 let at = waiting.remove(&thread).ok_or("a result has no open")?;
-                opens[at].result = result;
+                opens[at].result = Some(result);
                 opens[at].lines += &format!("{}\n", line.whole);
+                if opens[at].name == last && opens[at].uid == 0 && result == 0 {
+                    over = over.min(opens.len());
+                }
             }
             _ => return Err(bad()),
         }
     }
-    match waiting.values().next() {
+    match waiting.values().find(|open| **open < over) {
         None => Ok(opens),
         Some(open) => {
             let why = "an open was still going on at the end";
@@ -320,7 +339,7 @@ fn tried(mut text: &str) -> Option<(u32, Open)> {
         identity: (device, inode),
         program: program.to_owned(),
         name: name.to_owned(),
-        result: 0,
+        result: None,
         lines: String::new(),
     };
     Some((thread, open))
@@ -418,7 +437,8 @@ mod tests {
         assert!(text.contains(&by_root.replace("RET at=?", "RET at=1004")));
         assert!(!text.contains("private"));
         assert!(text.contains("name=c1|") && text.contains("name=c2|"));
-        let end = "# other opens, left out: 1\n# lines printed late: 0, within one thread: 0\n";
+        let end = "# other opens, left out: 1\n# lines printed late: 0, within one thread: 0\n\
+                   # opens after the last control without a result: 0\n";
         assert!(text.ends_with(end));
     }
 
@@ -446,7 +466,7 @@ mod tests {
         }
         // One that failed is an attempt all the same.
         let failed = open(7, ROOT, "dev=0:77 ino=3", "a").replace("ret=0", "ret=-13");
-        assert_eq!(seen(&trace(&failed)).unwrap().as_root[0].result, -13);
+        assert_eq!(seen(&trace(&failed)).unwrap().as_root[0].result, Some(-13));
     }
 
     #[test]
@@ -550,7 +570,7 @@ mod tests {
         printed.output =
             without(&whole.output, moved.trim_end()).replace(next, &format!("{next}{moved}"));
         let lines: Vec<Line> = printed.output.lines().filter_map(line).collect();
-        let why = in_order(&lines, &task()).unwrap_err();
+        let why = in_order(&lines, "c2", &task()).unwrap_err();
         assert!(why.contains("opened again"), "{why}");
         let accepted = seen(&printed).unwrap();
         assert_eq!(accepted.by_others, seen(&whole).unwrap().by_others);
@@ -573,6 +593,42 @@ mod tests {
         let other = of("dev=0:5 ino=41", "private");
         assert!(other.contains("not the task's"), "{other}");
         assert!(!other.contains("private"), "{other}");
+    }
+
+    /// `bpftrace` removes the probe for results before the one for opens.
+    #[test]
+    fn only_an_open_after_the_last_control_needs_no_result() {
+        let mut whole = trace("");
+        let end = "END at=1005|";
+        let tail = |who: &str| {
+            let one = |at: u32, name: &str| {
+                format!("TRY at={at} tid=9 {who} dev=0:77 ino=3 comm=sudo name={name}|\n")
+            };
+            one(1005, "x") + &one(1006, "y") + "END at=1007|"
+        };
+        let complete = whole.output.clone();
+        assert!(complete.contains(end));
+        whole.output = complete.replace(end, &tail(FILES));
+        let accepted = seen(&whole).unwrap();
+        assert_eq!((accepted.unfinished, accepted.by_others.len()), (2, 2));
+        // Without a result it is a finding all the same.
+        whole.output = complete.replace(end, &tail(ROOT));
+        assert_eq!(seen(&whole).unwrap().as_root.len(), 2);
+        // The same open before the last control.
+        let mut early = trace(&open(9, FILES, "dev=0:77 ino=3", "x"));
+        early.output = without(&early.output, "RET at=1004 ");
+        assert!(seen(&early).unwrap_err().contains("at the end"));
+        // Begun before the last control had its result, and never ended.
+        let last = "RET at=1004 tid=1 ret=0|\n";
+        assert!(complete.contains(last));
+        let during =
+            "TRY at=1004 tid=9 uid=1 gid=1 group0=0 caps=0 userns=1 dev=0:5 ino=9 comm=a name=z|\n";
+        whole.output = complete.replace(last, &format!("{during}{last}"));
+        assert!(seen(&whole).unwrap_err().contains("at the end"));
+        // A last control that failed ends nothing.
+        whole.output =
+            (complete.replace(end, &tail(FILES))).replace(last, &last.replace("ret=0", "ret=-2"));
+        assert!(seen(&whole).unwrap_err().contains("opened again"));
     }
 
     #[test]
