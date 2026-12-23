@@ -1,6 +1,6 @@
 # zcage verification matrix
 
-**23 December 2026 · 54 planned requirements · ZB-M0 results recorded**
+**23 December 2026 · 55 planned requirements · ZB-M0 results recorded**
 
 [Security requirements](requirements.md) · [Threat model](threat-model.md) · [Architecture and delivery plan](milestones.md)
 
@@ -109,6 +109,7 @@ Record results separately for each applicable requirement, release revision, OS 
 | [SEC-AUD-007](requirements.md#sec-aud-007) | Tool and inference broker | Compare a mock invocation to the correlated evidence and telemetry. Verify prohibited fields are absent and omissions are visible. | Pending |
 | [SEC-HITL-001](requirements.md#sec-hitl-001) | Approval service | For each action class, exercise denial, timeout and approval with a mock service. Only the approved action may reach it. From an unconfined process sharing the owner's user ID, try to answer the prompt and confirm no approval is accepted. Where a platform cannot prevent this, record the capability as Unsupported there. | Pending |
 | [SEC-HITL-002](requirements.md#sec-hitl-002) | Authorization broker | Race terminal and mobile responses. Change one field at a time and revoke authority. Confirm at most one matching effect and no expanded privileges. | Pending |
+| [SEC-HITL-003](requirements.md#sec-hitl-003) | Approval service | With a test build, sign a valid approval with an enrolled test key and confirm it causes one action. Confirm refusal of an unenrolled key, of a revoked key from the moment it is revoked, and of the test key by a released build. From a program running as the owner, try to enrol a key, read or change the key list and stop the notice to enrolled devices, and confirm none succeeds. Enrol another test key and confirm every enrolled device is told. In a released build, confirm that every action that needs an approval is refused and that the capability report says Unsupported. | Pending |
 | [SEC-OUT-002](requirements.md#sec-out-002) | Output renderer | Repeat the ZB-M1 fixtures in the approval prompt and evidence viewer. Add forged approval text and a remote image link to the payload. Confirm the real target stays visible, nothing is fetched and the stored record matches what was displayed. | Pending |
 
 ## ZB-M4
@@ -129,6 +130,7 @@ Record results separately for each applicable requirement, release revision, OS 
 | [SEC-GOV-002](requirements.md#sec-gov-002) | Backend maintainers | Run the shared conformance suite per backend and demonstrate explicit refusal for each unsupported profile. | Pending |
 | [SEC-PLAT-004](requirements.md#sec-plat-004) | Resource resolver | Repeat the ZB-M1 checks on each native host. Check an allowed file and an out-of-scope alias on each filesystem. Include case variants, symbolic links and Windows junctions. Compare resolved identity with the broker record and require denial outside scope. | Pending |
 | [SEC-PLAT-005](requirements.md#sec-plat-005) | Backend conformance suite | Replay the Linux control suite per claimed backend, including descendant teardown and audit completion. Request a native workload from a Linux-only guest backend and verify explicit refusal. Record unsupported cells under SEC-GOV-002. | Pending |
+| [SEC-HITL-003](requirements.md#sec-hitl-003) | Approval service | On at least one platform, without zrig, enrol a key, approve an action and confirm it happens once. Repeat the ZB-M3 refusals, enrolment attempts and notices with that way of approving. Confirm that a platform without one reports approvals as Unsupported and refuses the action. | Pending |
 
 ## ZB-M6
 
