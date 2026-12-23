@@ -435,6 +435,12 @@ Distinguish host support, guest OS and native execution. Require equivalent obse
 
 [Backend conformance suite · ZB-M5](verification-matrix.md#zb-m5) · All STRIDE categories
 
+### SEC-PLAT-006
+
+Report each launch to its caller on a channel that the workload cannot write to: refused, going ahead, and how it ended. Later, tell the same user how a launch ended, by zcage's own request ID, and say so when that is unknown. Never report an unknown outcome or exit status as a refusal or a success. Answer which profiles this computer can run without starting a workload, and name every unmet or unchecked prerequisite.
+
+[Launcher · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `STRI`
+
 ## Threat-model gaps
 
 The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requirements did not fully cover. Each one is addressed by a new requirement, a stronger check under an existing ID or an accepted residual risk.
