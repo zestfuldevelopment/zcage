@@ -216,7 +216,7 @@ impl Machine {
     /// Starts tracing. Root opens a file of its own before anything else.
     pub fn trace(&self, name: &str) -> Outcome<Tracing> {
         // Long names, so that a shorter limit than expected would cut them off.
-        let long = |part: &str| format!("control-{name}-{part}-{}", "x".repeat(120));
+        let long = |part: &str| format!("control-{name}-{part}-{}", "x".repeat(60));
         let controls = Controls {
             before: long("before"),
             after: long("after"),
@@ -226,15 +226,15 @@ impl Machine {
         }
         let script = self.out.join("trace.bt");
         at("the trace", fs::write(&script, include_str!("trace.bt")))?;
-        let output = self.out.join(format!("trace-{name}.txt"));
+        let output = self.out.join(format!("raw-trace-{name}.txt"));
         let errors = self.out.join(format!("trace-{name}-errors.txt"));
         let pid_file = format!("{MEETING}/tracer-{name}");
         // `sh` writes its own process ID, which the tracer then keeps.
         let start = "echo $$ > \"$0\"; exec bpftrace -B line \"$1\"";
         let mut command = self.as_root([
             "env".as_ref(),
-            "BPFTRACE_STRLEN=200".as_ref(),
-            "BPFTRACE_MAX_STRLEN=200".as_ref(),
+            "BPFTRACE_STRLEN=100".as_ref(),
+            "BPFTRACE_MAX_STRLEN=100".as_ref(),
             "BPFTRACE_PERF_RB_PAGES=1024".as_ref(),
             "sh".as_ref(),
             "-c".as_ref(),

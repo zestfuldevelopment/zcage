@@ -736,7 +736,10 @@ impl All {
         let (trace, controls) = self.machine.end_trace(tracing, false)?;
         launched?;
         let copies = device.into_inner().ok_or("the copies were not seen")?;
-        judge(&trace, &controls, &task(&folder, Some(copies))?)
+        let seen = judge(&trace, &controls, &task(&folder, Some(copies))?)?;
+        let kept = self.machine.out.join(format!("trace-{name}.txt"));
+        at("the evidence", fs::write(kept, seen.evidence()))?;
+        Ok(seen)
     }
 
     fn guards(&mut self, plain: &Path) -> Outcome<()> {

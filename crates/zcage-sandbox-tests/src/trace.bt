@@ -13,9 +13,9 @@ kprobe:vfs_open
     $g = $c->group_info;
     $first = $g->ngroups > 0 ? *(uint32 *)((uint64)$g + offsetof(struct group_info, gid)) : 1;
     @open[tid] = 1;
-    printf("TRY tid=%d uid=%u gid=%u group0=%d dev=%u:%u ino=%lu comm=%s name=%s|\n", tid,
-           $c->fsuid.val, $c->fsgid.val, $first == 0 ? 1 : 0, $s->s_dev >> 20, $s->s_dev & 0xfffff,
-           $p->dentry->d_inode->i_ino, comm, str($p->dentry->d_name.name));
+    printf("TRY tid=%d uid=%u gid=%u group0=%d caps=%llx userns=%u dev=%u:%u ino=%lu comm=%s name=%s|\n", tid,
+           $c->fsuid.val, $c->fsgid.val, $first == 0 ? 1 : 0, $c->cap_effective.val, $c->user_ns->ns.inum,
+           $s->s_dev >> 20, $s->s_dev & 0xfffff, $p->dentry->d_inode->i_ino, comm, str($p->dentry->d_name.name));
   }
 }
 kretprobe:vfs_open /@open[tid]/ { printf("RET tid=%d ret=%d|\n", tid, (int32)retval); delete(@open[tid]); }

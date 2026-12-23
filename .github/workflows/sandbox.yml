@@ -133,10 +133,11 @@ jobs:
             "$WORK/plain/debug" schemas/audit/check/target/debug/zcage-audit-check \
             "$EVIDENCE/cases"
 
-      # The raw traces name files of other programs on the machine, so they stay.
+      # They name files of other programs on the machine. The lines about the
+      # task's files and about the two controls are kept, in trace-*.txt.
       - name: Leave out the raw traces
         if: always()
-        run: rm -f "$RUNNER_TEMP"/evidence/cases/trace-*.txt
+        run: rm -f "$RUNNER_TEMP"/evidence/cases/raw-trace-*.txt
 
       - name: Keep the evidence
         if: always()
