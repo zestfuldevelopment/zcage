@@ -441,6 +441,12 @@ Report each launch to its caller on a channel that the workload cannot write to:
 
 [Launcher · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `STRI`
 
+### SEC-PLAT-007
+
+Let a user list their own running launches and stop any of them by zcage's own request ID, also after the program that started it is gone. Stopping a launch is a cancellation under SEC-RES-002. Confirm only that the request was accepted, and report the end separately. Asking again changes nothing. For another user's launch, or an ID without a record, answer unknown and nothing more.
+
+[Launcher · ZB-M1](verification-matrix.md#zb-m1) · STRIDE `SID`
+
 ## Threat-model gaps
 
 The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requirements did not fully cover. Each one is addressed by a new requirement, a stronger check under an existing ID or an accepted residual risk.
