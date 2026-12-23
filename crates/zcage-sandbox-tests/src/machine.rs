@@ -22,7 +22,7 @@ use zcage_launcher::helper::{End, Output, launch, receive};
 use zcage_launcher::order::message;
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::{Ask, Launch, Limits, Reply, write_ask};
-use zcage_sandbox_tests::running::Process;
+use zcage_sandbox_tests::running::{Process, is_zombie};
 use zcage_sandbox_tests::trace::{Controls, Task, Trace};
 
 pub type Outcome<T> = Result<T, String>;
@@ -543,6 +543,9 @@ pub fn processes() -> Outcome<Vec<Process>> {
         let all: io::Result<Vec<Process>> = before.lines().map(process).collect();
         let after = at("the processes", fs::read_to_string(&list))?;
         match all {
+            Ok(all) if all.iter().any(|p| p.threads.iter().any(|t| is_zombie(t))) => {
+                "one is a zombie".clone_into(&mut why);
+            }
             Ok(all) if before == after => return Ok(all),
             Ok(_) => "the list changed".clone_into(&mut why),
             Err(e) => why = e.to_string(),

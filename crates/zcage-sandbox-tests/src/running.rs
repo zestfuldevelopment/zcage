@@ -43,11 +43,18 @@ fn field(status: &str, name: &str) -> String {
     line.map_or_else(|| "missing".to_owned(), words)
 }
 
+/// Whether this thread has ended. The first one of a process is listed for as long
+/// as others of it run.
+pub fn is_zombie(status: &str) -> bool {
+    field(status, "State").starts_with('Z')
+}
+
 /// The facts of one process on one line.
 pub fn facts(process: &Process) -> String {
     let first = process.threads.first().map_or("", String::as_str);
     let shown = [
         "Name",
+        "State",
         "NSpid",
         "Uid",
         "Gid",
@@ -86,7 +93,8 @@ fn is(process: &Process, user: u32, capabilities: &str, map: &str) -> bool {
         ("NoNewPrivs", "1"),
         ("Seccomp", "2"),
     ];
-    let thread = |status: &String| wanted.iter().all(|(n, v)| field(status, n) == *v);
+    let thread =
+        |status: &String| !is_zombie(status) && wanted.iter().all(|(n, v)| field(status, n) == *v);
     !process.threads.is_empty()
         && process.threads.iter().all(thread)
         && words(&process.uid_map) == map
@@ -151,7 +159,7 @@ mod tests {
             .map(|s| format!("Cap{s}:\t{capabilities}\n"))
             .concat();
         let status = format!(
-            "Name:\texe\nUid:\t{four}\nGid:\t{four}\nGroups:\t \nNSpid:\t77\t{inner}\n{sets}\
+            "Name:\texe\nState:\tS (sleeping)\nUid:\t{four}\nGid:\t{four}\nGroups:\t \nNSpid:\t77\t{inner}\n{sets}\
              NoNewPrivs:\t1\nSeccomp:\t2\nSeccomp_filters:\t1\n"
         );
         let map = if user == FILES {
@@ -227,6 +235,7 @@ mod tests {
                 })
                 .collect();
             for (from, to) in [
+                ("S (sleeping)", "Z (zombie)"),
                 ("NoNewPrivs:\t1", "NoNewPrivs:\t0"),
                 ("Seccomp:\t2", "Seccomp:\t0"),
                 ("Groups:\t \n", "Groups:\t0 \n"),

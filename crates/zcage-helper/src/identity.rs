@@ -89,15 +89,19 @@ fn judge(
 ) -> Seen {
     let (mut servers, mut sentries) = (0, 0);
     let mut all_ready = true;
+    let mut zombie = false;
     for (process, status) in processes {
-        // One that has ended can still have a state.
-        if status.lines().any(|l| l.starts_with("State:\tZ")) {
-            continue;
-        }
         see(process, &status);
         let Some(user) = planned(&status, ids) else {
             return Seen::Wrong;
         };
+        // Linux lists a zombie in a control group only while other threads of it
+        // still run. The Sentry looks like that for a moment while it starts itself
+        // again. What the threads may do is not in this text.
+        if status.lines().any(|l| l.starts_with("State:\tZ")) {
+            zombie = true;
+            continue;
+        }
         all_ready &= ready(&status, user, ids);
         if user == ids.files {
             servers += 1;
@@ -106,6 +110,7 @@ fn judge(
         }
     }
     match servers > 0 && sentries == 1 {
+        _ if zombie => Seen::NotReady,
         false => Seen::Wrong,
         true if all_ready => Seen::Planned,
         true => Seen::NotReady,
@@ -202,6 +207,25 @@ mod tests {
         // What it could take back counts as well.
         let kept = last.replace(&format!("CapPrm:\t{SERVER}"), &format!("CapPrm:\t{ALL}"));
         assert_eq!(judged(&[&kept, &sentry]), Seen::NotReady);
+    }
+
+    /// The Sentry starts itself again, or only the first thread of something ended.
+    #[test]
+    fn gv22_nothing_starts_beside_a_zombie() {
+        let last = process(700_000, 1, SERVER, 1, 2);
+        let sentry = process(SENTRY, 1, NONE, 0, 0);
+        let beside = process(SENTRY, 6, FIRST, 0, 0);
+        let zombie = |p: &String| p.replace("S (sleeping)", "Z (zombie)");
+        assert_eq!(judged(&[&last, &sentry, &beside]), Seen::Planned);
+        assert_eq!(judged(&[&last, &zombie(&sentry), &beside]), Seen::NotReady);
+        assert_eq!(judged(&[&zombie(&last), &sentry, &beside]), Seen::NotReady);
+        assert_eq!(judged(&[&last, &sentry, &zombie(&beside)]), Seen::NotReady);
+        // Without one, a missing process does not come back.
+        assert_eq!(judged(&[&last, &beside]), Seen::Wrong);
+        // It excuses no wrong user, not even its own.
+        let root = process(0, 7, NONE, 0, 0);
+        assert_eq!(judged(&[&last, &zombie(&sentry), &root]), Seen::Wrong);
+        assert_eq!(judged(&[&last, &sentry, &zombie(&root)]), Seen::Wrong);
     }
 
     #[test]
