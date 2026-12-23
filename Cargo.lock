@@ -354,6 +354,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-audit-collector"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "zcage-audit-store",
+ "zcage-protocol",
+]
+
+[[package]]
+name = "zcage-audit-store"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "zcage-authorize"
 version = "0.0.0"
 dependencies = [
