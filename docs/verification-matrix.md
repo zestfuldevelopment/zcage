@@ -1,6 +1,6 @@
 # zcage verification matrix
 
-**23 December 2026 · 56 planned requirements · ZB-M0 results recorded**
+**23 December 2026 · 57 planned requirements · ZB-M0 results recorded**
 
 [Security requirements](requirements.md) · [Threat model](threat-model.md) · [Architecture and delivery plan](milestones.md)
 
@@ -79,6 +79,7 @@ Record results separately for each applicable requirement, release revision, OS 
 | [SEC-PLAT-003](requirements.md#sec-plat-003) | Isolation supervisor | Repeat ZB-M1 isolation, network, quota, audit and cleanup checks on each CPU with matching images. Supply a mismatched image and require refusal before guest code runs. | Pending |
 | [SEC-PLAT-004](requirements.md#sec-plat-004) | Resource resolver | On both Linux CPUs open an allowed file, then try to reach an out-of-scope file through a symbolic link and another alias. Replace a path between the check and the open. Compare resolved identity with the grant and require denial outside scope. | Pending |
 | [SEC-PLAT-006](requirements.md#sec-plat-006) | Launcher | On both Linux CPUs, run a workload that exits with zcage's own refusal code and prints a perfect copy of a refusal. Confirm the caller's result does not change and the channel is not open inside the workload. Remove a required backend and expect refused, with the missing item named and no workload marker. Kill zcage before it sends any message, and again after it reports the launch going ahead. Confirm both are unresolved, neither a refusal nor a success. Close the channel before that report and confirm nothing starts. Close it after and confirm the audit still holds the outcome. Lose an exit status and confirm it is reported as unknown, neither as a refusal nor as a success. As the same user, ask later by request ID and confirm the answer matches the audit. As another user, and with an ID that has no record, expect unknown and nothing more. With one prerequisite removed and another that cannot be checked, ask which profiles can run. Confirm that no workload starts, that the answer names both prerequisites, and that a profile needing the unchecked one is reported as unknown, never as available. | Pending |
+| [SEC-PLAT-007](requirements.md#sec-plat-007) | Launcher | On both Linux CPUs, start two launches as one user and one as a second user. As the first user, list the running launches and confirm that exactly their own two appear, by request ID. As the second user, list launches and confirm that none of the first user's appear. Then try to stop one of them, and an ID that has no record. Confirm that both answers are unknown, that they do not differ or reveal that the launch exists, and that it keeps running. As the first user, stop one of their launches by its ID and confirm that the other two keep running. Kill the program that started the first user's other launch, confirm that the launch is still listed, then stop it by its ID. For each stop, confirm the result that [SEC-RES-002](requirements.md#sec-res-002) requires: completion reason, empty process group and released resources. Delay the end of a stopped launch. Confirm that the answer to the stop says only that the request was accepted, and that the end is reported separately once it happens. Repeat the stop before and after the end, and confirm that neither changes the launch's reported or recorded outcome. | Pending |
 
 ## ZB-M2
 
@@ -149,17 +150,17 @@ Record results separately for each applicable requirement, release revision, OS 
 | Field | Record |
 | --- | --- |
 | Result | **Passed** as a design review. It demonstrates no control |
-| Subject | [Threat model](https://github.com/zestfuldevelopment/zcage/blob/ef3967c0e22ed43f0bc4b4608308ada7b54732c9/docs/threat-model.md) and [Linux backend decision](https://github.com/zestfuldevelopment/zcage/blob/ef3967c0e22ed43f0bc4b4608308ada7b54732c9/docs/decisions/0001-linux-backend.md) at `ef3967c` |
-| Revision reviewed | `95762192597e9a2597488a476580e8bcee76fd08`, merged as `ef3967c0e22ed43f0bc4b4608308ada7b54732c9` with identical text in both documents |
-| Verification method | The SEC-GOV-001 row above at `d78e5b3d9e728b46af5d4425a2c30c8e247958da`, merged as `6c01dcb8b5c11ae9cc579f2345177f1de38b2320` with identical text |
-| Backend and profile | gVisor is chosen for ZB-M1, and Cloud Hypervisor was compared. Both were assessed from documentation and source. Neither was installed or run, and no profile exists yet |
-| Configuration and toolchain | `git diff --check` and Python checks of the Markdown structure, links and requirement map |
+| Subject | [Threat model](https://github.com/zestfuldevelopment/zcage/blob/69f011de87b739c0edaeeac92a650c0a6b306cdf/docs/threat-model.md) and [Linux backend decision](https://github.com/zestfuldevelopment/zcage/blob/69f011de87b739c0edaeeac92a650c0a6b306cdf/docs/decisions/0001-linux-backend.md) at `69f011d` |
+| Revision reviewed | `278392e2e90231de74c82cf3e468d0ddbac2fb76`, merged as `69f011de87b739c0edaeeac92a650c0a6b306cdf` with identical text in both documents |
+| Verification method | The SEC-GOV-001 row above at `278392e2e90231de74c82cf3e468d0ddbac2fb76` |
+| Backend and profile | gVisor is chosen for ZB-M1, and Cloud Hypervisor was compared. gVisor was assessed from documentation, source and an incomplete [trial](decisions/0001-trial-results.md) on GitHub machines. Cloud Hypervisor was assessed from documentation and source, and was not installed or run. No profile exists yet |
+| Configuration and toolchain | `git diff --check` and automated checks of the Markdown links, anchors, tables, requirement map and source keys |
 | Expected | The result that the SEC-GOV-001 row describes |
-| Observed | Eleven boundaries have all six STRIDE entries, with a reason for the one marked not applicable. The failure table names what breaks each guarantee. All 17 gaps have a disposition. The backend decision maps all 26 ZB-M1 requirements and gives a setting for 18 gVisor and 11 Cloud Hypervisor downgrade paths |
-| Limits | The reviewer did not reproduce the checks of upstream source. No configuration is evaluated. The condition that `runsc` never opens task files as root is not yet met and still blocks [SEC-ISO-005](requirements.md#sec-iso-005). The review authorizes no privileged trial |
-| Reviewer and date | cage-review, 22 December 2026, [verdict on pull request 13](https://github.com/zestfuldevelopment/zcage/pull/13#issuecomment-7969749003) |
+| Observed | Eleven boundaries have all six STRIDE entries, with a reason for the one marked not applicable. The failure table names what breaks each guarantee. All 17 gaps have a disposition. The backend decision maps all 31 ZB-M1 requirements and gives a setting or control for 20 gVisor and 11 Cloud Hypervisor downgrade paths |
+| Limits | The reviewer did not re-read vendor sources that had not changed. No configuration is evaluated. The condition that `runsc` never opens task files as root is not yet met and still blocks [SEC-ISO-005](requirements.md#sec-iso-005). [SEC-PLAT-007](requirements.md#sec-plat-007) was added after this review, which does not cover it |
+| Reviewer and date | cage-review, 23 December 2026, [verdict on pull request 36](https://github.com/zestfuldevelopment/zcage/pull/36#issuecomment-8005344535), which builds on the [full review](https://github.com/zestfuldevelopment/zcage/pull/35#issuecomment-8003104341) on pull request 35 |
 
-Repeat this review when the backend decision or a boundary changes. An [earlier review](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) covered the threat model at `7cd059d`, before the backend was chosen.
+Repeat this review when the backend decision or a boundary changes. Of three earlier reviews, [the first](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) covered the threat model at `7cd059d`, before the backend was chosen. [The second](https://github.com/zestfuldevelopment/zcage/pull/13#issuecomment-7969749003) covered both documents, merged as `ef3967c`, before the trial. [The third](https://github.com/zestfuldevelopment/zcage/pull/35#issuecomment-8004170248) covered both, merged as `4f627c2`, after the trial.
 
 ### ZB-M0 runs
 
