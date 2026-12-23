@@ -1,0 +1,2 @@
+# Keep the bytes the runs wrote, so the digests in README.md match.
+*.json -text

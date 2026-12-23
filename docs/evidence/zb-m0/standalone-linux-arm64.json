@@ -1,0 +1,378 @@
+{
+  "schema": "standalone-ci/2",
+  "target": "linux-arm64",
+  "commit": "8c479841dcc05017126b2059708c6081838873b3",
+  "started": "2026-12-23T00:18:04+00:00",
+  "host": {
+    "os": "Linux",
+    "cpu": "ARM64",
+    "release": "Linux-7.0.0-1020-azure-aarch64-with-glibc2.39",
+    "runner": "ubuntu-24.04-arm",
+    "image_os": "ubuntu24-arm64",
+    "image_version": "20261213.212.1",
+    "run": "https://github.com/zestfuldevelopment/zcage/actions/runs/51206634702/attempts/1"
+  },
+  "network": "not removed; CARGO_NET_OFFLINE set for commands after the fetch",
+  "trace": "none: file access is not traced",
+  "rule_names": {
+    "S1": "anonymous clone, submodules included",
+    "S2": "no sibling needed",
+    "S3": "no credentials needed",
+    "S4": "dependencies public and not siblings",
+    "S5": "dependencies locked",
+    "S6": "toolchain stated, nothing else needed",
+    "S7": "no network for product code",
+    "S8": "install stays in its prefix",
+    "S9": "the installed program is what runs",
+    "S10": "runs unattended",
+    "S11": "an answer is checked",
+    "S12": "the input is not modified",
+    "S15": "nothing outside the checkout is consulted"
+  },
+  "stages": [
+    {
+      "stage": "build",
+      "name": null,
+      "result": "Passed",
+      "why": "",
+      "ended": "2026-12-23T00:19:10+00:00",
+      "level": "native",
+      "rules": {
+        "S1": "checked",
+        "S2": "not checked",
+        "S3": "not checked",
+        "S4": "not checked",
+        "S5": "checked",
+        "S6": "checked in part",
+        "S7": "not checked",
+        "S15": "not checked"
+      },
+      "omitted_tests": []
+    },
+    {
+      "stage": "demonstration",
+      "name": null,
+      "result": "Blocked",
+      "why": "nothing is declared for this stage and target",
+      "ended": "2026-12-23T00:19:10+00:00",
+      "level": null,
+      "rules": {
+        "S1": "checked",
+        "S2": "not checked",
+        "S3": "not checked",
+        "S4": "not checked",
+        "S5": "checked",
+        "S6": "checked in part",
+        "S7": "not checked",
+        "S8": "not checked",
+        "S9": "not checked",
+        "S10": "not checked",
+        "S11": "not checked",
+        "S12": "not checked",
+        "S15": "not checked"
+      }
+    },
+    {
+      "stage": "baseline",
+      "name": null,
+      "result": "Blocked",
+      "why": "nothing is declared for this stage and target",
+      "ended": "2026-12-23T00:19:10+00:00",
+      "level": null,
+      "rules": {
+        "S1": "checked",
+        "S2": "not checked",
+        "S3": "not checked",
+        "S4": "not checked",
+        "S5": "checked",
+        "S6": "checked in part",
+        "S7": "not checked",
+        "S8": "not checked",
+        "S9": "not checked",
+        "S10": "not checked",
+        "S11": "not checked",
+        "S12": "not checked",
+        "S15": "not checked"
+      }
+    }
+  ],
+  "commands": [
+    {
+      "stage": "clone",
+      "command": [
+        "git",
+        "-c",
+        "credential.helper=",
+        "clone",
+        "--quiet",
+        "https://github.com/zestfuldevelopment/zcage",
+        "product"
+      ],
+      "expected_exit": 0,
+      "exit": 0,
+      "network": "on",
+      "environment": {
+        "GIT_TERMINAL_PROMPT": "0"
+      }
+    },
+    {
+      "stage": "clone",
+      "command": [
+        "git",
+        "-C",
+        "product",
+        "-c",
+        "credential.helper=",
+        "fetch",
+        "--quiet",
+        "origin",
+        "refs/heads/main"
+      ],
+      "expected_exit": 0,
+      "exit": 0,
+      "network": "on",
+      "environment": {
+        "GIT_TERMINAL_PROMPT": "0"
+      }
+    },
+    {
+      "stage": "clone",
+      "command": [
+        "git",
+        "-C",
+        "product",
+        "checkout",
+        "--quiet",
+        "--detach",
+        "8c479841dcc05017126b2059708c6081838873b3"
+      ],
+      "expected_exit": 0,
+      "exit": 0,
+      "network": "on",
+      "environment": {
+        "GIT_TERMINAL_PROMPT": "0"
+      }
+    },
+    {
+      "stage": "clone",
+      "command": [
+        "git",
+        "-C",
+        "product",
+        "-c",
+        "credential.helper=",
+        "submodule",
+        "update",
+        "--quiet",
+        "--init",
+        "--recursive"
+      ],
+      "expected_exit": 0,
+      "exit": 0,
+      "network": "on",
+      "environment": {
+        "GIT_TERMINAL_PROMPT": "0"
+      }
+    },
+    {
+      "stage": "toolchain",
+      "command": [
+        "rustup",
+        "toolchain",
+        "install",
+        "--no-self-update"
+      ],
+      "expected_exit": 0,
+      "exit": 0,
+      "network": "on"
+    },
+    {
+      "stage": "fetch",
+      "command": [
+        "cargo",
+        "fetch",
+        "--locked",
+        "--manifest-path",
+        "{workspace}/product/Cargo.toml"
+      ],
+      "network": "on",
+      "expected_exit": 0,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "72032b8f1819fca372b82364ae41a35b92a05d98367cf8de2a6f63b89d9de701",
+      "exit": 0,
+      "output_tail": "    Updating crates.io index\n Downloading crates ...\n  Downloaded unicode-ident v1.0.27\n  Downloaded verus_state_machines_macros v0.0.0-2026-12-06-0432\n  Downloaded itoa v1.0.19\n  Downloaded quote v1.0.47\n  Downloaded proc-macro2 v1.0.107\n  Downloaded zmij v1.0.23\n  Downloaded digest v0.11.3\n  Downloaded block-buffer v0.12.3\n  Downloaded crypto-common v0.2.2\n  Downloaded hybrid-array v0.4.16\n  Downloaded const-oid v0.10.3\n  Downloaded cfg-if v1.0.5\n  Downloaded cpufeatures v0.3.2\n  Downloaded synstructure v0.13.2\n  Downloaded sha2 v0.11.3\n  Downloaded equivalent v1.0.3\n  Downloaded verus_builtin v0.0.0-2026-12-13-1030\n  Downloaded convert_case v0.4.0\n  Downloaded serde v1.0.230\n  Downloaded serde_derive v1.0.230\n  Downloaded vstd v0.0.0-2026-12-20-0236\n  Downloaded verus_prettyplease v0.0.0-2026-12-06-0432\n  Downloaded serde_core v1.0.230\n  Downloaded serde_json v1.0.157\n  Downloaded memchr v2.8.4\n  Downloaded typenum v1.20.1\n  Downloaded indexmap v2.15.0\n  Downloaded verus_builtin_macros v0.0.0-2026-12-20-0236\n  Downloaded hashbrown v0.17.2\n  Downloaded syn v3.0.10\n  Downloaded verus_syn v0.0.0-2026-12-06-0432\n  Downloaded syn v2.0.119\n  Downloaded libc v0.2.192\n"
+    },
+    {
+      "stage": "fetch",
+      "command": [
+        "cargo",
+        "fetch",
+        "--locked",
+        "--manifest-path",
+        "{workspace}/product/ci/gate/Cargo.toml"
+      ],
+      "network": "on",
+      "expected_exit": 0,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "5caea9b63c459aee796a9deddb77d025c6ea2a925bda85bcb89a779d127bd773",
+      "exit": 0,
+      "output_tail": "    Updating crates.io index\n Downloading crates ...\n  Downloaded crypto-common v0.1.7\n  Downloaded sha2 v0.10.9\n  Downloaded cpufeatures v0.2.17\n  Downloaded digest v0.10.7\n  Downloaded block-buffer v0.10.4\n  Downloaded generic-array v0.14.7\n  Downloaded version_check v0.9.5\n"
+    },
+    {
+      "stage": "fetch",
+      "command": [
+        "cargo",
+        "fetch",
+        "--locked",
+        "--manifest-path",
+        "{workspace}/product/fixtures/decision-vectors/runner/Cargo.toml"
+      ],
+      "network": "on",
+      "expected_exit": 0,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "exit": 0,
+      "output_tail": ""
+    },
+    {
+      "stage": "fetch",
+      "command": [
+        "cargo",
+        "fetch",
+        "--locked",
+        "--manifest-path",
+        "{workspace}/product/schemas/audit/check/Cargo.toml"
+      ],
+      "network": "on",
+      "expected_exit": 0,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "186b3bf69886681e34db929bd93cddaceda12b391f87a34fc4770e3729df48fa",
+      "exit": 0,
+      "output_tail": "    Updating crates.io index\n Downloading crates ...\n  Downloaded vsimd v0.8.0\n  Downloaded outref v0.5.2\n  Downloaded uuid-simd v0.8.0\n  Downloaded unicode-general-category v1.1.0\n  Downloaded regex-automata v0.4.19\n  Downloaded strum_macros v0.28.0\n  Downloaded once_cell v1.21.4\n  Downloaded windows-link v0.2.1\n  Downloaded num-integer v0.1.47\n  Downloaded ref-cast-impl v1.0.27\n  Downloaded scopeguard v1.2.0\n  Downloaded ref-cast v1.0.27\n  Downloaded wasm-bindgen-shared v0.2.130\n  Downloaded wasm-bindgen-macro v0.2.130\n  Downloaded percent-encoding v2.3.2\n  Downloaded strum v0.28.0\n  Downloaded bytecount v0.6.9\n  Downloaded bit-set v0.8.0\n  Downloaded heck v0.5.0\n  Downloaded borrow-or-share v0.2.4\n  Downloaded rustversion v1.0.23\n  Downloaded bit-vec v0.8.0\n  Downloaded redox_syscall v0.5.18\n  Downloaded lock_api v0.4.14\n  Downloaded jsonschema-graph v0.67.0\n  Downloaded data-encoding v2.11.1\n  Downloaded foldhash v0.2.0\n  Downloaded autocfg v1.5.2\n  Downloaded parking_lot_core v0.9.12\n  Downloaded smallvec v1.16.7\n  Downloaded micromap v0.3.0\n  Downloaded email_address v0.2.10\n  Downloaded parking_lot v0.12.5\n  Downloaded allocator-api2 v0.2.22\n  Downloaded fluent-uri v0.4.1\n  Downloaded getrandom v0.4.4\n  Downloaded bitflags v2.13.2\n  Downloaded num-traits v0.2.19\n  Downloaded jsonschema-regex v0.67.0\n  Downloaded referencing v0.67.0\n  Downloaded ahash v0.8.17\n  Downloaded r-efi v7.2.0\n  Downloaded bumpalo v3.20.4\n  Downloaded wasm-bindgen v0.2.130\n  Downloaded num-bigint v0.4.8\n  Downloaded js-sys v0.3.107\n  Downloaded jsonschema-value v0.67.0\n  Downloaded wasm-bindgen-macro-support v0.2.130\n  Downloaded regex v1.13.2\n  Downloaded zerocopy-derive v0.8.66\n  Downloaded aho-corasick v1.1.5\n  Downloaded fancy-regex v0.21.0\n  Downloaded zerocopy v0.8.66\n  Downloaded jsonschema v0.67.0\n  Downloaded regex-syntax v0.8.12\n"
+    },
+    {
+      "stage": "build",
+      "command": [
+        "cargo",
+        "build",
+        "--workspace",
+        "--locked"
+      ],
+      "network": "on; CARGO_NET_OFFLINE set",
+      "expected_exit": 0,
+      "stdout_bytes": 0,
+      "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "stderr_sha256": "4ca196ad4fdf24fc1e2d9298f36c2100a2c4b61ba159e2b119284fbd2314dccb",
+      "exit": 0,
+      "output_tail": "   Compiling proc-macro2 v1.0.107\n   Compiling unicode-ident v1.0.27\n   Compiling quote v1.0.47\n   Compiling verus_prettyplease v0.0.0-2026-12-06-0432\n   Compiling serde_core v1.0.230\n   Compiling hashbrown v0.17.2\n   Compiling equivalent v1.0.3\n   Compiling typenum v1.20.1\n   Compiling convert_case v0.4.0\n   Compiling zmij v1.0.23\n   Compiling indexmap v2.15.0\n   Compiling verus_syn v0.0.0-2026-12-06-0432\n   Compiling syn v2.0.119\n   Compiling hybrid-array v0.4.16\n   Compiling vstd v0.0.0-2026-12-20-0236\n   Compiling libc v0.2.192\n   Compiling verus_builtin v0.0.0-2026-12-13-1030\n   Compiling serde_json v1.0.157\n   Compiling cpufeatures v0.3.2\n   Compiling serde v1.0.230\n   Compiling crypto-common v0.2.2\n   Compiling block-buffer v0.12.3\n   Compiling synstructure v0.13.2\n   Compiling itoa v1.0.19\n   Compiling const-oid v0.10.3\n   Compiling memchr v2.8.4\n   Compiling digest v0.11.3\n   Compiling cfg-if v1.0.5\n   Compiling sha2 v0.11.3\n   Compiling verus_state_machines_macros v0.0.0-2026-12-06-0432\n   Compiling verus_builtin_macros v0.0.0-2026-12-20-0236\n   Compiling zcage-policy v0.0.0 ({workspace}/product/crates/zcage-policy)\n   Compiling zcage-request-decoder v0.0.0 ({workspace}/product/crates/zcage-request-decoder)\n   Compiling zcage-policy-loader v0.0.0 ({workspace}/product/crates/zcage-policy-loader)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 11.15s\n"
+    },
+    {
+      "stage": "build",
+      "command": [
+        "cargo",
+        "test",
+        "--workspace",
+        "--locked"
+      ],
+      "network": "on; CARGO_NET_OFFLINE set",
+      "expected_exit": 0,
+      "stdout_bytes": 3637,
+      "stdout_sha256": "425664f89ca072c4260f804ddefe36c982c2beedfbb8b443f09898b28c64a559",
+      "stderr_sha256": "c2d897da96ef29e217bf95627d4c56eae26eb4ef597563dd6daf2c7454c195a9",
+      "exit": 0,
+      "output_tail": ". ok\ntest every_fixture_is_listed ... ok\ntest sec_pol_002_a_right_of_another_kind_is_passed_on_and_denied ... ok\ntest sec_pol_002_a_request_is_carried_exactly_as_asked ... ok\ntest sec_pol_002_host_facts_are_copied_unchanged ... ok\ntest sec_pol_002_an_unknown_right_is_never_dropped ... ok\ntest sec_pol_002_the_core_answers_the_request_that_was_made ... ok\ntest sec_pol_002_other_requests_are_refused_for_their_own_reason ... ok\ntest size_limits_apply_at_the_boundary ... ok\n\ntest result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 12 tests\ntest crates/zcage-policy/src/seal.rs - seal (line 39) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 27) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 34) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 62) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 57) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 67) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 72) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 77) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 81) - compile fail ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 14) ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 44) ... ok\ntest crates/zcage-policy/src/seal.rs - seal (line 85) ... ok\n\ntest result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n   Compiling zcage-request-decoder v0.0.0 ({workspace}/product/crates/zcage-request-decoder)\n   Compiling zcage-policy-loader v0.0.0 ({workspace}/product/crates/zcage-policy-loader)\n   Compiling zcage-policy v0.0.0 ({workspace}/product/crates/zcage-policy)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.62s\n     Running unittests src/lib.rs (target/debug/build/zcage-policy/8905f36e53a05c57/out/zcage_policy-8905f36e53a05c57)\n     Running tests/decisions.rs (target/debug/build/zcage-policy/b7fa24b7e3cfb055/out/decisions-b7fa24b7e3cfb055)\n     Running unittests src/lib.rs (target/debug/build/zcage-policy-loader/1a878b39b0fdb35b/out/zcage_policy_loader-1a878b39b0fdb35b)\n     Running tests/policies.rs (target/debug/build/zcage-policy-loader/27d2df7e66a70f5a/out/policies-27d2df7e66a70f5a)\n     Running unittests src/lib.rs (target/debug/build/zcage-request-decoder/7a02eaa5bcbae48f/out/zcage_request_decoder-7a02eaa5bcbae48f)\n     Running tests/requests.rs (target/debug/build/zcage-request-decoder/c2e896432b93abb1/out/requests-c2e896432b93abb1)\n   Doc-tests zcage_policy\n   Doc-tests zcage_policy_loader\n   Doc-tests zcage_request_decoder\n"
+    },
+    {
+      "stage": "build",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "fixtures/decision-vectors/runner/Cargo.toml"
+      ],
+      "network": "on; CARGO_NET_OFFLINE set",
+      "expected_exit": 0,
+      "stdout_bytes": 1127,
+      "stdout_sha256": "e5e81325db16dcf177462d6958cbd5f068d645f655c78330795d1177bd8372e8",
+      "stderr_sha256": "943364fe41a1e34ba6582e5f75d0c75f19ff81a1f418c6b06f1f6b27ecfd2d89",
+      "exit": 0,
+      "output_tail": "\nrunning 16 tests\ntest check::tests::a_misspelt_or_repeated_field_is_refused ... ok\ntest check::tests::a_missing_reason_is_refused ... ok\ntest check::tests::a_missing_row_is_refused ... ok\ntest check::tests::a_repeated_row_is_refused ... ok\ntest check::tests::a_missing_invalid_parent_row_is_refused ... ok\ntest check::tests::an_unlisted_case_is_refused ... ok\ntest check::tests::keeping_one_case_for_each_result_is_refused ... ok\ntest check::tests::a_wrong_expected_reason_fails ... ok\ntest check::tests::a_wrong_expected_row_fails ... ok\ntest record::tests_of_the_record::a_complete_job_passes ... ok\ntest record::tests_of_the_record::a_failed_job_still_has_a_record ... ok\ntest record::tests_of_the_record::a_successful_job_with_anything_missing_has_no_record ... ok\ntest record::tests_of_the_record::a_successful_job_with_anything_wrong_has_no_record ... ok\ntest check::tests::the_committed_vectors_match ... ok\ntest check::tests::a_wrong_expected_value_fails ... ok\ntest check::tests::removing_any_one_case_is_refused ... ok\n\ntest result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s\n\n   Compiling proc-macro2 v1.0.107\n   Compiling unicode-ident v1.0.27\n   Compiling quote v1.0.47\n   Compiling verus_prettyplease v0.0.0-2026-12-06-0432\n   Compiling typenum v1.20.1\n   Compiling hashbrown v0.17.2\n   Compiling serde_core v1.0.230\n   Compiling equivalent v1.0.3\n   Compiling libc v0.2.192\n   Compiling hybrid-array v0.4.16\n   Compiling verus_syn v0.0.0-2026-12-06-0432\n   Compiling syn v2.0.119\n   Compiling indexmap v2.15.0\n   Compiling vstd v0.0.0-2026-12-20-0236\n   Compiling zmij v1.0.23\n   Compiling convert_case v0.4.0\n   Compiling cpufeatures v0.3.2\n   Compiling crypto-common v0.2.2\n   Compiling block-buffer v0.12.3\n   Compiling synstructure v0.13.2\n   Compiling syn v3.0.10\n   Compiling const-oid v0.10.3\n   Compiling serde v1.0.230\n   Compiling serde_json v1.0.157\n   Compiling verus_builtin v0.0.0-2026-12-13-1030\n   Compiling digest v0.11.3\n   Compiling memchr v2.8.4\n   Compiling cfg-if v1.0.5\n   Compiling itoa v1.0.19\n   Compiling sha2 v0.11.3\n   Compiling serde_derive v1.0.230\n   Compiling verus_state_machines_macros v0.0.0-2026-12-06-0432\n   Compiling verus_builtin_macros v0.0.0-2026-12-20-0236\n   Compiling zcage-policy v0.0.0 ({workspace}/product/crates/zcage-policy)\n   Compiling zcage-decision-vectors v0.0.0 ({workspace}/product/fixtures/decision-vectors/runner)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.54s\n     Running unittests src/main.rs (fixtures/decision-vectors/runner/target/debug/build/zcage-decision-vectors/5396b4c9338d8695/out/zcage_decision_vectors-5396b4c9338d8695)\n"
+    },
+    {
+      "stage": "build",
+      "command": [
+        "cargo",
+        "run",
+        "--locked",
+        "--manifest-path",
+        "fixtures/decision-vectors/runner/Cargo.toml"
+      ],
+      "network": "on; CARGO_NET_OFFLINE set",
+      "expected_exit": 0,
+      "stdout_bytes": 158,
+      "stdout_sha256": "b4c7c201dc462dadfa5368ea31d3070fa7d113792700a3573e27998514efce63",
+      "stderr_sha256": "290ee4c1920f01e3c853cb1b2978a3ca0aa544d6cea2e357979274b1b51fa614",
+      "exit": 0,
+      "output_tail": "target: linux aarch64\nexpected results written from: docs/design/decision-contract.md\nvectors: 111 cases and 1024 combination rows\n1135 of 1135 vectors match\n   Compiling zcage-decision-vectors v0.0.0 ({workspace}/product/fixtures/decision-vectors/runner)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.20s\n     Running `fixtures/decision-vectors/runner/target/debug/zcage-decision-vectors`\n"
+    },
+    {
+      "stage": "build",
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "--manifest-path",
+        "ci/gate/Cargo.toml"
+      ],
+      "network": "on; CARGO_NET_OFFLINE set",
+      "expected_exit": 0,
+      "stdout_bytes": 1161,
+      "stdout_sha256": "ef3090cc885871ff4c949c70bfe28feb7321b75605f6d6b0a4b209336dbbbdb1",
+      "stderr_sha256": "7d08df84c00020df1b8f855a6a368f56ffb1008618bd383a492bae4e3c32214d",
+      "exit": 0,
+      "output_tail": "\nrunning 17 tests\ntest audit::tests::a_failed_check_or_exit_is_red ... ok\ntest check::tests::requires_the_pinned_vstd_from_crates_io ... ok\ntest check::tests::the_production_core_needs_its_own_breaks ... ok\ntest check::tests::a_dangling_control_link_is_red ... ok\ntest lint::tests::one_file_may_call_what_another_declares ... ok\ntest lint::tests::rejects_bypasses ... ok\ntest lint::tests::accepts_allowed_shapes ... ok\ntest lint::tests::rejects_code_outside_verus ... ok\ntest lint::tests::rejects_requires_on_exported_exec_functions ... ok\ntest files::tests::only_the_root_build_directory_is_left_behind ... ok\ntest lint::tests::rejects_what_the_platform_decides ... ok\ntest record::tests::a_resolved_windows_path_loses_its_prefix ... ok\ntest record::tests::digests_are_sha256 ... ok\ntest source::tests::names_functions_in_module_files ... ok\ntest source::tests::finds_the_function_around_clauses_and_bodies ... ok\ntest record::tests::a_record_that_cannot_be_written_fails_the_run ... ok\ntest record::tests::a_failed_run_leaves_a_record_without_local_paths ... ok\n\ntest result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s\n\n   Compiling version_check v0.9.5\n   Compiling typenum v1.20.1\n   Compiling libc v0.2.192\n   Compiling serde_core v1.0.230\n   Compiling zmij v1.0.23\n   Compiling proc-macro2 v1.0.107\n   Compiling serde_json v1.0.157\n   Compiling generic-array v0.14.7\n   Compiling unicode-ident v1.0.27\n   Compiling itoa v1.0.19\n   Compiling block-buffer v0.10.4\n   Compiling crypto-common v0.1.7\n   Compiling memchr v2.8.4\n   Compiling digest v0.10.7\n   Compiling cpufeatures v0.2.17\n   Compiling cfg-if v1.0.5\n   Compiling sha2 v0.10.9\n   Compiling proof-gate v0.1.0 ({workspace}/product/ci/gate)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.08s\n     Running unittests src/main.rs (ci/gate/target/debug/build/proof-gate/a207002bd0ce3850/out/proof_gate-a207002bd0ce3850)\n"
+    },
+    {
+      "stage": "build",
+      "command": [
+        "cargo",
+        "run",
+        "--locked",
+        "--manifest-path",
+        "schemas/audit/check/Cargo.toml"
+      ],
+      "network": "on; CARGO_NET_OFFLINE set",
+      "expected_exit": 0,
+      "stdout_bytes": 34369,
+      "stdout_sha256": "fb5a38901f00458c2e83e66cadaacc118c4db81b3d282c84672871f2187da2f1",
+      "stderr_sha256": "b948388b1b1e724ea0c176ce1a8eced000001a5a189416c5806e44cd1abc6fdf",
+      "exit": 0,
+      "output_tail": "word: \"self_link\" }\nok   reject execution-started-names-itself-in-caused-by: Fault { path: \"/caused_by/value\", keyword: \"self_link\" }\nok   reject decision-mediated-operation-names-itself-in-caused-by: Fault { path: \"/caused_by/value\", keyword: \"self_link\" }\nok   reject completion-names-itself-in-intent-link: Fault { path: \"/intent_event_id\", keyword: \"self_link\" }\nok   reject cancellation-names-itself-in-intent-link: Fault { path: \"/intent_event_id\", keyword: \"self_link\" }\nok   reject completion-cancelled-names-itself-in-cancellation-link: Fault { path: \"/body/cancellation_event_id/value\", keyword: \"self_link\" }\nok   1 malformed files\nok   malformed duplicate-exit-status.json: duplicate member refused\nok   sweep tried 12448 single changes to accepted records\nok   fields without a sensitivity class: []\nok   18 protected fields match the list, differing: []\n0 failures\n   Compiling proc-macro2 v1.0.107\n   Compiling quote v1.0.47\n   Compiling unicode-ident v1.0.27\n   Compiling serde_core v1.0.230\n   Compiling libc v0.2.192\n   Compiling memchr v2.8.4\n   Compiling serde v1.0.230\n   Compiling syn v3.0.10\n   Compiling cfg-if v1.0.5\n   Compiling autocfg v1.5.2\n   Compiling num-traits v0.2.19\n   Compiling version_check v0.9.5\n   Compiling getrandom v0.4.4\n   Compiling zmij v1.0.23\n   Compiling zerocopy v0.8.66\n   Compiling ahash v0.8.17\n   Compiling parking_lot_core v0.9.12\n   Compiling ref-cast v1.0.27\n   Compiling serde_json v1.0.157\n   Compiling smallvec v1.16.7\n   Compiling itoa v1.0.19\n   Compiling regex-syntax v0.8.12\n   Compiling serde_derive v1.0.230\n   Compiling ref-cast-impl v1.0.27\n   Compiling scopeguard v1.2.0\n   Compiling once_cell v1.21.4\n   Compiling lock_api v0.4.14\n   Compiling aho-corasick v1.1.5\n   Compiling jsonschema-value v0.67.0\n   Compiling allocator-api2 v0.2.22\n   Compiling equivalent v1.0.3\n   Compiling borrow-or-share v0.2.4\n   Compiling foldhash v0.2.0\n   Compiling fluent-uri v0.4.1\n   Compiling hashbrown v0.17.2\n   Compiling parking_lot v0.12.5\n   Compiling regex-automata v0.4.19\n   Compiling syn v2.0.119\n   Compiling heck v0.5.0\n   Compiling bit-vec v0.8.0\n   Compiling bytecount v0.6.9\n   Compiling percent-encoding v2.3.2\n   Compiling micromap v0.3.0\n   Compiling unicode-general-category v1.1.0\n   Compiling referencing v0.67.0\n   Compiling bit-set v0.8.0\n   Compiling num-integer v0.1.47\n   Compiling strum_macros v0.28.0\n   Compiling outref v0.5.2\n   Compiling vsimd v0.8.0\n   Compiling uuid-simd v0.8.0\n   Compiling num-bigint v0.4.8\n   Compiling regex v1.13.2\n   Compiling fancy-regex v0.21.0\n   Compiling strum v0.28.0\n   Compiling jsonschema-graph v0.67.0\n   Compiling email_address v0.2.10\n   Compiling jsonschema-regex v0.67.0\n   Compiling data-encoding v2.11.1\n   Compiling jsonschema v0.67.0\n   Compiling zcage-audit-check v0.0.0 ({workspace}/product/schemas/audit/check)\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 21.83s\n     Running `schemas/audit/check/target/debug/zcage-audit-check`\n"
+    }
+  ],
+  "review": {
+    "reviewer": null,
+    "date": null,
+    "verdict": null
+  },
+  "dev_kvm": {
+    "present": false
+  },
+  "standalone_toml_sha256": "0d71dbe2b5e22b840c0cfa51fef8437a15a21fe2aa723c15025f1258edbe4d73",
+  "toolchain": [
+    "rustc 1.100.1 (20ddd0171 2026-11-25)",
+    "binary: rustc",
+    "commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf",
+    "commit-date: 2026-11-25",
+    "host: aarch64-unknown-linux-gnu",
+    "release: 1.100.1",
+    "LLVM version: 23.1.5",
+    "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+    "cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0"
+  ]
+}

@@ -1,6 +1,6 @@
 # zcage verification matrix
 
-**22 December 2026 · 54 planned requirements · One design review recorded**
+**23 December 2026 · 54 planned requirements · ZB-M0 results recorded**
 
 [Security requirements](requirements.md) · [Threat model](threat-model.md) · [Architecture and delivery plan](milestones.md)
 
@@ -18,10 +18,12 @@ At ZB-M0 run the portable policy fixtures on all four hosts. At ZB-M1 use both L
 
 | Host | CPU | Native execution evidence |
 | --- | --- | --- |
-| Linux | ARM64 | Pending |
-| Linux | x86-64 | Pending |
-| macOS | ARM64 | Pending |
-| Windows | x86-64 | Pending |
+| Linux | ARM64 | Decision vectors at ZB-M0: **Passed** · [Result](#sec-plat-001-portable-core) · [Run record](evidence/zb-m0/record-native-ubuntu-24.04-arm-1.json). Everything else: Pending |
+| Linux | x86-64 | Decision vectors at ZB-M0: **Passed** · [Result](#sec-plat-001-portable-core) · [Run record](evidence/zb-m0/record-native-ubuntu-24.04-1.json). Everything else: Pending |
+| macOS | ARM64 | Decision vectors at ZB-M0: **Passed** · [Result](#sec-plat-001-portable-core) · [Run record](evidence/zb-m0/record-native-macos-15-1.json). Everything else: Pending |
+| Windows | x86-64 | Decision vectors at ZB-M0: **Passed** · [Result](#sec-plat-001-portable-core) · [Run record](evidence/zb-m0/record-native-windows-2025-1.json). Everything else: Pending |
+
+At ZB-M0 only the decision vectors and the tests of the core, loader and decoder ran on these hosts. No restricted workload ran, so this does not show that any host supports isolation.
 
 Record results separately for each applicable requirement, release revision, OS version, CPU and configuration. Link the native run, fixture, expected and observed outcomes, date and reviewer. Cross-compilation and emulation are useful build checks. Only native runs count toward host support. A missing runner is Blocked, an untested cell is Pending and an unavailable capability is Unsupported. A successful refusal can pass its own test while the requested capability remains Unsupported. Add a row and repeat the same checks before claiming another target.
 
@@ -32,13 +34,13 @@ Record results separately for each applicable requirement, release revision, OS 
 | Requirement | Responsible component | Verification method and expected result | Evidence |
 | --- | --- | --- | --- |
 | [SEC-GOV-001](requirements.md#sec-gov-001) | Security design | Review every trust boundary against every STRIDE category, with a reason where one does not apply. Identify the authority that could violate each guarantee. Confirm that assets, misuse cases, assumptions and residual risk are stated, the last two for each candidate backend. For the chosen backend, confirm that its decision record states the criteria, the rejected alternatives, a required setting for each downgrade path, the conditions for an evaluated configuration and the unresolved gaps. Confirm that it maps each ZB-M1 requirement to a mechanism, a zcage responsibility or a gap. | **Passed** · [Design review](#sec-gov-001-design-review) |
-| [SEC-GOV-004](requirements.md#sec-gov-004) | CI and repository administration | From the repository history, list every change merged to a proof file: the proof workflow, specifications, required-proof list, assumption list, negative tests and toolchain pins. For each change, link an approval by the designated proof owner, who must be independent of the author. It must be recorded before the merge and name the exact head reviewed. A request for changes does not count. Link that head to the resulting commit on `main`, and confirm that the proof files merged are the ones approved. Proof content that changed after approval needs a new one. A change that lacks any of this fails the check. The proof owner at ZB-M0 is the project's independent reviewer, designated on 22 December 2026. Mark each approval given before that designation. As a separate step before ZB-M0 closes, the project owner looks over the complete list. Record the date and the last revision it covers. Inspect job permissions and confirm that jobs running unreviewed changes have read-only access and that no secret is available. Retrieve the evidence for a past run without its CI log. | Pending |
-| [SEC-POL-001](requirements.md#sec-pol-001) | Policy loader | Load valid, malformed, unknown-rule and unsupported-version fixtures, and a policy whose origin is the workload. Confirm that the valid policy returns its normalized rules, format version and content digest, and that each of the others is rejected for its own reason. Confirm that a workload request for more than the policy allows gains no right outside the policy. Where part of the request is granted, confirm that each excess right is reported as withheld. | Pending |
-| [SEC-POL-002](requirements.md#sec-pol-002) | zcage-policy | Prove in Verus that unknown rights and resources and a missing policy, time or resource are denied, and that tightening a valid policy never adds a right. Include rule evaluation in the proof as well as the final intersection. Require a version that accepts an unknown right to fail verification. Test that the loader and request decoder flag invalid and unknown values and never drop them. | Pending |
-| [SEC-AUTH-001](requirements.md#sec-auth-001) | zcage-policy | Prove in Verus, for every input and with no precondition on the exported function, that the core grants exactly the intersection if and only if the contract's [grant condition](design/decision-contract.md#theorem) holds, and otherwise denies with the first reason that applies. Exercise one allowed read, one denied write and one denied request for each inactive parent state. With a live authorized parent and a nonempty intersection, confirm that an expired request and a grant ID already in use are denied. Patch the production source to drop the request, parent, policy, liveness and resource checks one at a time, to use held rights in place of delegable rights, and to always deny. Require each patch to fail on its expected obligation and the unpatched source to verify. | Pending |
-| [SEC-AUTH-005](requirements.md#sec-auth-005) | Policy core | Compile test code outside the core that tries to construct, deserialize, widen or alter a grant. Confirm each attempt is rejected for that reason, and that code using a grant returned by the core compiles. | Pending |
-| [SEC-AUD-001](requirements.md#sec-aud-001) | Audit schema | Accept example launch, denial, cancellation and completion records, including unknown values. Reject a missing fact, an absence without a reason, a completion without an exit status, a workload statement labelled as host-observed and an unknown schema version. Confirm each rejection comes from the rule under test. | Pending |
-| [SEC-PLAT-001](requirements.md#sec-plat-001) | Rust policy core | Run one reviewed vector file on each native host. Cover every combination of rights for one resource, and excessive, boundary-time, expired, inactive-parent, unknown-right and mismatched-resource requests. Write the expected decisions and reason codes from the contract, never from the implementation. Confirm that a wrong expected value fails the run and that the core contains no platform-dependent code. Run the Verus proof separately on its pinned toolchain. | Pending |
+| [SEC-GOV-004](requirements.md#sec-gov-004) | CI and repository administration | From the repository history, list every change merged to a proof file: the proof workflow, specifications, required-proof list, assumption list, negative tests and toolchain pins. For each change, link an approval by the designated proof owner, who must be independent of the author. It must be recorded before the merge and name the exact head reviewed. A request for changes does not count. Link that head to the resulting commit on `main`, and confirm that the proof files merged are the ones approved. Proof content that changed after approval needs a new one. A change that lacks any of this fails the check. The proof owner at ZB-M0 is the project's independent reviewer, designated on 22 December 2026. Mark each approval given before that designation. As a separate step before ZB-M0 closes, the project owner looks over the complete list. Record the date and the last revision it covers. Inspect job permissions and confirm that jobs running unreviewed changes have read-only access and that no secret is available. Retrieve the evidence for a past run without its CI log. | **Passed** · [Approved proof changes](#sec-gov-004-approved-proof-changes) |
+| [SEC-POL-001](requirements.md#sec-pol-001) | Policy loader | Load valid, malformed, unknown-rule and unsupported-version fixtures, and a policy whose origin is the workload. Confirm that the valid policy returns its normalized rules, format version and content digest, and that each of the others is rejected for its own reason. Confirm that a workload request for more than the policy allows gains no right outside the policy. Where part of the request is granted, confirm that each excess right is reported as withheld. | **Passed** · [Policy loader](#sec-pol-001-policy-loader) |
+| [SEC-POL-002](requirements.md#sec-pol-002) | zcage-policy | Prove in Verus that unknown rights and resources and a missing policy, time or resource are denied, and that tightening a valid policy never adds a right. Include rule evaluation in the proof as well as the final intersection. Require a version that accepts an unknown right to fail verification. Test that the loader and request decoder flag invalid and unknown values and never drop them. | **Passed** · [Policy rules and unknown values](#sec-pol-002-policy-rules-and-unknown-values) |
+| [SEC-AUTH-001](requirements.md#sec-auth-001) | zcage-policy | Prove in Verus, for every input and with no precondition on the exported function, that the core grants exactly the intersection if and only if the contract's [grant condition](design/decision-contract.md#theorem) holds, and otherwise denies with the first reason that applies. Exercise one allowed read, one denied write and one denied request for each inactive parent state. With a live authorized parent and a nonempty intersection, confirm that an expired request and a grant ID already in use are denied. Patch the production source to drop the request, parent, policy, liveness and resource checks one at a time, to use held rights in place of delegable rights, and to always deny. Require each patch to fail on its expected obligation and the unpatched source to verify. | **Passed** · [Delegation rule](#sec-auth-001-delegation-rule) |
+| [SEC-AUTH-005](requirements.md#sec-auth-005) | Policy core | Compile test code outside the core that tries to construct, deserialize, widen or alter a grant. Confirm each attempt is rejected for that reason, and that code using a grant returned by the core compiles. | **Passed** · [Sealed grants](#sec-auth-005-sealed-grants) |
+| [SEC-AUD-001](requirements.md#sec-aud-001) | Audit schema | Accept example launch, denial, cancellation and completion records, including unknown values. Reject a missing fact, an absence without a reason, a completion without an exit status, a workload statement labelled as host-observed and an unknown schema version. Confirm each rejection comes from the rule under test. | **Passed** · [Audit schema](#sec-aud-001-audit-schema) |
+| [SEC-PLAT-001](requirements.md#sec-plat-001) | Rust policy core | Run one reviewed vector file on each native host. Cover every combination of rights for one resource, and excessive, boundary-time, expired, inactive-parent, unknown-right and mismatched-resource requests. Write the expected decisions and reason codes from the contract, never from the implementation. Confirm that a wrong expected value fails the run and that the core contains no platform-dependent code. Run the Verus proof separately on its pinned toolchain. | **Passed** · [Portable core](#sec-plat-001-portable-core) |
 
 ## ZB-M1
 
@@ -155,3 +157,133 @@ Record results separately for each applicable requirement, release revision, OS 
 | Reviewer and date | cage-review, 22 December 2026, [verdict on pull request 13](https://github.com/zestfuldevelopment/zcage/pull/13#issuecomment-7969749003) |
 
 Repeat this review when the backend decision or a boundary changes. An [earlier review](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) covered the threat model at `7cd059d`, before the backend was chosen.
+
+### ZB-M0 runs
+
+| Field | Record |
+| --- | --- |
+| Used by | Every ZB-M0 record below. Each adds its own tests, results and limits |
+| Source revision | `8c479841dcc05017126b2059708c6081838873b3` on `main`, tree `51913c9e3b8d01c7f8765d40c02d8ac2e69e6b5c` |
+| Toolchain | Rust 1.100.1 (`20ddd0171`). For the proof, also Verus 0.2026.12.20.7c69201 with its bundled Z3 4.16.0, and `vstd` 0.0.0-2026-12-20-0236 |
+| Configuration | The committed workflows and lock files. No backend or profile is involved, because nothing is sandboxed |
+| CI runs | [Proof](https://github.com/zestfuldevelopment/zcage/actions/runs/51206634810) on Linux x86-64. [Audit](https://github.com/zestfuldevelopment/zcage/actions/runs/51206634726) on Linux x86-64, macOS ARM64 and Windows x86-64. [Native](https://github.com/zestfuldevelopment/zcage/actions/runs/51206634681) and [standalone](https://github.com/zestfuldevelopment/zcage/actions/runs/51206634702) on those three and Linux ARM64. All four succeeded |
+| Kept records | [Run records and their digests](evidence/zb-m0/README.md). GitHub deletes the originals on 23 March 2027 |
+| Rerun | On Linux ARM64 on 23 December 2026, from a clean clone at this commit, with the commands below. All passed: 44 workspace tests, the 12 documentation tests again with error codes checked, 16 runner tests, 1,135 of 1,135 vectors in debug and release builds, the audit checker with 0 failures, and the whole proof gate. The gate gave the same outcome as CI for each required function, break and self-test |
+| Limits | Nothing calls the core, the loader or the decoder yet, so no result here shows enforcement. No isolation exists. The loader and the decoder are tested and not proved. The proof rests on Verus, Z3, `vstd`, the Rust compiler and the [stated assumptions](design/decision-contract.md#assumptions-and-unproved-callers) |
+| Reviewer and date | cage-review, on [pull request 30](https://github.com/zestfuldevelopment/zcage/pull/30). The verdict there names the approved head. Evidence gathered by cage-evidence, who wrote none of the code, on 22 and 23 December 2026 |
+
+To repeat the checks at that revision, from the repository root:
+
+```sh
+cargo test --locked --workspace
+RUSTC_BOOTSTRAP=1 cargo test --locked --doc -p zcage-policy
+cargo test --locked --manifest-path fixtures/decision-vectors/runner/Cargo.toml
+cargo run --locked --manifest-path fixtures/decision-vectors/runner/Cargo.toml
+cargo run --locked --release --manifest-path fixtures/decision-vectors/runner/Cargo.toml
+cargo run --locked --manifest-path schemas/audit/check/Cargo.toml
+bin=$(ci/install-verus.sh "$(mktemp -d)")
+VERUS="$bin/verus" ci/proof-gate.sh
+```
+
+### SEC-GOV-004 approved proof changes
+
+| Field | Record |
+| --- | --- |
+| Result | **Passed** for ZB-M0. Approvals are recorded. Nothing technically enforces them yet |
+| Changes and approvals | [All 30 commits on `main`](evidence/zb-m0/proof-file-changes.md) through `8c479841dcc05017126b2059708c6081838873b3`, taken from the Git history and the review comments on GitHub |
+| Expected | The result that the SEC-GOV-004 row describes |
+| Observed: approvals | Fifteen merged pull requests change proof files. The proof owner approved each one at the exact head that was merged, before the merge, and the proof files merged are the ones approved. Seven of those approvals, and the one for PR 14, came before the proof owner was designated. The list marks them |
+| Observed: project owner | The project owner looked over the complete list on 23 December 2026. It covers every commit through `8c479841dcc05017126b2059708c6081838873b3`. The project owner also decided that "specifications" does not include the text of the requirements or of this matrix. Commits `eeea48b` and `17dab8e` changed only such text and other documents, and have no approval |
+| Observed: job permissions | [`proof.yml`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/.github/workflows/proof.yml), [`audit.yml`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/.github/workflows/audit.yml) and [`native.yml`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/.github/workflows/native.yml) grant only `contents: read`, and [`standalone.yml`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/.github/workflows/standalone.yml) grants nothing. These are all the workflows, and all of them run on pull requests. None names a secret or uses `pull_request_target`. The default workflow permission is read. The repository has no Actions, organization or Dependabot secret, no variable and no environment |
+| Observed: past evidence | The records of three finished pull request runs were downloaded and read without their logs: [proof 51198794423](https://github.com/zestfuldevelopment/zcage/actions/runs/51198794423), [audit 51198794559](https://github.com/zestfuldevelopment/zcage/actions/runs/51198794559) and [native 51197761882](https://github.com/zestfuldevelopment/zcage/actions/runs/51197761882). They give the commit, tools, expected and observed results. [The ZB-M0 records](evidence/zb-m0/README.md) were retrieved the same way |
+| Limits | Authors and reviewer share one GitHub login, so GitHub does not show who wrote an approval. Comments can be edited later. None of these showed an edit on 23 December 2026. Nothing technically blocks an unreviewed merge until GitHub enforces the approval, which is due before the first public release. Read-only access holds for the workflows inspected. GitHub documents that someone who can push a branch can add a workflow there that asks for more, and this was not tested |
+| Reviewer and date | cage-review, on [pull request 30](https://github.com/zestfuldevelopment/zcage/pull/30). The verdict there names the approved head. Evidence gathered by cage-evidence, who wrote none of the code, on 22 and 23 December 2026 |
+
+### SEC-POL-001 policy loader
+
+| Field | Record |
+| --- | --- |
+| Result | **Passed** as a test of the loader. No component loads a policy at run time yet |
+| Implementation | `load` in [`crates/zcage-policy-loader/src/lib.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy-loader/src/lib.rs), for the [policy format](design/policy-format.md) |
+| Tests | [`crates/zcage-policy-loader/tests/policies.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy-loader/tests/policies.rs): `sec_pol_001_valid_policies_load_with_their_format_and_digest`, `sec_pol_001_other_policies_are_rejected_for_the_expected_reason`, `sec_pol_001_only_the_owner_sets_policy`, `sec_pol_001_a_workload_cannot_widen_access`. Expected results are in [`fixtures/policy/cases.json`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/fixtures/policy/cases.json) |
+| Runs | [ZB-M0 runs](#zb-m0-runs): native and local |
+| Expected | The result that the SEC-POL-001 row describes |
+| Observed | Five valid policies gave the listed rules, format version and SHA-256 digest. All 28 others were rejected with the listed code and place, among them `malformed`, `unknown_right`, `unknown_resource`, `unsupported_format` and, for a policy from the workload, `origin_not_owner`. A request for `read` and `write` under a policy that allows `read` was granted `read`, with `write` reported as withheld. A request for `write` alone was denied |
+| Limits | The caller states where a policy came from, and nothing checks that yet. The test builds its request directly, without the request decoder |
+| Reviewer and date | cage-review, on [pull request 30](https://github.com/zestfuldevelopment/zcage/pull/30). The verdict there names the approved head. Evidence gathered by cage-evidence, who wrote none of the code, on 22 and 23 December 2026 |
+
+### SEC-POL-002 policy rules and unknown values
+
+| Field | Record |
+| --- | --- |
+| Result | **Passed**. The rules are proved. Reading policies and requests is tested |
+| Implementation | `decide` and `judge` in [`crates/zcage-policy/src/decision.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src/decision.rs), `Policy::is_valid` and `Policy::allowance` in [`crates/zcage-policy/src/model.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src/model.rs), `load` in [`crates/zcage-policy-loader/src/lib.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy-loader/src/lib.rs), `decode` in [`crates/zcage-request-decoder/src/lib.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-request-decoder/src/lib.rs) |
+| Proofs | `decide` ensures `correct`, defined in [`crates/zcage-policy/src/contract.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src/contract.rs). It covers unknown rights, and a missing policy, time or resource. `tightening_adds_nothing` and `edits_that_tighten` in [`crates/zcage-policy/src/consequences.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src/consequences.rs) cover tightening. Rule evaluation is inside the proof: `Policy::allowance` ensures that a right is in its result exactly when some rule allows it |
+| Deliberate breaks | In [`ci/proofs/zcage-policy/mutants`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/ci/proofs/zcage-policy/mutants): `drop-unknown-right`, `drop-unknown-requested`, `drop-unknown-delegable`, `missing-policy-as-empty`, `missing-time-as-zero`, `missing-resource-as-default`, `drop-policy-validity`, `first-rule-only`, `other-subject-rules`, `other-resource-rules`, `no-rules-allows-all`, `tightening-adds-a-right` and `tightening-changes-nothing` |
+| Tests | [`crates/zcage-policy/tests/decisions.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/tests/decisions.rs): `sec_pol_002_*`. [`crates/zcage-policy-loader/tests/policies.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy-loader/tests/policies.rs): `sec_pol_002_an_unknown_right_is_never_dropped`. [`crates/zcage-request-decoder/tests/requests.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-request-decoder/tests/requests.rs): `sec_pol_002_*`, with expected results in [`fixtures/request/cases.json`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/fixtures/request/cases.json) |
+| Runs | [ZB-M0 runs](#zb-m0-runs): proof, native and local |
+| Expected | The result that the SEC-POL-002 row describes |
+| Observed | The unpatched source verified. Each break failed on its expected obligation. Without the unknown-right check, `judge` failed its postcondition. The loader refused a policy with an unknown right wherever it stood in the list. The decoder kept the unknown flag on the set that named it, so the core denied the request with `RightUnknown`. All 56 invalid requests were refused with the listed code and place |
+| Limits | The core treats a resource as unknown when the host reports none. The host must resolve names correctly. Tightening is proved for a valid earlier policy and the same authorities and request |
+| Reviewer and date | cage-review, on [pull request 30](https://github.com/zestfuldevelopment/zcage/pull/30). The verdict there names the approved head. Evidence gathered by cage-evidence, who wrote none of the code, on 22 and 23 December 2026 |
+
+### SEC-AUTH-001 delegation rule
+
+| Field | Record |
+| --- | --- |
+| Result | **Passed**. The rule is proved for every input, for the core alone |
+| Implementation | `decide` and `judge` in [`crates/zcage-policy/src/decision.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src/decision.rs) |
+| Proof | `decide` ensures `correct`: a grant exactly when `grantable` holds, with the exact intersection, and otherwise the first reason that applies. Its definitions are in [`crates/zcage-policy/src/contract.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src/contract.rs). `one_outcome` shows that this allows one outcome for each input. `decide` has no `requires`, and the gate refuses one on any exported function (`lint.requires-exported`) |
+| Deliberate breaks | In [`ci/proofs/zcage-policy/mutants`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/ci/proofs/zcage-policy/mutants): `drop-request`, `drop-parent`, `drop-policy`, `drop-liveness`, `drop-resource-match`, `held-for-delegable` and `always-deny`. Each has an `.expect` file that names the function, the diagnostic and the failed clause. Beyond what the row asks, every other check in `judge` has a break too. The four that handle a missing value cannot just be deleted, as [`ci/README.md`](../ci/README.md#checks-that-cannot-just-be-deleted) explains |
+| Tests | [`crates/zcage-policy/tests/decisions.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/tests/decisions.rs): `sec_auth_001_allowed_read_is_granted`, `sec_auth_001_write_outside_policy_is_denied`, `sec_auth_001_inactive_parent_is_denied`, `sec_auth_001_expiry_is_exact`. [`fixtures/decision-vectors/vectors.json`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/fixtures/decision-vectors/vectors.json): `grant ID: the parent's`, `grant ID: another record's`, `grant ID: a revoked record's` |
+| Runs | [ZB-M0 runs](#zb-m0-runs): proof, native and local |
+| Expected | The result that the SEC-AUTH-001 row describes |
+| Observed | All 39 required functions verified, with no assumption found in the source. All 45 breaks failed as listed. Each of the seven above failed the postcondition `correct` in `judge`. The read was granted. The write was denied. Revoked, terminated and expired parents were each denied for that reason. With a live parent and a right in common, an expired request and a grant ID in use were denied |
+| Limits | The core cannot tell whether an ancestor beyond the parent has been revoked. The vectors include a case that shows this. Callers must supply true identities, state and time, and commit a grant before using it. Nothing checks that yet |
+| Reviewer and date | cage-review, on [pull request 30](https://github.com/zestfuldevelopment/zcage/pull/30). The verdict there names the approved head. Evidence gathered by cage-evidence, who wrote none of the code, on 22 and 23 December 2026 |
+
+### SEC-AUTH-005 sealed grants
+
+| Field | Record |
+| --- | --- |
+| Result | **Passed** for safe Rust code outside the core |
+| Implementation | `Grant` in [`crates/zcage-policy/src/decision.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src/decision.rs) |
+| Tests | The 12 documentation tests in [`crates/zcage-policy/src/seal.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src/seal.rs). Each attempt that must not compile has a twin that does and differs only in the type |
+| Runs | [ZB-M0 runs](#zb-m0-runs): native and local. **CI does not check the reason for a rejection**, because stable Rust ignores the error codes in these tests. The local run with `RUSTC_BOOTSTRAP=1` checks them |
+| Expected | Constructing fails with `E0451`, widening and altering with `E0616`, and deserializing with `E0277`. Code that uses a returned grant compiles |
+| Observed | All 12 passed on the four native hosts. They passed again locally with the error codes checked: nine attempts that must not compile, and three examples that must |
+| Limits | Unsafe code in the same process could still forge a grant. A change that made an attempt fail for another reason would pass CI, so repeat the local run after any change to `Grant` or its tests |
+| Reviewer and date | cage-review, on [pull request 30](https://github.com/zestfuldevelopment/zcage/pull/30). The verdict there names the approved head. Evidence gathered by cage-evidence, who wrote none of the code, on 22 and 23 December 2026 |
+
+### SEC-AUD-001 audit schema
+
+| Field | Record |
+| --- | --- |
+| Result | **Passed** for the schema and its examples. Nothing writes audit records yet |
+| Implementation | [`schemas/audit/event.schema.json`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/schemas/audit/event.schema.json) and [`schemas/audit/envelope.schema.json`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/schemas/audit/envelope.schema.json), for the [audit schema](design/audit-schema.md) |
+| Tests | The checker in [`schemas/audit/check/src/main.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/schemas/audit/check/src/main.rs), with the records in [`fixtures/audit/accept`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/fixtures/audit/accept) and the cases in [`fixtures/audit/reject.json`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/fixtures/audit/reject.json). The five faults in the row are the cases `field-missing`, `absent-without-reason`, `completion-without-exit-status`, `workload-rationale-labelled-host-observed` and `unknown-schema-version` |
+| Runs | [ZB-M0 runs](#zb-m0-runs): audit and local |
+| Expected | The result that the SEC-AUD-001 row describes |
+| Observed | All 28 example records were accepted, including those with unknown values. All 298 faulty records were rejected with the expected fault. Each of the five cases above gave exactly one fault, the expected one. Of all 298, 276 gave one fault and 22 gave others as well |
+| Limits | The committed checker requires the expected fault to be reported, but not to be the only one. The counts came from a copy with one added line that prints the number of faults for each case, so CI does not repeat them |
+| Reviewer and date | cage-review, on [pull request 30](https://github.com/zestfuldevelopment/zcage/pull/30). The verdict there names the approved head. Evidence gathered by cage-evidence, who wrote none of the code, on 22 and 23 December 2026 |
+
+The added line, placed after `verdict` is set for each case in `reject.json`:
+
+```rust
+if let Verdict::Rejected(f) = &verdict { println!("COUNT {} {} {:?}", f.len(), case.name, f); }
+```
+
+### SEC-PLAT-001 portable core
+
+| Field | Record |
+| --- | --- |
+| Result | **Passed** for the decision core on the four native hosts. It says nothing about running a workload on them |
+| Implementation | [`crates/zcage-policy/src`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/crates/zcage-policy/src) |
+| Vectors | [`fixtures/decision-vectors/vectors.json`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/fixtures/decision-vectors/vectors.json), SHA-256 `72bc6604f218e5586b61940eafcbb112ce556071befd6fdd4fb6e7dd73d30d4f`: 111 named cases and all 1,024 combinations of requested, held, delegable and allowed rights and requested delegation for one file tree. The names of the cases show the excessive, boundary-time, expired, inactive-parent, unknown-right and mismatched-resource requests |
+| Hosts | Native: [Linux ARM64](evidence/zb-m0/record-native-ubuntu-24.04-arm-1.json), [Linux x86-64](evidence/zb-m0/record-native-ubuntu-24.04-1.json), [macOS ARM64](evidence/zb-m0/record-native-macos-15-1.json), [Windows x86-64](evidence/zb-m0/record-native-windows-2025-1.json). The [proof](evidence/zb-m0/proof-evidence-1.json) ran separately on Linux x86-64 |
+| Expected | The result that the SEC-PLAT-001 row describes |
+| Observed | On each host all 1,135 vectors matched, in debug and release builds. A wrong reason, a wrong grant and a wrong row each failed the run, and a file with a case removed was refused. cage-evidence wrote a separate model from the [decision contract](design/decision-contract.md), without using the core or the runner. It gave the committed answer for every case and combination |
+| Platform-dependent code | None found. The gate refuses conditional compilation, `usize`, `isize`, casts to number types, raw pointers and any library name outside a short list ([`ci/gate/src/lint.rs`](https://github.com/zestfuldevelopment/zcage/blob/8c479841dcc05017126b2059708c6081838873b3/ci/gate/src/lint.rs)). cage-evidence also read all seven source files at this revision. The code that runs uses booleans, enums, `u64`, `u128` and `[u8; 32]`, and goes through each `Vec` with an iterator. It never uses a length, an index, a clock, a path or the environment |
+| Limits | The gate would still accept a comparison of `Vec::len()`, which is a `usize`. The standard library and `vstd` were not inspected. The separate model is not committed. The vector file states that its answers were written from the contract, and the model supports that, but neither proves how they were written |
+| Reviewer and date | cage-review, on [pull request 30](https://github.com/zestfuldevelopment/zcage/pull/30). The verdict there names the approved head. Evidence gathered by cage-evidence, who wrote none of the code, on 22 and 23 December 2026 |
