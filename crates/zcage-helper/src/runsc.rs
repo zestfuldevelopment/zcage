@@ -20,6 +20,7 @@ const FLAGS: &[&str] = &[
     "--character-device-policy=emulated-only",
     "--sandbox-creation-cpu-policy=1x",  // GV6
     "--sandbox-lifecycle-cpu-policy=1x", // GV6
+    "--control-rpc-stop-timeout=15s",    // GV12
     "--sidecar-release-enforcement-policy=ALWAYS",
 ];
 
@@ -31,17 +32,31 @@ pub struct Streams {
     pub stderr: PipeWriter,
 }
 
-/// One checked `runsc` and the folder for its state.
+/// One checked `runsc`.
 #[derive(Clone, Debug)]
 pub struct Runsc {
     pub program: PathBuf,
-    pub state: PathBuf,
+    /// Holds one folder for each task, which is all that a command is told about.
+    pub states: PathBuf,
 }
 
 impl Runsc {
+    /// `runsc`'s notes on the task `id` alone. `runsc` also mounts an empty network
+    /// namespace in there, for its file server, and leaves it to its caller. Tasks
+    /// with one folder would share it (GV21).
+    pub fn state(&self, id: &str) -> PathBuf {
+        self.states.join(id)
+    }
+
+    /// Where the Sentry of the task `id` takes questions (`createControlSocket` in
+    /// `runsc/sandbox/sandbox.go`).
+    pub fn control_socket(&self, id: &str) -> PathBuf {
+        self.state(id).join(format!("runsc-{id}.sock"))
+    }
+
     /// Makes the sandbox and starts nothing in it.
     pub fn create(&self, id: &str, bundle: &Path, streams: Streams) -> Command {
-        let mut command = self.command("create");
+        let mut command = self.command("create", id);
         command.arg("--bundle").arg(bundle).arg(id);
         command
             .stdin(streams.stdin)
@@ -51,21 +66,21 @@ impl Runsc {
     }
 
     pub fn start(&self, id: &str) -> Command {
-        self.short("start", &[id])
+        self.short("start", id, &[id])
     }
 
     /// Prints the exit status that the sandbox reports. A separate command,
     /// because `runsc run` can report another one as the workload's (GV12).
     pub fn wait(&self, id: &str) -> Command {
-        self.short("wait", &[id])
+        self.short("wait", id, &[id])
     }
 
     pub fn delete(&self, id: &str) -> Command {
-        self.short("delete", &["--force", id])
+        self.short("delete", id, &["--force", id])
     }
 
-    fn short(&self, verb: &str, arguments: &[&str]) -> Command {
-        let mut command = self.command(verb);
+    fn short(&self, verb: &str, id: &str, arguments: &[&str]) -> Command {
+        let mut command = self.command(verb, id);
         command
             .args(arguments)
             .stdin(Stdio::null())
@@ -76,14 +91,14 @@ impl Runsc {
 
     /// The helper's own environment never reaches `runsc`: a variable in it could
     /// choose the programs that `runsc` runs (GV18).
-    fn command(&self, verb: &str) -> Command {
+    fn command(&self, verb: &str, id: &str) -> Command {
         let mut command = Command::new(&self.program);
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .current_dir("/")
             .arg("--root")
-            .arg(&self.state)
+            .arg(self.state(id))
             .args(FLAGS)
             .arg(verb);
         command

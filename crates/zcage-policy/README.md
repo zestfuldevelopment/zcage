@@ -10,7 +10,9 @@ pub fn decide(state: State, request: &Request) -> Outcome
 [`src/contract.rs`](src/contract.rs). Those definitions are copied from the
 [decision contract](../../docs/design/decision-contract.md). It covers the
 decision rules in SEC-AUTH-001 and SEC-POL-002 and the interface in
-SEC-PLAT-001. Nothing in zcage calls `decide` yet, so it protects nothing yet.
+SEC-PLAT-001. Only
+[`zcage-authorize`](../zcage-authorize/README.md) calls `decide`, and nothing
+enforces its orders yet, so it protects nothing yet.
 
 A policy that names an unknown right is refused whole, with `policy_invalid`.
 

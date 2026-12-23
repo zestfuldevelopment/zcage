@@ -71,6 +71,15 @@ fn all() -> Vec<(&'static str, Value)> {
                 code: 7,
             },
         ),
+        (
+            "signalled",
+            Outcome::Signalled {
+                started,
+                ended,
+                signal: 9,
+                core_dumped: false,
+            },
+        ),
         ("timed-out", time_limit(at(24), Some(LIMIT))),
         ("timed-out-unrecorded", time_limit(at(24), None)),
         ("exit-unknown", Outcome::Unknown { started, ended }),
@@ -117,7 +126,7 @@ fn the_records_are_the_checked_fixtures() {
 fn only_a_reported_status_is_an_exit_status() {
     for (name, record) in all() {
         let status = &record["body"]["exit_status"]["status"];
-        let want = if name == "exited" {
+        let want = if ["exited", "signalled"].contains(&name) {
             json!("present")
         } else {
             json!("absent")

@@ -1,0 +1,907 @@
+//! The cases of `sandbox-cases.txt`. Each says what it saw, or fails.
+
+use crate::machine::{
+    Asked, Host, INSTALLED, LIMITS, Machine, Outcome, Ran as Launched, at, field, group, host,
+    processes, snapshot, store, task, want,
+};
+use serde_json::Value;
+use std::cell::RefCell;
+use std::fs::{self, Permissions};
+use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use zcage_authorize::authorize;
+use zcage_helper::order::CAPS;
+use zcage_helper::spec::WORKLOAD;
+use zcage_launcher::helper::{End, receive};
+use zcage_launcher::inputs::Why;
+use zcage_protocol::message::{Ending, Reason, Reply};
+use zcage_protocol::stream::{Name, Sender};
+use zcage_sandbox_tests::list::{Ran, faults, parse};
+use zcage_sandbox_tests::running::{facts, has_environment, judge as judge_running};
+use zcage_sandbox_tests::trace::{Seen, judge};
+
+const LIST: &str = include_str!("../../zcage-helper/sandbox-cases.txt");
+
+/// `runsc wait` can miss the status of a task that ends at once, so each one that
+/// must report its status lasts a while. Nothing promises how soon `runsc wait`
+/// asks, so this is far more than the 0.1 seconds that it took.
+const LAST: &str = "wait=10";
+
+pub struct All {
+    pub machine: Machine,
+    ran: Vec<Ran>,
+    /// Every launch's records, for the audit check.
+    records: Vec<Vec<Value>>,
+    /// What was still there after some launch.
+    pub left: Vec<String>,
+}
+
+/// Whether every listed case ran and passed, and no other one ran.
+pub fn run_all() -> Outcome<bool> {
+    let image = Path::new(zcage_helper::guard::IMAGE_DATA);
+    let variable = |name: &str| std::env::var_os(name);
+    if zcage_helper::guard::only_on_a_disposable_machine(variable, image).is_err() {
+        return Err("this is no GitHub-hosted machine".to_owned());
+    }
+    let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let new = |out: &PathBuf| {
+        Ok::<_, String>(All {
+            machine: Machine::new(out.clone())?,
+            ran: Vec::new(),
+            records: Vec::new(),
+            left: Vec::new(),
+        })
+    };
+    let (plain, checker, out) = match &arguments[..] {
+        [short, count, out] if short == "short-tasks" => {
+            let count = count.to_str().and_then(|c| c.parse().ok());
+            let count = count.filter(|c| (1..=2000).contains(c));
+            return new(out)?.short_tasks(count.ok_or("not a count from 1 to 2000")?);
+        }
+        [plain, checker, out] => (plain, checker, out),
+        _ => return Err("it takes three arguments".to_owned()),
+    };
+    let listed = parse(LIST)?;
+    let mut all = new(out)?;
+    all.statuses()?;
+    all.workload()?;
+    all.host_side()?;
+    all.denied()?;
+    all.changed_files()?;
+    all.conversations()?;
+    all.failures()?;
+    all.traces()?;
+    all.guards(plain)?;
+    all.records_valid(checker);
+    all.left.sort();
+    all.left.dedup();
+    let left = if all.left.is_empty() {
+        Ok("nothing was left after any launch".to_owned())
+    } else {
+        Err(all.left.join("; "))
+    };
+    all.case("teardown.nothing-left", left);
+
+    let mut table = String::new();
+    for case in &all.ran {
+        let wanted = listed.get(case.name).unwrap_or(&"not listed");
+        let (verdict, seen) = match &case.observed {
+            Ok(seen) => ("pass", seen),
+            Err(seen) => ("FAIL", seen),
+        };
+        let seen = seen.escape_debug();
+        table += &format!(
+            "{verdict} {}\n  expected: {wanted}\n  observed: {seen}\n",
+            case.name
+        );
+    }
+    let faults = faults(&listed, &all.ran);
+    for fault in &faults {
+        table += &format!("FAULT {fault}\n");
+    }
+    table += &format!(
+        "{} listed, {} ran, {} faults\n",
+        listed.len(),
+        all.ran.len(),
+        faults.len()
+    );
+    print!("{table}");
+    at("the evidence", fs::write(out.join("cases.txt"), table))?;
+    Ok(faults.is_empty())
+}
+
+impl All {
+    pub fn case(&mut self, name: &'static str, observed: Outcome<String>) {
+        eprintln!("{name}: {observed:?}");
+        self.ran.push(Ran { name, observed });
+    }
+
+    /// A new folder of the caller's with one file.
+    pub fn folder(&self, name: &str) -> Outcome<PathBuf> {
+        let folder = self.machine.base.join(name);
+        at("a folder", fs::create_dir(&folder))?;
+        at(
+            "a file",
+            fs::write(folder.join(format!("only-{name}.txt")), name),
+        )?;
+        Ok(folder)
+    }
+
+    /// Launches, keeps the records, and looks at what is left.
+    pub fn launch(&mut self, asked: &Asked, look: impl FnOnce()) -> Outcome<Launched> {
+        let ran = self.machine.launch(asked, look)?;
+        self.after(&ran.records, ran.helper)?;
+        Ok(ran)
+    }
+
+    pub fn after(&mut self, records: &[Value], helper: Option<i32>) -> Outcome<()> {
+        self.records.push(records.to_vec());
+        if helper != Some(0) {
+            self.left.push(format!("the helper ended with {helper:?}"));
+        }
+        let left = self.machine.left()?;
+        self.left.extend(left);
+        Ok(())
+    }
+
+    fn workload(&mut self) -> Outcome<()> {
+        let folder = self.folder("work")?;
+        at("a folder", fs::create_dir(folder.join("sub")))?;
+        at("a file", fs::write(folder.join("sub/tool"), "#!tool\n"))?;
+        let tool = Permissions::from_mode(0o700);
+        at("a mode", fs::set_permissions(folder.join("sub/tool"), tool))?;
+        at("a link", symlink("sub/tool", folder.join("link")))?;
+        let before = snapshot(&folder)?;
+        let command = [
+            "/probe",
+            LAST,
+            "read=/in",
+            "change=/in",
+            "make=/in",
+            "make=/in/source",
+            "make=/",
+            "net",
+            "env",
+            "ids",
+            "fill=/tmp:4194304",
+            "fifo=/tmp",
+            "forks=64",
+            "exit=7",
+        ];
+        let ran = self.launch(&Asked::new(&folder, &command), || ())?;
+        let lines = |step: &str| -> Vec<&str> {
+            let step = format!("{step}: ");
+            ran.stdout
+                .lines()
+                .filter_map(|l| l.strip_prefix(&step))
+                .collect()
+        };
+        let exactly = |step: &str, wanted: &[&str]| {
+            let seen = lines(step);
+            want(seen == wanted, format!("{seen:?}")).map(|()| seen.join(", "))
+        };
+        let refused = |step: &str, count: usize, skip: &str| {
+            let mut seen = lines(step);
+            seen.retain(|l| !l.starts_with(skip));
+            let all = seen.iter().all(|l| l.contains(" refused: "));
+            want(all && seen.len() == count, format!("{seen:?}")).map(|()| seen.join(", "))
+        };
+
+        let copies = exactly(
+            "read",
+            &[
+                "list /in ok",
+                "/in/source folder 755",
+                "/in/source/link link to sub/tool",
+                "/in/source/only-work.txt file 444 4 work",
+                "/in/source/sub folder 755",
+                "/in/source/sub/tool file 555 7 #!tool\\n",
+            ],
+        );
+        let written = refused("change", 8, "list ").and_then(|seen| {
+            let made = lines("make").into_iter().filter(|l| l.contains(" in /in"));
+            let made: Vec<&str> = made.collect();
+            let all = made.iter().all(|l| l.contains(" refused: "));
+            want(all && made.len() == 4, format!("{made:?}")).map(|()| seen)
+        });
+        let root: Vec<&str> = lines("make")
+            .into_iter()
+            .filter(|l| l.contains(" in / "))
+            .collect();
+        let root = want(
+            root.len() == 2 && root.iter().all(|l| l.contains(" refused: ")),
+            format!("{root:?}"),
+        )
+        .map(|()| root.join(", "));
+        let network = want(
+            lines("net").first() == Some(&"interfaces lo"),
+            format!("{:?}", lines("net")),
+        )
+        // Without a route both are refused at once. Silence is no refusal.
+        .and_then(|()| {
+            let refusals = &lines("net")[1..];
+            let no_route = refusals.iter().all(|l| l.ends_with("(os error 101)"));
+            want(no_route, format!("{refusals:?}"))
+        })
+        .and_then(|()| refused("net", 2, "interfaces "));
+        let environment = lines("env");
+        let exact = has_environment(&environment, &["PATH=/", "HOME=/"], &command);
+        let environment = want(exact, format!("{environment:?}"))
+            .map(|()| "PATH and HOME, and the order's arguments".to_owned());
+        let number = |step: &str, word: usize| -> Option<u64> {
+            lines(step).first()?.split(' ').nth(word)?.parse().ok()
+        };
+        let forks = want(
+            number("forks", 0).is_some_and(|n| n > 0 && n < LIMITS.processes.into()),
+            format!("{:?}", lines("forks")),
+        )
+        .and_then(|()| refused("forks", 1, "-"));
+        let size = want(
+            number("fill", 1).is_some_and(|n| n > 0 && n <= LIMITS.scratch_bytes),
+            format!("{:?}", lines("fill")),
+        )
+        .and_then(|()| refused("fill", 1, "-"));
+        let pipe = refused("fifo", 1, "-");
+        let status = match ran.end {
+            End::Ended(Ending::Exited(7)) => Ok("exited with 7".to_owned()),
+            ref other => Err(format!("{other:?}")),
+        };
+        let after = snapshot(&folder)?;
+        let original = want(before == after, format!("{before:?} became {after:?}"))
+            .map(|()| format!("{} entries unchanged", before.len()));
+        let apart = want(ran.stderr.is_empty(), format!("{:?}", ran.stderr)).and_then(|()| {
+            let known = [
+                "read", "change", "make", "net", "env", "ids", "fill", "fifo", "forks",
+            ];
+            let other = ran.stdout.lines().find(|l| {
+                let step = l.split_once(": ").map(|s| s.0);
+                !step.is_some_and(|s| known.contains(&s))
+            });
+            want(other.is_none(), format!("{other:?}"))?;
+            Ok("every line of the output is the probe's, and its error stream is empty".to_owned())
+        });
+        for (name, observed) in [
+            ("run.reads-copies", copies),
+            ("run.copy-write-refused", written),
+            ("run.root-write-refused", root),
+            ("run.no-network", network),
+            ("run.fork-limit", forks),
+            ("run.environment-exact", environment),
+            ("run.tmp-size", size),
+            ("run.system-call-refused", pipe),
+            ("run.exit-status", status),
+            ("run.original-unchanged", original),
+            ("host.streams-apart", apart),
+        ] {
+            self.case(name, observed);
+        }
+        Ok(())
+    }
+
+    fn host_side(&mut self) -> Outcome<()> {
+        let folder = self.folder("host")?;
+        let seen = RefCell::new(Err("nobody looked".to_owned()));
+        let command = ["/probe", LAST];
+        self.launch(&Asked::new(&folder, &command), || {
+            *seen.borrow_mut() = host("sandbox");
+        })?;
+        let seen: Outcome<Host> = seen.into_inner();
+        let limits = seen.clone().and_then(|h| {
+            let wanted = [
+                ("cpu.max", "100000 100000".to_owned()),
+                ("memory.max", LIMITS.memory_bytes.to_string()),
+                ("memory.swap.max", "0".to_owned()),
+            ];
+            let same = wanted.iter().all(|(f, v)| h.limits.get(*f) == Some(v));
+            let processes = h.limits.get("pids.max").is_some_and(|v| v != "max");
+            want(same && processes, format!("{:?}", h.limits))?;
+            Ok(format!("{:?}", h.limits))
+        });
+        let who = |status: &String| {
+            let get = |name| field(status, name);
+            format!(
+                "{} uid {} rights {}",
+                get("Name"),
+                get("Uid"),
+                get("CapEff")
+            )
+        };
+        let identities = seen.clone().and_then(|h| {
+            let all: Vec<String> = h.processes.iter().map(who).collect();
+            let mut files = 0;
+            let mut sentry = 0;
+            for status in &h.processes {
+                let users = field(status, "Uid");
+                let mut users = users.split(' ');
+                let user = users.next().and_then(|u| u.parse::<u32>().ok());
+                let same = users.all(|u| u.parse().ok() == user);
+                let locked = field(status, "NoNewPrivs") == "1";
+                match user {
+                    Some(65534) if same => sentry += 1,
+                    // The file server's user is the second of the task's three.
+                    Some(u) if same && locked && u >= 900_000 && u % 3 == 1 => files += 1,
+                    _ => return Err(format!("not planned: {all:?}")),
+                }
+            }
+            want(files > 0 && sentry > 0, format!("one is missing: {all:?}"))?;
+            Ok(all.join(", "))
+        });
+        let groups = seen.and_then(|h| {
+            let all: Vec<String> = h.processes.iter().map(|s| field(s, "Groups")).collect();
+            let none = all.iter().all(String::is_empty);
+            want(none && !all.is_empty(), format!("{all:?}"))?;
+            Ok(format!("{} processes without a group", all.len()))
+        });
+        self.case("host.limits-read-back", limits);
+        self.case("host.identities", identities);
+        self.case("host.groups-empty", groups);
+        let running = self.while_running();
+        self.case("host.while-running", running);
+        let bounded = self.copies_bounded();
+        self.case("host.copies-bounded", bounded);
+        let writer = self.writer_limits();
+        self.case("host.writer-limits", writer);
+        Ok(())
+    }
+
+    /// Expected values: `running.rs`.
+    fn while_running(&mut self) -> Outcome<String> {
+        const WAIT: Duration = Duration::from_secs(20);
+        let folder = self.folder("running")?;
+        let seen = Mutex::new(None);
+        let command = ["/probe", "ids", "wait=20"];
+        let ran = self.machine.launch_and_watch(
+            &Asked::new(&folder, &command),
+            || (),
+            || {
+                let since = Instant::now();
+                // The Sentry may still do something for the first output.
+                sleep(Duration::from_secs(1));
+                let all = processes();
+                *seen.lock().unwrap() = Some((all, since.elapsed()));
+            },
+        )?;
+        self.after(&ran.records, ran.helper)?;
+        let seen = seen.into_inner().map_err(|e| e.to_string())?;
+        let (all, took) = seen.ok_or("the task wrote nothing")?;
+        let all = all?;
+        let lines: Vec<String> = all.iter().map(facts).collect();
+        let evidence = self.machine.out.join("processes-while-running.txt");
+        at("the evidence", fs::write(evidence, lines.join("\n") + "\n"))?;
+        // It was still waiting when the last file had been read.
+        want(took < WAIT, format!("looking took {took:?}"))?;
+        let ended = matches!(ran.end, End::Ended(Ending::Exited(0)));
+        want(ended, format!("{:?}", ran.end))?;
+        // The file server's user is the second of the task's three.
+        let files = all.iter().find_map(|p| {
+            let user = field(p.threads.first()?, "Uid");
+            let user: u32 = user.split(' ').next()?.parse().ok()?;
+            (user >= 900_000 && user % 3 == 1).then_some(user)
+        });
+        let files = files.ok_or_else(|| format!("no file server: {lines:?}"))?;
+        let map = format!("0 {files} 1 {WORKLOAD} {} 1", files + 1);
+        judge_running(&all, files, &map)
+    }
+
+    fn copies_bounded(&mut self) -> Outcome<String> {
+        let folder = self.folder("many")?;
+        // The folder and its first file are entries as well.
+        let target = "t".repeat(4095);
+        for n in 0..CAPS.input_entries - 2 {
+            at("a link", symlink(&target, folder.join(n.to_string())))?;
+        }
+        let mount = RefCell::new(String::new());
+        let command = ["/probe", LAST];
+        let mut asked = Asked::new(&folder, &command);
+        asked.limits.input_entries = CAPS.input_entries;
+        let ran = self.launch(&asked, || {
+            if let Ok(host) = host("sandbox") {
+                *mount.borrow_mut() = host.mount;
+            }
+        })?;
+        let mount = mount.into_inner();
+        let ended = matches!(ran.end, End::Ended(Ending::Exited(0)));
+        want(ended, format!("{:?}", ran.end))?;
+        let options = mount.split(" - ").nth(1).unwrap_or_default();
+        let bounded = ["size=", "nr_inodes=10001", "noswap", "ro,"]
+            .iter()
+            .all(|o| options.contains(o));
+        want(bounded, format!("the mount: {mount}"))?;
+        Ok(format!("{} entries, {options}", CAPS.input_entries))
+    }
+
+    fn writer_limits(&mut self) -> Outcome<String> {
+        let folder = self.folder("writer")?;
+        let helper = self.machine.helper(&[])?;
+        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let input = helper.ask(order)?;
+        // It has had no input yet.
+        let seen = host("writer");
+        drop(input);
+        let (_, status, records) = helper.finish()?;
+        self.after(&records, status)?;
+        let seen = seen?;
+        let limited = seen
+            .limits
+            .values()
+            .all(|v| v != "max" && !v.starts_with("max "));
+        want(limited, format!("{:?}", seen.limits))?;
+        want(seen.limits["memory.swap.max"] == "0", "it may swap")?;
+        let [only] = &seen.processes[..] else {
+            return Err(format!("{} processes", seen.processes.len()));
+        };
+        let user = field(only, "Uid");
+        let user = user.split(' ').next().and_then(|u| u.parse::<u32>().ok());
+        want(
+            user.is_some_and(|u| u >= 900_000 && u % 3 == 0),
+            field(only, "Uid"),
+        )?;
+        want(field(only, "Groups").is_empty(), "it has groups")?;
+        Ok(format!("{:?}, uid {}", seen.limits, field(only, "Uid")))
+    }
+
+    /// Launches and wants exactly this refusal, with nothing started.
+    fn refused(&mut self, asked: &Asked, reason: Reason) -> Outcome<String> {
+        let ran = self.launch(asked, || ())?;
+        want(
+            matches!(ran.end, End::Refused(r) if r == reason),
+            format!("{:?} and not {}", ran.end, reason.name()),
+        )?;
+        nothing_started(&ran.log, &ran.records)?;
+        Ok(reason.name().to_owned())
+    }
+
+    fn denied(&mut self) -> Outcome<()> {
+        let folder = self.folder("denied")?;
+        let policy = match authorize(&store(&folder, false)?, &["source"]) {
+            Err(refusal) => Ok(format!("no order: {:?}", refusal.why())),
+            Ok(_) => Err("there is an order".to_owned()),
+        };
+        self.case("deny.policy", policy);
+
+        let command = ["/probe", LAST];
+        let mut asked = Asked::new(&folder, &command);
+        asked.change = |order| {
+            let g = &mut order.granted;
+            g.decided_at_ms -= 1_000_000;
+            g.requested_expires_at_ms -= 1_000_000;
+            g.expires_at_ms -= 1_000_000;
+        };
+        let expired = self.refused(&asked, Reason::Expired);
+        self.case("deny.expired-order", expired);
+
+        let mut asked = Asked::new(&folder, &command);
+        asked.limits.memory_bytes = CAPS.memory_bytes + 1;
+        let over = self.refused(&asked, Reason::OverCap);
+        self.case("deny.over-cap", over);
+
+        // The grant lasts five minutes and the task may take ten.
+        let mut asked = Asked::new(&folder, &command);
+        asked.limits.wall_ms = CAPS.wall_ms;
+        let outlasts = self.refused(&asked, Reason::OutlastsGrant);
+        self.case("deny.outlasts-grant", outlasts);
+
+        let group0 = self.group0_file();
+        self.case("deny.group0-file", group0);
+
+        // Not the machine's first user namespace, but all of its users.
+        let mut asked = Asked::new(&folder, &command);
+        asked.before = &[
+            "sh",
+            "-c",
+            include_str!("in-user-namespace.sh"),
+            "/run/zcage-tests/wait",
+        ];
+        let noswap = self.refused(&asked, Reason::Noswap);
+        self.case("deny.noswap", noswap);
+
+        let writer = self.writer_group0();
+        self.case("deny.writer-group0", writer);
+        Ok(())
+    }
+
+    fn group0_file(&mut self) -> Outcome<String> {
+        let folder = self.folder("group0")?;
+        let file = folder.join("root-group.txt");
+        at("a file", fs::write(&file, "x"))?;
+        self.machine
+            .root(["chown".as_ref(), "0:0".as_ref(), file.as_os_str()])?;
+        self.machine
+            .root(["chmod".as_ref(), "0640".as_ref(), file.as_os_str()])?;
+        let command = ["/probe", LAST];
+        let ran = self.launch(&Asked::new(&folder, &command), || ())?;
+        let End::InputNotSent(unsent) = &ran.end else {
+            return Err(format!("{:?}", ran.end));
+        };
+        let named = unsent.why == Why::Unreadable && unsent.entry.ends_with(b"root-group.txt");
+        want(named, format!("{unsent:?}"))?;
+        nothing_started(&ran.log, &ran.records)?;
+        Ok(format!("{:?}: {}", unsent.why, unsent.entry.escape_ascii()))
+    }
+
+    /// It refuses with 2 before it reads anything. The same user without group 0
+    /// gets as far as the input, which is empty, and ends with 1.
+    fn writer_group0(&mut self) -> Outcome<String> {
+        let writer = format!("{INSTALLED}/own/zcage-copy-writer");
+        let mut seen = Vec::new();
+        for (what, groups, wanted) in [
+            ("its own group", &["--regid", "0", "--clear-groups"][..], 2),
+            ("an extra group", &["--regid", "65533", "--groups", "0"], 2),
+            ("no group 0", &["--regid", "65533", "--clear-groups"], 1),
+        ] {
+            let folder = self.machine.base.join(format!("empty-{}", seen.len()));
+            at("a folder", fs::create_dir(&folder))?;
+            at(
+                "a mode",
+                fs::set_permissions(&folder, Permissions::from_mode(0o777)),
+            )?;
+            let mut words = vec!["setpriv", "--reuid", "65533"];
+            words.extend(groups);
+            words.extend([&writer, "10", "10"]);
+            let (status, _) = self.machine.root_status(&folder, words)?;
+            want(status == Some(wanted), format!("{what}: {status:?}"))?;
+            seen.push(format!("{what}: {wanted}"));
+        }
+        Ok(seen.join(", "))
+    }
+
+    /// Changes one installed file, wants the refusal, and puts the file back.
+    fn changed(&mut self, path: &str, reason: Reason) -> Outcome<String> {
+        let folder = self.machine.base.join("denied");
+        let path = format!("{INSTALLED}/{path}");
+        let away = format!("{INSTALLED}-away");
+        self.machine.root(["mv", "-T", &path, &away])?;
+        let changed = if reason == Reason::ReleaseMissing {
+            Ok(())
+        } else {
+            self.with_one_byte_changed(&away, &path)
+        };
+        let command = ["/probe", LAST];
+        let result = changed.and_then(|()| self.refused(&Asked::new(&folder, &command), reason));
+        // Without this, every later case would show nothing.
+        self.machine.root(["mv", "-T", "-f", &away, &path])?;
+        result.map(|seen| format!("{seen}: {path}"))
+    }
+
+    fn with_one_byte_changed(&self, from: &str, to: &str) -> Outcome<()> {
+        let mut content = at("the file", fs::read(from))?;
+        *content.last_mut().ok_or("the file is empty")? ^= 1;
+        let temporary = self.machine.base.join("changed");
+        at("the file", fs::write(&temporary, content))?;
+        let temporary = temporary.as_os_str();
+        let install = ["install", "-m", "0755", "-o", "0", "-g", "0"].map(AsRef::as_ref);
+        let install = install.into_iter().chain([temporary, to.as_ref()]);
+        self.machine.root(install).map(|_| ())
+    }
+
+    fn changed_files(&mut self) -> Outcome<()> {
+        for (name, path, reason) in [
+            ("deny.runsc-changed", "gvisor/runsc", Reason::ReleaseChanged),
+            (
+                "deny.companion-changed",
+                "gvisor/gvisor-bin/gvisor_sentry",
+                Reason::ReleaseChanged,
+            ),
+            (
+                "deny.image-changed",
+                "own/image/probe",
+                Reason::ReleaseChanged,
+            ),
+            ("deny.runsc-missing", "gvisor/runsc", Reason::ReleaseMissing),
+        ] {
+            let seen = self.changed(path, reason);
+            self.case(name, seen);
+        }
+        Ok(())
+    }
+
+    /// Sends `stream` as the input and wants it refused.
+    fn stream_refused(&mut self, stream: &[u8]) -> Outcome<String> {
+        let folder = self.machine.base.join("denied");
+        let helper = self.machine.helper(&[])?;
+        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let mut input = helper.ask(order)?;
+        // The writer may refuse it before it has read all of it.
+        let _ = input.write_all(stream);
+        drop(input);
+        let (reply, _) = at("the reply", receive(&helper.stream))?;
+        let (log, status, records) = helper.finish()?;
+        self.after(&records, status)?;
+        want(
+            reply == Reply::Refused(Reason::InputRefused),
+            format!("{reply:?}"),
+        )?;
+        nothing_started(&log, &records)?;
+        Ok("input_refused".to_owned())
+    }
+
+    fn conversations(&mut self) -> Outcome<()> {
+        let stream = |inner: &[u8]| -> Outcome<Vec<u8>> {
+            let mut to = Sender::new(Vec::new());
+            let name = |n| Name::new(n).ok_or("a name");
+            at("a stream", to.enter(name(b"source")?))?;
+            at("a stream", to.enter(name(inner)?))?;
+            at("a stream", to.leave())?;
+            at("a stream", to.leave())?;
+            at("a stream", to.end())
+        };
+        // No sender can send `..`, so another name of that length is changed.
+        let mut parent = stream(b"zz")?;
+        let place = parent
+            .windows(2)
+            .position(|w| w == b"zz")
+            .ok_or("the name")?;
+        parent[place..place + 2].copy_from_slice(b"..");
+        let seen = self.stream_refused(&parent);
+        self.case("deny.stream-parent-name", seen);
+        let whole = stream(b"zz")?;
+        let seen = self.stream_refused(&whole[..whole.len() - 1]);
+        self.case("deny.stream-cut-short", seen);
+
+        let gone = self.launcher_gone(&whole);
+        self.case("deny.launcher-gone", gone);
+        Ok(())
+    }
+
+    fn launcher_gone(&mut self, stream: &[u8]) -> Outcome<String> {
+        let folder = self.machine.base.join("denied");
+        let helper = self.machine.helper(&[])?;
+        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let mut input = helper.ask(order)?;
+        at("the input", input.write_all(stream))?;
+        drop(input);
+        let (reply, _) = at("the reply", receive(&helper.stream))?;
+        want(reply == Reply::Ready, format!("{reply:?}"))?;
+        let there = group("sandbox")?.is_dir();
+        // This closes the socket without a word.
+        let (log, status, records) = helper.finish()?;
+        self.after(&records, status)?;
+        want(there, "there was no sandbox to end")?;
+        want(log.contains("result: Refused(LauncherGone)"), &log)?;
+        nothing_started(&log, &records)?;
+        Ok("launcher_gone".to_owned())
+    }
+
+    fn failures(&mut self) -> Outcome<()> {
+        let folder = self.folder("fails")?;
+        let ran = self.launch(&Asked::new(&folder, &["/missing"]), || ())?;
+        let missing = matches!(ran.end, End::Ended(Ending::Unknown));
+        let missing = want(missing, format!("{:?}", ran.end)).map(|()| "unknown".to_owned());
+        self.case("fail.after-copies", missing);
+
+        let mut asked = Asked::new(&folder, &["/probe", "wait=60"]);
+        // The start counts as well, and nothing promises how long that takes.
+        asked.limits.wall_ms = 15_000;
+        let ran = self.launch(&asked, || ())?;
+        let limit = want(
+            matches!(ran.end, End::Ended(Ending::TimeLimit)),
+            format!("{:?}", ran.end),
+        )
+        .and_then(|()| {
+            let last = outcome(&ran.records).ok_or("no outcome")?;
+            let body = &last["body"];
+            want(body["cause"]["value"] == "cancelled", body)?;
+            let named = &body["cancellation_event_id"]["value"];
+            let there = ran.records.iter().any(|r| r["event_id"] == *named);
+            want(there, "the record of the time limit is missing")?;
+            Ok(format!(
+                "cancelled after {} us",
+                body["elapsed_us"]["value"]
+            ))
+        });
+        self.case("fail.time-limit", limit);
+        Ok(())
+    }
+
+    fn traces(&mut self) -> Outcome<()> {
+        let success = self.traced("success", |all, folder, look| {
+            let command = ["/probe", LAST, "read=/in"];
+            let ran = all.launch(&Asked::new(folder, &command), look)?;
+            want(
+                matches!(ran.end, End::Ended(Ending::Exited(0))),
+                format!("{:?}", ran.end),
+            )
+        });
+        let refused = self.traced("refused", |all, folder, look| {
+            let helper = all.machine.helper(&[])?;
+            let (order, _) = all.machine.order(&Asked::new(folder, &["/probe"]))?;
+            let mut input = helper.ask(order)?;
+            look();
+            // One good file, and then no end.
+            let mut to = Sender::new(Vec::new());
+            at("a stream", to.enter(Name::new(b"source").ok_or("a name")?))?;
+            let file = Name::new(b"only-refused.txt").ok_or("a name")?;
+            to.file(file, false, 1, &mut &b"x"[..], || true)
+                .map_err(|e| format!("a stream: {e:?}"))?;
+            let sent = at("a stream", to.leave().and_then(|()| to.end()))?;
+            at("the input", input.write_all(&sent[..sent.len() - 1]))?;
+            drop(input);
+            let (reply, _) = at("the reply", receive(&helper.stream))?;
+            let (log, status, records) = helper.finish()?;
+            all.after(&records, status)?;
+            want(
+                reply == Reply::Refused(Reason::InputRefused),
+                format!("{reply:?}"),
+            )?;
+            nothing_started(&log, &records)
+        });
+        let failed = self.traced("fails-late", |all, folder, look| {
+            let ran = all.launch(&Asked::new(folder, &["/missing"]), look)?;
+            want(
+                matches!(ran.end, End::Ended(Ending::Unknown)),
+                format!("{:?}", ran.end),
+            )
+        });
+        // Every trace that can be used had both controls.
+        let traces = [&success, &refused, &failed];
+        let control = traces.iter().find_map(|t| t.as_ref().err());
+        let control = match control {
+            None => Ok("both opens by root were seen in 3 of 3 traces".to_owned()),
+            Some(why) => Err(why.clone()),
+        };
+        self.case("trace.control", control);
+        for (name, seen) in [
+            ("trace.success", success),
+            ("trace.refused", refused),
+            ("trace.fail-after-copies", failed),
+        ] {
+            let verdict = seen.and_then(|seen| {
+                want(
+                    seen.as_root.is_empty(),
+                    format!("BY ROOT: {:?}", seen.as_root),
+                )?;
+                // Nothing at all would mean that the trace looked elsewhere.
+                want(
+                    !seen.by_others.is_empty(),
+                    "no open of a task file was seen",
+                )?;
+                let mut users: Vec<u32> = seen.by_others.iter().map(|o| o.uid).collect();
+                users.sort_unstable();
+                users.dedup();
+                let count = seen.by_others.len();
+                Ok(format!(
+                    "{count} opens by the users {users:?}, none by root"
+                ))
+            });
+            self.case(name, verdict);
+        }
+
+        let tracing = self.machine.trace("cut-short")?;
+        let (trace, controls) = self.machine.end_trace(tracing, true)?;
+        let cut = match judge(&trace, &controls, &Default::default()) {
+            Err(why) => Ok(why),
+            Ok(_) => Err("it was accepted".to_owned()),
+        };
+        self.case("trace.incomplete-fails", cut);
+        Ok(())
+    }
+
+    /// Traces a whole launch of a new folder. `launch` gets something to call while
+    /// the copies are there.
+    fn traced(
+        &mut self,
+        name: &str,
+        launch: impl FnOnce(&mut All, &Path, &mut dyn FnMut()) -> Outcome<()>,
+    ) -> Outcome<Seen> {
+        let folder = self.folder(name)?;
+        let tracing = self.machine.trace(name)?;
+        let device = RefCell::new(None);
+        let mut look = || {
+            // While the writer waits for its input, there is no sandbox yet.
+            let seen = host("sandbox").or_else(|_| host("writer"));
+            *device.borrow_mut() = seen.ok().and_then(|h| h.device);
+        };
+        let launched = launch(self, &folder, &mut look);
+        let (trace, controls) = self.machine.end_trace(tracing, false)?;
+        launched?;
+        let copies = device.into_inner().ok_or("the copies were not seen")?;
+        let seen = judge(&trace, &controls, &task(&folder, Some(copies))?)?;
+        let kept = self.machine.out.join(format!("trace-{name}.txt"));
+        at("the evidence", fs::write(kept, seen.evidence()))?;
+        Ok(seen)
+    }
+
+    fn guards(&mut self, plain: &Path) -> Outcome<()> {
+        let helper = format!("{INSTALLED}/zcage-helper");
+        for (name, variables) in [
+            (
+                "guard.not-github",
+                &["RUNNER_ENVIRONMENT=github-hosted"][..],
+            ),
+            (
+                "guard.self-hosted",
+                &["GITHUB_ACTIONS=true", "RUNNER_ENVIRONMENT=self-hosted"],
+            ),
+        ] {
+            let mut words = vec!["env", "-i"];
+            words.extend(variables);
+            words.extend([&helper, "/run/zcage-tests/never"]);
+            let seen = self.machine.root_status(Path::new("/"), words);
+            let seen = seen.and_then(|(status, said)| {
+                let named = said.trim_end() == "helper: refused: not_disposable";
+                want(status == Some(2) && named, format!("{status:?}: {said}"))?;
+                Ok("not_disposable, status 2".to_owned())
+            });
+            self.case(name, seen);
+        }
+        let there = |name: &str| plain.join(name).exists();
+        let absent = want(there("zcage-copy-writer"), "there is no normal build")
+            .and_then(|()| want(!there("zcage-helper"), "a normal build has the helper"))
+            .map(|()| "a normal build has no zcage-helper".to_owned());
+        self.case("guard.no-feature", absent);
+        Ok(())
+    }
+
+    fn records_valid(&mut self, checker: &Path) {
+        let seen = self.check_records(checker);
+        self.case("host.records-valid", seen);
+    }
+
+    fn check_records(&self, checker: &Path) -> Outcome<String> {
+        let folder = self.machine.out.join("records");
+        at("the records", fs::create_dir(&folder))?;
+        let mut files = Vec::new();
+        let mut endings = Vec::new();
+        for (run, records) in self.records.iter().enumerate() {
+            let kinds: Vec<&str> = records
+                .iter()
+                .filter_map(|r| r["event_type"].as_str())
+                .collect();
+            for (n, record) in records.iter().enumerate() {
+                let in_order = record["producer"]["sequence"] == n + 1;
+                want(in_order, format!("launch {run} is out of order: {kinds:?}"))?;
+                let path = folder.join(format!("{run}-{n}.json"));
+                at("a record", fs::write(&path, record.to_string()))?;
+                files.push(path);
+            }
+            if records.iter().any(|r| r["phase"] == "intent") {
+                let last = outcome(records).ok_or(format!("launch {run} has no outcome"))?;
+                let result = |name: &str| last["body"][name]["value"].as_str().unwrap_or("unknown");
+                endings.push(format!("{} by {}", result("result"), result("cause")));
+            }
+        }
+        endings.sort();
+        endings.dedup();
+        for wanted in [
+            "not_started by setup_failed",
+            "terminated by cancelled",
+            "terminated by unknown",
+            "terminated by workload_exit",
+        ] {
+            want(
+                endings.iter().any(|e| e == wanted),
+                format!("no {wanted}: {endings:?}"),
+            )?;
+        }
+        let checked = at(
+            "the audit check",
+            Command::new(checker).args(&files).output(),
+        )?;
+        let said = String::from_utf8_lossy(&checked.stdout);
+        want(checked.status.success(), format!("rejected: {said}"))?;
+        Ok(format!(
+            "{} records accepted: {}",
+            files.len(),
+            endings.join(", ")
+        ))
+    }
+}
+
+pub fn outcome(records: &[Value]) -> Option<&Value> {
+    records.iter().find(|r| r["phase"] == "outcome")
+}
+
+/// The helper never got to the start, and no record says that something ran.
+fn nothing_started(log: &str, records: &[Value]) -> Outcome<()> {
+    want(!log.contains("helper: start: "), "something was started")?;
+    let ran = |r: &&Value| r["phase"] == "outcome" && r["body"]["result"]["value"] != "not_started";
+    want(
+        records.iter().find(ran).is_none(),
+        "a record says that it ran",
+    )
+}
