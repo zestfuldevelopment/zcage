@@ -1,6 +1,6 @@
 # zcage verification matrix
 
-**23 December 2026 · 55 planned requirements · ZB-M0 results recorded**
+**23 December 2026 · 56 planned requirements · ZB-M0 results recorded**
 
 [Security requirements](requirements.md) · [Threat model](threat-model.md) · [Architecture and delivery plan](milestones.md)
 
@@ -78,6 +78,7 @@ Record results separately for each applicable requirement, release revision, OS 
 | [SEC-PLAT-002](requirements.md#sec-plat-002) | Backend preflight | On both Linux CPUs exercise a permitted profile, then remove access to a required facility such as KVM or a delegated controller. Expect a refusal naming the gap, no workload marker and no host fallback. | Pending |
 | [SEC-PLAT-003](requirements.md#sec-plat-003) | Isolation supervisor | Repeat ZB-M1 isolation, network, quota, audit and cleanup checks on each CPU with matching images. Supply a mismatched image and require refusal before guest code runs. | Pending |
 | [SEC-PLAT-004](requirements.md#sec-plat-004) | Resource resolver | On both Linux CPUs open an allowed file, then try to reach an out-of-scope file through a symbolic link and another alias. Replace a path between the check and the open. Compare resolved identity with the grant and require denial outside scope. | Pending |
+| [SEC-PLAT-006](requirements.md#sec-plat-006) | Launcher | On both Linux CPUs, run a workload that exits with zcage's own refusal code and prints a perfect copy of a refusal. Confirm the caller's result does not change and the channel is not open inside the workload. Remove a required backend and expect refused, with the missing item named and no workload marker. Kill zcage before it sends any message, and again after it reports the launch going ahead. Confirm both are unresolved, neither a refusal nor a success. Close the channel before that report and confirm nothing starts. Close it after and confirm the audit still holds the outcome. Lose an exit status and confirm it is reported as unknown, neither as a refusal nor as a success. As the same user, ask later by request ID and confirm the answer matches the audit. As another user, and with an ID that has no record, expect unknown and nothing more. With one prerequisite removed and another that cannot be checked, ask which profiles can run. Confirm that no workload starts, that the answer names both prerequisites, and that a profile needing the unchecked one is reported as unknown, never as available. | Pending |
 
 ## ZB-M2
 
