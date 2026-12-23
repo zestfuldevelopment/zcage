@@ -107,6 +107,11 @@ fn main() {
         &ranges(&marks),
     );
     table(
+        "Joined to the character after them.",
+        "PREPEND",
+        &ranges(&property("auxiliary/GraphemeBreakProperty.txt", "Prepend")),
+    );
+    table(
         "`Extended_Pictographic`.",
         "PICTOGRAPHIC",
         &ranges(&property("emoji/emoji-data.txt", "Extended_Pictographic")),

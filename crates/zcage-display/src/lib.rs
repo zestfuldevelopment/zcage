@@ -14,7 +14,10 @@
 mod classes;
 mod tables;
 
-use classes::{hidden, joining_script, mark, pictographic, variation, variation_selector};
+use classes::{
+    hidden, joining_script, like_a_quotation_mark, mark, pictographic, prepends, variation,
+    variation_selector,
+};
 use std::fmt::Write;
 
 /// The narrowest terminal that rows are made for. A narrower one wraps them
@@ -41,6 +44,31 @@ const ZWJ: char = '\u{200d}';
 pub enum Stream {
     Out,
     Err,
+}
+
+/// A piece of a message from zcage.
+///
+/// Only a constant in the program can be [`Own`](Part::Own), so text that
+/// arrives while it runs has to be quoted:
+///
+/// ```
+/// use zcage_display::Part;
+/// let name = String::from("notes");
+/// let message = [Part::Own("cannot read "), Part::Quoted(name.as_bytes())];
+/// ```
+///
+/// ```compile_fail,E0597
+/// use zcage_display::Part;
+/// let name = String::from("notes");
+/// let message = [Part::Own(&name)];
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub enum Part<'a> {
+    /// zcage's own words. A newline in them starts a new row of the message.
+    Own(&'static str),
+    /// Text that zcage did not write, such as a file name. It is shown between
+    /// quotation marks, and nothing in it can end them or the row.
+    Quoted(&'a [u8]),
 }
 
 /// How zcage's own label is written.
@@ -108,14 +136,21 @@ impl Renderer {
         }
     }
 
-    /// Writes a message from zcage. It may quote a file name or other text that
-    /// zcage did not write, so it goes through the same rules.
-    pub fn zcage(&mut self, text: &str, shown: &mut String) {
+    /// Writes a message from zcage, on rows of its own.
+    pub fn zcage(&mut self, message: &[Part], shown: &mut String) {
+        let screen = &mut self.screen;
         let mut pending = Pending::new(Source::Zcage);
-        for c in text.chars() {
-            pending.unit(&mut self.screen, Unit::Char(c), shown);
+        for part in message {
+            match *part {
+                Part::Own(text) => {
+                    for c in text.chars() {
+                        pending.unit(screen, Unit::Char(c), shown);
+                    }
+                }
+                Part::Quoted(text) => pending.quote(screen, text, shown),
+            }
         }
-        pending.finish(&mut self.screen, shown);
+        pending.finish(screen, shown);
     }
 
     /// Shows what is still held for both streams and ends the last row. Call it
@@ -135,6 +170,8 @@ struct Pending {
     cr: bool,
     /// A joiner, until the character after it is known.
     joiner: Option<char>,
+    /// Inside quotation marks.
+    quoted: bool,
     /// A line of this source has a row and no newline yet.
     in_line: bool,
 }
@@ -147,6 +184,7 @@ impl Pending {
             length: 0,
             cr: false,
             joiner: None,
+            quoted: false,
             in_line: false,
         }
     }
@@ -201,6 +239,15 @@ impl Pending {
         }
         match unit {
             Unit::Byte(byte) => self.escape(screen, &format!("<byte {byte:02X}>"), shown),
+            // What would end a quotation or its row, or join the mark that ends it.
+            Unit::Char(c)
+                if self.quoted
+                    && (matches!(c, '\n' | '\r' | '\t')
+                        || like_a_quotation_mark(c)
+                        || prepends(c)) =>
+            {
+                self.code_point(screen, c, shown);
+            }
             Unit::Char('\n') => self.newline(screen, shown),
             Unit::Char('\r') => self.cr = true,
             Unit::Char('\t') => self.tab(screen, shown),
@@ -275,7 +322,21 @@ impl Pending {
         }
     }
 
-    fn finish(&mut self, screen: &mut Screen, shown: &mut String) {
+    fn quote(&mut self, screen: &mut Screen, text: &[u8], shown: &mut String) {
+        self.show_held(screen, shown);
+        // The marks are ours, and nothing is drawn onto them.
+        self.escape(screen, "\"", shown);
+        self.quoted = true;
+        for &byte in text {
+            self.byte(screen, byte, shown);
+        }
+        self.show_held(screen, shown);
+        self.escape(screen, "\"", shown);
+        self.quoted = false;
+    }
+
+    /// Shows what is waiting for more input that will not come.
+    fn show_held(&mut self, screen: &mut Screen, shown: &mut String) {
         self.cut_short(screen, shown);
         if let Some(joiner) = self.joiner.take() {
             self.code_point(screen, joiner, shown);
@@ -283,6 +344,10 @@ impl Pending {
         if std::mem::take(&mut self.cr) {
             self.code_point(screen, '\r', shown);
         }
+    }
+
+    fn finish(&mut self, screen: &mut Screen, shown: &mut String) {
+        self.show_held(screen, shown);
         if screen.row_of(self.source) {
             screen.end_row(shown);
         }
@@ -355,7 +420,12 @@ impl Screen {
             Source::Out => write!(shown, "out{mark} "),
             Source::Err => write!(shown, "err{mark} "),
             Source::Zcage => {
-                let mark = if pending.in_line { '+' } else { ':' };
+                // A row that carries a quotation on says so in its label.
+                let mark = match (pending.quoted, pending.in_line) {
+                    (true, _) => '"',
+                    (false, true) => '+',
+                    (false, false) => ':',
+                };
                 match self.style {
                     Style::Plain => write!(shown, "zcage{mark} "),
                     Style::ReversedLabel => {

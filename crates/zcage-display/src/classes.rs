@@ -1,6 +1,6 @@
 //! What kind of character each code point is, from the generated tables.
 
-use crate::tables::{HIDDEN, IDEOGRAPH, JOINING, MARKS, PICTOGRAPHIC, VARIANTS};
+use crate::tables::{HIDDEN, IDEOGRAPH, JOINING, MARKS, PICTOGRAPHIC, PREPEND, VARIANTS};
 use std::cmp::Ordering;
 
 fn place(c: char, first: u32, last: u32) -> Ordering {
@@ -28,6 +28,27 @@ pub(crate) fn hidden(c: char) -> bool {
 /// Drawn onto the character before it.
 pub(crate) fn mark(c: char) -> bool {
     within(MARKS, c)
+}
+
+/// Joined to the character after it, such as an Arabic number sign.
+pub(crate) fn prepends(c: char) -> bool {
+    within(PREPEND, c)
+}
+
+/// A double quotation mark, or something that looks like one.
+pub(crate) fn like_a_quotation_mark(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\u{2ba}'
+            | '\u{2ee}'
+            | '\u{5f4}'
+            | '\u{201c}'..='\u{201f}'
+            | '\u{2033}'
+            | '\u{2036}'
+            | '\u{3003}'
+            | '\u{301d}'..='\u{301f}'
+            | '\u{ff02}'
+    )
 }
 
 pub(crate) fn pictographic(c: char) -> bool {

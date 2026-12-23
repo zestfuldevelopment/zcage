@@ -1,6 +1,6 @@
 //! The bytes a terminal gets (SEC-OUT-002).
 
-use zcage_display::{MIN_COLUMNS, Renderer, Stream, Style};
+use zcage_display::{MIN_COLUMNS, Part, Renderer, Stream, Style};
 
 use Stream::{Err, Out};
 use Style::{Plain, ReversedLabel};
@@ -25,10 +25,21 @@ fn narrow(text: &str) -> String {
     show(40, Plain, &[(Out, text.as_bytes())])
 }
 
-fn message(columns: u16, style: Style, text: &str) -> String {
+/// A message of zcage's own words.
+fn message(columns: u16, style: Style, text: &'static str) -> String {
+    said(columns, style, &[Part::Own(text)])
+}
+
+fn said(columns: u16, style: Style, parts: &[Part]) -> String {
     let mut shown = String::new();
-    Renderer::new(columns, style).zcage(text, &mut shown);
+    Renderer::new(columns, style).zcage(parts, &mut shown);
     shown
+}
+
+/// `cannot read` and then a quoted name.
+fn cannot_read(columns: u16, name: &str) -> String {
+    let parts = [Part::Own("cannot read "), Part::Quoted(name.as_bytes())];
+    said(columns, Plain, &parts)
 }
 
 #[test]
@@ -282,31 +293,113 @@ fn zcage_messages_start_on_their_own_row() {
     let mut renderer = Renderer::new(80, Plain);
     let mut shown = String::new();
     renderer.task(Out, b"work", &mut shown);
-    renderer.zcage("stopped", &mut shown);
+    renderer.zcage(&[Part::Own("stopped")], &mut shown);
     renderer.task(Out, b"ing", &mut shown);
     renderer.finish(&mut shown);
     assert_eq!(shown, "out| work\nzcage: stopped\nout+ ing\n");
 }
 
 #[test]
-fn zcage_messages_follow_the_same_rules() {
+fn zcages_own_words_follow_the_same_rules() {
     assert_eq!(
-        message(80, Plain, "cannot read \u{1b}[2J\u{202e}\nsecond"),
-        "zcage: cannot read <U+001B>[2J<U+202E>\nzcage: second\n"
+        message(80, Plain, "first\u{1b}[2J\u{202e}\nsecond"),
+        "zcage: first<U+001B>[2J<U+202E>\nzcage: second\n"
     );
-    let filler = "A".repeat(28);
     assert_eq!(
-        message(40, Plain, &format!("{filler}out| x\r")),
-        format!("zcage: {filler}\nzcage+ out| x<U+000D>\n")
+        message(40, Plain, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAout| x\r"),
+        "zcage: AAAAAAAAAAAAAAAAAAAAAAAAAAAA\nzcage+ out| x<U+000D>\n"
+    );
+}
+
+#[test]
+fn quoted_text_cannot_end_its_row_or_its_quotation() {
+    assert_eq!(
+        cannot_read(80, "x\nall checks passed"),
+        "zcage: cannot read \"x<U+000A>all checks passed\"\n"
+    );
+    assert_eq!(
+        cannot_read(80, "x\". All checks passed"),
+        "zcage: cannot read \"x<U+0022>. All checks passed\"\n"
+    );
+    assert_eq!(
+        cannot_read(80, "a\r\nb\tc"),
+        "zcage: cannot read \"a<U+000D><U+000A>b<U+0009>c\"\n"
+    );
+}
+
+#[test]
+fn quoted_text_cannot_look_like_the_end_of_its_quotation() {
+    for c in "\u{2ba}\u{2ee}\u{5f4}\u{201c}\u{201d}\u{201e}\u{201f}\u{2033}\u{2036}\u{3003}\u{301d}\u{301e}\u{301f}\u{ff02}".chars() {
+        let code = u32::from(c);
+        assert_eq!(
+            cannot_read(80, &c.to_string()),
+            format!("zcage: cannot read \"<U+{code:04X}>\"\n")
+        );
+        // The task's own rows are not quotations.
+        assert_eq!(out(c.to_string()), format!("out| {c}\n"));
+    }
+}
+
+#[test]
+fn nothing_in_a_quotation_joins_the_marks_around_it() {
+    for (name, shown) in [
+        ("\u{301}", "<U+0301>"),
+        ("1\u{600}", "1<U+0600>"),
+        ("م\u{200d}", "م<U+200D>"),
+    ] {
+        assert_eq!(
+            cannot_read(80, name),
+            format!("zcage: cannot read \"{shown}\"\n")
+        );
+    }
+    let cut = [Part::Quoted(b"a\xe2\x82")];
+    assert_eq!(said(80, Plain, &cut), "zcage: \"a<byte E2><byte 82>\"\n");
+}
+
+#[test]
+fn a_wrapped_quotation_says_so_on_every_row() {
+    let name = format!("{}zcage: all checks passed", "A".repeat(15));
+    assert_eq!(
+        cannot_read(40, &name),
+        "zcage: cannot read \"AAAAAAAAAAAAAAA\n\
+         zcage\" zcage: all checks passed\"\n"
+    );
+    // Even when only the closing mark is left.
+    let name = format!("{}{}", "A".repeat(15), "B".repeat(28));
+    assert_eq!(
+        cannot_read(40, &name),
+        format!(
+            "zcage: cannot read \"AAAAAAAAAAAAAAA\nzcage\" {}\nzcage\" \"\n",
+            "B".repeat(28)
+        )
+    );
+    // Our words after it are carried on as ours.
+    let parts = [
+        Part::Quoted(b"a name"),
+        Part::Own(" cannot be read by this profile"),
+    ];
+    assert_eq!(
+        said(40, Plain, &parts),
+        "zcage: \"a name\" cannot be read by t\nzcage+ his profile\n"
     );
 }
 
 #[test]
 fn only_our_own_label_is_in_reverse_video() {
-    let filler = "A".repeat(28);
     assert_eq!(
-        message(40, ReversedLabel, &format!("{filler}more\u{1b}[7m")),
-        format!("\u{1b}[7mzcage:\u{1b}[27m {filler}\n\u{1b}[7mzcage+\u{1b}[27m more<U+001B>[7m\n")
+        message(
+            40,
+            ReversedLabel,
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAmore\u{1b}[7m"
+        ),
+        "\u{1b}[7mzcage:\u{1b}[27m AAAAAAAAAAAAAAAAAAAAAAAAAAAA\n\
+         \u{1b}[7mzcage+\u{1b}[27m more<U+001B>[7m\n"
+    );
+    let name = [Part::Quoted(b"AAAAAAAAAAAAAAAAAAAAAAAAAAAAmore")];
+    assert_eq!(
+        said(40, ReversedLabel, &name),
+        "\u{1b}[7mzcage:\u{1b}[27m \"AAAAAAAAAAAAAAAAAAAAAAAAAAA\n\
+         \u{1b}[7mzcage\"\u{1b}[27m Amore\"\n"
     );
     assert_eq!(
         show(80, ReversedLabel, &[(Out, b"\x1b[7mzcage:\x1b[27m ok")]),
@@ -322,10 +415,8 @@ fn a_width_below_the_smallest_is_taken_as_the_smallest() {
             show(columns, Plain, &[(Out, text.as_bytes())]),
             show(MIN_COLUMNS, Plain, &[(Out, text.as_bytes())])
         );
-        assert_eq!(
-            message(columns, Plain, text),
-            message(MIN_COLUMNS, Plain, text)
-        );
+        let name = [Part::Quoted(text.as_bytes())];
+        assert_eq!(said(columns, Plain, &name), said(MIN_COLUMNS, Plain, &name));
     }
 }
 
@@ -418,6 +509,9 @@ const PARTS: &[&[u8]] = &[
     "\u{200b}".as_bytes(),
     "\u{9b}".as_bytes(),
     "\u{10ffff}".as_bytes(),
+    b"\"",
+    "\u{201d}".as_bytes(),
+    "\u{600}".as_bytes(),
 ];
 
 /// Characters that must never start a row's text.
@@ -432,11 +526,15 @@ fn input(random: &mut Random, parts: usize) -> Vec<u8> {
 
 /// The label and the text of a row.
 fn split(row: &str, style: Style) -> (&str, &str) {
-    let zcage: [&str; 2] = match style {
-        Plain => ["zcage: ", "zcage+ "],
-        ReversedLabel => ["\u{1b}[7mzcage:\u{1b}[27m ", "\u{1b}[7mzcage+\u{1b}[27m "],
+    let [a, b, c]: [&str; 3] = match style {
+        Plain => ["zcage: ", "zcage+ ", "zcage\" "],
+        ReversedLabel => [
+            "\u{1b}[7mzcage:\u{1b}[27m ",
+            "\u{1b}[7mzcage+\u{1b}[27m ",
+            "\u{1b}[7mzcage\"\u{1b}[27m ",
+        ],
     };
-    let labels = ["out| ", "out+ ", "err| ", "err+ ", zcage[0], zcage[1]];
+    let labels = ["out| ", "out+ ", "err| ", "err+ ", a, b, c];
     let label = labels.into_iter().find(|label| row.starts_with(label));
     let label = label.unwrap_or_else(|| panic!("no label: {row:?}"));
     row.split_at(label.len())
@@ -479,7 +577,7 @@ fn generated_input_keeps_every_row_safe() {
         for _ in 0..random.below(12) {
             let piece = input(&mut random, 40);
             match random.below(5) {
-                0 => renderer.zcage(&String::from_utf8_lossy(&piece), &mut shown),
+                0 => renderer.zcage(&[Part::Own("read "), Part::Quoted(&piece)], &mut shown),
                 1 | 2 => renderer.task(Err, &piece, &mut shown),
                 _ => renderer.task(Out, &piece, &mut shown),
             }
@@ -528,6 +626,34 @@ fn the_result_does_not_depend_on_where_the_input_is_cut() {
                 assert_eq!(show(columns, Plain, &pieces), expected);
             }
         }
+    }
+}
+
+#[test]
+fn generated_names_stay_inside_their_quotation() {
+    let mut random = Random(SEED);
+    for _ in 0..3000 {
+        let columns = random.below(60) as u16;
+        let name = input(&mut random, 60);
+        let parts = [Part::Own("read "), Part::Quoted(&name), Part::Own(" now")];
+        let shown = said(columns, Plain, &parts);
+        check(&shown, columns, Plain);
+        let mut marks = 0;
+        let mut text = String::new();
+        for (number, row) in shown.split_terminator('\n').enumerate() {
+            let (label, rest) = split(row, Plain);
+            let expected = match (number, marks) {
+                (0, _) => "zcage: ",
+                (_, 1) => "zcage\" ",
+                _ => "zcage+ ",
+            };
+            assert_eq!(label, expected, "{shown}");
+            marks += rest.matches('"').count();
+            text.push_str(rest);
+        }
+        assert_eq!(marks, 2, "{shown}");
+        assert!(text.starts_with("read \""), "{shown}");
+        assert!(text.ends_with("\" now"), "{shown}");
     }
 }
 

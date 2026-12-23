@@ -2,7 +2,7 @@
 
 Shows a task's output without letting it act on the owner's terminal or pass for a message from zcage (SEC-OUT-002). It is piece P9 of the [ZB-M1 plan](../../docs/design/zb-m1-plan.md). No program uses it yet, so it protects nothing yet. It is not covered by the proof.
 
-A `Renderer` takes the bytes of the two output streams, in pieces of any size, and writes text for a terminal.
+A `Renderer` takes the bytes of the two output streams, in pieces of any size, and writes text for a terminal. It also writes zcage's own messages.
 
 ```
 zcage: running profile "explorer"
@@ -18,8 +18,15 @@ The last two rows are one long line of the task's.
 ## Rules
 
 - **Who wrote it.** Every row starts with `out| `, `err| ` or `zcage: `. A row that carries a line on has `+` in place of `|` or `:`. On a terminal the caller asks for zcage's own label in reverse video, which a task cannot copy.
+- **Quoted text in zcage's messages.** A message is a list of parts. `Own` is zcage's words and must be a constant in the program. `Quoted` is everything else, such as a file name, and is shown between quotation marks:
+
+  ```
+  zcage: cannot read "x<U+000A>all checks passed"
+  ```
+
+  In it a newline, return, tab, anything that looks like a double quotation mark and any character that joins the one after it are shown as `<U+XXXX>`, so it can end neither the row nor the quotation. A row that carries a quotation on is labelled `zcage" `.
 - **Controls.** The newline is the only control character written, apart from the two fixed sequences around zcage's label. Every other one is shown as `<U+XXXX>`, so an escape sequence is shown as text. A byte that is not valid UTF-8 is shown as `<byte XX>`.
-- **Wrapping.** The terminal never wraps. The renderer breaks every row short of the width, counting printable ASCII as one column and every other character as two, which is never too few.
+- **Wrapping.** The terminal never wraps. The renderer breaks every row short of the width, counting printable ASCII as one column and every other character as two.
 - **Newline, return, tab.** A newline ends a row. A return before a newline is part of it. Any other return is shown and starts a new row, so a progress line stays readable and nothing is overwritten. A tab becomes spaces to the next stop of eight, so that the cursor moves only as far as counted.
 - **Misleading characters.** Shown as `<U+XXXX>`: bidirectional controls, default-ignorable and format characters (except those that are drawn, such as the Arabic number signs), line and paragraph separators, tags, private use and unassigned.
 - **Joiners** are kept, one at a time, between two letters of a joining script (Adlam, Arabic, Bengali, Devanagari, Gujarati, Gurmukhi, Hanifi Rohingya, Kannada, Khmer, Malayalam, Mandaic, Mongolian, Myanmar, N'Ko, Oriya, Sinhala, Syriac, Tamil, Telugu), and `ZWJ` between two emoji.
@@ -30,6 +37,7 @@ The last two rows are one long line of the task's.
 
 ## What it assumes
 
+- No terminal moves its cursor more than two columns for one character.
 - The cursor is in column 1 when the first row is written, and a newline returns it there.
 - The width given is the terminal's, or smaller.
 - Nothing else writes the task's bytes to the terminal.
@@ -40,6 +48,7 @@ The last two rows are one long line of the task's.
 - **A terminal narrower than 24 columns** wraps rows itself, and nothing above holds.
 - **Terminals that reorder right-to-left text** can still move parts within a row.
 - **Readable text can mislead**, as can letters that look alike. A task can type `<U+001B>` itself.
+- **A quotation can look closed when it is not**, by two apostrophes or a look-alike that the renderer does not know.
 - **Hidden data.** A kept joiner or selector can still carry a few bits for each character, and an ideograph selector up to eight.
 - **Some ordinary text shows codes:** subdivision flags, the zero-width space that some Thai and Khmer text uses, and a joiner at the end of a word in old Malayalam spelling.
 - **Text that is not ASCII wraps early**, at about half the width.
