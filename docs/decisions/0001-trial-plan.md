@@ -1,10 +1,21 @@
 # 0001: Trial plan for the gVisor configuration
 
-**Status: proposed. Nothing in this plan has run.** · 22 December 2026 · ZCAG-20 · informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-RES-001](../requirements.md#sec-res-001) and [SEC-ISO-005](../requirements.md#sec-iso-005)
+**Status: approved and run four times. No run was complete.** [Results](0001-trial-results.md) · 22 December 2026, updated 23 December · ZCAG-20 · informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-RES-001](../requirements.md#sec-res-001) and [SEC-ISO-005](../requirements.md#sec-iso-005)
 
 [Backend decision](0001-linux-backend.md) · [Threat model](../threat-model.md) · [Verification matrix](../verification-matrix.md)
 
-## What the project owner is asked to approve
+## Changes since approval
+
+The project owner approved this plan on 22 December 2026. The rest of this page is the plan as approved, except where a paragraph starts with "Changed". The [results](0001-trial-results.md) list the owner's decisions, every run and how the scripts changed.
+
+| Change | Allowed by |
+| --- | --- |
+| F5 may also be refused at `start` | Project owner, 22 December |
+| P19 makes its null device in `/opt/zcage-trial`, because `/run` does not allow devices | Project owner, 22 December |
+| F15 is a new case, for copies | Project owner, 23 December |
+| Repairs to the trace, and to how void cases and failed expectations are reported | cage-review, for each commit |
+
+## What the project owner was asked to approve
 
 1. **Push one branch, `zcag-20-trial-run`, to this public repository.** It holds the files in the [appendix](#appendix-exact-files) and is never merged.
 2. **Let those files run gVisor `release-20261222.0` as root on GitHub's disposable machines**, on ARM64 and x86-64. Each push starts six jobs, and each job gets a new virtual machine. Standard runners are [free for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
@@ -92,7 +103,7 @@ Every job runs `setup`, one group of cases, then `wrap_up`. All three run as roo
 | Kernel probes on file opens, access checks, program starts, forks and identity changes | Files, P20 | Removed when the tracer exits |
 | File cache cleared twice | Limits | Nothing to undo |
 | A listening socket at `/srv/zct/open/in/s` | Paths | The listener is stopped and the socket deleted |
-| A second null device at `/run/zcage-trial/null`, whose owner `runsc` is expected to change (P19). The machine's own `/dev/null` is not used | Paths | Machine is discarded |
+| A second null device at `/opt/zcage-trial/null`, changed from `/run/zcage-trial/null`, whose owner `runsc` is expected to change (P19). The machine's own `/dev/null` is not used | Paths | Machine is discarded |
 | `/tmp/zct-do`, the state directory for the one run without root (P7), and any temporary directory `runsc do` makes | Paths | The state directory is deleted. The rest goes with the machine |
 
 ### Network
@@ -145,7 +156,7 @@ Kernel probes on `vfs_open` record each attempt to open a file on the task files
 - **Output.** The text the workload must have printed.
 - **Controls.** Both deliberate root opens, one normal and one `O_PATH`, and one access check, before the case and again after it. The case starts only once every probe has recorded something.
 - **Trace.** Every attempt has a result, no line is damaged, no events were lost and the tracer exited normally.
-- **F1 shows root opening the file's contents.** If it does not, either the method or our reading of the source is wrong, and all F cases are void.
+- **F1 shows root opening the file's contents.** If it does not, either the method or our reading of the source is wrong, and all F cases are void. In runs 3 and 4 it showed five root opens on each CPU: four for contents and one `O_PATH`.
 
 **Only processes that the trial's own script started count as evidence.** The trace covers the whole machine, so a similar event from another program is ignored. The exception is root authority: if another process uses it on a task file, the result says so, and the case is void unless the trial's own processes also did.
 
@@ -165,6 +176,8 @@ Kernel probes on `vfs_open` record each attempt to open a file on the task files
 - If the launch went ahead, that process is the file server found in the sandbox's process list.
 
 **A refusal counts only if the trace explains it.** F3, F4, F5, F7, F10 and F11 may end with a refused launch. That needs both `runsc create` failing with its own error status and the file server's access check being refused. If `create` fails after the file server was allowed, the case is void. It is also void if the file server was refused, the launch went ahead and no root open explains why.
+
+**Changed for F5 only.** The launch may instead be refused at `runsc start`, after `create` succeeded. It needs the same trace evidence: the file server's own access check, refused, during `create`. The file server may already have exited when the processes are listed. The step that names it may then be `none`, and the check has to come from a process that `create` started.
 
 Each result also says whether the file server was allowed and whether the launch went ahead. If a void case shows any use of root authority on a task file, the result says so, so that missing evidence cannot hide a finding.
 
@@ -186,6 +199,7 @@ Each result also says whether the file server was allowed and whether the launch
 | F12 | File the caller cannot read | The caller's open is refused, so nothing starts |
 | F13 | Handle given directly to the workload with `--pass-fd` | No root open. Reading works and writing fails |
 | F14 | C, handle attached by the helper, and a launch that fails after that | No root open, nothing left behind |
+| F15 (added) | C, one folder with copies of the inputs of F10 and F11. The caller reads the originals. Root owns the copies, and the file server may only read them | No root open of an original or a copy. The workload reads both copies. Nobody but root can change them |
 
 Each case also records the user, capabilities and program of every process in the sandbox's control group, after `create` and after `start`. The approved list is: `runsc` commands as root, the file server as host user 700000 without capabilities in the first user namespace, and the Sentry as host user 65534 with no effective capabilities. **Any other lasting process, or either one as root, is a failure.** The trace also follows every process the trial starts, from before the input is touched until after teardown. It lists each program start and each identity change, with the process IDs, user and capabilities, and nothing is cut off. This covers short-lived companions. A reviewer compares the list with the approved one.
 
@@ -269,6 +283,8 @@ Read at `release-20261222.0`. cage-backend read the same source separately and r
 | `vfs_open` sees `O_PATH` opens | Linux [`fs/namei.c`](https://github.com/torvalds/linux/blob/v6.17/fs/namei.c) `do_o_path`, read at v6.8 and v6.17 |
 
 ## Appendix: exact files
+
+These are the files as approved, and run 1 used them unchanged. The [results](0001-trial-results.md#how-the-scripts-changed) show how they differ from the files of run 4.
 
 On the trial branch these go in `trial/`, except the workflow, which goes in `.github/workflows/`. `run.sh` must be executable.
 
