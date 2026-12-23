@@ -1,0 +1,59 @@
+# The cases of the sandbox tests, on each Linux CPU: a name, then what must be
+# seen. **None has run yet.** They need root, on GitHub's machines only.
+#
+# A listed case that did not run fails the job, and so does an unlisted one that
+# did. An unknown exit status, a time-out or a crash is never a pass. A `deny`
+# case passes only if the refusal has the named reason and nothing started.
+
+# What the workload can do (SEC-ISO-001, SEC-FS-001, SEC-NET-001, SEC-RES-001)
+run.reads-copies            every input file arrives with its content, and nothing else is in /in
+run.copy-write-refused      no copy can be changed, opened up, renamed or removed, and none added
+run.root-write-refused      nothing can be made in /
+run.no-network              loopback is the only interface, and TCP and UDP to the outside are refused
+run.fork-limit              processes are refused at the limit
+run.environment-exact       PATH and HOME are the whole environment, and the arguments are the order's
+run.tmp-size                a write to /tmp is refused at its size
+run.system-call-refused     a named pipe in /tmp is refused, so the call filter is in force
+run.exit-status             the probe's own status is reported
+run.original-unchanged      the user's folder is as before: names, content, modes and times
+
+# What the host sees (SEC-ISO-005, SEC-RES-001, SEC-AUD-003)
+host.limits-read-back       CPU, memory, swap and process limits are in force before the start
+host.writer-limits          the writer is in its control group with its limits before it gets input
+host.identities             each process has the user and rights that were planned
+host.groups-empty           no process of the launch has a supplementary group
+host.records-valid          the audit check accepts every record, in order, for each ending
+
+# What starts nothing (SEC-POL-001, SEC-GOV-005, SEC-ISO-002)
+deny.policy                 a policy without the right gives no order
+deny.expired-order          expired
+deny.over-cap               over_cap
+deny.group0-file            the launcher cannot read a file that only group 0 may read
+deny.runsc-changed          release_changed, for one byte of runsc
+deny.companion-changed      release_changed, for one byte of a program that runsc runs
+deny.image-changed          release_changed, for one byte of the root image
+deny.runsc-missing          release_missing
+deny.noswap                 noswap, where the kernel refuses that option
+deny.stream-parent-name     input_refused, for a name `..`
+deny.stream-cut-short       input_refused
+deny.launcher-gone          launcher_gone, before the start
+
+# What fails after it began (SEC-RES-002)
+fail.after-copies           sandbox_failed, and all of it is removed
+fail.time-limit             the workload is ended, and the record says why
+
+# Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.
+# A lost event, a cut-off name or a tracer that ended early fails the case.
+trace.control               an open by root on purpose is seen, in every trace
+trace.incomplete-fails      a trace that was cut short is not accepted
+trace.success               no open by root or with group 0, by name or by device and inode
+trace.refused               the same, for a refused launch
+trace.fail-after-copies     the same, for a launch that failed after the copies
+
+# Afterwards (SEC-RES-002)
+teardown.nothing-left       no mount, control group, process or file is left
+
+# Where the unfinished helper refuses to run
+guard.not-github            not_disposable
+guard.self-hosted           not_disposable
+guard.no-feature            a normal build has no such mode

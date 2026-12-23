@@ -1,0 +1,15 @@
+[package]
+name = "zcage-helper"
+version = "0.0.0"
+description = "Makes one sandbox for one launch order, as root. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# Root runs what is listed here. tests/dependencies.rs holds the whole tree.
+[target.'cfg(target_os = "linux")'.dependencies]
+zcage-protocol = { path = "../zcage-protocol" }
+rustix = { version = "1.1", features = ["fs", "process", "thread"] }
+serde_json = "1"
+sha2 = "0.11"
