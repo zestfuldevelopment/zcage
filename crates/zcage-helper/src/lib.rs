@@ -20,6 +20,7 @@ pub mod guard;
 pub mod identity;
 pub mod mount;
 pub mod order;
+pub mod question;
 pub mod records;
 pub mod release;
 pub mod runsc;

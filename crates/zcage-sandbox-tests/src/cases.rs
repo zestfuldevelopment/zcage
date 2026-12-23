@@ -59,6 +59,7 @@ pub fn run_all() -> Outcome<bool> {
         records: Vec::new(),
         left: Vec::new(),
     };
+    all.statuses()?;
     all.workload()?;
     all.host_side()?;
     all.denied()?;
@@ -136,6 +137,44 @@ impl All {
         }
         let left = self.machine.left()?;
         self.left.extend(left);
+        Ok(())
+    }
+
+    /// A task that ends at once, and a helper that asks late on purpose.
+    fn statuses(&mut self) -> Outcome<()> {
+        let folder = self.folder("status")?;
+        for (name, how, late, times, kept) in [
+            ("status.old-way-loses-it", "old", "1", 5, false),
+            ("status.kept-at-once", "new", "0", 5, true),
+            ("status.kept-after-1s", "new", "1", 5, true),
+            ("status.kept-after-10s", "new", "10", 5, true),
+            ("status.too-late-is-unknown", "new", "20", 3, false),
+        ] {
+            let mut seen = Vec::new();
+            let mut wrong = false;
+            self.machine.trial = vec![how, late];
+            for _ in 0..times {
+                let ran = self.launch(&Asked::new(&folder, &["/probe", "exit=7"]), || ())?;
+                wrong |= match ran.end {
+                    End::Ended(Ending::Exited(7)) => !kept,
+                    End::Ended(Ending::Unknown) => kept,
+                    _ => true,
+                };
+                let said = |what: &str| {
+                    let line = ran.log.lines().find_map(|l| l.strip_prefix(what));
+                    line.unwrap_or("nothing").to_owned()
+                };
+                seen.push(format!(
+                    "{:?} ({}; {})",
+                    ran.end,
+                    said("helper: asks: "),
+                    said("helper: answer: ")
+                ));
+            }
+            self.machine.trial.clear();
+            let seen = seen.join(", ");
+            self.case(name, if wrong { Err(seen) } else { Ok(seen) });
+        }
         Ok(())
     }
 

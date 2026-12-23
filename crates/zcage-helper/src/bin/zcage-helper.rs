@@ -1,4 +1,6 @@
-//! `zcage-helper SOCKET`: waits for one launcher on SOCKET, serves it and ends.
+//! `zcage-helper SOCKET [HOW SECONDS]`: waits for one launcher on SOCKET, serves it
+//! and ends. HOW is `new` or `old`, the way in which it asks for the exit status,
+//! and SECONDS is how late it asks. Only the tests of that give them.
 //!
 //! **Test-only.** It is built only with the feature `test-only`, which no release
 //! build can have, and it runs only on a GitHub-hosted machine.
@@ -27,6 +29,7 @@ mod linux {
     use std::os::unix::net::UnixListener;
     use std::path::Path;
     use std::process::ExitCode;
+    use std::time::Duration;
     use zcage_helper::channel::Channel;
     use zcage_helper::{guard, release, task};
 
@@ -59,9 +62,11 @@ mod linux {
         std::env::set_current_dir("/")?;
 
         let mut arguments = std::env::args_os().skip(1);
-        let (Some(socket), None) = (arguments.next(), arguments.next()) else {
-            return Err(io::Error::other("it takes one argument, the socket"));
-        };
+        let socket = arguments.next();
+        let socket = socket.ok_or_else(|| io::Error::other("it needs a socket"))?;
+        let rest: Option<Vec<String>> = arguments.map(|a| a.into_string().ok()).collect();
+        let trial = trial(&rest.unwrap_or_else(|| vec![String::new()]))
+            .ok_or_else(|| io::Error::other("these arguments mean nothing"))?;
         let socket = Path::new(&socket);
         let folder = socket.parent().unwrap_or(Path::new(""));
         release::only_root_can_replace(folder)
@@ -72,6 +77,20 @@ mod linux {
         fs::set_permissions(socket, Permissions::from_mode(0o666))?;
         let accepted = listener.accept();
         fs::remove_file(socket)?;
-        task::serve(Channel::new(accepted?.0)?)
+        task::serve(Channel::new(accepted?.0)?, trial)
+    }
+
+    fn trial(arguments: &[String]) -> Option<task::Trial> {
+        let [how, late] = arguments else {
+            return arguments.is_empty().then(task::Trial::default);
+        };
+        Some(task::Trial {
+            old_way: match how.as_str() {
+                "old" => true,
+                "new" => false,
+                _ => return None,
+            },
+            late: Duration::from_secs(late.parse().ok()?),
+        })
     }
 }

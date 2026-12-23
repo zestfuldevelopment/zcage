@@ -9,6 +9,7 @@
 use crate::channel::Channel;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
+use crate::question::{Answer, Question, Status};
 use crate::records::{Outcome, Producer, Records, Stamp, append};
 use crate::runsc::{Runsc, Streams};
 use crate::spec::{self, Ids, Place};
@@ -108,6 +109,16 @@ fn now_ms() -> Result<u64, Reason> {
     Ok(u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// What a test changes, to see when a status gets lost. **For the tests of P2
+/// only.** The default changes nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Trial {
+    /// How long the helper waits between the start and its question.
+    pub late: Duration,
+    /// Ask with `runsc wait`, and hold no connection.
+    pub old_way: bool,
+}
+
 /// Everything that one launch made, noted before it is used.
 struct Task {
     id: String,
@@ -123,6 +134,7 @@ struct Task {
     sandbox: Group,
     mounted: bool,
     created: bool,
+    trial: Trial,
 }
 
 /// The records of this launch, and whether an intent is still open.
@@ -152,7 +164,7 @@ impl Audit<'_> {
 
 /// Serves one launcher and removes everything. `Err` means that something may be
 /// left on this machine.
-pub fn serve(mut channel: Channel) -> io::Result<()> {
+pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     let caller = channel.caller()?;
     let launch = match channel.ask() {
         Ok(Ask::Launch(launch)) => launch,
@@ -168,6 +180,8 @@ pub fn serve(mut channel: Channel) -> io::Result<()> {
             return channel.reply(Reply::Refused(reason), &[]);
         }
     };
+
+    task.trial = trial;
 
     let mut audit = None;
     let result = task
@@ -305,6 +319,7 @@ impl Task {
                         id,
                         mounted: false,
                         created: false,
+                        trial: Trial::default(),
                     });
                 }
             }
@@ -581,6 +596,19 @@ impl Task {
         audit: &mut Audit,
         intent: u128,
     ) -> Result<Outcome, Reason> {
+        // Before the task can run, so that the Sentry cannot end unasked (GV12).
+        let question = if self.trial.old_way {
+            None
+        } else {
+            let socket = self.runsc().control_socket(&self.id);
+            let within = Instant::now() + STEP_WITHIN;
+            let question = Question::open(&socket, &self.id, within).map_err(|e| {
+                note("the Sentry was not asked", e);
+                Reason::SandboxFailed
+            })?;
+            Some(question)
+        };
+
         let handles = [output.as_fd(), errors.as_fd()];
         channel
             .reply(Reply::Ready, &handles)
@@ -602,13 +630,35 @@ impl Task {
             started,
             ended: ended(),
         };
-        // From here on the workload may have run, so nothing is "refused".
-        let Some((true, _)) = step(self.runsc().start(&self.id), deadline, "runsc start") else {
-            return Ok(unknown());
+        // From here on the workload may have run, so nothing is "refused". The
+        // question is asked even if the start failed, because it may have ended.
+        let start = step(self.runsc().start(&self.id), deadline, "runsc start");
+        match start {
+            Some((true, _)) => note("start", "done"),
+            _ => note("start", "failed"),
+        }
+        if self.trial.late > Duration::ZERO {
+            sleep(self.trial.late);
+        }
+        let there = self.sandbox.processes().map_or(0, |all| all.len());
+        note("asks", format!("{there} processes are in the sandbox"));
+        let mut silent = false;
+        let code = match question {
+            Some(question) => {
+                let answer = question.status(deadline);
+                note("answer", format!("{answer:?}"));
+                silent = answer == Answer::TooLate;
+                match answer {
+                    Answer::Status(Status::Exited(code)) => Some(code),
+                    // As `runsc wait` reports it.
+                    Answer::Status(Status::Signalled(signal)) => Some(128 + signal),
+                    Answer::TooLate | Answer::Unknown(_) => None,
+                }
+            }
+            None => step(self.runsc().wait(&self.id), deadline, "runsc wait")
+                .and_then(|(ok, text)| exit_code(&self.id, &text).filter(|_| ok)),
         };
-        note("start", "done");
-        let answer = step(self.runsc().wait(&self.id), deadline, "runsc wait");
-        if answer.is_none() && Instant::now() >= deadline {
+        if silent || (code.is_none() && Instant::now() >= deadline) {
             let stamp = audit.stamp();
             let cancellation = stamp.and_then(|stamp| {
                 let record = audit.records.time_limit(stamp, intent);
@@ -625,7 +675,6 @@ impl Task {
                 cancellation: cancellation.ok(),
             });
         }
-        let code = answer.and_then(|(ok, text)| exit_code(&self.id, &text).filter(|_| ok));
         Ok(code.map_or_else(unknown, |code| Outcome::Exited {
             started,
             ended: ended(),

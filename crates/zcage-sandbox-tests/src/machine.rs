@@ -60,6 +60,8 @@ pub struct Machine {
     /// Holds the callers' folders.
     pub base: PathBuf,
     pub out: PathBuf,
+    /// More arguments for the helper: how it asks for the status, and how late.
+    pub trial: Vec<&'static str>,
     count: u32,
 }
 
@@ -94,6 +96,7 @@ impl Machine {
         let machine = Machine {
             base,
             out,
+            trial: Vec::new(),
             count: 0,
         };
         machine.root(["install", "-d", "-m", "0755", MEETING])?;
@@ -151,6 +154,7 @@ impl Machine {
         let actions = format!("GITHUB_ACTIONS={actions}");
         let mut words = before.to_vec();
         words.extend(["env", "-i", &hosted, &actions, HELPER, &socket]);
+        words.extend(&self.trial);
         let mut command = self.as_root(words)?;
         let file = at("the helper's log", File::create(&log))?;
         command

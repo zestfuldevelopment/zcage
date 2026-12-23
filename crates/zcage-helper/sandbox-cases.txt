@@ -5,6 +5,14 @@
 # did. An unknown exit status, a time-out or a crash is never a pass. A `deny`
 # case passes only if the refusal has the named reason and nothing started.
 
+# Whether the status of a task that ends at once survives, if the helper asks late
+# on purpose (SEC-PLAT-006). The Sentry answers for 15 seconds after the end.
+status.old-way-loses-it     `unknown`, 5 times of 5: `runsc wait` 1 second after the start
+status.kept-at-once         7, 5 times of 5: asked on the open connection right after the start
+status.kept-after-1s        7, 5 times of 5: the same, 1 second later
+status.kept-after-10s       7, 5 times of 5: the same, 10 seconds later
+status.too-late-is-unknown  `unknown`, 3 times of 3: the same, 20 seconds later
+
 # What the workload can do (SEC-ISO-001, SEC-FS-001, SEC-NET-001, SEC-RES-001)
 run.reads-copies            every input file arrives with its content, and nothing else is in /in
 run.copy-write-refused      no copy can be changed, opened up, renamed or removed, and none added
