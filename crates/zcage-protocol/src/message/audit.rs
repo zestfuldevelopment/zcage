@@ -249,7 +249,8 @@ pub enum Answer {
     /// It is on disk, and so is another record of the same user's under its
     /// event ID that says something else.
     Conflicting,
-    /// Nothing was written.
+    /// The record is not acknowledged. Nothing of it was written, except after
+    /// [`Why::NotKept`], when nothing is known.
     Refused(Why),
 }
 
@@ -267,7 +268,8 @@ pub enum Why {
     Busy,
     /// The store is missing, of an unknown format or unreadable.
     StoreUnknown,
-    /// The record could not be made durable. It may be sent again.
+    /// The record could not be made durable. None, part or all of it may be on
+    /// disk, and a later check of the store may show it. It may be sent again.
     NotKept,
     /// The collector is stopping.
     Stopping,

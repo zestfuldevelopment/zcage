@@ -463,3 +463,36 @@ fn a_second_collector_does_not_start() {
     assert!(matches!(second, Err(Error::InUse)));
     first.stop();
 }
+
+#[test]
+fn a_stop_waits_for_an_answer_that_is_being_written() {
+    let folder = Folder::new();
+    let limits = Limits {
+        message: Duration::from_secs(3),
+        ..patient()
+    };
+    let collector = try_start(&folder, limits).unwrap();
+    // A peer that sends one message over and over and reads no answer, until
+    // the collector can write no more of them and so reads no more.
+    let mut deaf = collector.helper();
+    deaf.set_nonblocking(true).unwrap();
+    let message = encode(&said(1, 1, Event::SessionStarted)).unwrap();
+    // `at` keeps the messages whole when only a part of one is taken.
+    let (mut at, mut refused) = (0, 0);
+    while refused < 3 {
+        match deaf.write(&message[at..]) {
+            Ok(taken) => (at, refused) = ((at + taken) % message.len(), 0),
+            Err(e) => {
+                assert_eq!(e.kind(), ErrorKind::WouldBlock);
+                refused += 1;
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    // The stop is over only when that write has given up.
+    let begun = Instant::now();
+    collector.stop();
+    let took = begun.elapsed();
+    assert!(took > limits.message / 3, "{took:?}");
+    assert!(took < limits.message * 3, "{took:?}");
+}

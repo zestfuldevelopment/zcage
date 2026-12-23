@@ -204,6 +204,9 @@ fn accept(shared: &Arc<Shared>, sockets: &Sockets, user_of: &UserOf) {
         if poll(&mut waiting, Some(&wait)).is_err() {
             thread::sleep(Duration::from_millis(100));
         }
+        // Each round, not only after an accept: an accept that fails for want of
+        // a descriptor must not keep those of connections that have ended.
+        open.retain(|c| !c.serving.is_finished());
         for (socket, listener) in listeners {
             // One from each in turn, so neither socket holds up the other.
             let stream = match listener.accept() {
@@ -217,7 +220,6 @@ fn accept(shared: &Arc<Shared>, sockets: &Sockets, user_of: &UserOf) {
                     continue;
                 }
             };
-            open.retain(|c| !c.serving.is_finished());
             if let Some(connection) = welcome(shared, socket, stream, user_of, &open) {
                 open.push_back(connection);
             }
