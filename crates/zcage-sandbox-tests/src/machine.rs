@@ -30,7 +30,7 @@ pub type Outcome<T> = Result<T, String>;
 pub const INSTALLED: &str = "/opt/zcage";
 const HELPER: &str = "/opt/zcage/zcage-helper";
 /// Only root can change this folder, as the helper asks.
-const MEETING: &str = "/run/zcage-tests";
+pub const MEETING: &str = "/run/zcage-tests";
 const GROUPS: &str = "/sys/fs/cgroup/zcage";
 /// The trace covers files in memory, so the originals are there as well.
 const MEMORY: &str = "/dev/shm";
@@ -158,10 +158,7 @@ impl Machine {
         self.count += 1;
         let socket = format!("{MEETING}/{}", self.count);
         let log = self.out.join(format!("helper-{}.txt", self.count));
-        let hosted = std::env::var("RUNNER_ENVIRONMENT").unwrap_or_default();
-        let hosted = format!("RUNNER_ENVIRONMENT={hosted}");
-        let actions = std::env::var("GITHUB_ACTIONS").unwrap_or_default();
-        let actions = format!("GITHUB_ACTIONS={actions}");
+        let [hosted, actions] = hosted();
         let mut words = before.to_vec();
         words.extend(["env", "-i", &hosted, &actions, HELPER, &socket]);
         words.extend(&self.trial);
@@ -194,11 +191,16 @@ impl Machine {
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
         let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
-        let mut order = message(&order, fresh_id()?, command, asked.limits)
+        let mut asks = message(&order, fresh_id()?, command, asked.limits)
             .map_err(|why| format!("not asked: {why:?}"))?;
-        (asked.change)(&mut order);
-        let folder = at("the folder", File::open(asked.folder))?;
-        Ok((order, folder))
+        (asked.change)(&mut asks);
+        (asked.meanwhile)()?;
+        // The handle that was checked, and never the path again.
+        let [input] = order.inputs() else {
+            return Err("not one input".to_owned());
+        };
+        let folder = at("the folder", input.directory().try_clone_to_owned())?;
+        Ok((asks, folder.into()))
     }
 
     /// One whole launch. `look` is called while the sandbox exists and nothing in
@@ -356,6 +358,8 @@ pub struct Asked<'a> {
     /// Goes in front of the helper's own command.
     pub before: &'a [&'a str],
     pub change: fn(&mut Launch),
+    /// Done after the folder was authorized and before anything in it is read.
+    pub meanwhile: &'a dyn Fn() -> Outcome<()>,
 }
 
 impl<'a> Asked<'a> {
@@ -366,6 +370,7 @@ impl<'a> Asked<'a> {
             limits: LIMITS,
             before: &[],
             change: |_| (),
+            meanwhile: &|| Ok(()),
         }
     }
 }
@@ -633,6 +638,14 @@ pub fn task(folder: &Path, copies: Option<(u32, u32)>) -> Outcome<Task> {
         }
     }
     Ok(task)
+}
+
+/// What says to a program that this is a GitHub-hosted machine, for `env -i`.
+pub fn hosted() -> [String; 2] {
+    ["RUNNER_ENVIRONMENT", "GITHUB_ACTIONS"].map(|name| {
+        let value = std::env::var(name).unwrap_or_default();
+        format!("{name}={value}")
+    })
 }
 
 pub fn fresh_id() -> Outcome<u128> {

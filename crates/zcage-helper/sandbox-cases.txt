@@ -31,10 +31,22 @@ run.root-write-refused      nothing can be made in /
 run.no-network              loopback is the only interface, and TCP and UDP to the outside are refused
 run.fork-limit              processes are refused at the limit
 run.environment-exact       PATH and HOME are the whole environment, and the arguments are the order's
-run.tmp-size                a write to /tmp is refused at its size
+run.tmp-size                all of /tmp can be written but for part of a page, and nothing past its size
 run.system-call-refused     a named pipe in /tmp is refused, so the call filter is in force
 run.exit-status             the probe's own status is reported
 run.original-unchanged      the user's folder is as before: names, content, modes and times
+
+# What a task gets of the user's folder, and what is refused (SEC-PLAT-004,
+# SEC-FS-001). The user's files are the same after each launch. Where the launcher
+# refuses, it names the entry and nothing starts.
+input.link-outside          two links to a file that nobody granted arrive as links and lead nowhere. One to a granted file works
+input.hard-links-inside     a file with two names in the folder arrives twice
+input.hard-link-outside     refused: the file also has a name outside the folder
+input.folder-replaced       the files of the folder that was checked, although another one has its place before the copy
+input.socket                refused
+input.pipe                  refused, and nobody waits for it
+input.one-entry-too-many    five entries go in with room for five, and are refused with room for four
+input.sealed-only-when-closed `copies_not_sealed` while a file is open for writing, and sealed once it is closed. **By itself:** a test program does this with the helper's code
 
 # What the host sees (SEC-ISO-005, SEC-RES-001, SEC-AUD-003)
 host.limits-read-back       CPU, memory, swap and process limits are in force before the start
@@ -59,6 +71,8 @@ deny.image-changed          release_changed, for one byte of the root image
 deny.runsc-missing          release_missing
 deny.noswap                 noswap, where the kernel refuses that option
 deny.stream-parent-name     input_refused, for a name `..`
+deny.stream-absolute-name   input_refused, for a name that starts with `/`
+deny.stream-through-link    host_failure, for a file sent through a link, and nothing is written behind the link
 deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
 

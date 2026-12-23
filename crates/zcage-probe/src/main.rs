@@ -8,6 +8,7 @@
 //! | Step | Does |
 //! | --- | --- |
 //! | `read=DIR` | Prints everything below DIR, with modes and content |
+//! | `open=PATH` | Prints the start of one file, and follows links to it |
 //! | `make=DIR` | Tries to make a file and a folder in DIR, then removes them |
 //! | `change=DIR` | Tries to write to, open up, rename and remove every file below DIR. **Where it may, it does.** Never name a folder that matters |
 //! | `net` | Lists network interfaces and tries to connect out |
@@ -62,6 +63,7 @@ mod linux {
             let (name, value) = step.split_once('=').unwrap_or((step, ""));
             let done = match name {
                 "read" => read(Path::new(value)),
+                "open" => open(Path::new(value)),
                 "make" => make(Path::new(value)),
                 "change" => change(Path::new(value)),
                 "net" => net(),
@@ -143,6 +145,15 @@ mod linux {
                 what.unwrap_or_else(|e| format!("refused: {e}"))
             );
         }
+        Some(())
+    }
+
+    fn open(at: &Path) -> Option<()> {
+        let seen = match fs::read(at) {
+            Ok(content) => format!("ok {}", shown(&content[..content.len().min(64)])),
+            Err(e) => format!("refused: {e}"),
+        };
+        println!("open: {} {seen}", path(at));
         Some(())
     }
 
