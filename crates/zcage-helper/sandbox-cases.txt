@@ -72,7 +72,7 @@ deny.runsc-missing          release_missing
 deny.noswap                 noswap, where the kernel refuses that option
 deny.stream-parent-name     input_refused, for a name `..`
 deny.stream-absolute-name   input_refused, for a name that starts with `/`
-deny.stream-through-link    host_failure, for a file sent through a link, and nothing is written behind the link
+deny.stream-through-link    input_refused, for a file sent through a link, and nothing is written behind the link
 deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
 

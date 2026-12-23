@@ -672,8 +672,7 @@ impl All {
         at("a stream", to.leave())?;
         at("a stream", to.leave())?;
         let stream = at("a stream", to.end())?;
-        // The writer says only that it could not make the copy.
-        let seen = self.stream_refused(&stream, Reason::HostFailure)?;
+        let seen = self.stream_refused(&stream, Reason::InputRefused)?;
         let inside = at("the folder", fs::read_dir(&open))?.count();
         want(inside == 0, "something was written through the link")?;
         Ok(format!("{seen}, and nothing behind the link"))
