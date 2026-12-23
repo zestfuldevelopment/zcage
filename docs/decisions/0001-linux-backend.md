@@ -104,7 +104,7 @@ The helper must build the whole runtime configuration itself. It must accept no 
 | GV3 | `--ignore-cgroups` skips cgroup limits and device rules with a warning [[G7]](#sources) | Never set it |
 | GV4 | `--device-cgroup=skip` omits the device filter. `best-effort` tries to apply it and starts anyway if that fails [[G8]](#sources) | `--device-cgroup=enforce` |
 | GV5 | **With the default cgroup driver, if the cgroup already exists, `runsc` applies no limits to it except swap** [[G9]](#sources) | A new, unique cgroup path per task. Refuse if it exists. Read back every limit after `create` and before `start` |
-| GV6 | CPU is uncapped by default until the application starts [[G10]](#sources), so a read-back before `start` would not show the limit. Steps before the cgroup is set up are never limited by the policy flags [[G4]](#sources) | `--sandbox-creation-cpu-policy=1x` and `--sandbox-lifecycle-cpu-policy=1x`, which apply only when the spec sets a CPU quota and `runsc` creates the cgroup. Bound the earlier steps by running `runsc` in a CPU-limited cgroup, and record that time separately. Whether [SEC-RES-001](../requirements.md#sec-res-001) counts it against the task is open |
+| GV6 | CPU is uncapped by default until the application starts [[G10]](#sources), so a read-back before `start` would not show the limit. Steps before the cgroup is set up are never limited by the policy flags [[G4]](#sources) | `--sandbox-creation-cpu-policy=1x` and `--sandbox-lifecycle-cpu-policy=1x`, which apply only when the spec sets a CPU quota and `runsc` creates the cgroup. Bound the earlier steps by running `runsc` in a CPU-limited cgroup, and record that time separately. [SEC-RES-001](../requirements.md#sec-res-001) covers the task and its descendants, so its limits must be in force and read back before any workload instruction runs, and a test must show that. Setup is zcage's own work: the helper's unit limits it |
 | GV7 | OCI annotations named `dev.gvisor.flag.*` override flags **without** `--allow-flag-override` for an allowed list that includes `host-uds`, `overlay2`, `debug` and `strace` [[G11]](#sources) | Generate the spec. Write no `dev.gvisor.*` annotation |
 | GV8 | The root filesystem overlay defaults to a file in the host root filesystem [[G12]](#sources), and overlay mounts get no default size limit [[G13]](#sources) | `--overlay2=none`, a read-only root and explicit `size=` on every writable tmpfs |
 | GV9 | An absent or empty `/tmp` gets a writable tmpfs automatically [[G14]](#sources), sized by default at half the sandbox memory | Declare `/tmp` explicitly with a size |
@@ -260,13 +260,15 @@ Started directly by the helper, `runsc` and, without a user namespace, its gofer
 
 #### Inputs are copies
 
-The project owner chose this on 23 December 2026, after the trial.
+**The project owner's decision,** 23 December 2026, after the trial: give the sandbox copies of its inputs. The condition on `runsc` does not change.
+
+**How the copies are made is zcage's design,** not part of that decision.
 
 1. The launcher opens and reads each input with the caller's own identity. A file the caller cannot read is refused there.
 2. The copy goes on a filesystem in memory, made for the task, inside a folder that only root and the file server's group can enter. A user ID that nothing else uses writes it. That ID is never the file server's, the sandbox's or the caller's. The copies are readable by all who can enter the folder. When the writer has gone, the helper makes the whole filesystem read-only, not only one mount of it, so nobody but root can change the copies. Root does not take ownership of them, because changing their owner would make root open task folders.
 3. The sandbox gets only the copies. The originals are never named in the spec, and neither is `/proc/<pid>/fd/<n>`.
 
-In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. The trial's script did it differently: root took ownership of two files and their folder, and nothing was remounted. The [ZB-M1 plan](../design/zb-m1-plan.md#1-how-copies-are-made) says how folders, links, special files, large inputs and inputs that change while they are copied are handled, and who deletes the copies. **None of that is tested.**
+In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. **That result does not cover this ownership.** The trial's copies were owned by root, and nothing was remounted, so **the design above is untested.** The [ZB-M1 plan](../design/zb-m1-plan.md#1-how-copies-are-made) says how folders, links, special files, large inputs and inputs that change while they are copied are handled, and who deletes the copies.
 
 **The trial must prove the condition.** Trace every open of a task file by every process, the helper included. Start before the helper first touches an input, and stop after teardown is complete. A trace that starts at `create` would miss files the helper had already opened. For each open, record the process, the resolved file and the effective authority. Where an open handle is passed on, record who first opened it and show that no privileged process reopens the file.
 
