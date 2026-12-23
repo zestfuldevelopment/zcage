@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub const ID: [u8; 16] = [7; 16];
 pub const OWNER: u32 = 1000;
 pub const ROOT: u32 = 0;
+pub const COLLECTOR: u32 = 998;
 pub const HEADER: usize = 84;
 pub const FIRST: &str = "segment-0000000000000001";
 pub const SECOND: &str = "segment-0000000000000002";
@@ -127,6 +128,14 @@ pub fn session(event: u32, session: u32) -> Vec<(u32, R)> {
         (OWNER, launcher(event + 1, session, 2, DECISION)),
         (OWNER, launcher(event + 2, session, 3, CLOSED)),
     ]
+}
+
+/// Records in log order: a collector session around those `inside`.
+pub fn collected(event: u32, session: u32, inside: Vec<(u32, R)>) -> Vec<(u32, R)> {
+    let mut all = vec![(COLLECTOR, collector(event, session, 1, STARTED))];
+    all.extend(inside);
+    all.push((COLLECTOR, collector(event + 1, session, 2, CLOSED)));
+    all
 }
 
 pub fn format_text() -> String {

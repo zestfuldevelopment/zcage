@@ -37,7 +37,8 @@ fn a_new_store_is_private_and_empty() {
     assert_eq!(mode(dir.0.clone()), 0o700);
     assert_eq!(mode(dir.join("format")), 0o600);
     let (mut store, report) = Store::open(&dir.0).unwrap();
-    assert!(report.complete() && report.records == 0);
+    // It holds nothing that could be complete.
+    assert!(!report.complete() && report.records == 0);
     keep(&mut store, &session(1, 1));
     assert_eq!(mode(dir.join(FIRST)), 0o600);
 }
@@ -64,7 +65,8 @@ fn only_init_makes_a_store_and_only_from_nothing() {
 #[test]
 fn what_is_written_is_the_documented_format() {
     let dir = made();
-    keep(&mut open(&dir), &session(1, 1));
+    let records = collected(100, 100, session(1, 1));
+    keep(&mut open(&dir), &records);
     let written = files(&dir.0);
     // The same, with this store's own ID.
     let id = &written["format"][written["format"].len() - 33..][..32];
@@ -75,7 +77,7 @@ fn what_is_written_is_the_documented_format() {
         .map(|b| format!("{b:02x}"))
         .collect();
     assert_eq!(hex.as_bytes(), id);
-    let all = frames(&session(1, 1), 1);
+    let all = frames(&records, 1);
     all.iter().for_each(|f| expected.extend_from_slice(f));
     assert_eq!(written[FIRST], expected);
     assert!(check(&dir.0).unwrap().complete());
@@ -184,7 +186,7 @@ fn a_file_left_half_made_holds_nothing() {
     let dir = made();
     fs::write(dir.join("new-file"), "half a header").unwrap();
     let (mut store, report) = Store::open(&dir.0).unwrap();
-    assert!(report.complete());
+    assert!(report.interrupted.is_empty() && report.records == 0);
     keep(&mut store, &session(1, 1));
     assert!(!dir.join("new-file").exists());
 }

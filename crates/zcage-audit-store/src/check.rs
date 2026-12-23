@@ -2,7 +2,9 @@
 //!
 //! It reads frames, sessions, sequences and IDs. A record that was changed by
 //! somebody who can write the store, and a cut at the end of a collector's
-//! session, are not seen. `README.md` lists the limits.
+//! session, are not seen. `README.md` lists the limits. A store without a
+//! session of the collector's is never complete, because nothing in it would
+//! show that records were cut from its end.
 
 use crate::Error;
 use crate::scan::{self, Interrupted, Scanned};
@@ -74,12 +76,18 @@ pub struct Intent {
 impl Report {
     /// Nothing is missing or in question, as far as a store can show.
     pub fn complete(&self) -> bool {
-        self.missing.is_empty()
+        self.has_collector()
+            && self.missing.is_empty()
             && self.misplaced.is_empty()
             && self.conflicts.is_empty()
             && self.open_intents.is_empty()
             && self.interrupted.is_empty()
             && self.sessions.iter().all(Session::complete)
+    }
+
+    /// Whether any session is the collector's own.
+    fn has_collector(&self) -> bool {
+        self.sessions.iter().any(|s| s.role == "collector")
     }
 
     /// The collector's latest session, if it has no end. Either the store is
@@ -238,15 +246,11 @@ impl fmt::Display for Report {
             writeln!(f, "intent {id:?} of user {user} has no outcome")?;
         }
         for cut in &self.interrupted {
-            let damaged = if cut.or_damaged {
-                ", or an acknowledged record that was damaged later"
-            } else {
-                ""
-            };
             let (segment, offset, bytes) = (cut.segment, cut.offset, cut.bytes);
             writeln!(
                 f,
-                "segment {segment}, byte {offset}: {bytes} bytes are an interrupted write{damaged}"
+                "segment {segment}, byte {offset}: {bytes} bytes are an interrupted write, \
+                 or an acknowledged record that was cut or damaged later"
             )?;
         }
         for s in self.sessions.iter().filter(|s| !s.complete()) {
@@ -264,6 +268,13 @@ impl fmt::Display for Report {
             if s.after_close > 0 {
                 writeln!(f, "{session} has {} records after its end", s.after_close)?;
             }
+        }
+        if !self.has_collector() {
+            writeln!(
+                f,
+                "no session of the collector's: nothing here would show that records \
+                 were cut from the end"
+            )?;
         }
         if self.collector_without_end().is_some() {
             writeln!(

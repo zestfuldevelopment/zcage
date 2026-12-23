@@ -41,7 +41,7 @@ Only `init` makes a store, and installation is to call it once. Opening never ma
 
 One record is written and synced before the next. So only the last record of a store can be unfinished. Nothing is ever cut or rewritten.
 
-- **A cut.** Bytes at the end of the last segment are an interrupted write if they are shorter than the two length words, or their frame reaches past the end, or they are all zeros, or they are one whole frame with a wrong sum. They are kept. The next record starts a new segment, whose header says where the old one is good. The last of these four may also be an acknowledged record that was damaged later, and the check says both.
+- **A cut.** Bytes at the end of the last segment are an interrupted write if they are shorter than the two length words, or their frame reaches past the end, or they are all zeros, or they are one whole frame with a wrong sum. They are kept. The next record starts a new segment, whose header says where the old one is good. Each of these four can also be an acknowledged record that was cut or damaged later, so the check always names both.
 - **Anything else that cannot be read** makes the store unreadable. It is not read or written, and its bytes stay. A power cut could in rare cases leave such bytes. Then an administrator has to set the store aside.
 - **A failed write**, such as on a full disk, is not acknowledged. The next record starts a new segment.
 - **A failed sync** stops the writer for good, because a later sync can falsely succeed. The service that runs it must not restart it by itself.
@@ -51,6 +51,8 @@ One record is written and synced before the next. So only the last record of a s
 ## Checking
 
 `check` reads a store or a copy of one and changes nothing. It reports missing log positions, missing and repeated sequence numbers, sessions without their end, records after an end, several records under one event ID, intents without an outcome and interrupted writes. A session and an event ID belong to the user that sent them, so one user's records cannot disturb another's.
+
+**Without a session of the collector's, a store is never complete**: nothing in it would show that records were cut from its end. So a store that was just made is not complete either. The collector is to write the start of its own session before anything else, and to take the role `collector` from no one else.
 
 A copy of a store that is still being written has a collector session without an end. It is never called complete. A check beside a running writer can also catch a record half written.
 

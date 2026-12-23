@@ -29,11 +29,26 @@ fn append(path: &Path, bytes: &[u8]) {
 }
 
 #[test]
-fn a_closed_session_is_complete() {
-    let report = checked(&store_of(&session(1, 1)));
+fn closed_sessions_inside_a_collectors_are_complete() {
+    let report = checked(&store_of(&collected(100, 100, session(1, 1))));
     assert!(report.complete(), "{report}");
-    assert_eq!((report.records, report.sessions.len()), (3, 1));
-    assert_eq!(report.to_string(), "complete. Records: 3. Sessions: 1.\n");
+    assert_eq!((report.records, report.sessions.len()), (5, 2));
+    assert_eq!(report.to_string(), "complete. Records: 5. Sessions: 2.\n");
+}
+
+#[test]
+fn a_store_without_a_session_of_the_collectors_is_never_complete() {
+    let emptied = store_of(&collected(100, 100, session(1, 1)));
+    fs::remove_file(emptied.join(FIRST)).unwrap();
+    let new = store(&[]);
+    let launcher_only = store_of(&session(1, 1));
+    for dir in [emptied, new, launcher_only] {
+        let report = checked(&dir);
+        assert!(!report.complete(), "{report}");
+        let text = report.to_string();
+        assert!(text.starts_with("not complete"), "{text}");
+        assert!(text.contains("no session of the collector's"), "{text}");
+    }
 }
 
 /// The matrix row for SEC-AUD-008. None of these leaves a gap in a sequence.
@@ -62,13 +77,13 @@ fn a_record_cut_from_the_middle_leaves_two_gaps() {
 #[test]
 fn a_missing_segment_leaves_a_gap() {
     // The third segment of a store whose second one is gone.
-    let dir = store_of(&session(1, 1));
-    let third = frames(&session(11, 2), 7);
-    let mut segment = header(3, 7, 0);
+    let dir = store_of(&collected(100, 100, session(1, 1)));
+    let third = frames(&session(11, 2), 9);
+    let mut segment = header(3, 9, 0);
     third.iter().for_each(|f| segment.extend_from_slice(f));
     fs::write(dir.join("segment-0000000000000003"), segment).unwrap();
     let report = checked(&dir);
-    assert_eq!(report.missing, [(4, 6)]);
+    assert_eq!(report.missing, [(6, 8)]);
     assert!(report.sessions.iter().all(|s| s.complete()) && !report.complete());
 }
 
@@ -82,7 +97,7 @@ fn an_empty_segment_says_how_far_the_log_had_got() {
 
 #[test]
 fn a_log_position_that_goes_back_is_reported() {
-    let mut records = frames(&session(1, 1), 1);
+    let mut records = frames(&collected(100, 100, session(1, 1)), 1);
     records.extend(frames(&session(11, 2), 1));
     let report = checked(&store(&records));
     assert_eq!(report.misplaced, [1, 2, 3]);
@@ -119,10 +134,7 @@ fn a_cut_anywhere_in_the_last_record_is_an_interrupted_write() {
             panic!("cut at {cut}: {report}");
         };
         assert_eq!(interrupted.offset, whole.len() as u64);
-        assert_eq!(
-            (interrupted.bytes, interrupted.or_damaged),
-            (cut as u64, false)
-        );
+        assert_eq!(interrupted.bytes, cut as u64);
         assert!(!report.complete());
     }
 }
@@ -130,27 +142,35 @@ fn a_cut_anywhere_in_the_last_record_is_an_interrupted_write() {
 #[test]
 fn zeros_at_the_end_are_an_interrupted_write() {
     for zeros in [1, 8, 4096] {
-        let dir = store_of(&session(1, 1));
+        let dir = store_of(&collected(100, 100, session(1, 1)));
         append(&dir.join(FIRST), &vec![0; zeros]);
         let report = checked(&dir);
-        assert_eq!(report.records, 3);
+        assert_eq!(report.records, 5);
         assert_eq!(report.interrupted[0].bytes, zeros as u64);
-        assert!(!report.interrupted[0].or_damaged);
+        assert!(report.sessions.iter().all(|s| s.complete()) && !report.complete());
     }
 }
 
+/// The last record here was whole, so it was acknowledged. What is left of it
+/// could also be a write that was cut off, and the check says both.
 #[test]
-fn a_wrong_sum_in_the_last_record_may_be_damage_and_is_said_to_be() {
-    let dir = store_of(&session(1, 1));
-    let mut bytes = fs::read(dir.join(FIRST)).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
-    fs::write(dir.join(FIRST), bytes).unwrap();
-    let report = checked(&dir);
-    assert_eq!(report.records, 2);
-    assert!(report.interrupted[0].or_damaged);
-    let text = report.to_string();
-    let both = "an interrupted write, or an acknowledged record that was damaged later";
-    assert!(text.contains(both), "{text}");
+fn a_damaged_last_record_is_never_called_only_an_interrupted_write() {
+    let records = frames(&collected(100, 100, session(1, 1)), 1);
+    let (last, before) = records.split_last().unwrap();
+    let mut zeroed = last.clone();
+    zeroed.fill(0);
+    let mut wrong_sum = last.clone();
+    *wrong_sum.last_mut().unwrap() ^= 1;
+    let halved = last[..last.len() / 2].to_vec();
+    for damaged in [halved, zeroed, wrong_sum] {
+        let dir = store(&[before, &[damaged]].concat());
+        let report = checked(&dir);
+        assert_eq!(report.records, 4);
+        assert!(!report.complete());
+        let text = report.to_string();
+        let both = "an interrupted write, or an acknowledged record that was cut or damaged later";
+        assert!(text.contains(both), "{text}");
+    }
 }
 
 #[test]
@@ -317,13 +337,13 @@ fn a_record_with_a_repeated_member_is_not_read() {
 fn two_records_under_one_event_id_are_a_conflict() {
     let mut records = session(1, 1);
     records[1].1.event = 1;
-    let report = checked(&store_of(&records));
+    let report = checked(&store_of(&collected(100, 100, records)));
     let [conflict] = &report.conflicts[..] else {
         panic!("{report}");
     };
     assert_eq!(
         (conflict.sender, &conflict.positions[..]),
-        (OWNER, &[1, 2][..])
+        (OWNER, &[2, 3][..])
     );
     assert!(!report.complete());
 }
@@ -333,9 +353,9 @@ fn one_user_cannot_disturb_another_users_records() {
     // Another user sends the same event IDs, session ID and sequence numbers.
     let mut records = session(1, 1);
     records.extend(session(1, 1).into_iter().map(|(_, r)| (OWNER + 1, r)));
-    let report = checked(&store_of(&records));
+    let report = checked(&store_of(&collected(100, 100, records)));
     assert!(report.complete(), "{report}");
-    assert_eq!(report.sessions.len(), 2);
+    assert_eq!(report.sessions.len(), 3);
 
     // Nor close their session.
     let mut records = session(1, 1);
@@ -375,30 +395,28 @@ fn an_intent_stays_open_until_its_sender_records_an_outcome() {
         helper(2, 2, INTENT, None),
         helper(4, 3, CLOSED, None),
     ];
-    let open = checked(&store_of(&records));
+    let collected =
+        |records: &[(u32, R)]| checked(&store_of(&collected(100, 100, records.to_vec())));
+    let open = collected(&records);
     assert_eq!(open.open_intents.len(), 1);
-    assert!(!open.complete());
+    assert!(open.sessions.iter().all(|s| s.complete()) && !open.complete());
 
     // Another user's outcome does not close it.
     let mut other = helper(3, 1, OUTCOME, Some(2));
     other.0 = OWNER;
     records.push(other);
-    assert_eq!(checked(&store_of(&records)).open_intents.len(), 1);
+    assert_eq!(collected(&records).open_intents.len(), 1);
 
     // Nor does another kind of record that names it.
     records[3] = helper(3, 4, "cancellation.request", Some(2));
-    assert_eq!(checked(&store_of(&records)).open_intents.len(), 1);
+    assert_eq!(collected(&records).open_intents.len(), 1);
 
-    records[3] = helper(3, 4, OUTCOME, Some(2));
-    assert!(checked(&store_of(&records)).open_intents.is_empty());
-}
-
-/// Records in log order: a collector session around the launches in `inside`.
-fn collected(event: u32, session: u32, inside: Vec<(u32, R)>) -> Vec<(u32, R)> {
-    let mut all = vec![(998, collector(event, session, 1, STARTED))];
-    all.extend(inside);
-    all.push((998, collector(event + 1, session, 2, CLOSED)));
-    all
+    // The outcome, before the close.
+    records[3] = helper(3, 3, OUTCOME, Some(2));
+    records[2] = helper(4, 4, CLOSED, None);
+    records.swap(2, 3);
+    let report = collected(&records);
+    assert!(report.complete(), "{report}");
 }
 
 #[test]

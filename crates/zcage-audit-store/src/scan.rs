@@ -7,15 +7,14 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
-/// Bytes at the end of a segment that are no record. They are kept.
+/// Bytes at the end of a segment that are no whole record with a right sum. They
+/// are kept. A write that was cut off leaves them, and so can damage to a record
+/// that was acknowledged: nothing tells the two apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interrupted {
     pub segment: u64,
     pub offset: u64,
     pub bytes: u64,
-    /// They are a whole record with a wrong sum. It may be a write that was cut
-    /// off, or a record that was acknowledged and damaged later.
-    pub or_damaged: bool,
 }
 
 /// The last segment, where a writer goes on.
@@ -142,7 +141,7 @@ impl Scanned {
         let mut at = HEADER;
         let tail = loop {
             match format::next(&data[at..end]) {
-                Next::End => break None,
+                Next::End => break false,
                 Next::Record {
                     sender,
                     record,
@@ -155,26 +154,23 @@ impl Scanned {
                     self.records.push((sender, facts));
                     at += size;
                 }
-                Next::Unfinished if claimed.is_none() => break Some(false),
-                Next::UnfinishedOrDamaged if claimed.is_none() => break Some(true),
+                Next::Unfinished if claimed.is_none() => break true,
                 _ => return Err(unreadable(at, "not a record")),
             }
         };
-        let mut left = |to: usize, or_damaged: bool| {
+        let mut left = |to: usize| {
             self.interrupted.push(Interrupted {
                 segment: h.number,
                 offset: at as u64,
                 bytes: (to - at) as u64,
-                or_damaged,
             });
         };
-        if let Some(or_damaged) = tail {
-            left(end, or_damaged);
+        if tail {
+            left(end);
         } else if end < data.len() {
             // A cut off write never leaves a whole record with a right sum.
             match format::next(&data[end..]) {
-                Next::Unfinished => left(data.len(), false),
-                Next::UnfinishedOrDamaged => left(data.len(), true),
+                Next::Unfinished => left(data.len()),
                 _ => return Err(unreadable(end, "records that the next segment leaves out")),
             }
         }
@@ -183,7 +179,7 @@ impl Scanned {
                 number: h.number,
                 first: h.first,
                 end: at as u64,
-                cut: tail.is_some(),
+                cut: tail,
             });
         }
         Ok(())

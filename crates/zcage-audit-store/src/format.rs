@@ -136,9 +136,8 @@ pub(crate) enum Next<'a> {
         size: usize,
     },
     /// What a write that was cut off can leave. It runs to the end of `rest`.
+    /// Damage to a record that was acknowledged can leave the same.
     Unfinished,
-    /// A whole last record with a wrong sum: cut off, or damaged later.
-    UnfinishedOrDamaged,
     /// Nothing that a cut off write leaves.
     Damaged,
 }
@@ -162,7 +161,7 @@ pub(crate) fn next(rest: &[u8]) -> Next<'_> {
     }
     if sum(&rest[..4], &rest[8..end]) != rest[end..size] {
         return match size == rest.len() {
-            true => Next::UnfinishedOrDamaged,
+            true => Next::Unfinished,
             false => Next::Damaged,
         };
     }
