@@ -1,7 +1,8 @@
 //! `zcage-copy-writer ENTRIES BYTES`: writes the input stream from its standard
 //! input into its working folder, and says how that went by its exit status only.
 //!
-//! The helper starts it as a user of this task alone. It refuses to run as root.
+//! The helper starts it as a user of this task alone. It refuses to run as root
+//! or with root's group.
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "linux")]
@@ -33,9 +34,16 @@ mod linux {
         ExitCode::from(run().unwrap_or(FAILED))
     }
 
+    /// Whether it has root's user or root's group, by any of its IDs.
+    fn has_root() -> Option<bool> {
+        use rustix::process::{getegid, geteuid, getgid, getgroups, getuid};
+        let user = geteuid().is_root() || getuid().is_root();
+        let group = getegid().is_root() || getgid().is_root();
+        Some(user || group || getgroups().ok()?.iter().any(|g| g.is_root()))
+    }
+
     fn run() -> Option<u8> {
-        let user = rustix::process::geteuid();
-        if user.is_root() || rustix::process::getuid().is_root() {
+        if has_root()? {
             return None;
         }
         rustix::thread::set_no_new_privs(true).ok()?;

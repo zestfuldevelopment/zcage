@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{BOTH, READ, WRITE, folder, order};
+use common::{BOTH, READ, WRITE, folder, label, order};
 use std::ffi::OsString;
 use std::path::Path;
 use zcage_helper::guard::only_on_a_disposable_machine;
@@ -98,10 +98,14 @@ fn only_reading_can_be_enforced() {
 
 #[test]
 fn a_grant_that_contradicts_itself_is_refused() {
-    let changes: [fn(&mut Granted); 7] = [
+    let changes: [fn(&mut Granted); 10] = [
         |g| g.requested = WRITE,
         |g| g.delegable = READ,
         |g| (g.requested_delegable, g.delegable) = (BOTH, WRITE),
+        // Fewer than the core would pass on.
+        |g| g.requested_delegable = READ,
+        |g| g.rules.clear(),
+        |g| g.rules = vec![label("a"), label("b"), label("a")],
         |g| g.grant_id = g.parent,
         |g| g.decided_at_ms = g.expires_at_ms,
         |g| g.requested_expires_at_ms = g.expires_at_ms - 1,
@@ -110,6 +114,15 @@ fn a_grant_that_contradicts_itself_is_refused() {
     for change in changes {
         assert_eq!(granted(change), Err(Reason::InvalidOrder));
     }
+}
+
+#[test]
+fn what_the_core_could_have_granted_passes() {
+    let change = |g: &mut Granted| {
+        (g.requested_delegable, g.delegable) = (BOTH, READ);
+        g.rules = vec![label("a"), label("b")];
+    };
+    assert_eq!(granted(change), Ok(()));
 }
 
 #[test]

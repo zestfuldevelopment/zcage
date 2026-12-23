@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{self, Write};
 use std::time::Duration;
-use zcage_protocol::message::{Ending, Holder, Label, Launch, Rights};
+use zcage_protocol::message::{Holder, Label, Launch, Rights};
+
+/// The largest number that the audit format takes.
+const MAX_COUNT: u64 = (1 << 53) - 1;
 
 /// What stays the same for one run of the helper.
 #[derive(Clone, Debug)]
@@ -28,17 +31,31 @@ pub struct Stamp {
     pub at: Duration,
 }
 
-/// What the helper saw of a launch that it had recorded as intended.
+/// What the helper saw of a launch that it had recorded as intended. Each case
+/// holds only what a record of it may say, so every value gives a valid record.
 #[derive(Clone, Copy, Debug)]
 pub enum Outcome {
     /// The workload never ran.
     NotStarted,
-    Started {
-        ending: Ending,
+    /// The sandbox reported this exit code.
+    Exited {
         started: Duration,
-        /// `None` when the end was not seen.
-        ended: Option<Duration>,
-        /// The record of the time limit, if it was reached.
+        ended: Duration,
+        code: u8,
+    },
+    /// It ran past its time and was ended.
+    TimeLimit {
+        started: Duration,
+        ended: Duration,
+        /// The record of that, unless it could not be kept.
+        cancellation: Option<u128>,
+    },
+    /// It is gone, and how it ended was lost.
+    Unknown { started: Duration, ended: Duration },
+    /// The host cannot say whether it is gone.
+    Unresolved {
+        started: Duration,
+        /// The record of the time limit, if there is one.
         cancellation: Option<u128>,
     },
 }
@@ -164,56 +181,53 @@ impl<'a> Records<'a> {
 
     /// Closes the intent. A status that was not seen is never a success.
     pub fn outcome(&mut self, stamp: Stamp, intent: u128, outcome: Outcome) -> Value {
-        let mut cancelled = None;
-        let (result, status, cause, times) = match outcome {
-            Outcome::NotStarted => (
-                "not_started",
-                absent("not_applicable"),
-                seen("setup_failed"),
-                [(); 3].map(|()| absent("not_applicable")),
+        let lost = || absent("not_observed");
+        let unused = || absent("not_applicable");
+        let link = |id: Option<u128>| id.map_or_else(|| absent("unknown"), |id| seen(uuid(id)));
+        let (result, status, cause, cancellation) = match outcome {
+            Outcome::NotStarted => ("not_started", unused(), seen("setup_failed"), unused()),
+            Outcome::Exited { code, .. } => (
+                "terminated",
+                seen(json!({ "kind": "exit_code", "code": code })),
+                seen("workload_exit"),
+                unused(),
             ),
-            Outcome::Started {
-                ending,
-                started,
-                ended,
-                cancellation,
-            } => {
-                cancelled = cancellation;
-                let (result, status, cause) = match ending {
-                    Ending::Exited(code) => (
-                        "terminated",
-                        seen(json!({ "kind": "exit_code", "code": code })),
-                        seen("workload_exit"),
-                    ),
-                    Ending::TimeLimit => ("terminated", absent("not_observed"), seen("cancelled")),
-                    Ending::Unknown => ("terminated", absent("unknown"), absent("unknown")),
-                    Ending::Unresolved => {
-                        ("unresolved", absent("not_observed"), absent("not_observed"))
-                    }
-                };
-                let elapsed = ended.and_then(|e| e.checked_sub(started));
-                let micros = elapsed.and_then(|e| u64::try_from(e.as_micros()).ok());
-                let times = [
-                    seen(utc(started)),
-                    ended.map_or_else(|| absent("not_observed"), |e| seen(utc(e))),
-                    micros.map_or_else(|| absent("not_observed"), seen),
-                ];
-                (result, status, cause, times)
+            Outcome::TimeLimit { cancellation, .. } => {
+                ("terminated", lost(), seen("cancelled"), link(cancellation))
+            }
+            Outcome::Unknown { .. } => {
+                ("terminated", absent("unknown"), absent("unknown"), unused())
+            }
+            Outcome::Unresolved { cancellation, .. } => {
+                ("unresolved", lost(), lost(), link(cancellation))
             }
         };
-        let [started_at, ended_at, elapsed_us] = times;
-        let unused = matches!(outcome, Outcome::NotStarted);
-        let cost = absent(if unused {
-            "not_applicable"
-        } else {
-            "not_observed"
-        });
+        let (started_at, ended_at, elapsed_us) = match outcome {
+            Outcome::NotStarted => (unused(), unused(), unused()),
+            Outcome::Unresolved { started, .. } => (seen(utc(started)), lost(), lost()),
+            Outcome::Exited { started, ended, .. }
+            | Outcome::TimeLimit { started, ended, .. }
+            | Outcome::Unknown { started, ended } => {
+                // The clock may have been set back in between.
+                let elapsed = ended.checked_sub(started).map(|e| e.as_micros());
+                let elapsed = elapsed.and_then(|e| u64::try_from(e).ok());
+                let elapsed = elapsed.filter(|&e| e <= MAX_COUNT);
+                (
+                    seen(utc(started)),
+                    seen(utc(ended)),
+                    elapsed.map_or_else(lost, seen),
+                )
+            }
+        };
+        let cost = match outcome {
+            Outcome::NotStarted => unused(),
+            _ => lost(),
+        };
         let body = json!({
             "result": seen(result),
             "exit_status": status,
             "cause": cause,
-            "cancellation_event_id":
-                cancelled.map_or_else(|| absent("not_applicable"), |c| seen(uuid(c))),
+            "cancellation_event_id": cancellation,
             "started_at": started_at,
             "ended_at": ended_at,
             "elapsed_us": elapsed_us,
@@ -226,8 +240,14 @@ impl<'a> Records<'a> {
                 "spend": absent("not_applicable"),
             },
         });
+        let cancelled_by = match outcome {
+            Outcome::TimeLimit { cancellation, .. } | Outcome::Unresolved { cancellation, .. } => {
+                cancellation
+            }
+            _ => None,
+        };
         let mut record = self.envelope(stamp, "execution.outcome", "outcome", body);
-        self.about_the_launch(&mut record, Some(cancelled.unwrap_or(intent)));
+        self.about_the_launch(&mut record, Some(cancelled_by.unwrap_or(intent)));
         record["intent_event_id"] = uuid(intent).into();
         record["workload_statements"] = json!({ "reported_exit_status": absent("not_observed") });
         record

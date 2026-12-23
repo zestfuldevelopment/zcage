@@ -40,9 +40,17 @@ pub fn check(order: &Launch, now_ms: u64) -> Result<(), Reason> {
 
     let g = &order.granted;
     let within = |a: Rights, b: Rights| (!a.read || b.read) && (!a.write || b.write);
+    let both = |a: Rights, b: Rights| Rights {
+        read: a.read && b.read,
+        write: a.write && b.write,
+    };
+    // The decision contract. The audit schema refuses a record that breaks it.
     let consistent = within(g.held, g.requested)
-        && within(g.delegable, g.held)
-        && within(g.delegable, g.requested_delegable)
+        // The core gives exactly these on, never fewer.
+        && g.delegable == both(g.requested_delegable, g.held)
+        // A right comes from a rule, and an owner's rule IDs are unique.
+        && !g.rules.is_empty()
+        && (1..g.rules.len()).all(|n| !g.rules[..n].contains(&g.rules[n]))
         && g.grant_id != g.parent
         && g.decided_at_ms < g.expires_at_ms
         && g.expires_at_ms <= g.requested_expires_at_ms;
