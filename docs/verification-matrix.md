@@ -150,17 +150,17 @@ Record results separately for each applicable requirement, release revision, OS 
 | Field | Record |
 | --- | --- |
 | Result | **Passed** as a design review. It demonstrates no control |
-| Subject | [Threat model](https://github.com/zestfuldevelopment/zcage/blob/4f627c27ed871767de31e503287f09fdf9719b39/docs/threat-model.md) and [Linux backend decision](https://github.com/zestfuldevelopment/zcage/blob/4f627c27ed871767de31e503287f09fdf9719b39/docs/decisions/0001-linux-backend.md) at `4f627c2` |
-| Revision reviewed | `feb6840a9d2c42d689db832b922edefd2f519c60`, merged as `4f627c27ed871767de31e503287f09fdf9719b39` with identical text in both documents |
-| Verification method | The SEC-GOV-001 row above at `feb6840a9d2c42d689db832b922edefd2f519c60` |
+| Subject | [Threat model](https://github.com/zestfuldevelopment/zcage/blob/69f011de87b739c0edaeeac92a650c0a6b306cdf/docs/threat-model.md) and [Linux backend decision](https://github.com/zestfuldevelopment/zcage/blob/69f011de87b739c0edaeeac92a650c0a6b306cdf/docs/decisions/0001-linux-backend.md) at `69f011d` |
+| Revision reviewed | `278392e2e90231de74c82cf3e468d0ddbac2fb76`, merged as `69f011de87b739c0edaeeac92a650c0a6b306cdf` with identical text in both documents |
+| Verification method | The SEC-GOV-001 row above at `278392e2e90231de74c82cf3e468d0ddbac2fb76` |
 | Backend and profile | gVisor is chosen for ZB-M1, and Cloud Hypervisor was compared. gVisor was assessed from documentation, source and an incomplete [trial](decisions/0001-trial-results.md) on GitHub machines. Cloud Hypervisor was assessed from documentation and source, and was not installed or run. No profile exists yet |
 | Configuration and toolchain | `git diff --check` and automated checks of the Markdown links, anchors, tables, requirement map and source keys |
 | Expected | The result that the SEC-GOV-001 row describes |
 | Observed | Eleven boundaries have all six STRIDE entries, with a reason for the one marked not applicable. The failure table names what breaks each guarantee. All 17 gaps have a disposition. The backend decision maps all 31 ZB-M1 requirements and gives a setting or control for 20 gVisor and 11 Cloud Hypervisor downgrade paths |
 | Limits | The reviewer did not re-read vendor sources that had not changed. No configuration is evaluated. The condition that `runsc` never opens task files as root is not yet met and still blocks [SEC-ISO-005](requirements.md#sec-iso-005). [SEC-PLAT-007](requirements.md#sec-plat-007) was added after this review, which does not cover it |
-| Reviewer and date | cage-review, 23 December 2026, [verdict on pull request 35](https://github.com/zestfuldevelopment/zcage/pull/35#issuecomment-8004170248), which builds on the [full review](https://github.com/zestfuldevelopment/zcage/pull/35#issuecomment-8003104341) of the previous commit |
+| Reviewer and date | cage-review, 23 December 2026, [verdict on pull request 36](https://github.com/zestfuldevelopment/zcage/pull/36#issuecomment-8005344535), which builds on the [full review](https://github.com/zestfuldevelopment/zcage/pull/35#issuecomment-8003104341) on pull request 35 |
 
-Repeat this review when the backend decision or a boundary changes. Of two earlier reviews, [the first](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) covered the threat model at `7cd059d`, before the backend was chosen, and [the second](https://github.com/zestfuldevelopment/zcage/pull/13#issuecomment-7969749003) covered both documents, merged as `ef3967c`, before the trial.
+Repeat this review when the backend decision or a boundary changes. Of three earlier reviews, [the first](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) covered the threat model at `7cd059d`, before the backend was chosen. [The second](https://github.com/zestfuldevelopment/zcage/pull/13#issuecomment-7969749003) covered both documents, merged as `ef3967c`, before the trial. [The third](https://github.com/zestfuldevelopment/zcage/pull/35#issuecomment-8004170248) covered both, merged as `4f627c2`, after the trial.
 
 ### ZB-M0 runs
 
