@@ -47,7 +47,6 @@ fn note(what: &str, more: impl std::fmt::Display) {
     eprintln!("helper: {what}: {more}");
 }
 
-/// Any failure of the host that has no reason of its own.
 /// The facts in a process's status that say what it may do, on one line.
 fn shown(status: &str) -> String {
     let facts = [
@@ -69,6 +68,7 @@ fn shown(status: &str) -> String {
     lines.join(", ")
 }
 
+/// Any failure of the host that has no reason of its own.
 fn host(what: &'static str) -> impl FnOnce(io::Error) -> Reason {
     move |e| {
         note(what, e);

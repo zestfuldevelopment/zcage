@@ -286,7 +286,7 @@ Started directly by the helper, `runsc` and, without a user namespace, its gofer
 
 In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. **That result does not cover this ownership.** The trial's copies were owned by root, and nothing was remounted, so the trial did not test the design above. The [ZB-M1 plan](../design/zb-m1-plan.md#1-how-copies-are-made) says how folders, links, special files, large inputs and inputs that change while they are copied are handled, and who deletes the copies.
 
-**The first four runs of the real helper,** on 23 December 2026, were tests of a pull request on GitHub's `ubuntu-24.04` and `ubuntu-24.04-arm` machines. They are not evidence for any requirement.
+**The first five runs of the real helper,** on 23 December 2026, were tests of a pull request on GitHub's `ubuntu-24.04` and `ubuntu-24.04-arm` machines. They are not evidence for any requirement.
 
 | Run | Cases passed | What failed |
 | --- | --- | --- |
@@ -294,6 +294,7 @@ In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch 
 | [Second](https://github.com/zestfuldevelopment/zcage/actions/runs/51435721590) | 39 of 42 | **Root opened the top folder of the copies' filesystem once in each traced launch.** It was the helper and not `runsc`. No trace showed `runsc` opening a task file with root's user, group or power |
 | [Third](https://github.com/zestfuldevelopment/zcage/actions/runs/51436470965) | 42 of 42 on ARM, 41 of 42 on x86-64 | **No trace showed an open with root's authority.** On x86-64 the helper was ready before the file server had locked itself in ([GV22](#gvisor)). It is a matter of timing, and the helper's log shows it on ARM as well, in launches that no case looks at |
 | [Fourth](https://github.com/zestfuldevelopment/zcage/actions/runs/51437250576) | 42 of 42 on both CPUs | Nothing. The helper waited up to 6 ms for the file server |
+| [Fifth](https://github.com/zestfuldevelopment/zcage/actions/runs/51437994056) | 43 of 43 on both CPUs | Nothing. The new case read every process while a task ran: one file server, one Sentry and three stubs, each with the rights and the filter that the source says |
 
 The helper's own open came from `fsmount`, which returns a handle to the new filesystem. The filesystem was still empty. We did not make an exception for it in the trace, because one exception makes the next one easier to miss. **The helper now uses the older `mount` call, which returns no handle, so that root has nothing to open.** It asks for `noswap` separately first, on a filesystem that it never mounts, to keep that reason apart from other failures.
 
