@@ -4,9 +4,14 @@
 //! Everything is opened from the folder that was authorized, one name at a time.
 //! No link is followed and no mount point is crossed. What cannot be copied
 //! whole refuses the launch and is named. Nothing is left out silently.
+//!
+//! A hard link is another name for the same file, and the kernel tells only how
+//! many names a file has. So a file with more names than the folder holds may
+//! also be something that nobody granted, and is refused.
 
 use rustix::fs::{Dir, FileType, Mode, OFlags, ResolveFlags, Stat, fstat, openat2, readlinkat};
 use rustix::io::Errno;
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::{self, Write};
@@ -29,6 +34,8 @@ pub enum Why {
     Special,
     /// Another filesystem is mounted there.
     MountPoint,
+    /// It also has a name outside the input, so it may not have been granted.
+    NamedOutside,
     /// It changed while it was read.
     Changed,
     TooManyEntries,
@@ -53,10 +60,12 @@ pub fn send(
         left,
         to,
         path: Vec::new(),
+        named: HashMap::new(),
     };
     let own = open(folder, c".", OFlags::RDONLY | OFlags::DIRECTORY);
     own.map_err(why)
         .and_then(|own| walk.folder(own, name))
+        .and_then(|()| walk.all_names_seen())
         .map_err(|why| Unsent {
             entry: walk.path.join(&b'/'),
             why,
@@ -68,6 +77,16 @@ struct Walk<'a, W> {
     to: &'a mut Sender<W>,
     /// Where it is, below the input. After an error it names the entry at fault.
     path: Vec<Vec<u8>>,
+    /// Every file with several names, by its device and inode.
+    named: HashMap<(u64, u64), Named>,
+}
+
+struct Named {
+    first: Stat,
+    /// The path of the first name.
+    path: Vec<Vec<u8>>,
+    /// How many names were found.
+    found: u64,
 }
 
 impl<W: Write> Walk<'_, W> {
@@ -101,6 +120,7 @@ impl<W: Write> Walk<'_, W> {
             }
             FileType::RegularFile => {
                 self.count()?;
+                self.name(&facts)?;
                 let size = u64::try_from(facts.st_size).map_err(|_| Why::TooLarge)?;
                 self.left.bytes = self.left.bytes.checked_sub(size).ok_or(Why::TooLarge)?;
                 let flags = OFlags::RDONLY | OFlags::NONBLOCK;
@@ -118,6 +138,7 @@ impl<W: Write> Walk<'_, W> {
             }
             FileType::Symlink => {
                 self.count()?;
+                self.name(&facts)?;
                 let target = readlinkat(&found, c"", Vec::new()).map_err(why)?;
                 let target = Target::new(target.to_bytes())
                     .ok_or(Why::Failed(io::ErrorKind::InvalidData))?;
@@ -138,6 +159,40 @@ impl<W: Write> Walk<'_, W> {
         let opened = open(folder, name, flags).map_err(why)?;
         let now = fstat(&opened).map_err(why)?;
         same(facts, &now).then_some(opened).ok_or(Why::Changed)
+    }
+
+    /// Notes one name of the file that `facts` describe.
+    fn name(&mut self, facts: &Stat) -> Result<(), Why> {
+        if facts.st_nlink == 1 {
+            return Ok(());
+        }
+        let path = &self.path;
+        let file = self
+            .named
+            .entry((facts.st_dev, facts.st_ino))
+            .or_insert_with(|| Named {
+                first: *facts,
+                path: path.clone(),
+                found: 0,
+            });
+        file.found += 1;
+        // Renaming a file changes its `ctime`. Without this, one name that is
+        // moved ahead of the walk would count twice and hide one outside.
+        same(&file.first, facts).then_some(()).ok_or(Why::Changed)
+    }
+
+    /// Whether each file has been met as often as it has names. This can be
+    /// said only at the end.
+    fn all_names_seen(&mut self) -> Result<(), Why> {
+        let outside = |f: &&Named| !is_count(&f.first, f.found);
+        // The first one by its path, so that one tree always names one entry.
+        match self.named.values().filter(outside).map(|f| &f.path).min() {
+            None => Ok(()),
+            Some(path) => {
+                self.path.clone_from(path);
+                Err(Why::NamedOutside)
+            }
+        }
     }
 
     fn count(&mut self) -> Result<(), Why> {
@@ -181,12 +236,19 @@ fn list(folder: BorrowedFd, most: u64) -> Result<Vec<std::ffi::CString>, Why> {
     Ok(names)
 }
 
+/// Whether a file has exactly `found` names. The type of the count differs
+/// between the two CPUs.
+#[allow(clippy::useless_conversion)]
+fn is_count(facts: &Stat, found: u64) -> bool {
+    u64::from(facts.st_nlink) == found
+}
+
 /// Whether two looks at a file saw the same one, unchanged. `ctime` moves with
 /// every change and cannot be set back by the file's owner.
 fn same(a: &Stat, b: &Stat) -> bool {
     let facts = |s: &Stat| {
         (
-            (s.st_dev, s.st_ino, s.st_mode, s.st_size),
+            (s.st_dev, s.st_ino, s.st_mode, s.st_size, s.st_nlink),
             (s.st_mtime, s.st_mtime_nsec, s.st_ctime, s.st_ctime_nsec),
         )
     };
@@ -229,6 +291,7 @@ mod tests {
             left: &mut caps,
             to: &mut Sender::new(Vec::new()),
             path: Vec::new(),
+            named: HashMap::new(),
         };
         let above = File::open("/proc/self").unwrap();
         let facts = |name| fstat(open(above.as_fd(), name, OFlags::PATH).unwrap()).unwrap();
