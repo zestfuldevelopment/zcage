@@ -1,0 +1,143 @@
+//! Tests that only this crate can make a `LaunchOrder` (SEC-AUTH-005). This
+//! module holds documentation tests and no code.
+//!
+//! A `compile_fail` example passes on any error, a typo included. So each one has
+//! a twin that compiles and differs only in the type. Stable rustdoc also ignores
+//! the error codes. To check those, run this from the repository root:
+//!
+//! ```sh
+//! RUSTC_BOOTSTRAP=1 cargo test --locked --doc -p zcage-authorize
+//! ```
+//!
+//! # A returned order can be used
+//!
+//! ```
+//! use zcage_authorize::*;
+//! fn use_it(store: &Store) -> Result<(), Refusal> {
+//!     let order = authorize(store, &["project"])?;
+//!     let _ = (order.policy_revision(), order.profile(), order.left_out());
+//!     for input in order.inputs() {
+//!         let _ = (input.name(), input.authority().holder);
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! # Its fields are out of reach
+//!
+//! Construct an order:
+//! ```compile_fail,E0451
+//! use zcage_authorize::*;
+//! use zcage_policy::PolicyRevision;
+//! fn construct(profile: String, policy_revision: PolicyRevision, left_out: Vec<LeftOut>) -> LaunchOrder {
+//!     LaunchOrder { profile, policy_revision, inputs: Vec::new(), left_out }
+//! }
+//! ```
+//! Construct an input:
+//! ```compile_fail,E0451
+//! use zcage_authorize::Input;
+//! use zcage_policy::Authority;
+//! fn construct(name: String, authority: Authority) -> Input {
+//!     Input { name, authority, directory: todo!() }
+//! }
+//! ```
+//! Widen:
+//! ```compile_fail,E0616
+//! use zcage_policy::*;
+//! fn widen(input: &mut zcage_authorize::Input) {
+//!     input.authority.held = HeldRights(RightSet::none().with(Right::Write));
+//! }
+//! ```
+//! Point it at another directory:
+//! ```compile_fail,E0616
+//! fn redirect(input: &mut zcage_authorize::Input, other: std::fs::File) {
+//!     input.directory = other.into();
+//! }
+//! ```
+//! Move an input from one order to another:
+//! ```compile_fail,E0616
+//! use zcage_authorize::LaunchOrder;
+//! fn add(order: &mut LaunchOrder, mut other: LaunchOrder) {
+//!     order.inputs.append(&mut other.inputs);
+//! }
+//! ```
+//! Rebuild it with one part changed:
+//! ```compile_fail,E0451
+//! use zcage_authorize::*;
+//! fn rebuild(order: LaunchOrder) -> LaunchOrder {
+//!     LaunchOrder { profile: String::new(), ..order }
+//! }
+//! ```
+//! The twins use types with the same fields, left open:
+//! ```
+//! use zcage_authorize::LeftOut;
+//! use zcage_policy::*;
+//! struct Order { profile: String, policy_revision: PolicyRevision, inputs: Vec<Input>, left_out: Vec<LeftOut> }
+//! struct Input { name: String, authority: Authority, directory: std::fs::File }
+//! fn order(profile: String, policy_revision: PolicyRevision, left_out: Vec<LeftOut>) -> Order {
+//!     Order { profile, policy_revision, inputs: Vec::new(), left_out }
+//! }
+//! fn input(name: String, authority: Authority) -> Input {
+//!     Input { name, authority, directory: todo!() }
+//! }
+//! fn widen(input: &mut Input) { input.authority.held = HeldRights(RightSet::none().with(Right::Write)); }
+//! fn redirect(input: &mut Input, other: std::fs::File) { input.directory = other.into(); }
+//! fn add(order: &mut Order, mut other: Order) { order.inputs.append(&mut other.inputs); }
+//! fn rebuild(order: Order) -> Order { Order { profile: String::new(), ..order } }
+//! ```
+//!
+//! # No trait makes one
+//!
+//! Deserialize:
+//! ```compile_fail,E0277
+//! fn deserialize<T: serde::de::DeserializeOwned>() {}
+//! fn check() { deserialize::<zcage_authorize::LaunchOrder>() }
+//! ```
+//! Parse:
+//! ```compile_fail,E0277
+//! fn parse<T: std::str::FromStr>() {}
+//! fn check() { parse::<zcage_authorize::LaunchOrder>() }
+//! ```
+//! Default:
+//! ```compile_fail,E0277
+//! fn default<T: Default>() {}
+//! fn check() { default::<zcage_authorize::LaunchOrder>() }
+//! ```
+//! Clone:
+//! ```compile_fail,E0277
+//! fn clone<T: Clone>() {}
+//! fn check() { clone::<zcage_authorize::LaunchOrder>() }
+//! ```
+//! Copy out of a reference:
+//! ```compile_fail,E0507
+//! fn copy(order: &zcage_authorize::LaunchOrder) -> zcage_authorize::LaunchOrder { *order }
+//! ```
+//! Convert a grant that was never committed:
+//! ```compile_fail,E0277
+//! fn convert(grant: zcage_policy::Grant) -> zcage_authorize::LaunchOrder { grant.into() }
+//! ```
+//! Convert a stored authority:
+//! ```compile_fail,E0277
+//! fn convert(authority: zcage_policy::Authority) -> zcage_authorize::LaunchOrder { authority.into() }
+//! ```
+//! The twins use types that allow each one:
+//! ```
+//! fn deserialize<T: serde::de::DeserializeOwned>() {}
+//! fn parse<T: std::str::FromStr>() {}
+//! fn default<T: Default>() {}
+//! fn clone<T: Clone>() {}
+//! fn check() { deserialize::<u64>(); parse::<u64>(); default::<u64>(); clone::<zcage_policy::Authority>() }
+//! fn copy(authority: &zcage_policy::Authority) -> zcage_policy::Authority { *authority }
+//! fn grant(grant: zcage_policy::Grant) -> zcage_policy::Grant { grant.into() }
+//! fn authority(authority: zcage_policy::Authority) -> zcage_policy::Authority { authority.into() }
+//! ```
+//!
+//! # The commit step is private
+//!
+//! ```compile_fail,E0603
+//! use zcage_authorize::commit::NotCommitted;
+//! ```
+//! The twin reaches the same type where it is public:
+//! ```
+//! use zcage_authorize::NotCommitted;
+//! ```
