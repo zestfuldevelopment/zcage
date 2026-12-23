@@ -1,0 +1,16 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -108,7 +108,11 @@
+         assert forall|right: Right| !in_common(*state, *request, right) by { assert(!held.has(right)); }
+         return Decision::Denied(Reason::NoCommonRights);
+     }
+-    assert(exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right));
++    proof {
++        if exists|right: Right| #[trigger] held.has(right) {
++            assert(exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right));
++        }
++    }
+     let expires_at =
+         if request.expires_at.0 <= parent.expires_at.0 { request.expires_at } else { parent.expires_at };
+     let authority = Authority {

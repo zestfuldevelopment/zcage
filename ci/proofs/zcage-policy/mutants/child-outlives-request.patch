@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -110,7 +110,7 @@
+     }
+     assert(exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right));
+     let expires_at =
+-        if request.expires_at.0 <= parent.expires_at.0 { request.expires_at } else { parent.expires_at };
++        parent.expires_at;
+     let authority = Authority {
+         id: request.grant_id,
+         parent: Some(request.parent),

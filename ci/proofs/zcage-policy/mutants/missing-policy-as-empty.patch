@@ -1,0 +1,14 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -70,8 +70,9 @@
+ fn judge(state: &State, request: &Request) -> (decision: Decision)
+     ensures correct(*state, *request, Outcome { decision, next: *state }),
+ {
++    let empty = Policy { revision: PolicyRevision::new([0; 32]), rules: Vec::new() };
+     let policy = match &state.policy {
+-        None => return Decision::Denied(Reason::PolicyUnavailable),
++        None => &empty,
+         Some(policy) => policy,
+     };
+     if !policy.is_valid() { return Decision::Denied(Reason::PolicyInvalid); }

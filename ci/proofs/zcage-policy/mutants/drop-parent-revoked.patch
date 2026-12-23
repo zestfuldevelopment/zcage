@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -96,7 +96,7 @@
+     if !parent.is_well_formed() { return Decision::Denied(Reason::ParentInvalid); }
+     match parent.standing {
+         Standing::Terminated => return Decision::Denied(Reason::ParentTerminated),
+-        Standing::Revoked => return Decision::Denied(Reason::ParentRevoked),
++        Standing::Revoked => {},
+         Standing::Active => {},
+     }
+     if parent.expires_at.0 <= now.0 { return Decision::Denied(Reason::ParentExpired); }

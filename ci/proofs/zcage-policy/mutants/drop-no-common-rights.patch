@@ -1,0 +1,14 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -104,10 +104,6 @@
+ 
+     let allowed = policy.allowance(request.recipient.subject, resource);
+     let held = request.rights.0.and(parent.delegable.0).and(allowed);
+-    if held.is_empty() {
+-        assert forall|right: Right| !in_common(*state, *request, right) by { assert(!held.has(right)); }
+-        return Decision::Denied(Reason::NoCommonRights);
+-    }
+     proof {
+         if exists|right: Right| #[trigger] held.has(right) {
+             assert(exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right));

@@ -1,0 +1,11 @@
+diff --git a/src/model.rs b/src/model.rs
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -176,7 +176,6 @@
+         ensures b == well_formed(*self),
+     {
+         !self.held.0.unknown_for(self.resource.kind)
+-            && !self.delegable.0.unknown_for(self.resource.kind)
+             && self.delegable.0.is_within(self.held.0)
+     }
+ }
