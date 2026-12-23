@@ -46,7 +46,7 @@ impl Folder {
     /// The records of the first segment, read without the store's crate.
     fn records(&self) -> Vec<serde_json::Value> {
         let bytes = fs::read(self.store().join("segment-0000000000000001")).unwrap();
-        let mut rest = &bytes[84..];
+        let mut rest = &bytes[92..];
         let mut records = Vec::new();
         while !rest.is_empty() {
             let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
