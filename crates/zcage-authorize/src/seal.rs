@@ -15,9 +15,12 @@
 //! use zcage_authorize::*;
 //! fn use_it(store: &Store) -> Result<(), Refusal> {
 //!     let order = authorize(store, &["project"])?;
-//!     let _ = (order.policy_revision(), order.profile(), order.left_out());
+//!     let _ = (order.policy_revision(), order.profile(), order.expires_at());
 //!     for input in order.inputs() {
 //!         let _ = (input.name(), input.authority().holder);
+//!     }
+//!     for decided in order.left_out() {
+//!         let _ = (&decided.input, decided.grant_id);
 //!     }
 //!     Ok(())
 //! }
@@ -28,9 +31,9 @@
 //! Construct an order:
 //! ```compile_fail,E0451
 //! use zcage_authorize::*;
-//! use zcage_policy::PolicyRevision;
-//! fn construct(profile: String, policy_revision: PolicyRevision, left_out: Vec<LeftOut>) -> LaunchOrder {
-//!     LaunchOrder { profile, policy_revision, inputs: Vec::new(), left_out }
+//! use zcage_policy::{PolicyRevision, Timestamp};
+//! fn construct(profile: String, policy_revision: PolicyRevision, expires_at: Timestamp) -> LaunchOrder {
+//!     LaunchOrder { request_id: 1, profile, policy_revision, expires_at, inputs: Vec::new(), decisions: Vec::new() }
 //! }
 //! ```
 //! Construct an input:
@@ -70,12 +73,12 @@
 //! ```
 //! The twins use types with the same fields, left open:
 //! ```
-//! use zcage_authorize::LeftOut;
+//! use zcage_authorize::Decided;
 //! use zcage_policy::*;
-//! struct Order { profile: String, policy_revision: PolicyRevision, inputs: Vec<Input>, left_out: Vec<LeftOut> }
+//! struct Order { request_id: u128, profile: String, policy_revision: PolicyRevision, expires_at: Timestamp, inputs: Vec<Input>, decisions: Vec<Decided> }
 //! struct Input { name: String, authority: Authority, directory: std::fs::File }
-//! fn order(profile: String, policy_revision: PolicyRevision, left_out: Vec<LeftOut>) -> Order {
-//!     Order { profile, policy_revision, inputs: Vec::new(), left_out }
+//! fn order(profile: String, policy_revision: PolicyRevision, expires_at: Timestamp) -> Order {
+//!     Order { request_id: 1, profile, policy_revision, expires_at, inputs: Vec::new(), decisions: Vec::new() }
 //! }
 //! fn input(name: String, authority: Authority) -> Input {
 //!     Input { name, authority, directory: todo!() }
@@ -85,6 +88,31 @@
 //! fn add(order: &mut Order, mut other: Order) { order.inputs.append(&mut other.inputs); }
 //! fn rebuild(order: Order) -> Order { Order { profile: String::new(), ..order } }
 //! ```
+//!
+//! # A store cannot be written
+//!
+//! Construct:
+//! ```compile_fail,E0451
+//! use zcage_authorize::*;
+//! fn construct(policy: Vec<u8>, profile: Profile) -> Store {
+//!     Store { policy, profile, resources: Vec::new() }
+//! }
+//! ```
+//! Change:
+//! ```compile_fail,E0616
+//! fn widen(store: &mut zcage_authorize::Store, policy: Vec<u8>) { store.policy = policy; }
+//! ```
+//! The twins:
+//! ```
+//! use zcage_authorize::{Profile, Resource};
+//! struct Store { policy: Vec<u8>, profile: Profile, resources: Vec<Resource> }
+//! fn construct(policy: Vec<u8>, profile: Profile) -> Store {
+//!     Store { policy, profile, resources: Vec::new() }
+//! }
+//! fn widen(store: &mut Store, policy: Vec<u8>) { store.policy = policy; }
+//! ```
+//! These tests build with the `fixtures` feature on. Without it there is no way
+//! to make a store at all.
 //!
 //! # No trait makes one
 //!

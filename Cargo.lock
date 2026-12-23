@@ -360,6 +360,7 @@ dependencies = [
  "rustix",
  "serde",
  "sha2",
+ "zcage-authorize",
  "zcage-policy",
  "zcage-policy-loader",
 ]

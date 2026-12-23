@@ -6,22 +6,30 @@ The only road from a request to a launch order.
 pub fn authorize(store: &Store, inputs: &[&str]) -> Result<LaunchOrder, Refusal>
 ```
 
-It loads the policy, opens each named directory, asks [`zcage-policy`](../zcage-policy/README.md) about each, commits each grant and returns the order. The order holds every input the profile requires, or does not exist. A denied optional input is left out and listed. An order never holds no input. It is the first piece of the [ZB-M1 plan](../../docs/design/zb-m1-plan.md#5-where-the-core-sits). No program calls it yet, so it protects nothing yet. It is not covered by the proof.
+It loads the policy, opens each named directory, asks [`zcage-policy`](../zcage-policy/README.md) about each, commits each grant and returns the order. It is the first piece of the [ZB-M1 plan](../../docs/design/zb-m1-plan.md#5-where-the-core-sits). No program calls it yet, so it protects nothing yet. It is not covered by the proof.
+
+- The order holds every input the profile requires, or does not exist. An optional input that is not granted is left out. An order never holds no input.
+- An input granted only some of the rights the profile needs counts as denied. Nothing is asked for to pass on.
+- The clock is read for each decision, and again before the order is made, when no grant in it may have expired. The order gives the earliest expiry.
+- The order and the refusal carry every decision, with what the core was given and answered, so that an audit record can be written.
+
+**The store is the weak spot.** A `Store` says what the owner allows. The loader of the owner's files is not built. Until it is, the only constructor is `Store::fixture`, behind the `fixtures` feature, which is off by default. A release build with it does not compile. Any code built with the feature can write a wide policy and get a valid order.
 
 **What its tests show.** These relate to SEC-AUTH-005, SEC-POL-001 and SEC-PLAT-004. All three stay pending for the launcher.
 
-- Code outside the crate cannot build, copy, deserialize or change a `LaunchOrder`, or make one from a grant. The compile tests are in [`src/seal.rs`](src/seal.rs).
-- A denying policy, a rejected one, an expired grant and a directory the host cannot identify give no order.
+- Code outside the crate cannot build, copy, deserialize or change a `LaunchOrder`, make one from a grant, or write a `Store`. The compile tests are in [`src/seal.rs`](src/seal.rs).
+- A denying policy, a rejected one, an expired grant, no usable time and a directory the host cannot identify give no order.
 - With `read` removed from one of two inputs, the order holds the other only. That it cannot be reached from a running workload is not shown.
 - The order holds each open directory that was checked. Replacing the path afterwards does not change it.
 - A grant for another request, or decided before the state changed, is not stored.
 
 **What it does not do.**
 
-- **The caller chooses the store.** `authorize` takes the policy and the directories as arguments, because the owner's stores are not built. So an order is no boundary against the calling program.
-- **It enforces nothing.** Whatever acts on an order must check its expiry again, at the time it acts.
-- **Nothing is recorded.** A refusal carries the core's reason, but no audit record is written.
-- **Directories to `read` only.** Narrowing by the caller or a repository file is later work.
+- **One directory inside another is not refused.** Two resources that are the same directory are. But a denied directory inside a granted one can be read through it. The check belongs where the owner's store is loaded.
+- **A directory handle confines nothing.** `..` and links under it lead outside. Whoever walks it must stay beneath it.
+- **It enforces nothing.** Whatever acts on an order must check its expiry again, and refuse a right it cannot enforce.
+- **Nothing is recorded.** No audit record is written.
+- **No narrowing by the caller or a repository file.**
 - **A directory is identified by its device and inode.** If the owner's directory is deleted, a new one can receive the same inode and pass.
 - **The clock is trusted.** A clock that went backwards between runs is not noticed ([GAP-14](../../docs/threat-model.md#gap-14)).
 - **Linux only.** Other hosts build it and refuse to launch.
