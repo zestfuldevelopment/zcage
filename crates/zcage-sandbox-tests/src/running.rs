@@ -122,6 +122,22 @@ pub fn judge(processes: &[Process], files: u32, files_map: &str) -> Result<Strin
     }
 }
 
+/// Whether a task saw exactly these variables, each once and in any order, and then
+/// exactly these arguments in their order. gVisor keeps the variables in a Go map
+/// (`runsc/specutils/specutils.go`, `ResolveEnvs`), so their order is random.
+pub fn has_environment(lines: &[&str], variables: &[&str], arguments: &[&str]) -> bool {
+    let Some((seen, rest)) = lines.split_at_checked(variables.len()) else {
+        return false;
+    };
+    let sorted = |all: &[&str]| {
+        let mut all: Vec<String> = all.iter().map(|v| (*v).to_owned()).collect();
+        all.sort();
+        all
+    };
+    let wanted: Vec<String> = arguments.iter().map(|a| format!("argument {a}")).collect();
+    sorted(seen) == sorted(variables) && rest == wanted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +256,85 @@ mod tests {
                 }
                 assert!(judge(&all, FILES, MAP).is_err(), "{n}");
             }
+        }
+    }
+
+    #[test]
+    fn only_the_order_of_the_variables_is_free() {
+        let is = |lines: &[&str]| has_environment(lines, &["PATH=/", "HOME=/"], &["/p", "a", "b"]);
+        assert!(is(&[
+            "PATH=/",
+            "HOME=/",
+            "argument /p",
+            "argument a",
+            "argument b"
+        ]));
+        assert!(is(&[
+            "HOME=/",
+            "PATH=/",
+            "argument /p",
+            "argument a",
+            "argument b"
+        ]));
+        for wrong in [
+            &[
+                "PATH=/",
+                "HOME=/",
+                "argument /p",
+                "argument b",
+                "argument a",
+            ][..],
+            &[
+                "PATH=/",
+                "HOME=/",
+                "X=1",
+                "argument /p",
+                "argument a",
+                "argument b",
+            ],
+            &[
+                "PATH=/",
+                "HOME=/",
+                "PATH=/",
+                "argument /p",
+                "argument a",
+                "argument b",
+            ],
+            &[
+                "PATH=/",
+                "PATH=/",
+                "argument /p",
+                "argument a",
+                "argument b",
+            ],
+            &[
+                "PATH=/",
+                "HOME=/x",
+                "argument /p",
+                "argument a",
+                "argument b",
+            ],
+            &["PATH=/", "argument /p", "argument a", "argument b"],
+            &[
+                "PATH=/",
+                "argument /p",
+                "HOME=/",
+                "argument a",
+                "argument b",
+            ],
+            &["PATH=/", "HOME=/", "argument /p", "argument a"],
+            &[
+                "PATH=/",
+                "HOME=/",
+                "argument /p",
+                "argument a",
+                "argument b",
+                "argument c",
+            ],
+            &["PATH=/"],
+            &[],
+        ] {
+            assert!(!is(wrong), "{wrong:?}");
         }
     }
 }

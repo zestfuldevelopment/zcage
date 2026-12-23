@@ -22,7 +22,7 @@ use zcage_launcher::inputs::Why;
 use zcage_protocol::message::{Ending, Reason, Reply};
 use zcage_protocol::stream::{Name, Sender};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
-use zcage_sandbox_tests::running::{facts, judge as judge_running};
+use zcage_sandbox_tests::running::{facts, has_environment, judge as judge_running};
 use zcage_sandbox_tests::trace::{Seen, judge};
 
 const LIST: &str = include_str!("../../zcage-helper/sandbox-cases.txt");
@@ -212,10 +212,10 @@ impl All {
             format!("{:?}", lines("net")),
         )
         .and_then(|()| refused("net", 2, "interfaces "));
-        let mut environment = vec!["PATH=/".to_owned(), "HOME=/".to_owned()];
-        environment.extend(command.map(|a| format!("argument {a}")));
-        let environment: Vec<&str> = environment.iter().map(String::as_str).collect();
-        let environment = exactly("env", &environment);
+        let environment = lines("env");
+        let exact = has_environment(&environment, &["PATH=/", "HOME=/"], &command);
+        let environment = want(exact, format!("{environment:?}"))
+            .map(|()| "PATH and HOME, and the order's arguments".to_owned());
         let number = |step: &str, word: usize| -> Option<u64> {
             lines(step).first()?.split(' ').nth(word)?.parse().ok()
         };
