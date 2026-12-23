@@ -161,8 +161,7 @@ pub fn serve(mut channel: Channel) -> io::Result<()> {
         }
     }
     let reply = match result {
-        Ok(Outcome::Started { ending, .. }) => Reply::Ended(ending),
-        Ok(Outcome::NotStarted) => Reply::Refused(Reason::HostFailure),
+        Ok(outcome) => reply_for(outcome),
         Err(reason) => Reply::Refused(reason),
     };
     note("result", format!("{reply:?}"));
@@ -173,19 +172,35 @@ pub fn serve(mut channel: Channel) -> io::Result<()> {
     clean
 }
 
+/// What the launcher is told about a launch that was recorded.
+fn reply_for(outcome: Outcome) -> Reply {
+    Reply::Ended(match outcome {
+        Outcome::NotStarted => return Reply::Refused(Reason::HostFailure),
+        Outcome::Exited { code, .. } => Ending::Exited(code),
+        Outcome::TimeLimit { .. } => Ending::TimeLimit,
+        Outcome::Unknown { .. } => Ending::Unknown,
+        Outcome::Unresolved { .. } => Ending::Unresolved,
+    })
+}
+
+/// The same launch, if its sandbox may still be there.
 fn unresolved(outcome: Outcome) -> Outcome {
-    match outcome {
-        Outcome::NotStarted => Outcome::NotStarted,
-        Outcome::Started {
+    let (started, cancellation) = match outcome {
+        Outcome::NotStarted => return outcome,
+        Outcome::Exited { started, .. } | Outcome::Unknown { started, .. } => (started, None),
+        Outcome::TimeLimit {
             started,
             cancellation,
             ..
-        } => Outcome::Started {
-            ending: Ending::Unresolved,
+        }
+        | Outcome::Unresolved {
             started,
-            ended: None,
             cancellation,
-        },
+        } => (started, cancellation),
+    };
+    Outcome::Unresolved {
+        started,
+        cancellation,
     }
 }
 
@@ -554,16 +569,17 @@ impl Task {
         order::check(launch, now_ms()?)?;
 
         let started = now().map_err(host("the time"))?;
-        let deadline = Instant::now() + Duration::from_millis(launch.limits.wall_ms.into());
-        let ended = |ending, cancellation| Outcome::Started {
-            ending,
+        let begin = Instant::now();
+        let deadline = begin + Duration::from_millis(launch.limits.wall_ms.into());
+        // By the steady clock, so that setting the other one changes nothing.
+        let ended = || started + begin.elapsed();
+        let unknown = || Outcome::Unknown {
             started,
-            ended: now().ok(),
-            cancellation,
+            ended: ended(),
         };
         // From here on the workload may have run, so nothing is "refused".
         let Some((true, _)) = step(self.runsc().start(&self.id), deadline, "runsc start") else {
-            return Ok(ended(Ending::Unknown, None));
+            return Ok(unknown());
         };
         note("start", "done");
         let answer = step(self.runsc().wait(&self.id), deadline, "runsc wait");
@@ -578,10 +594,18 @@ impl Task {
             if let Err(e) = self.sandbox.end_all() {
                 note("the sandbox was not ended", e);
             }
-            return Ok(ended(Ending::TimeLimit, cancellation.ok()));
+            return Ok(Outcome::TimeLimit {
+                started,
+                ended: ended(),
+                cancellation: cancellation.ok(),
+            });
         }
         let code = answer.and_then(|(ok, text)| exit_code(&self.id, &text).filter(|_| ok));
-        Ok(ended(code.map_or(Ending::Unknown, Ending::Exited), None))
+        Ok(code.map_or_else(unknown, |code| Outcome::Exited {
+            started,
+            ended: ended(),
+            code,
+        }))
     }
 
     /// Step 14: ends and removes everything, in the opposite order. It goes on
@@ -781,24 +805,33 @@ mod tests {
 
     #[test]
     fn a_sandbox_that_is_still_there_is_never_a_success() {
-        let ended = Outcome::Started {
-            ending: Ending::Exited(0),
-            started: Duration::ZERO,
-            ended: Some(Duration::ZERO),
+        let (started, ended) = (Duration::ZERO, Duration::ZERO);
+        let time_limit = Outcome::TimeLimit {
+            started,
+            ended,
             cancellation: Some(1),
         };
-        let Outcome::Started {
-            ending,
+        let exited = Outcome::Exited {
+            started,
             ended,
-            cancellation,
-            ..
-        } = unresolved(ended)
-        else {
-            panic!("it was started");
+            code: 0,
         };
-        assert_eq!(
-            (ending, ended, cancellation),
-            (Ending::Unresolved, None, Some(1))
-        );
+        let unknown = Outcome::Unknown { started, ended };
+        for (outcome, before) in [
+            (exited, Ending::Exited(0)),
+            (time_limit, Ending::TimeLimit),
+            (unknown, Ending::Unknown),
+        ] {
+            assert_eq!(reply_for(outcome), Reply::Ended(before));
+            let after = reply_for(unresolved(outcome));
+            assert_eq!(after, Reply::Ended(Ending::Unresolved));
+        }
+        // Its time limit stays on record.
+        let Outcome::Unresolved { cancellation, .. } = unresolved(time_limit) else {
+            panic!("it is unresolved");
+        };
+        assert_eq!(cancellation, Some(1));
+        let refused = Reply::Refused(Reason::HostFailure);
+        assert_eq!(reply_for(unresolved(Outcome::NotStarted)), refused);
     }
 }
