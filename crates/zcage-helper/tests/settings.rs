@@ -201,6 +201,19 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
     for (at, names) in deeper {
         need(known(at, names), "other");
     }
+    // The same for each entry of a list.
+    let entries = [
+        ("/mounts", &["destination", "type", "source", "options"][..]),
+        ("/process/rlimits", &["type", "soft", "hard"]),
+        ("/linux/namespaces", &["type", "path"]),
+        ("/linux/seccomp/syscalls", &["names", "action", "errnoRet"]),
+    ];
+    for (at, names) in entries {
+        let count = c.pointer(at).and_then(Value::as_array).map_or(0, Vec::len);
+        for n in 0..count {
+            need(known(&format!("{at}/{n}"), names), "other");
+        }
+    }
 
     let p = &c["process"];
     need(
@@ -285,11 +298,16 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
             .iter()
             .all(|w| n.contains(&json!(w)))
     });
-    need(named && refused["action"] == "SCMP_ACT_ERRNO", "GV10");
+    let rules = l["seccomp"]["syscalls"].as_array().map_or(0, Vec::len);
+    need(
+        named && refused["action"] == "SCMP_ACT_ERRNO" && rules == 1,
+        "GV10",
+    );
 
     let spaces: Vec<&Value> = l["namespaces"].as_array().into_iter().flatten().collect();
     let has_space = |kind: &str| spaces.iter().any(|n| n["type"] == kind);
     need(has_space("network"), "GV1");
+    need(spaces.len() <= 6, "other");
     for kind in ["pid", "ipc", "uts", "mount", "user"] {
         need(has_space(kind), "other");
     }
@@ -497,6 +515,16 @@ fn nothing_else_is_there() {
         mounts.push(json!({ "destination": "/host", "type": "bind", "source": "/" }));
     });
     set("other", "/linux/uidMappings/0/hostID", json!(0));
+    takes("other", |t| {
+        let spaces = t.config["linux"]["namespaces"].as_array_mut().unwrap();
+        spaces.push(json!({ "type": "time" }));
+    });
+    // An earlier or later rule could allow a call again.
+    takes("GV10", |t| {
+        let rules = &mut t.config["linux"]["seccomp"]["syscalls"];
+        let allow = json!({ "names": ["bpf"], "action": "SCMP_ACT_ALLOW" });
+        rules.as_array_mut().unwrap().push(allow);
+    });
     // A member that nobody asked for, wherever there are names.
     for at in [
         "",
@@ -508,6 +536,12 @@ fn nothing_else_is_there() {
         "/linux/resources/memory",
         "/linux/resources/pids",
         "/linux/seccomp",
+        "/mounts/0",
+        "/mounts/1",
+        "/mounts/2",
+        "/process/rlimits/0",
+        "/linux/namespaces/0",
+        "/linux/seccomp/syscalls/0",
     ] {
         takes("other", |t| {
             let members = t.config.pointer_mut(at).unwrap().as_object_mut().unwrap();
