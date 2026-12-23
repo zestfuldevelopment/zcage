@@ -55,6 +55,15 @@ fn said(event_id: u128, sequence: u64, second: u64, event: Event) -> Said {
 }
 
 /// Every kind of message, by the name of its fixture.
+fn signalled(signal: u8) -> Outcome {
+    Outcome::Signalled {
+        started: at(3),
+        ended: at(5),
+        signal,
+        core_dumped: false,
+    }
+}
+
 fn all() -> Vec<(&'static str, Said)> {
     let (started, ended) = (at(3), at(5));
     let time_limit = |ended, cancellation| Outcome::TimeLimit {
@@ -79,6 +88,7 @@ fn all() -> Vec<(&'static str, Said)> {
     let ends = [
         ("not-started", Outcome::NotStarted),
         ("exited", exited),
+        ("signalled", signalled(9)),
         ("timed-out", time_limit(at(24), Some(LIMIT))),
         ("timed-out-unrecorded", time_limit(at(24), None)),
         ("exit-unknown", Outcome::Unknown { started, ended }),
@@ -109,7 +119,7 @@ fn all() -> Vec<(&'static str, Said)> {
         };
         all.push((name, said(0x104, sequence, 24, event)));
     }
-    all.push(("epoch-closed", said(0x111, 14, 25, Event::SessionClosed)));
+    all.push(("epoch-closed", said(0x111, 15, 25, Event::SessionClosed)));
     all
 }
 
@@ -362,6 +372,8 @@ fn a_message_that_no_record_could_hold_is_not_sent() {
                 intent: INTENT,
             },
         ),
+        said(1, 2, 0, outcome(signalled(0))),
+        said(1, 2, 0, outcome(signalled(65))),
         said(INTENT, 2, 0, outcome(Outcome::NotStarted)),
         said(
             1,

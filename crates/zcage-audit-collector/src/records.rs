@@ -269,6 +269,16 @@ fn ending(outcome: Outcome) -> Value {
             seen("workload_exit"),
             unused(),
         ),
+        Outcome::Signalled {
+            signal,
+            core_dumped,
+            ..
+        } => (
+            "terminated",
+            seen(json!({ "kind": "signal", "signal": signal, "core_dumped": core_dumped })),
+            seen("workload_exit"),
+            unused(),
+        ),
         Outcome::TimeLimit { cancellation, .. } => {
             ("terminated", lost(), seen("cancelled"), link(cancellation))
         }
@@ -281,6 +291,7 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::NotStarted => (unused(), unused(), unused()),
         Outcome::Unresolved { started, .. } => (seen(utc(started)), lost(), lost()),
         Outcome::Exited { started, ended, .. }
+        | Outcome::Signalled { started, ended, .. }
         | Outcome::TimeLimit { started, ended, .. }
         | Outcome::Unknown { started, ended } => {
             // The clock may have been set back in between.
