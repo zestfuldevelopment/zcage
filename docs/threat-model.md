@@ -39,7 +39,7 @@ These are outside the guarantees: a malicious host administrator, a compromised 
 | Original checkout and accepted changes | Nothing changes before acceptance, and only the reviewed revision is accepted | [SEC-FS-003], [SEC-OUT-001], [SEC-VER-002] |
 | Policy | Only an authorized author can set or loosen it | [SEC-POL-001], [SEC-POL-004] |
 | Grants and workload identity | They are issued by the host and cannot be forged or widened | [SEC-AUTH-001], [SEC-AUTH-002], [SEC-AUTH-003] |
-| Owner's decisions | An approval reflects what the owner saw and meant | [SEC-HITL-001], [SEC-HITL-002], [SEC-OUT-002] |
+| Owner's decisions | An approval reflects what the owner saw and meant | [SEC-HITL-001], [SEC-HITL-002], [SEC-HITL-003], [SEC-OUT-002] |
 | Audit evidence | It is complete for mediated actions, attributed and tamper-resistant | [SEC-AUD-002], [SEC-AUD-003], [SEC-AUD-004], [SEC-AUD-008] |
 | Other tasks | They are not readable, writable or starved by a peer | [SEC-ISO-004], [SEC-RES-001], [SEC-RES-004] |
 | Compute, storage and spending | Use stays within the reserved limits | [SEC-RES-001], [SEC-RES-002], [SEC-RES-003] |
@@ -76,7 +76,7 @@ A guarantee holds only while every component in the second column behaves correc
 | The record of mediated actions is trustworthy | Execution observer, audit collector, audit writer and the identity that owns the store | [SEC-AUD-001], [SEC-AUD-002], [SEC-AUD-003], [SEC-AUD-004], [SEC-AUD-007], [SEC-AUD-008] |
 | No launch or external action starts before its intent record is durably acknowledged. This does not cover what the workload does inside the sandbox | Admission controller and audit store | [SEC-AUD-005] |
 | Sensitive evidence stays confidential | Evidence store, its key management and redaction | [SEC-AUD-006] |
-| Publishing, pushing code, external messages, production changes and financial commitments need an authenticated human decision | Approval service, the display that shows the request and authorization broker | [SEC-HITL-001], [SEC-HITL-002] |
+| Publishing, pushing code, external messages, production changes and financial commitments need an authenticated human decision | Approval service, the identity it runs under, its list of enrolled keys, the step that enrols them, the display that shows the request and authorization broker | [SEC-HITL-001], [SEC-HITL-002], [SEC-HITL-003] |
 | Only reviewed output changes the checkout | Artifact exporter and acceptance controller | [SEC-OUT-001], [SEC-VER-002] |
 | Files that can run later are shown separately before acceptance, with a notice that the list may be incomplete | Artifact exporter and its rules for recognizing such files. Patch view and acceptance controller. A missed kind of file looks like any other change | [SEC-OUT-003] |
 | Displayed workload content cannot act on the display, pass for zcage's own messages or fetch remote content. What an approval prompt displayed is on record | Output renderer in the terminal, approval prompt, patch view and evidence viewer, and the label that says where the content came from. The launcher or helper that connects the workload's output, because a direct connection to the owner's terminal bypasses the renderer. For approvals, the audit writer | [SEC-OUT-002] |
@@ -210,7 +210,7 @@ The five boundaries in [requirements](requirements.md#scope-and-trust-boundaries
 | R | The owner cannot show what was on screen when approving | [SEC-HITL-002] binds approval to the payload. [SEC-OUT-002] records what the prompt displayed | None beyond audit failure. See [GAP-04] |
 | I | Output displays secrets, or makes the terminal or viewer fetch a remote address | [SEC-ISO-002] and [SEC-CRED-001] keep secrets out of the workload. [SEC-OUT-002] forbids fetching remote content for display | Selected source can still appear on a shared screen: [GAP-04] |
 | D | Output floods the terminal, or repeated prompts wear the owner down | [SEC-RES-002] caps output. [SEC-RES-004] limits pending approvals | Prompts within the limit can still wear the owner down: [GAP-12] |
-| E | The owner approves something other than what is carried out | [SEC-HITL-001] shows the exact target and action. [SEC-HITL-002] rejects changed requests. [SEC-OUT-002] keeps the display faithful | A same-user process can answer a terminal prompt. Where a platform cannot prevent that, approvals are unsupported there: [GAP-03] |
+| E | The owner approves something other than what is carried out | [SEC-HITL-001] shows the exact target and action. [SEC-HITL-002] rejects changed requests. [SEC-HITL-003] accepts only an approval signed by an enrolled key. [SEC-OUT-002] keeps the display faithful | A same-user process can type an answer at a terminal prompt, so a typed answer is not an approval. Approvals do not work until ZB-M5 or a supported device: [GAP-03] |
 
 ### TB9: Builder to verifier and checkout
 
@@ -251,7 +251,7 @@ The five boundaries in [requirements](requirements.md#scope-and-trust-boundaries
 | --- | --- | --- | --- |
 | A build script searches for the owner's credentials | TB5 | None are present in the sandbox. [SEC-ISO-002] | Secrets inside selected source |
 | A repository ships a policy that grants itself network access | TB2 | The file cannot widen access. [SEC-POL-001], [SEC-POL-004] | None identified |
-| An unconfined agent asks for a looser profile, then approves its own request | TB1, TB8 | The profile is the owner's choice and the approval needs the owner. [SEC-POL-004], [SEC-HITL-001] | Not enforceable while the agent shares the owner's user ID and can write the store or answer the prompt. See [GAP-01] and [GAP-03] |
+| An unconfined agent asks for a looser profile, then approves its own request | TB1, TB8 | The profile is the owner's choice and the approval needs the owner's signature. [SEC-POL-004], [SEC-HITL-001], [SEC-HITL-003] | The profile choice is not enforceable while the agent shares the owner's user ID and can write the store. See [GAP-01]. Answering a prompt approves nothing. See [GAP-03] |
 | An unconfined agent runs the command without zcage | Outside | zcage has no part in it | Accepted. Start the agent inside zcage |
 | Workload output imitates an approval prompt | TB8 | The text is escaped and attributed to the workload. [SEC-OUT-002] | Readable text can still mislead |
 | A task sends source inside a permitted model request | TB7 | Allowed only to a destination approved for that source. [SEC-FLOW-001] | The approved provider receives it |
@@ -351,8 +351,8 @@ The first 41 requirements did not fully cover these threats. Each entry names wh
 
 **Telling the owner from the owner's agent.** [SEC-AUTH-002] and [SEC-HITL-001] require an authenticated caller and an authenticated human. A user ID establishes neither when agents share it.
 
-- **Covered by:** A stronger ZB-M3 check for [SEC-HITL-001]. A same-user process must not be able to answer an approval. This needs a channel that such a process cannot drive, such as a separate device or a prompt that needs the owner's presence.
-- **What remains:** Where a platform cannot prevent it, approvals are unsupported there. Audit attribution stops at the user ID.
+- **Covered by:** [SEC-HITL-003] and a stronger ZB-M3 check for [SEC-HITL-001]. A same-user process must not be able to answer an approval. An approval counts only if an enrolled key signed it, such a process cannot enrol a key alone, and the approval service and its keys sit under a separate identity.
+- **What remains:** The project owner decided on 23 December 2026 that zcage refuses these actions at first and gets its own way to approve at ZB-M5. Approvals do not work until ZB-M5 or a supported device. Where a platform cannot keep a same-user process out, approvals are unsupported there. Audit attribution stops at the user ID.
 
 ### GAP-04
 
@@ -470,6 +470,12 @@ Answered on 22 December 2026:
 | When must GitHub enforce the proof owner's approval? | Before the first public release, no longer at ZB-M0. Until then each approval is recorded, and the owner looks over the list of proof-file changes before ZB-M0 closes. See [SEC-GOV-004] |
 | Who is the proof owner? | The project's independent reviewer for ZB-M0, and the project owner from the first public release. See [GAP-09] |
 
+Answered on 23 December 2026:
+
+| Decision | Answer |
+| --- | --- |
+| How is an action that needs an approval handled before zcage can check one from a person? | It is refused. zcage gets its own way to approve at ZB-M5. See [SEC-HITL-003] |
+
 ## Keeping this current
 
 Review this document when a boundary, backend, privileged component or external service is added, and at each milestone. Update the affected STRIDE table, the failure table and the backend section together. Record the reviewed revision in the [verification matrix](verification-matrix.md#zb-m0) after review.
@@ -518,6 +524,7 @@ Review this document when a boundary, backend, privileged component or external 
 [SEC-AUD-008]: requirements.md#sec-aud-008
 [SEC-HITL-001]: requirements.md#sec-hitl-001
 [SEC-HITL-002]: requirements.md#sec-hitl-002
+[SEC-HITL-003]: requirements.md#sec-hitl-003
 [SEC-OUT-001]: requirements.md#sec-out-001
 [SEC-OUT-002]: requirements.md#sec-out-002
 [SEC-OUT-003]: requirements.md#sec-out-003

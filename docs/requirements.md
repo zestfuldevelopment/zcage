@@ -1,6 +1,6 @@
 # zcage security requirements
 
-**22 December 2026 · Proposed specification · No implementation claims**
+**23 December 2026 · Proposed specification · No implementation claims**
 
 [Architecture](architecture.md#security-model) · [Threat model](threat-model.md) · [Verification matrix](verification-matrix.md)
 
@@ -359,6 +359,14 @@ Bind approval to the actor, task, operation, immutable payload, destination, pol
 
 [Authorization broker · ZB-M3](verification-matrix.md#zb-m3) · STRIDE `TE`
 
+### SEC-HITL-003
+
+Accept an approval only if it is signed by a key enrolled with zcage. Enrol keys through a step that a program running as the owner cannot complete alone. Run the approval service and keep its keys under an identity separate from the owner's. Refuse a revoked key at once and tell enrolled devices about every enrolment.
+
+*Project decision, 23 December 2026: zcage refuses every action that needs an approval at first, and gets its own way to approve at ZB-M5. Approvals do not work until ZB-M5 or a supported device.*
+
+[Approval service · ZB-M3, ZB-M5](verification-matrix.md#zb-m3) · STRIDE `STE`
+
 ## Artifact handling
 
 ### SEC-OUT-001
@@ -435,7 +443,7 @@ The [threat model](threat-model.md#gaps) lists 17 threats that the first 41 requ
 | --- | --- | --- |
 | [GAP-01](threat-model.md#gap-01) | [SEC-POL-004](#sec-pol-004) | An agent sharing the owner's user ID can edit any policy file the owner can write |
 | [GAP-02](threat-model.md#gap-02) | [SEC-POL-004](#sec-pol-004), checked at ZB-M3 | Rollback is not refused before ZB-M3 |
-| [GAP-03](threat-model.md#gap-03) | Stronger check for [SEC-HITL-001](#sec-hitl-001) | Audit attribution stops at the user ID when programs share one |
+| [GAP-03](threat-model.md#gap-03) | Stronger check for [SEC-HITL-001](#sec-hitl-001), and [SEC-HITL-003](#sec-hitl-003) | Approvals do not work until ZB-M5 or a supported device. Audit attribution stops at the user ID when programs share one |
 | [GAP-04](threat-model.md#gap-04) | [SEC-OUT-002](#sec-out-002) | Readable text can still mislead a reviewer |
 | [GAP-05](threat-model.md#gap-05) | [SEC-ISO-005](#sec-iso-005) | A flaw in the privileged component exposes the host |
 | [GAP-06](threat-model.md#gap-06) | [SEC-RES-004](#sec-res-004) | None identified |
