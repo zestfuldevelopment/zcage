@@ -2,7 +2,7 @@
 
 use crate::machine::{
     Asked, Host, INSTALLED, LIMITS, Machine, Outcome, Ran as Launched, at, field, group, host,
-    snapshot, store, task, want,
+    processes, snapshot, store, task, want,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -11,13 +11,18 @@ use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 use zcage_authorize::authorize;
 use zcage_helper::order::CAPS;
+use zcage_helper::spec::WORKLOAD;
 use zcage_launcher::helper::{End, receive};
 use zcage_launcher::inputs::Why;
 use zcage_protocol::message::{Ending, Reason, Reply};
 use zcage_protocol::stream::{Name, Sender};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
+use zcage_sandbox_tests::running::{facts, judge as judge_running};
 use zcage_sandbox_tests::trace::{Seen, judge};
 
 const LIST: &str = include_str!("../../zcage-helper/sandbox-cases.txt");
@@ -318,11 +323,52 @@ impl All {
         self.case("host.limits-read-back", limits);
         self.case("host.identities", identities);
         self.case("host.groups-empty", groups);
+        let running = self.while_running();
+        self.case("host.while-running", running);
         let bounded = self.copies_bounded();
         self.case("host.copies-bounded", bounded);
         let writer = self.writer_limits();
         self.case("host.writer-limits", writer);
         Ok(())
+    }
+
+    /// Expected values: `running.rs`.
+    fn while_running(&mut self) -> Outcome<String> {
+        const WAIT: Duration = Duration::from_secs(5);
+        let folder = self.folder("running")?;
+        let seen = Mutex::new(None);
+        let command = ["/probe", "ids", "wait=5"];
+        let ran = self.machine.launch_and_watch(
+            &Asked::new(&folder, &command),
+            || (),
+            || {
+                let since = Instant::now();
+                // The Sentry may still do something for the first output.
+                sleep(Duration::from_secs(1));
+                let all = processes();
+                *seen.lock().unwrap() = Some((all, since.elapsed()));
+            },
+        )?;
+        self.after(&ran.records, ran.helper)?;
+        let seen = seen.into_inner().map_err(|e| e.to_string())?;
+        let (all, took) = seen.ok_or("the task wrote nothing")?;
+        let all = all?;
+        let lines: Vec<String> = all.iter().map(facts).collect();
+        let evidence = self.machine.out.join("processes-while-running.txt");
+        at("the evidence", fs::write(evidence, lines.join("\n") + "\n"))?;
+        // It was still waiting when the last file had been read.
+        want(took < WAIT, format!("looking took {took:?}"))?;
+        let ended = matches!(ran.end, End::Ended(Ending::Exited(0)));
+        want(ended, format!("{:?}", ran.end))?;
+        // The file server's user is the second of the task's three.
+        let files = all.iter().find_map(|p| {
+            let user = field(p.threads.first()?, "Uid");
+            let user: u32 = user.split(' ').next()?.parse().ok()?;
+            (user >= 900_000 && user % 3 == 1).then_some(user)
+        });
+        let files = files.ok_or_else(|| format!("no file server: {lines:?}"))?;
+        let map = format!("0 {files} 1 {WORKLOAD} {} 1", files + 1);
+        judge_running(&all, files, &map)
     }
 
     fn copies_bounded(&mut self) -> Outcome<String> {

@@ -52,6 +52,7 @@ fn note(what: &str, more: impl std::fmt::Display) {
 fn shown(status: &str) -> String {
     let facts = [
         "Name",
+        "NSpid",
         "Uid",
         "Gid",
         "Groups",
@@ -562,12 +563,12 @@ impl Task {
         if !self.sandbox.has(&limits).map_err(host("the limits"))? {
             return Err(Reason::LimitDiffers);
         }
-        self.wait_for_locks()
+        self.wait_until_ready()
     }
 
-    /// `runsc create` can end before its file server has given up capabilities and
-    /// filtered its system calls. Nothing starts until it has (GV22).
-    fn wait_for_locks(&self) -> Result<(), Reason> {
+    /// `runsc create` can end before its file server and the Sentry have given up
+    /// what they have to. Nothing starts until they have (GV22).
+    fn wait_until_ready(&self) -> Result<(), Reason> {
         let since = Instant::now();
         loop {
             let late = since.elapsed() >= STEP_WITHIN;
@@ -576,20 +577,17 @@ impl Task {
             let seen = identity::look(&processes, self.ids, |process, status| {
                 facts.push(format!("{process} {}", shown(status)));
             });
-            if seen == Seen::NotLocked && !late {
+            if seen == Seen::NotReady && !late {
                 sleep(Duration::from_millis(5));
                 continue;
             }
             for fact in facts {
                 note("process", fact);
             }
-            note(
-                "locked in after",
-                format!("{:?}: {seen:?}", since.elapsed()),
-            );
+            note("ready after", format!("{:?}: {seen:?}", since.elapsed()));
             return match seen {
                 Seen::Planned => Ok(()),
-                Seen::NotLocked | Seen::Wrong => Err(Reason::IdentityDiffers),
+                Seen::NotReady | Seen::Wrong => Err(Reason::IdentityDiffers),
             };
         }
     }

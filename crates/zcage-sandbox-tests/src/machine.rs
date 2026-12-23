@@ -22,6 +22,7 @@ use zcage_launcher::helper::{End, Output, launch, receive};
 use zcage_launcher::order::message;
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::{Ask, Launch, Limits, Reply, write_ask};
+use zcage_sandbox_tests::running::Process;
 use zcage_sandbox_tests::trace::{Controls, Task, Trace};
 
 pub type Outcome<T> = Result<T, String>;
@@ -189,11 +190,25 @@ impl Machine {
     /// One whole launch. `look` is called while the sandbox exists and nothing in
     /// it has started.
     pub fn launch(&mut self, asked: &Asked, look: impl FnOnce()) -> Outcome<Ran> {
+        self.launch_and_watch(asked, look, || ())
+    }
+
+    /// As `launch`. `running` is called when the task has written something, so
+    /// its code runs by then.
+    pub fn launch_and_watch(
+        &mut self,
+        asked: &Asked,
+        look: impl FnOnce(),
+        running: impl FnOnce() + Send,
+    ) -> Outcome<Ran> {
         let helper = self.helper(asked.before)?;
         let (order, folder) = self.order(asked)?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let output = Output {
-            stdout: &mut stdout,
+            stdout: Watched {
+                bytes: &mut stdout,
+                first: Some(running),
+            },
             stderr: &mut stderr,
         };
         let stream = at("the socket", helper.stream.try_clone())?;
@@ -476,6 +491,60 @@ pub fn host(part: &str) -> Outcome<Host> {
     let (high, low) = device.ok_or("the device")?;
     host.device = Some((at("a device", high.parse())?, at("a device", low.parse())?));
     Ok(host)
+}
+
+/// Keeps what is written, and calls `first` after the first bytes.
+struct Watched<'a, F> {
+    bytes: &'a mut Vec<u8>,
+    first: Option<F>,
+}
+
+impl<F: FnOnce()> Write for Watched<'_, F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        if !bytes.is_empty()
+            && let Some(first) = self.first.take()
+        {
+            first();
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Every process in the sandbox's group, with every thread of it. The list has to
+/// be the same before and after, or it is read again.
+pub fn processes() -> Outcome<Vec<Process>> {
+    let list = group("sandbox")?.join("cgroup.procs");
+    let mut why = String::new();
+    for _ in 0..50 {
+        let before = at("the processes", fs::read_to_string(&list))?;
+        let all: io::Result<Vec<Process>> = before.lines().map(process).collect();
+        let after = at("the processes", fs::read_to_string(&list))?;
+        match all {
+            Ok(all) if before == after => return Ok(all),
+            Ok(_) => "the list changed".clone_into(&mut why),
+            Err(e) => why = e.to_string(),
+        }
+        sleep(Duration::from_millis(10));
+    }
+    Err(format!("the processes do not hold still: {why}"))
+}
+
+fn process(id: &str) -> io::Result<Process> {
+    let folder = Path::new("/proc").join(id);
+    let mut threads = Vec::new();
+    for thread in fs::read_dir(folder.join("task"))? {
+        threads.push(fs::read_to_string(thread?.path().join("status"))?);
+    }
+    Ok(Process {
+        threads,
+        uid_map: fs::read_to_string(folder.join("uid_map"))?,
+        gid_map: fs::read_to_string(folder.join("gid_map"))?,
+    })
 }
 
 /// One field of a process's status, with single spaces.

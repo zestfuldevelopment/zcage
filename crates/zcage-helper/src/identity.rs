@@ -25,27 +25,53 @@ pub fn planned(status: &str, ids: Ids) -> Option<u32> {
 /// namespace: to change owners, to pass permission checks and to change its root.
 const FILE_SERVER: u64 = 0x4_001f;
 
-/// Whether `status` shows a file server that has locked itself in: no other
-/// capability, no way to gain one, and a filter for its system calls (GV22).
-pub fn locked(status: &str) -> bool {
+/// What the Sentry starts with, in a user namespace of its own, and what the
+/// program that unmounts its `/proc` keeps until the start: `CAP_SETPCAP`,
+/// `CAP_SYS_CHROOT`, `CAP_SYS_PTRACE` and `CAP_SYS_ADMIN`.
+const SENTRY_AT_FIRST: u64 = 0x2c_0100;
+
+/// Whether `status` shows a process of `user` in the state that it has to be in
+/// before the start (GV22).
+///
+/// - A file server is in its last state: exactly its capabilities, no way to gain
+///   more, and a filter for its system calls.
+/// - The Sentry has given up every capability. It filters its calls only during
+///   the start, before any code of the task runs.
+/// - Any other process beside the Sentry has no more than the Sentry had at first.
+fn ready(status: &str, user: u32, ids: Ids) -> bool {
     let field = |name: &str| status.lines().find_map(|l| l.strip_prefix(name));
     let capabilities = |name| u64::from_str_radix(field(name)?.trim(), 16).ok();
-    let few = |name| capabilities(name).is_some_and(|c| c & !FILE_SERVER == 0);
+    let (Some(held), Some(used)) = (capabilities("CapPrm:"), capabilities("CapEff:")) else {
+        return false;
+    };
     let is = |name, want| field(name).is_some_and(|v| v.trim() == want);
-    few("CapEff:") && few("CapPrm:") && is("NoNewPrivs:", "1") && is("Seccomp:", "2")
+    if user == ids.files {
+        let exact = held == FILE_SERVER && used == FILE_SERVER;
+        exact && is("NoNewPrivs:", "1") && is("Seccomp:", "2")
+    } else if first_of_its_namespace(status) {
+        held == 0 && used == 0
+    } else {
+        (held | used) & !SENTRY_AT_FIRST == 0
+    }
+}
+
+/// The last number is the process's ID in the innermost namespace.
+fn first_of_its_namespace(status: &str) -> bool {
+    let ids = status.lines().find_map(|l| l.strip_prefix("NSpid:"));
+    ids.and_then(|l| l.split_whitespace().next_back()) == Some("1")
 }
 
 /// What the processes of a sandbox look like together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seen {
     Planned,
-    /// The users are right, but a file server has not locked itself in yet.
-    NotLocked,
+    /// The users are right, but one has not given up what it has to.
+    NotReady,
     /// This does not get better by waiting.
     Wrong,
 }
 
-/// Looks at each of `processes`. Both the file server and the Sentry have to be
+/// Looks at each of `processes`. A file server and exactly one Sentry have to be
 /// among them. `see` gets the facts of each.
 pub fn look(processes: &[u32], ids: Ids, see: impl FnMut(u32, &str)) -> Seen {
     // One that has ended since then has no text.
@@ -61,8 +87,8 @@ fn judge(
     ids: Ids,
     mut see: impl FnMut(u32, &str),
 ) -> Seen {
-    let mut users = Vec::new();
-    let mut all_locked = true;
+    let (mut servers, mut sentries) = (0, 0);
+    let mut all_ready = true;
     for (process, status) in processes {
         // One that has ended can still have a state.
         if status.lines().any(|l| l.starts_with("State:\tZ")) {
@@ -72,13 +98,17 @@ fn judge(
         let Some(user) = planned(&status, ids) else {
             return Seen::Wrong;
         };
-        all_locked &= user != ids.files || locked(&status);
-        users.push(user);
+        all_ready &= ready(&status, user, ids);
+        if user == ids.files {
+            servers += 1;
+        } else if first_of_its_namespace(&status) {
+            sentries += 1;
+        }
     }
-    match users.contains(&ids.files) && users.contains(&SENTRY) {
+    match servers > 0 && sentries == 1 {
         false => Seen::Wrong,
-        true if all_locked => Seen::Planned,
-        true => Seen::NotLocked,
+        true if all_ready => Seen::Planned,
+        true => Seen::NotReady,
     }
 }
 
@@ -124,13 +154,13 @@ mod tests {
         assert_eq!(look(&[], IDS, |_, _| ()), Seen::Wrong);
     }
 
-    /// A process of `user` with these capabilities, `NoNewPrivs` and `Seccomp`.
-    fn process(user: u32, capabilities: &str, no_new: u8, filter: u8) -> String {
+    /// A process of `user` with the ID `inner` in its own namespace.
+    fn process(user: u32, inner: u32, capabilities: &str, no_new: u8, filter: u8) -> String {
         let four = [user; 4].map(|n| n.to_string()).join("\t");
         format!(
             "Name:\texe\nState:\tS (sleeping)\nUid:\t{four}\nGid:\t{four}\nGroups:\t \n\
-             CapPrm:\t{capabilities}\nCapEff:\t{capabilities}\nNoNewPrivs:\t{no_new}\n\
-             Seccomp:\t{filter}\n"
+             NSpid:\t4711\t{inner}\nCapPrm:\t{capabilities}\nCapEff:\t{capabilities}\n\
+             NoNewPrivs:\t{no_new}\nSeccomp:\t{filter}\n"
         )
     }
 
@@ -139,34 +169,67 @@ mod tests {
         judge(all, IDS, |_, _| ())
     }
 
-    /// GV22. The first three are what sandbox runs on GitHub showed.
+    const ALL: &str = "000001ffffffffff";
+    const SERVER: &str = "000000000004001f";
+    const FIRST: &str = "00000000002c0100";
+    const NONE: &str = "0000000000000000";
+
+    /// GV22. The first two are what sandbox runs on GitHub showed.
     #[test]
-    fn gv22_a_file_server_has_to_lock_itself_in() {
-        let sentry = process(SENTRY, "00000000002c0100", 0, 0);
-        let locked = process(IDS.files, "000000000004001f", 1, 2);
-        assert_eq!(judged(&[&locked, &sentry]), Seen::Planned);
+    fn gv22_a_file_server_has_to_be_in_its_last_state() {
+        let sentry = process(SENTRY, 1, NONE, 0, 0);
+        let last = process(IDS.files, 1, SERVER, 1, 2);
+        assert_eq!(judged(&[&last, &sentry]), Seen::Planned);
         for (capabilities, no_new, filter) in [
-            ("000001ffffffffff", 0, 0),
-            ("000000000004001f", 0, 0),
-            ("000001ffffffffff", 1, 2),
+            (ALL, 0, 0),
+            (SERVER, 0, 0),
+            (ALL, 1, 2),
             ("000000000024001f", 1, 2),
-            ("000000000004001f", 0, 2),
-            ("000000000004001f", 1, 0),
-            ("000000000004001f", 1, 1),
+            // Fewer is not its last state either.
+            ("000000000000001f", 1, 2),
+            (NONE, 0, 0),
+            (NONE, 1, 2),
+            (SERVER, 0, 2),
+            (SERVER, 1, 0),
+            (SERVER, 1, 1),
             ("", 1, 2),
         ] {
-            let not_yet = process(IDS.files, capabilities, no_new, filter);
-            assert_eq!(judged(&[&not_yet, &sentry]), Seen::NotLocked, "{not_yet}");
-            // One that is locked in does not speak for another.
-            assert_eq!(judged(&[&locked, &not_yet, &sentry]), Seen::NotLocked);
+            let not_yet = process(IDS.files, 1, capabilities, no_new, filter);
+            assert_eq!(judged(&[&not_yet, &sentry]), Seen::NotReady, "{not_yet}");
+            // One that is ready does not speak for another.
+            assert_eq!(judged(&[&last, &not_yet, &sentry]), Seen::NotReady);
         }
         // What it could take back counts as well.
-        let kept = locked.replace("CapPrm:\t000000000004001f", "CapPrm:\t000001ffffffffff");
-        assert_eq!(judged(&[&kept, &sentry]), Seen::NotLocked);
-        // Waiting does not help here.
-        let root = process(0, "000000000004001f", 1, 2);
-        assert_eq!(judged(&[&locked, &sentry, &root]), Seen::Wrong);
-        assert_eq!(judged(&[&locked]), Seen::Wrong);
+        let kept = last.replace(&format!("CapPrm:\t{SERVER}"), &format!("CapPrm:\t{ALL}"));
+        assert_eq!(judged(&[&kept, &sentry]), Seen::NotReady);
+    }
+
+    #[test]
+    fn gv22_the_sentry_has_to_have_given_up_everything() {
+        let last = process(IDS.files, 1, SERVER, 1, 2);
+        let sentry = process(SENTRY, 1, NONE, 0, 0);
+        let first = process(SENTRY, 1, FIRST, 0, 0);
+        assert_eq!(judged(&[&last, &first]), Seen::NotReady);
+        let kept = sentry.replace(&format!("CapPrm:\t{NONE}"), &format!("CapPrm:\t{FIRST}"));
+        assert_eq!(judged(&[&last, &kept]), Seen::NotReady);
+        // The program that unmounts `/proc`, and a stub.
+        let beside = process(SENTRY, 9, FIRST, 0, 0);
+        let stub = process(SENTRY, 12, NONE, 1, 2);
+        assert_eq!(judged(&[&last, &sentry, &beside, &stub]), Seen::Planned);
+        let more = process(SENTRY, 9, "00000000002c0101", 0, 0);
+        assert_eq!(judged(&[&last, &sentry, &more]), Seen::NotReady);
+        // Neither can stand in for the Sentry, and there is one.
+        assert_eq!(judged(&[&last, &beside, &stub]), Seen::Wrong);
+        assert_eq!(judged(&[&last, &sentry, &sentry]), Seen::Wrong);
+    }
+
+    #[test]
+    fn waiting_does_not_help_a_wrong_user() {
+        let last = process(IDS.files, 1, SERVER, 1, 2);
+        let sentry = process(SENTRY, 1, NONE, 0, 0);
+        let root = process(0, 7, SERVER, 1, 2);
+        assert_eq!(judged(&[&last, &sentry, &root]), Seen::Wrong);
+        assert_eq!(judged(&[&last]), Seen::Wrong);
         assert_eq!(judged(&[&sentry]), Seen::Wrong);
     }
 }

@@ -23,6 +23,7 @@ host.copies-bounded         the most links with the longest targets fit the moun
 host.streams-apart          no message of runsc is in the workload's output
 host.writer-limits          the writer is in its control group with its limits before it gets input
 host.identities             each process has the user and rights that were planned
+host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace and call filter
 host.groups-empty           no process of the launch has a supplementary group
 host.records-valid          the audit check accepts every record, in order, for each ending
 
