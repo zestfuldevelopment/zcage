@@ -177,7 +177,7 @@ The test-only mode is a build feature that no release has, and it refuses to run
 
 **More limits of S1:**
 
-- If the helper itself dies halfway, its mounts, control groups and processes stay. On GitHub's machines the job's time limit ends them and the machine is thrown away. P3 closes this.
+- If the helper itself dies halfway, its mounts, control groups and processes stay. On GitHub's machines the job's time limit ends them and the machine is thrown away. P5 closes this.
 - It does not remember request IDs, so it would accept the same order twice until the grant expires. P5 closes this.
 - Digests are checked before the first use, in a folder that only root can change. A change by root between the check and the use is not noticed. P6 decides whether to close this.
 - A refusal before the intent record is reported to the launcher and not recorded.

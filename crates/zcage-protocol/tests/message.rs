@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 use zcage_protocol::message::{
     ARGUMENTS_MAX, Ask, Command, Ending, Granted, Holder, Label, Launch, Limits, MESSAGE_MAX,
-    Reason, Reply, Rights, Unread, decode_reply_message, encode_ask, encode_reply, read_ask,
-    read_reply,
+    RULES_MAX, Reason, Reply, Rights, Unread, decode_reply_message, encode_ask, encode_reply,
+    read_ask, read_reply,
 };
 
 fn label(text: &str) -> Label {
@@ -221,4 +221,12 @@ fn an_order_too_long_to_read_is_not_sent() {
     let argument = "a".repeat(MESSAGE_MAX / 2);
     long.command = command(&["/p", &argument, &argument]).unwrap();
     assert!(encode_ask(&Ask::Launch(Box::new(long))).is_err());
+
+    let rules = |count| {
+        let mut many = order();
+        many.granted.rules = vec![label("r"); count];
+        encode_ask(&Ask::Launch(Box::new(many)))
+    };
+    assert!(read_ask(&mut &rules(RULES_MAX).unwrap()[..]).is_ok());
+    assert!(rules(RULES_MAX + 1).is_err());
 }

@@ -117,15 +117,19 @@ pub fn check<'a>(
         }
         for entry in fs::read_dir(&folder).map_err(missing)? {
             let path = entry.map_err(missing)?.path();
-            let facts = fs::symlink_metadata(&path).map_err(missing)?;
-            if facts.is_dir() {
+            if fs::symlink_metadata(&path).map_err(missing)?.is_dir() {
                 folders.push(path);
                 continue;
             }
             let digest = wanted.remove(&path).ok_or(Reason::ReleaseChanged)?;
+            // Everything is asked of the one open file.
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+            let file = rustix::fs::open(&path, flags, Mode::empty());
+            let file = File::from(file.map_err(|e| missing(e.into()))?);
+            let facts = file.metadata().map_err(missing)?;
             let same = facts.is_file()
                 && only_changed_by(owner, &facts)
-                && sha256(&path).map_err(missing)? == digest;
+                && sha256(file).map_err(missing)? == digest;
             if !same {
                 return Err(Reason::ReleaseChanged);
             }
@@ -163,9 +167,7 @@ fn missing(e: io::Error) -> Reason {
     }
 }
 
-fn sha256(path: &Path) -> io::Result<String> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let mut file = File::from(rustix::fs::open(path, flags, Mode::empty())?);
+fn sha256(mut file: File) -> io::Result<String> {
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
     loop {

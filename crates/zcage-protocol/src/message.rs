@@ -479,6 +479,9 @@ impl Out {
         for time in [g.decided_at_ms, g.requested_expires_at_ms, g.expires_at_ms] {
             self.u64(time);
         }
+        if g.rules.len() > RULES_MAX {
+            return Err(io::Error::other("the decision names too many rules"));
+        }
         self.length(g.rules.len())?;
         for rule in &g.rules {
             self.text(rule.as_str())?;

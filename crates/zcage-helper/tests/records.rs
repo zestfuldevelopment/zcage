@@ -14,7 +14,7 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::time::Duration;
 use zcage_helper::records::{Outcome, Producer, Records, Stamp, append};
-use zcage_protocol::message::{Ending, Launch};
+use zcage_protocol::message::Launch;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
 const INTENT: u128 = 0x102;
@@ -44,12 +44,6 @@ fn records(order: &Launch) -> Records<'_> {
 /// Every kind of record, by the name of its fixture.
 fn all() -> Vec<(&'static str, Value)> {
     let order = order();
-    let started = |ending, ended, cancellation| Outcome::Started {
-        ending,
-        started: at(3),
-        ended,
-        cancellation,
-    };
     let mut r = records(&order);
     let mut all = vec![
         ("epoch-started", r.epoch_started(stamp(0x110, 0))),
@@ -57,15 +51,42 @@ fn all() -> Vec<(&'static str, Value)> {
         ("intent", r.intent(stamp(INTENT, 2))),
         ("time-limit", r.time_limit(stamp(LIMIT, 23), INTENT)),
     ];
+    let (started, ended) = (at(3), at(5));
+    let time_limit = |ended, cancellation| Outcome::TimeLimit {
+        started,
+        ended,
+        cancellation,
+    };
+    let unresolved = |cancellation| Outcome::Unresolved {
+        started,
+        cancellation,
+    };
     let ends = [
         ("not-started", Outcome::NotStarted),
-        ("exited", started(Ending::Exited(7), Some(at(5)), None)),
         (
-            "timed-out",
-            started(Ending::TimeLimit, Some(at(24)), Some(LIMIT)),
+            "exited",
+            Outcome::Exited {
+                started,
+                ended,
+                code: 7,
+            },
         ),
-        ("exit-unknown", started(Ending::Unknown, Some(at(5)), None)),
-        ("unresolved", started(Ending::Unresolved, None, None)),
+        ("timed-out", time_limit(at(24), Some(LIMIT))),
+        ("timed-out-unrecorded", time_limit(at(24), None)),
+        ("exit-unknown", Outcome::Unknown { started, ended }),
+        (
+            "clock-set-back",
+            Outcome::Unknown {
+                started,
+                ended: at(1),
+            },
+        ),
+        (
+            "clock-far-ahead",
+            time_limit(Duration::from_secs(200_000_000_000), Some(LIMIT)),
+        ),
+        ("unresolved", unresolved(None)),
+        ("unresolved-after-limit", unresolved(Some(LIMIT))),
     ];
     for (name, outcome) in ends {
         all.push((name, r.outcome(stamp(0x104, 24), INTENT, outcome)));
@@ -114,13 +135,13 @@ fn the_records_name_each_other() {
         all[2].1["body"]["authorization_event_id"]["value"],
         decision
     );
-    for (name, record) in &all[3..9] {
+    for (name, record) in &all[3..all.len() - 1] {
         assert_eq!(record["intent_event_id"], intent, "{name}");
-        let cause = if *name == "timed-out" {
-            &limit
-        } else {
-            &intent
-        };
+        // The time limit is the cause wherever there is a record of it.
+        let limited = ["timed-out", "clock-far-ahead", "unresolved-after-limit"].contains(name);
+        let cause = if limited { &limit } else { &intent };
+        let named = record["body"]["cancellation_event_id"]["value"] == limit;
+        assert_eq!(named, limited, "{name}");
         assert_eq!(record["caused_by"]["value"], *cause, "{name}");
     }
     for (n, (_, record)) in all.iter().enumerate() {
