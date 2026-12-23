@@ -86,6 +86,8 @@ A copy is not a snapshot of one instant. A change that leaves every file's own f
 
 **Recommendation: a socket-activated systemd service, one root instance for each launch.** It is not a setuid program or a `sudo` rule, because both inherit state from the caller: environment, descriptors, limits and terminal.
 
+[The installed helper](zb-m1-helper.md) is the full design, with its threats. It lists where it differs from this section. The text here changes with the part that builds each difference.
+
 - **Authentication.** The kernel gives the caller's user ID on the socket. Only members of a `zcage` group may connect. The list is root-owned.
 - **Messages.** A closed set: `check` (facts that only root can see), `launch`, `list` and `cancel`. An unknown message or member ends the connection.
 - **`launch` carries** the request ID, each decision's event ID, the profile, the policy revision, each grant's expiry, the name of an installed root image, the argument vector, limits, a time limit and then the input stream. It carries no host path, `runsc` flag, mount, spec or environment name. The argument vector runs inside the sandbox only. The helper checks each expiry against the current time, and an expired grant starts nothing.
@@ -186,7 +188,7 @@ The test-only mode is a build feature that no release has, and it refuses to run
 **More limits of S1:**
 
 - If the helper itself dies halfway, its mounts, control groups and processes stay. On GitHub's machines the job's time limit ends them and the machine is thrown away. P5 closes this.
-- If the helper dies while a task runs, the launcher does not report that until the task has closed its output, which may be never. It waits for the output, and the sandbox still holds the other end. It never reports a success. P5 closes this.
+- If the helper dies while a task runs, the launcher says within a few seconds that the result is unknown, and that some output may be missing. It never reports a success. But nothing ends the task then, until P5's units do.
 - It does not remember request IDs, so it would accept the same order twice until the grant expires. P5 closes this.
 - Digests are checked before the first use, in a folder that only root can change. A change by root between the check and the use is not noticed. P6 decides whether to close this.
 - A refusal before the intent record is reported to the launcher and not recorded.
