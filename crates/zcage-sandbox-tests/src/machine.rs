@@ -60,7 +60,7 @@ pub struct Machine {
     /// Holds the callers' folders.
     pub base: PathBuf,
     pub out: PathBuf,
-    /// More arguments for the helper: how it asks for the status, and how late.
+    /// Changes in how the helper asks for the status (`task::Trial`).
     pub trial: Vec<&'static str>,
     count: u32,
 }
@@ -101,6 +101,16 @@ impl Machine {
         };
         machine.root(["install", "-d", "-m", "0755", MEETING])?;
         Ok(machine)
+    }
+
+    /// The same machine, for commands as root while a launch runs.
+    pub fn another(&self) -> Machine {
+        Machine {
+            base: self.base.clone(),
+            out: self.out.clone(),
+            trial: Vec::new(),
+            count: 0,
+        }
     }
 
     /// A command that will run as root. It is written down first.

@@ -159,9 +159,11 @@ pub enum Reply {
 /// How a workload that was started ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
-    /// The sandbox reported this exit code. By its convention, 128 and a signal's
-    /// number stand for a workload that a signal ended.
+    /// The sandbox reported this exit code. The workload chose it, also one like
+    /// 137, which a shell uses for a program that a signal ended.
     Exited(u8),
+    /// The sandbox reported that this signal, from 1 to 64, ended it.
+    Signalled(u8),
     /// It ran past its time and was stopped.
     TimeLimit,
     /// It is gone, and how it ended was lost. Never a success.
@@ -275,6 +277,7 @@ fn decode_reply(body: &[u8]) -> Result<Reply, Unread> {
                 (1, 0) => Some(Reply::Ended(Ending::TimeLimit)),
                 (2, 0) => Some(Reply::Ended(Ending::Unknown)),
                 (3, 0) => Some(Reply::Ended(Ending::Unresolved)),
+                (4, signal @ 1..=64) => Some(Reply::Ended(Ending::Signalled(signal))),
                 _ => None,
             }
         }
@@ -437,6 +440,7 @@ pub fn encode_reply(reply: Reply) -> Vec<u8> {
         Reply::Ended(Ending::TimeLimit) => &[ENDED, 1, 0],
         Reply::Ended(Ending::Unknown) => &[ENDED, 2, 0],
         Reply::Ended(Ending::Unresolved) => &[ENDED, 3, 0],
+        Reply::Ended(Ending::Signalled(signal)) => &[ENDED, 4, signal],
         Reply::Refused(reason) => &[REFUSED, reason.code()],
     };
     // At most three bytes.

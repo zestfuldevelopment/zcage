@@ -1,6 +1,5 @@
-//! `zcage-helper SOCKET [HOW SECONDS]`: waits for one launcher on SOCKET, serves it
-//! and ends. HOW is `new` or `old`, the way in which it asks for the exit status,
-//! and SECONDS is how late it asks. Only the tests of that give them.
+//! `zcage-helper SOCKET [CHANGE...]`: waits for one launcher on SOCKET, serves it
+//! and ends. The tests of the exit status give changes, as in `task::Trial`.
 //!
 //! **Test-only.** It is built only with the feature `test-only`, which no release
 //! build can have, and it runs only on a GitHub-hosted machine.
@@ -81,16 +80,16 @@ mod linux {
     }
 
     fn trial(arguments: &[String]) -> Option<task::Trial> {
-        let [how, late] = arguments else {
-            return arguments.is_empty().then(task::Trial::default);
-        };
-        Some(task::Trial {
-            old_way: match how.as_str() {
-                "old" => true,
-                "new" => false,
+        let mut trial = task::Trial::default();
+        for argument in arguments {
+            match argument.split_once('=') {
+                None if argument == "old-way" => trial.old_way = true,
+                None if argument == "start-fails" => trial.start_fails = true,
+                None if argument == "keep-open" => trial.keep_open = true,
+                Some(("late", n)) => trial.late = Duration::from_secs(n.parse().ok()?),
                 _ => return None,
-            },
-            late: Duration::from_secs(late.parse().ok()?),
-        })
+            }
+        }
+        Some(trial)
     }
 }

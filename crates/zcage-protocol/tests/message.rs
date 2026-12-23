@@ -88,6 +88,7 @@ fn an_order_arrives_as_it_was_sent() {
 fn every_reply_arrives_as_it_was_sent() {
     let mut replies = vec![Reply::SendInput, Reply::Ready];
     replies.extend((0..=255).map(|c| Reply::Ended(Ending::Exited(c))));
+    replies.extend((1..=64).map(|s| Reply::Ended(Ending::Signalled(s))));
     replies.extend([Ending::TimeLimit, Ending::Unknown, Ending::Unresolved].map(Reply::Ended));
     replies.extend(Reason::ALL.iter().map(|&r| Reply::Refused(r)));
     let mut seen = BTreeSet::new();
@@ -99,6 +100,16 @@ fn every_reply_arrives_as_it_was_sent() {
     }
     let names: BTreeSet<_> = Reason::ALL.iter().map(|r| r.name()).collect();
     assert_eq!(names.len(), Reason::ALL.len());
+}
+
+#[test]
+fn only_a_signal_that_exists_can_end_a_workload() {
+    let ended = encode_reply(Reply::Ended(Ending::Signalled(9)));
+    for signal in [0, 65, 127, 128, 137, 255] {
+        let mut message = ended.clone();
+        *message.last_mut().unwrap() = signal;
+        assert_eq!(decode_reply_message(&message), Err(Unread::Invalid));
+    }
 }
 
 #[test]

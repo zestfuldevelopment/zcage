@@ -12,14 +12,14 @@
   "ingestion": {
     "collector_id": "zcage-helper",
     "ingested_at": "2026-01-01T00:00:25.250000000Z",
-    "log_position": 14
+    "log_position": 15
   },
   "phase": "standalone",
   "producer": {
     "epoch": "00000000-0000-0000-0000-000000000900",
     "id": "zcage-helper",
     "role": "supervisor",
-    "sequence": 14
+    "sequence": 15
   },
   "schema_version": "zcage.audit/v1alpha1"
 }

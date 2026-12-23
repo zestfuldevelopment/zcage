@@ -27,7 +27,7 @@ const LONGEST: usize = 64 << 10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Exited(u8),
-    Signalled(u8),
+    Signalled { signal: u8, core_dumped: bool },
 }
 
 impl Status {
@@ -38,9 +38,10 @@ impl Status {
         match (high, low) {
             (code, 0) => Some(Status::Exited(code)),
             // The highest bit says that memory was written to a file.
-            (0, signal) if (1..=64).contains(&(signal & 0x7f)) => {
-                Some(Status::Signalled(signal & 0x7f))
-            }
+            (0, low) if (1..=64).contains(&(low & 0x7f)) => Some(Status::Signalled {
+                signal: low & 0x7f,
+                core_dumped: low & 0x80 != 0,
+            }),
             _ => None,
         }
     }
@@ -83,8 +84,16 @@ impl Question {
         }
     }
 
-    /// Asks once, waits until `deadline`, and closes the connection.
-    pub fn status(mut self, deadline: Instant) -> Answer {
+    /// Asks and waits until `deadline`. The connection stays open until this is
+    /// dropped, and the Sentry stays with it, for as long as its time-out says.
+    pub fn status(&mut self, deadline: Instant) -> Answer {
+        // What came unasked would count as the answer.
+        match self.unasked() {
+            Ok(None) => {}
+            Ok(Some(0)) => return Answer::Unknown("the Sentry is gone".to_owned()),
+            Ok(Some(_)) => return Answer::Unknown("it spoke unasked".to_owned()),
+            Err(e) => return Answer::Unknown(e.to_string()),
+        }
         let answer = match self.ask(deadline) {
             Ok(Some(answer)) => answer,
             Ok(None) => return Answer::TooLate,
@@ -102,6 +111,18 @@ impl Question {
             || Answer::Unknown(format!("it said {}", short(&answer))),
             Answer::Status,
         )
+    }
+
+    /// How many bytes are there already, at most one. 0 means that the other side
+    /// has closed the connection.
+    fn unasked(&mut self) -> io::Result<Option<usize>> {
+        self.stream.set_nonblocking(true)?;
+        let read = self.stream.read(&mut [0]);
+        self.stream.set_nonblocking(false)?;
+        match read {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            other => other.map(Some),
+        }
     }
 
     /// One question and its answer. `None` if there is no whole answer in time.
@@ -210,6 +231,44 @@ mod tests {
         answer
     }
 
+    fn signalled(signal: u8, core_dumped: bool) -> Status {
+        Status::Signalled {
+            signal,
+            core_dumped,
+        }
+    }
+
+    /// A Sentry that answers before it is asked, or goes away.
+    #[test]
+    fn only_an_answer_to_the_question_counts() {
+        let good = r#"{"success":true,"err":"","result":0}"#;
+        for (name, said) in [("unasked", good), ("gone", "")] {
+            let folder = std::env::temp_dir().join(format!("zcage-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join("socket");
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).unwrap();
+            let (said_it, wait) = std::sync::mpsc::channel();
+            let served = spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(stream.read(&mut [0; 1000]).unwrap() > 0);
+                stream.write_all(REFUSED.as_bytes()).unwrap();
+                // So that the first answer has been read by then.
+                sleep(Duration::from_millis(200));
+                stream.write_all(said.as_bytes()).unwrap();
+                let kept = (!said.is_empty()).then_some(stream);
+                said_it.send(()).unwrap();
+                sleep(Duration::from_secs(1));
+                drop(kept);
+            });
+            let mut question = Question::open(&path, "abc", soon()).unwrap();
+            wait.recv().unwrap();
+            let answer = question.status(soon());
+            assert!(matches!(answer, Answer::Unknown(_)), "{name}: {answer:?}");
+            served.join().unwrap();
+        }
+    }
+
     #[test]
     fn a_whole_answer_is_the_status() {
         for (n, (raw, status)) in [
@@ -217,8 +276,9 @@ mod tests {
             (7 << 8, Status::Exited(7)),
             (137 << 8, Status::Exited(137)),
             (255 << 8, Status::Exited(255)),
-            (9, Status::Signalled(9)),
-            (0x80 | 6, Status::Signalled(6)),
+            (9, signalled(9, false)),
+            (64, signalled(64, false)),
+            (0x80 | 6, signalled(6, true)),
         ]
         .into_iter()
         .enumerate()
@@ -273,7 +333,7 @@ mod tests {
     #[test]
     fn silence_ends_at_the_deadline() {
         let (path, _) = sentry("silent", &[REFUSED], Duration::from_secs(60));
-        let question = Question::open(&path, "abc", soon()).unwrap();
+        let mut question = Question::open(&path, "abc", soon()).unwrap();
         let begin = Instant::now();
         let answer = question.status(begin + Duration::from_millis(200));
         assert_eq!(answer, Answer::TooLate);

@@ -77,14 +77,23 @@ impl Group {
             return Ok(());
         }
         fs::write(self.0.join("cgroup.kill"), "1")?;
-        let deadline = Instant::now() + EMPTY_WITHIN;
+        if self.empties(EMPTY_WITHIN)? {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    /// Waits until nothing is left in the group and below it, and ends nothing.
+    pub fn empties(&self, within: Duration) -> io::Result<bool> {
+        let deadline = Instant::now() + within;
         loop {
             let events = fs::read_to_string(self.0.join("cgroup.events"))?;
             if events.lines().any(|line| line == "populated 0") {
-                return Ok(());
+                return Ok(true);
             }
             if Instant::now() > deadline {
-                return Err(io::ErrorKind::TimedOut.into());
+                return Ok(false);
             }
             sleep(Duration::from_millis(5));
         }

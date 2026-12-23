@@ -17,7 +17,9 @@
 //! | `fill=DIR:N` | Writes a file of up to N bytes in DIR, then removes it |
 //! | `fifo=DIR` | Tries to make a named pipe in DIR |
 //! | `wait=S` | Waits S seconds |
+//! | `leave=S` | Starts a process that stays S seconds, and does not wait for it |
 //! | `exit=N` | Ends with status N |
+//! | `abort` | Ends by a signal |
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "linux")]
@@ -71,6 +73,8 @@ mod linux {
                 "wait" => value.parse().ok().map(|s| {
                     std::thread::sleep(Duration::from_secs(s));
                 }),
+                "leave" => leave(value),
+                "abort" => std::process::abort(),
                 "exit" => match value.parse::<u8>() {
                     Ok(status) => return ExitCode::from(status),
                     Err(_) => None,
@@ -241,6 +245,19 @@ mod linux {
         for mut child in children {
             drop(child.stdin.take());
             let _ = child.wait();
+        }
+        Some(())
+    }
+
+    fn leave(seconds: &str) -> Option<()> {
+        let started = std::env::current_exe().and_then(|me| {
+            let mut other = Command::new(me);
+            other.arg(format!("wait={seconds}"));
+            other.stdin(Stdio::null()).spawn()
+        });
+        match started {
+            Ok(_) => println!("leave: started"),
+            Err(e) => println!("leave: refused: {e}"),
         }
         Some(())
     }

@@ -4,7 +4,7 @@ use crate::spec::Ids;
 use std::fs;
 
 /// The host user of gVisor's own kernel, the Sentry. All tasks share it.
-const SENTRY: u32 = 65534;
+pub const SENTRY: u32 = 65534;
 
 /// Whether `status`, the text of `/proc/<pid>/status`, shows a process of the
 /// sandbox as planned: one user throughout, that user's own group, and no other.

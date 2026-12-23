@@ -4,6 +4,9 @@
 //! PLAIN is a folder with a normal build of the helper, CHECKER is
 //! `zcage-audit-check`, and OUT is a new folder for the evidence.
 //!
+//! `zcage-sandbox-tests short-tasks COUNT OUT` runs COUNT tasks that end at once and
+//! counts the lost exit statuses.
+//!
 //! **It uses `sudo` and refuses to run anywhere but on a GitHub-hosted machine.**
 //! It runs as the ordinary user there. What runs as root is written to OUT, one
 //! command on each line.
@@ -13,6 +16,8 @@
 mod cases;
 #[cfg(target_os = "linux")]
 mod machine;
+#[cfg(target_os = "linux")]
+mod statuses;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

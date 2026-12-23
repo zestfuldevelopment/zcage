@@ -1,0 +1,42 @@
+name: short tasks
+
+# Launches many tasks that end at once, on both Linux CPUs, and counts the lost
+# exit statuses (SEC-PLAT-006). It takes too long for every pull request. The
+# steps, and the limits for what runs as root, are those of sandbox.yml.
+#
+# GitHub starts a workflow by hand only once it is on main. Before that, a push to
+# a branch named `short-tasks-N` starts it, with N tasks on each CPU.
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: Tasks on each CPU, at most 2000
+        type: number
+        default: 1000
+  push:
+    branches: ['short-tasks-[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  count:
+    name: How many
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      count: ${{ steps.count.outputs.count }}
+    steps:
+      - id: count
+        env:
+          ASKED: ${{ inputs.count }}
+        shell: bash
+        run: |
+          count="${ASKED:-${GITHUB_REF_NAME#short-tasks-}}"
+          [[ "$count" =~ ^[1-9][0-9]{0,3}$ ]]
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+  run:
+    needs: count
+    uses: ./.github/workflows/sandbox.yml
+    with:
+      short_tasks: ${{ fromJSON(needs.count.outputs.count) }}
