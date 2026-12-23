@@ -1,0 +1,2077 @@
+{
+  "ci": {
+    "event": "push",
+    "repository": "zestfuldevelopment/zcage",
+    "run_attempt": "1",
+    "run_id": "51206634810",
+    "runner_arch": "X64",
+    "runner_image": "ubuntu24",
+    "runner_image_version": "20261129.29.1",
+    "runner_os": "Linux",
+    "workflow": "proof"
+  },
+  "findings": [],
+  "gate_unit_tests": "pass",
+  "result": "pass",
+  "schema": "zcage-evidence/1",
+  "selftests": [
+    {
+      "expected": [
+        "lint.identifier",
+        "verify.not-run"
+      ],
+      "id": "assume",
+      "observed": [
+        "lint.identifier",
+        "verify.not-run"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "manifest.build-script"
+      ],
+      "id": "build-script",
+      "observed": [
+        "manifest.build-script"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "manifest.feature"
+      ],
+      "id": "cargo-feature",
+      "observed": [
+        "manifest.feature"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.attribute",
+        "lint.identifier"
+      ],
+      "id": "cfg",
+      "observed": [
+        "lint.attribute",
+        "lint.identifier"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.did-not-verify"
+      ],
+      "id": "compile-only-break",
+      "observed": [
+        "mutant.did-not-verify"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.control-failed"
+      ],
+      "id": "control-that-cheats",
+      "observed": [
+        "mutant.control-failed"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.control-failed"
+      ],
+      "id": "control-that-fails",
+      "observed": [
+        "mutant.control-failed"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [],
+      "id": "controlled-break",
+      "observed": [],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "config.unknown-file"
+      ],
+      "id": "expectation-without-break",
+      "observed": [
+        "config.unknown-file"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.attribute",
+        "lint.identifier",
+        "verify.required-missing"
+      ],
+      "id": "external",
+      "observed": [
+        "lint.attribute",
+        "lint.identifier",
+        "verify.required-missing"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.attribute",
+        "lint.identifier",
+        "verify.not-run"
+      ],
+      "id": "external-body",
+      "observed": [
+        "lint.attribute",
+        "lint.identifier",
+        "verify.not-run"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.attribute",
+        "lint.identifier"
+      ],
+      "id": "external-helper",
+      "observed": [
+        "lint.attribute",
+        "lint.identifier"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.passed"
+      ],
+      "id": "harmless-break",
+      "observed": [
+        "mutant.passed"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "config.unknown-file"
+      ],
+      "id": "misnamed-control",
+      "observed": [
+        "config.unknown-file"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "config.break-missing",
+        "config.unknown-file"
+      ],
+      "id": "missing-break",
+      "observed": [
+        "config.break-missing",
+        "config.unknown-file"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.outside-verus"
+      ],
+      "id": "nested-target-directory",
+      "observed": [
+        "lint.outside-verus"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.attribute",
+        "lint.identifier"
+      ],
+      "id": "no-termination-check",
+      "observed": [
+        "lint.attribute",
+        "lint.identifier"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "config.orphan-control"
+      ],
+      "id": "orphan-control",
+      "observed": [
+        "config.orphan-control"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.wrong-function"
+      ],
+      "id": "other-function",
+      "observed": [
+        "mutant.wrong-function"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.missing-obligation",
+        "mutant.unexpected-error"
+      ],
+      "id": "other-obligation",
+      "observed": [
+        "mutant.missing-obligation",
+        "mutant.unexpected-error"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.external-name"
+      ],
+      "id": "platform-alignment",
+      "observed": [
+        "lint.external-name"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.cast"
+      ],
+      "id": "platform-hidden-usize-cast",
+      "observed": [
+        "lint.cast"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.external-name"
+      ],
+      "id": "platform-hidden-usize-method",
+      "observed": [
+        "lint.external-name"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.identifier"
+      ],
+      "id": "platform-isize",
+      "observed": [
+        "lint.identifier"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.external-name",
+        "verify.not-run"
+      ],
+      "id": "platform-layout",
+      "observed": [
+        "lint.external-name",
+        "verify.not-run"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.import"
+      ],
+      "id": "platform-library-import",
+      "observed": [
+        "lint.import"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.pointer"
+      ],
+      "id": "platform-raw-pointer",
+      "observed": [
+        "lint.pointer"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.external-name"
+      ],
+      "id": "platform-size-by-path",
+      "observed": [
+        "lint.external-name"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.external-name"
+      ],
+      "id": "platform-size-by-shadowed-name",
+      "observed": [
+        "lint.external-name"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.identifier"
+      ],
+      "id": "platform-usize",
+      "observed": [
+        "lint.identifier"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.apply",
+        "mutant.passed",
+        "mutant.wrong-function"
+      ],
+      "id": "removed-contract",
+      "observed": [
+        "mutant.apply",
+        "mutant.passed",
+        "mutant.wrong-function"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "verify.required-missing"
+      ],
+      "id": "removed-lemma",
+      "observed": [
+        "verify.required-missing"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "config.orphan-control"
+      ],
+      "id": "repeated-control-suffix",
+      "observed": [
+        "config.orphan-control"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.requires-exported"
+      ],
+      "id": "requires-on-exported",
+      "observed": [
+        "lint.requires-exported"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "lint.outside-verus",
+        "verify.required-missing"
+      ],
+      "id": "rule-outside-verus",
+      "observed": [
+        "lint.outside-verus",
+        "verify.required-missing"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.apply"
+      ],
+      "id": "stale-break",
+      "observed": [
+        "mutant.apply"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.missing-obligation",
+        "mutant.unexpected-error"
+      ],
+      "id": "swapped-functions",
+      "observed": [
+        "mutant.missing-obligation",
+        "mutant.unexpected-error"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "config.production-uncovered"
+      ],
+      "id": "uncovered-production-core",
+      "observed": [
+        "config.production-uncovered"
+      ],
+      "result": "pass"
+    },
+    {
+      "expected": [
+        "mutant.unexpected-error"
+      ],
+      "id": "unlisted-obligation",
+      "observed": [
+        "mutant.unexpected-error"
+      ],
+      "result": "pass"
+    }
+  ],
+  "source": {
+    "commit": "8c479841dcc05017126b2059708c6081838873b3",
+    "tree": "51913c9e3b8d01c7f8765d40c02d8ac2e69e6b5c",
+    "uncommitted": ""
+  },
+  "targets": [
+    {
+      "assumptions": {
+        "found_in_source": [],
+        "searched_for": [
+          "admit",
+          "assume",
+          "assume_new",
+          "assume_specification",
+          "axiom",
+          "exec_allows_no_decreases_clause",
+          "external",
+          "external_body",
+          "external_fn_specification",
+          "external_trait_impl",
+          "external_trait_specification",
+          "external_type_specification",
+          "uninterp",
+          "unsafe",
+          "verifier"
+        ],
+        "trusted_library": "vstd =0.0.0-2026-12-20-0236"
+      },
+      "breaks": [
+        {
+          "expected": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "always-deny",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "drop-liveness",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "drop-parent",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "drop-policy",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "drop-request",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "drop-resource-match",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "drop-unknown-right",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "expected_rights(q, p, tight) & expected_rights(q, p, loose) == expected_rights(q, p, tight)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::tightening_never_adds_rights"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide",
+            "stub_core::tightening_never_adds_rights"
+          ],
+          "id": "empty-policy-allows-all",
+          "observed": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "expected_rights(q, p, tight) & expected_rights(q, p, loose) == expected_rights(q, p, tight)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::tightening_never_adds_rights"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "held-for-delegable",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            },
+            {
+              "clause": "d.rights == expected_rights(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "failed_functions": [
+            "stub_core::decide"
+          ],
+          "id": "wrong-reason",
+          "observed": [
+            {
+              "clause": "d.reason == expected_reason(q, p, a)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "stub_core::decide"
+            }
+          ],
+          "result": "pass"
+        }
+      ],
+      "core": "ci/stub-core",
+      "name": "stub-core",
+      "required_proofs": [
+        {
+          "mode": "exec",
+          "name": "stub_core::decide",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "stub_core::tightening_never_adds_rights",
+          "result": "verified"
+        }
+      ],
+      "result": "pass",
+      "verus": {
+        "commit": "7c69201dc9760da87be2306d74fc2f281a4fbf50",
+        "entire_crate": true,
+        "errors": [],
+        "toolchain": "1.100.1-x86_64-unknown-linux-gnu (overridden by environment variable RUSTUP_TOOLCHAIN)",
+        "verified": 10
+      }
+    },
+    {
+      "assumptions": {
+        "found_in_source": [],
+        "searched_for": [
+          "admit",
+          "assume",
+          "assume_new",
+          "assume_specification",
+          "axiom",
+          "exec_allows_no_decreases_clause",
+          "external",
+          "external_body",
+          "external_fn_specification",
+          "external_trait_impl",
+          "external_trait_specification",
+          "external_type_specification",
+          "uninterp",
+          "unsafe",
+          "verifier"
+        ],
+        "trusted_library": "vstd =0.0.0-2026-12-20-0236"
+      },
+      "breaks": [
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "always-deny",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "child-delegates-more",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "child-outlives-parent",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "child-outlives-request",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-grant-id-check",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-holder-match",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-liveness",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "control": "verified",
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-no-common-rights",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "b == well_formed(*self)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::Authority::is_well_formed"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::model::Authority::is_well_formed"
+          ],
+          "id": "drop-parent-delegable-validity",
+          "observed": [
+            {
+              "clause": "b == well_formed(*self)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::Authority::is_well_formed"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "b == well_formed(*self)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::Authority::is_well_formed"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::model::Authority::is_well_formed"
+          ],
+          "id": "drop-parent-delegable-within-held",
+          "observed": [
+            {
+              "clause": "b == well_formed(*self)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::Authority::is_well_formed"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-parent-expiry",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "b == well_formed(*self)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::Authority::is_well_formed"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::model::Authority::is_well_formed"
+          ],
+          "id": "drop-parent-held-validity",
+          "observed": [
+            {
+              "clause": "b == well_formed(*self)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::Authority::is_well_formed"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-parent-revoked",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-parent-standing",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-parent-terminated",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-parent-validity",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-parent",
+          "observed": [
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-policy-validity",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-policy",
+          "observed": [
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-request-expiry",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-request",
+          "observed": [
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-resource-match",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-unknown-delegable",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-unknown-requested",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "drop-unknown-right",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "expiry-before-revocation",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "found == sole_record(self.authorities@, id)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::State::sole"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::model::State::sole"
+          ],
+          "id": "first-duplicate-record",
+          "observed": [
+            {
+              "clause": "found == sole_record(self.authorities@, id)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::State::sole"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "forall|right: Right| #[trigger] set.has(right) <==> allows(*self, subject, resource, right)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::Policy::allowance"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::model::Policy::allowance"
+          ],
+          "id": "first-rule-only",
+          "observed": [
+            {
+              "clause": "forall|right: Right| #[trigger] set.has(right) <==> allows(*self, subject, resource, right)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::model::Policy::allowance"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "fixed-generation",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "held-as-child-delegable",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "held-for-delegable",
+          "observed": [
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "missing-parent-as-root",
+          "observed": [
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "missing-policy-as-empty",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "missing-resource-as-default",
+          "observed": [
+            {
+              "clause": "exists|right: Right| #[trigger] held.has(right) && in_common(*state, *request, right)",
+              "diagnostic": "assertion failed",
+              "function": "zcage_policy::decision::judge"
+            },
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "missing-time-as-zero",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "control": "verified",
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "no-rules-allows-all",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "forall|right: Right| #[trigger] set.has(right) <==> exists|i: int| 0 <= i < it.index@ && (#[trigger] self.rules@[i]).subject == subject && self.rules@[i].resource == resource && self.rules@[i].allow.0.has(right)",
+              "diagnostic": "invariant not satisfied at end of loop body",
+              "function": "zcage_policy::model::Policy::allowance"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::model::Policy::allowance"
+          ],
+          "id": "other-resource-rules",
+          "observed": [
+            {
+              "clause": "forall|right: Right| #[trigger] set.has(right) <==> exists|i: int| 0 <= i < it.index@ && (#[trigger] self.rules@[i]).subject == subject && self.rules@[i].resource == resource && self.rules@[i].allow.0.has(right)",
+              "diagnostic": "invariant not satisfied at end of loop body",
+              "function": "zcage_policy::model::Policy::allowance"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "forall|right: Right| #[trigger] set.has(right) <==> exists|i: int| 0 <= i < it.index@ && (#[trigger] self.rules@[i]).subject == subject && self.rules@[i].resource == resource && self.rules@[i].allow.0.has(right)",
+              "diagnostic": "invariant not satisfied at end of loop body",
+              "function": "zcage_policy::model::Policy::allowance"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::model::Policy::allowance"
+          ],
+          "id": "other-subject-rules",
+          "observed": [
+            {
+              "clause": "forall|right: Right| #[trigger] set.has(right) <==> exists|i: int| 0 <= i < it.index@ && (#[trigger] self.rules@[i]).subject == subject && self.rules@[i].resource == resource && self.rules@[i].allow.0.has(right)",
+              "diagnostic": "invariant not satisfied at end of loop body",
+              "function": "zcage_policy::model::Policy::allowance"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "parent-live-at-expiry",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "forall|other: Right| #[trigger] set.has(other) <==> self.has(other) || other == right",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::rights::RightSet::with"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::rights::RightSet::with"
+          ],
+          "id": "shared-right-storage",
+          "observed": [
+            {
+              "clause": "forall|other: Right| #[trigger] set.has(other) <==> self.has(other) || other == right",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::rights::RightSet::with"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(state, *request, outcome)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::decide"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::decide"
+          ],
+          "id": "state-changed",
+          "observed": [
+            {
+              "clause": "correct(state, *request, outcome)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::decide"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "control": "verified",
+          "expected": [
+            {
+              "clause": "forall|right: Right| #[trigger] grants_hold(after, right) ==> grants_hold(before, right)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::consequences::tightening_adds_nothing"
+            },
+            {
+              "clause": "forall|right: Right| #[trigger] grants_delegation(after, right) ==> grants_delegation(before, right)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::consequences::tightening_adds_nothing"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::consequences::tightening_adds_nothing"
+          ],
+          "id": "tightening-adds-a-right",
+          "observed": [
+            {
+              "clause": "forall|right: Right| #[trigger] grants_delegation(after, right) ==> grants_delegation(before, right)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::consequences::tightening_adds_nothing"
+            },
+            {
+              "clause": "forall|right: Right| #[trigger] grants_hold(after, right) ==> grants_hold(before, right)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::consequences::tightening_adds_nothing"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "as_tight(new, old)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::consequences::edits_that_tighten"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::consequences::edits_that_tighten"
+          ],
+          "id": "tightening-changes-nothing",
+          "observed": [
+            {
+              "clause": "as_tight(new, old)",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::consequences::edits_that_tighten"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "withheld-not-reported",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        },
+        {
+          "expected": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "failed_functions": [
+            "zcage_policy::decision::judge"
+          ],
+          "id": "wrong-reason",
+          "observed": [
+            {
+              "clause": "correct(*state, *request, Outcome { decision, next: *state })",
+              "diagnostic": "postcondition not satisfied",
+              "function": "zcage_policy::decision::judge"
+            }
+          ],
+          "result": "pass"
+        }
+      ],
+      "core": "crates/zcage-policy",
+      "name": "zcage-policy",
+      "required_proofs": [
+        {
+          "mode": "exec",
+          "name": "zcage_policy::decision::decide",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::decision::judge",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::decision::Grant::get_authority",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::decision::Grant::get_policy_revision",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::decision::Grant::get_generation",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::Authority::root",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::Authority::is_well_formed",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::Policy::is_valid",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::Policy::allowance",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::State::uses",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::State::sole",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::SubjectId::new",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::SubjectId::get",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::SandboxId::new",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::SandboxId::get",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::AuthorityId::new",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::AuthorityId::get",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::ResourceKey::new",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::ResourceKey::get",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::PolicyRevision::new",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::model::PolicyRevision::get",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::none",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::with",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::with_unrecognised",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::contains",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::unknown_for",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::is_empty",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::and",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::or",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::is_within",
+          "result": "verified"
+        },
+        {
+          "mode": "exec",
+          "name": "zcage_policy::rights::RightSet::except",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "zcage_policy::decision::same_contents_same_grant",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "zcage_policy::rights::same_rights_same_set",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "zcage_policy::consequences::grant_or_reason",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "zcage_policy::consequences::one_outcome",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "zcage_policy::consequences::tightening_adds_nothing",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "zcage_policy::consequences::edits_that_tighten",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "zcage_policy::consequences::child_within_parent",
+          "result": "verified"
+        },
+        {
+          "mode": "proof",
+          "name": "zcage_policy::consequences::chain_within_root",
+          "result": "verified"
+        }
+      ],
+      "result": "pass",
+      "verus": {
+        "commit": "7c69201dc9760da87be2306d74fc2f281a4fbf50",
+        "entire_crate": true,
+        "errors": [],
+        "toolchain": "1.100.1-x86_64-unknown-linux-gnu (overridden by environment variable RUSTUP_TOOLCHAIN)",
+        "verified": 99
+      }
+    }
+  ],
+  "tools": {
+    "rust": {
+      "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+      "sha256": {
+        "cargo": "f5feea24962b670205ff7e8d9d465e4a2444f8e5b741beb063d3060d09c40f7f",
+        "librustc_driver-4f6ebaf8368ebbbd.so": "c6941304064840a050225a7df1a20e3b062cfeea40d6ce87ab28781bc321c56f",
+        "rustc": "4b5fa0c9e8728ad557ac46724cfeee63b8e5849dd3c3e93f9f21ff32967730df"
+      }
+    },
+    "verus": {
+      "sha256": {
+        "cargo-verus": "0c1b4a23ad31bd3b19dafb9b65bc0a140d9e0b09dc2377c1fdcbcfcb6c39d3a4",
+        "libverus_builtin.rlib": "0bcec024e8a386129355508fdcd72369a867d6c7523ff6e19c06fc6d42f53eae",
+        "libverus_builtin_macros.so": "16343159c9d0ec025ced9fbb8f5af6fc9d2ec16d3d0cce7ebec246eab48abc2f",
+        "libverus_state_machines_macros.so": "5eedb090a7665dfdc153b83f963eb00963b86ed29abc39b3d6ae71dc28b537ed",
+        "libvstd.rlib": "4b8720ff4a9770ba9235ff0623fa5240c31ffd35f2a9e40e180f04415b99e175",
+        "rust_verify": "e2c9adb90db2b5c5421601a7ce015fa1a7dffbbbc40c7aed49871772de52e18e",
+        "version.json": "0b9c19ddff20ce8320b86e4a8be7caa38fbcf05387badec23338a9586ba416d1",
+        "verus": "e3ae645e2621ca57ad29425dbd440fde8ea6e9616b051daf8d08951849530cb8",
+        "vstd.vir": "a14503644128c174e29f47060b3777ead9a73cafe68f872ea36de31f204f067b",
+        "z3": "e583c4186a45e72411fa2cb2048401eed03f0f8e5f24694676a8f6271a50b765"
+      },
+      "version": {
+        "verus": {
+          "commit": "7c69201dc9760da87be2306d74fc2f281a4fbf50",
+          "platform": {
+            "arch": "x86_64",
+            "os": "linux"
+          },
+          "profile": "release",
+          "toolchain": "1.100.1-x86_64-unknown-linux-gnu (overridden by environment variable RUSTUP_TOOLCHAIN)",
+          "version": "0.2026.12.20.7c69201"
+        }
+      }
+    }
+  }
+}

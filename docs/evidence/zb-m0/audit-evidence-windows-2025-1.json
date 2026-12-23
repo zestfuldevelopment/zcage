@@ -1,0 +1,1401 @@
+{
+  "checks": [
+    {
+      "check": "accept cancellation-unknown-trigger: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept cancellation-wall-time: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept cancellation: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept completion-cancelled: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept completion-guest-reported-exit: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept completion-unknown-exit: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept completion: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept decision-denied-at-expiry: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept decision-denied-earlier-reason: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept decision-denied-parent-unknown: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept decision-denied-unknown-values: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept decision-denied: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept decision-granted: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept decision-mediated-operation: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept epoch-closed: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept epoch-started-after-restart: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept epoch-started-first: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept execution-started: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept launch-non-utf8-and-withheld-arguments: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept launch-windows-parsed: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept launch-windows: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept launch: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept outcome-not-started: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept outcome-unresolved: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept refused-malformed-correlation: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept refused-platform-unsupported: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept refused-prerequisite-after-grant: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "accept refused-unauthenticated-caller: Valid",
+      "result": "pass"
+    },
+    {
+      "check": "covered authorization.decision",
+      "result": "pass"
+    },
+    {
+      "check": "covered launch.refused",
+      "result": "pass"
+    },
+    {
+      "check": "covered launch.intent",
+      "result": "pass"
+    },
+    {
+      "check": "covered execution.started",
+      "result": "pass"
+    },
+    {
+      "check": "covered cancellation.request",
+      "result": "pass"
+    },
+    {
+      "check": "covered execution.outcome",
+      "result": "pass"
+    },
+    {
+      "check": "covered producer.epoch_started",
+      "result": "pass"
+    },
+    {
+      "check": "covered producer.epoch_closed",
+      "result": "pass"
+    },
+    {
+      "check": "unrecognised future-event-type: Unrecognised",
+      "result": "pass"
+    },
+    {
+      "check": "298 reject cases",
+      "result": "pass"
+    },
+    {
+      "check": "reject absent-without-reason: Fault { path: \"/who/model/reason\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject field-missing: Fault { path: \"/who/model\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject field-null: Fault { path: \"/who/model\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject present-and-absent-at-once: Fault { path: \"/who/model/reason\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject reason-outside-the-list: Fault { path: \"/who/model/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject reason-not-allowed-for-field: Fault { path: \"/body/exit_status/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-without-exit-status: Fault { path: \"/body/exit_status\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-exit-status-empty: Fault { path: \"/body/exit_status/reason\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unresolved-outcome-claims-exit-zero: Fault { path: \"/body/exit_status/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-claims-exit-zero: Fault { path: \"/body/exit_status/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancelled-without-cancellation-link: Fault { path: \"/body/cancellation_event_id/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject outcome-without-intent-link: Fault { path: \"/intent_event_id\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject workload-rationale-labelled-host-observed: Fault { path: \"/workload_statements/rationale/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject workload-identity-labelled-broker-observed: Fault { path: \"/workload_statements/claimed_identity/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject guest-exit-status-labelled-host-observed: Fault { path: \"/workload_statements/reported_exit_status/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject workload-supplies-exit-status: Fault { path: \"/body/exit_status/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject broker-supplies-exit-status: Fault { path: \"/body/exit_status/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject workload-supplies-caller: Fault { path: \"/who/caller/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject workload-as-producer: Fault { path: \"/producer/role\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject statement-outside-its-section: Fault { path: \"/body\", keyword: \"additionalProperties\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unknown-schema-version: Fault { path: \"/schema_version\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject missing-schema-version: Fault { path: \"/schema_version\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject missing-epoch: Fault { path: \"/producer/epoch\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject sequence-zero: Fault { path: \"/producer/sequence\", keyword: \"minimum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-start-not-first: Fault { path: \"/producer/sequence\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject missing-ingestion-time: Fault { path: \"/ingestion/ingested_at\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject impossible-date: Fault { path: \"/event_time\", keyword: \"format\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject time-without-utc-marker: Fault { path: \"/event_time\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-without-policy-revision: Fault { path: \"/why/policy_revision/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-without-policy-revision: Fault { path: \"/why/policy_revision/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject arguments-as-one-string: Fault { path: \"/body/arguments/value/vector\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject withheld-argument-without-reason: Fault { path: \"/body/arguments/value/vector/2/withheld_reason\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject withheld-argument-with-data: Fault { path: \"/body/arguments/value/vector/2/data\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-argument-with-nul: Fault { path: \"/body/arguments/value/vector/1/data\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-argument-in-utf16: Fault { path: \"/body/arguments/value/vector/1/encoding\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject argument-with-bad-base64: Fault { path: \"/body/arguments/value/vector/1/data\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-withheld-only-in-vector: Fault { path: \"/body/arguments/value/derived_vector/vector\", keyword: \"not\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-withheld-only-in-command-line: Fault { path: \"/body/arguments/value/derived_vector/vector\", keyword: \"contains\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject inline-payload: Fault { path: \"/workload_statements/rationale/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject misspelt-field: Fault { path: \"/body\", keyword: \"additionalProperties\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unknown-type-without-epoch: Fault { path: \"/producer/epoch\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unknown-type-with-unknown-schema-version: Fault { path: \"/schema_version\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-has-started_at: Fault { path: \"/body/started_at/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject terminated-started_at-not-applicable: Fault { path: \"/body/started_at/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-has-ended_at: Fault { path: \"/body/ended_at/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject terminated-ended_at-not-applicable: Fault { path: \"/body/ended_at/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-has-elapsed: Fault { path: \"/body/elapsed_us/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject terminated-elapsed-not-applicable: Fault { path: \"/body/elapsed_us/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-by-workload-exit: Fault { path: \"/body/cause/value\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject terminated-by-setup-failure: Fault { path: \"/body/result/value\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unresolved-with-cause: Fault { path: \"/body/cause/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unresolved-with-end: Fault { path: \"/body/ended_at/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unresolved-with-elapsed: Fault { path: \"/body/elapsed_us/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unresolved-exit-not-applicable: Fault { path: \"/body/exit_status/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject explicit-cancellation-without-requester: Fault { path: \"/body/requested_by/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-before-workload-known: Fault { path: \"/who/workload/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject execution-started-before-workload-known: Fault { path: \"/who/workload/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-before-workload-known: Fault { path: \"/who/workload/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-before-workload-known: Fault { path: \"/who/workload/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-before-backend-known: Fault { path: \"/where/backend/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject execution-started-before-backend-known: Fault { path: \"/where/backend/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-before-backend-known: Fault { path: \"/where/backend/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-before-backend-known: Fault { path: \"/where/backend/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-before-sandbox-known: Fault { path: \"/where/sandbox/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject execution-started-before-sandbox-known: Fault { path: \"/where/sandbox/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-before-sandbox-known: Fault { path: \"/where/sandbox/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-before-sandbox-known: Fault { path: \"/where/sandbox/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-before-snapshot-known: Fault { path: \"/where/snapshot/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject execution-started-before-snapshot-known: Fault { path: \"/where/snapshot/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-before-snapshot-known: Fault { path: \"/where/snapshot/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-before-snapshot-known: Fault { path: \"/where/snapshot/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject standalone-with-intent-link: Fault { path: \"/intent_event_id\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-in-wrong-phase: Fault { path: \"/phase\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-in-wrong-phase: Fault { path: \"/phase\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject started-in-wrong-phase: Fault { path: \"/phase\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-in-wrong-phase: Fault { path: \"/phase\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject outcome-in-wrong-phase: Fault { path: \"/phase\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-started-first-in-wrong-phase: Fault { path: \"/phase\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-started-first-with-request_id: Fault { path: \"/request_id\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-started-first-with-caused_by: Fault { path: \"/caused_by\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-started-first-with-who: Fault { path: \"/who\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-started-first-with-where: Fault { path: \"/where\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-started-first-with-why: Fault { path: \"/why\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-started-first-with-workload_statements: Fault { path: \"/workload_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-closed-in-wrong-phase: Fault { path: \"/phase\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-closed-with-request_id: Fault { path: \"/request_id\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-closed-with-caused_by: Fault { path: \"/caused_by\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-closed-with-who: Fault { path: \"/who\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-closed-with-where: Fault { path: \"/where\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-closed-with-why: Fault { path: \"/why\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject epoch-closed-with-workload_statements: Fault { path: \"/workload_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject started-with-workload-statement: Fault { path: \"/workload_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject empty-vector: Fault { path: \"/body/arguments/value/vector\", keyword: \"minItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject empty-delegation-chain: Fault { path: \"/why/delegation_chain/value\", keyword: \"minItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject utf8-argument-with-withheld-reason: Fault { path: \"/body/arguments/value/vector/1/withheld_reason\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-argument-in-posix-encoding: Fault { path: \"/body/arguments/value/command_line/0/encoding\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-withheld-argument-with-data: Fault { path: \"/body/arguments/value/command_line/1/data\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-argument-with-withheld-reason: Fault { path: \"/body/arguments/value/command_line/0/withheld_reason\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-argument-with-bad-base64: Fault { path: \"/body/arguments/value/command_line/3/data\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-empty-command-line: Fault { path: \"/body/arguments/value/command_line\", keyword: \"minItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-path-in-posix-encoding: Fault { path: \"/body/executable/value/string/encoding\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-path-with-bad-base64: Fault { path: \"/body/executable/value/string/data\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-path-with-bad-base64: Fault { path: \"/body/executable/value/string/data\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-path-in-windows-encoding: Fault { path: \"/body/executable/value/string/encoding\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject claimed-identity-too-long: Fault { path: \"/workload_statements/claimed_identity/value\", keyword: \"maxLength\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-empty-vector: Fault { path: \"/body/arguments/value/derived_vector/vector\", keyword: \"minItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject empty-destination: Fault { path: \"/where/destination/value\", keyword: \"minLength\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject destination-too-long: Fault { path: \"/where/destination/value\", keyword: \"maxLength\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-exit_status-unknown: Fault { path: \"/body/exit_status/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-started_at-unknown: Fault { path: \"/body/started_at/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-ended_at-unknown: Fault { path: \"/body/ended_at/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject not-started-elapsed_us-unknown: Fault { path: \"/body/elapsed_us/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unresolved-cause-not-applicable: Fault { path: \"/body/cause/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unresolved-ended_at-not-applicable: Fault { path: \"/body/ended_at/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unresolved-elapsed_us-not-applicable: Fault { path: \"/body/elapsed_us/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-backend-unknown: Fault { path: \"/where/backend/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-snapshot-unknown: Fault { path: \"/where/snapshot/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject absent-with-value: Fault { path: \"/body/exit_status/value\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject absent-with-source: Fault { path: \"/body/exit_status/source\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject empty-base64: Fault { path: \"/body/arguments/value/vector/1/data\", keyword: \"minLength\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unknown-type-with-unknown-phase: Fault { path: \"/phase\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-without-request-time: Fault { path: \"/body/requested_at\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-request-time-absent-without-reason: Fault { path: \"/body/requested_at/reason\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject request-time-from-workload: Fault { path: \"/body/requested_at/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-without-payloads: Fault { path: \"/body/payloads\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject tool-input-absent-without-reason: Fault { path: \"/body/payloads/tool_input/reason\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject inline-prompt: Fault { path: \"/body/payloads/prompt/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject prompt-omissions-not-stated: Fault { path: \"/body/payloads/prompt/value/omissions\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject prompt-omission-outside-the-list: Fault { path: \"/body/payloads/prompt/value/omissions/0\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject prompt-omission-repeated: Fault { path: \"/body/payloads/prompt/value/omissions\", keyword: \"uniqueItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-argument-hides-nul: Fault { path: \"/body/arguments/value/vector/3/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-argument-hides-plain-text: Fault { path: \"/body/arguments/value/vector/3/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-argument-non-canonical-base64: Fault { path: \"/body/arguments/value/vector/3/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-path-hides-nul: Fault { path: \"/body/executable/value/string/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-path-hides-plain-text: Fault { path: \"/body/executable/value/string/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject posix-path-non-canonical-base64: Fault { path: \"/body/executable/value/string/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-argument-half-code-unit: Fault { path: \"/body/arguments/value/derived_vector/vector/4/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-argument-hides-nul: Fault { path: \"/body/arguments/value/derived_vector/vector/4/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-argument-hides-plain-text: Fault { path: \"/body/arguments/value/derived_vector/vector/4/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-command-line-half-code-unit: Fault { path: \"/body/arguments/value/command_line/3/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-command-line-hides-nul: Fault { path: \"/body/arguments/value/command_line/3/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-command-line-hides-plain-text: Fault { path: \"/body/arguments/value/command_line/3/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-path-half-code-unit: Fault { path: \"/body/executable/value/string/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-path-hides-nul: Fault { path: \"/body/executable/value/string/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject windows-path-hides-plain-text: Fault { path: \"/body/executable/value/string/data\", keyword: \"decoded\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject inline-tool-input: Fault { path: \"/body/payloads/tool_input/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-with-held-rights: Fault { path: \"/body/held/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-with-delegable-rights: Fault { path: \"/body/delegable/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-with-withheld-rights: Fault { path: \"/body/withheld/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-with-expiry: Fault { path: \"/body/expires_at_unix_ms/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-without-reason: Fault { path: \"/body/reason/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-with-reason: Fault { path: \"/body/reason/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject reason-outside-the-contract: Fault { path: \"/body/reason/value\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-with-no-rights: Fault { path: \"/body/held/value\", keyword: \"minItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-without-held: Fault { path: \"/body/held/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-without-delegable: Fault { path: \"/body/delegable/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-without-withheld: Fault { path: \"/body/withheld/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-without-expires_at_unix_ms: Fault { path: \"/body/expires_at_unix_ms/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-without-decision-time: Fault { path: \"/body/decided_at_unix_ms/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-on-unknown-resource: Fault { path: \"/body/resource/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-outside-vocabulary-kind: Fault { path: \"/body/resource/value/kind\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-despite-unknown-right: Fault { path: \"/body/requested/value/0\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-despite-unknown-delegable-right: Fault { path: \"/body/requested_delegable/value/0\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject held-right-outside-vocabulary: Fault { path: \"/body/held/value/0\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject held-right-repeated: Fault { path: \"/body/held/value\", keyword: \"uniqueItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unknown-right-under-later-reason: Fault { path: \"/body/requested/value/0\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unknown-delegable-right-under-later-reason: Fault { path: \"/body/requested_delegable/value/0\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-without-rules: Fault { path: \"/why/policy_rules/value\", keyword: \"minItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-rules-not-applicable: Fault { path: \"/why/policy_rules/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject policy-rule-repeated: Fault { path: \"/why/policy_rules/value\", keyword: \"uniqueItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-without-policy-revision: Fault { path: \"/why/policy_revision/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject policy-unavailable-with-revision: Fault { path: \"/why/policy_revision/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject time-unavailable-with-time: Fault { path: \"/body/decided_at_unix_ms/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject no-time-under-later-reason: Fault { path: \"/body/decided_at_unix_ms/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject resource-unresolved-with-resource: Fault { path: \"/body/resource/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject no-resource-under-later-reason: Fault { path: \"/body/resource/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-without-parent: Fault { path: \"/who/parent/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unknown-rights-vocabulary: Fault { path: \"/body/rights_vocabulary/value\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject generation-as-number: Fault { path: \"/body/generation/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject generation-with-leading-zero: Fault { path: \"/body/generation/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-correlation-labelled-host-observed: Fault { path: \"/caller_statements/correlation_id/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-correlation-labelled-workload-statement: Fault { path: \"/caller_statements/correlation_id/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-correlation-key-like-text: Fault { path: \"/caller_statements/correlation_id/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-correlation-uppercase: Fault { path: \"/caller_statements/correlation_id/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-correlation-too-long: Fault { path: \"/caller_statements/correlation_id/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-correlation-missing: Fault { path: \"/caller_statements/correlation_id\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-correlation-absent-without-reason: Fault { path: \"/caller_statements/correlation_id/reason\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject denial-correlation-not-applicable: Fault { path: \"/caller_statements/correlation_id/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-labelled-host-observed: Fault { path: \"/caller_statements/correlation_id/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-labelled-workload-statement: Fault { path: \"/caller_statements/correlation_id/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-key-like-text: Fault { path: \"/caller_statements/correlation_id/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-uppercase: Fault { path: \"/caller_statements/correlation_id/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-too-long: Fault { path: \"/caller_statements/correlation_id/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-missing: Fault { path: \"/caller_statements/correlation_id\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-absent-without-reason: Fault { path: \"/caller_statements/correlation_id/reason\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-not-applicable: Fault { path: \"/caller_statements/correlation_id/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject mediated-operation-with-correlation: Fault { path: \"/caller_statements/correlation_id/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject mediated-operation-correlation-not-supplied: Fault { path: \"/caller_statements/correlation_id/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject correlation-on-launch: Fault { path: \"/caller_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject correlation-on-execution-started: Fault { path: \"/caller_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject correlation-on-completion: Fault { path: \"/caller_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject correlation-on-epoch-started-first: Fault { path: \"/caller_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject correlation-on-epoch-closed: Fault { path: \"/caller_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject host-field-from-caller: Fault { path: \"/who/caller/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject running-workload-rationale-labelled-as-caller: Fault { path: \"/workload_statements/rationale/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-with-workload-statement: Fault { path: \"/workload_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-in-wrong-phase: Fault { path: \"/phase\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-reason-outside-the-list: Fault { path: \"/body/reason/value\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unsupported-without-unmet: Fault { path: \"/body/unmet/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unsupported-with-empty-unmet: Fault { path: \"/body/unmet/value\", keyword: \"minItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unsupported-with-repeated-unmet: Fault { path: \"/body/unmet/value\", keyword: \"uniqueItems\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unsupported-without-profile: Fault { path: \"/body/profile/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject invalid-request-with-unmet: Fault { path: \"/body/unmet/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject invalid-request-after-grant: Fault { path: \"/body/authorization_event_id/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject unauthenticated-with-caller: Fault { path: \"/who/caller/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-without-caller: Fault { path: \"/who/caller/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-denied-without-caller: Fault { path: \"/who/caller/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-without-caller: Fault { path: \"/who/caller/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-without-workload: Fault { path: \"/who/workload/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-without-sandbox: Fault { path: \"/where/sandbox/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject snapshot-digest-without-rule: Fault { path: \"/where/snapshot/value/rule\", keyword: \"required\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject snapshot-as-bare-digest: Fault { path: \"/where/snapshot/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-workload-unknown: Fault { path: \"/who/workload/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-sandbox-unknown: Fault { path: \"/where/sandbox/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-correlation-reason-outside-field: Fault { path: \"/caller_statements/correlation_id/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject generation-above-u64: Fault { path: \"/body/generation/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decided_at_unix_ms-above-u64: Fault { path: \"/body/decided_at_unix_ms/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject requested_expires_at_unix_ms-above-u64: Fault { path: \"/body/requested_expires_at_unix_ms/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject expires_at_unix_ms-above-u64: Fault { path: \"/body/expires_at_unix_ms/value\", keyword: \"pattern\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-delegable-too-narrow: Fault { path: \"/body/delegable/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-delegable-too-wide: Fault { path: \"/body/delegable/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-delegable-not-requested: Fault { path: \"/body/delegable/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-held-not-requested: Fault { path: \"/body/held/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-withheld-incomplete: Fault { path: \"/body/withheld/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-withheld-also-held: Fault { path: \"/body/withheld/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-at-requested-expiry: Fault { path: \"/body/requested_expires_at_unix_ms/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-already-expired: Fault { path: \"/body/expires_at_unix_ms/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-outlives-request: Fault { path: \"/body/expires_at_unix_ms/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject right-undefined-for-kind-under-later-reason: Fault { path: \"/body/reason/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject right-unknown-with-known-rights: Fault { path: \"/body/reason/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject request-expired-before-expiry: Fault { path: \"/body/reason/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject request-expired-one-ms-early: Fault { path: \"/body/reason/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject no-common-rights-at-expiry: Fault { path: \"/body/reason/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-rationale-labelled-workload-statement: Fault { path: \"/caller_statements/rationale/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-rationale-labelled-host-observed: Fault { path: \"/caller_statements/rationale/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-rationale-labelled-workload-statement: Fault { path: \"/caller_statements/rationale/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-rationale-labelled-host-observed: Fault { path: \"/caller_statements/rationale/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-rationale-labelled-workload-statement: Fault { path: \"/caller_statements/rationale/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-rationale-labelled-host-observed: Fault { path: \"/caller_statements/rationale/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-rationale-from-new-workload: Fault { path: \"/workload_statements/rationale/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-rationale-not-applicable: Fault { path: \"/caller_statements/rationale/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-rationale-not-applicable: Fault { path: \"/caller_statements/rationale/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject mediated-rationale-from-caller: Fault { path: \"/caller_statements/rationale/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject mediated-rationale-not-applicable: Fault { path: \"/workload_statements/rationale/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-workload-rationale-not-supplied: Fault { path: \"/workload_statements/rationale/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject mediated-caller-rationale-not-supplied: Fault { path: \"/caller_statements/rationale/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-claimed-identity-labelled-workload-statement: Fault { path: \"/caller_statements/claimed_identity/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-claimed-identity-labelled-host-observed: Fault { path: \"/caller_statements/claimed_identity/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-claimed-identity-labelled-workload-statement: Fault { path: \"/caller_statements/claimed_identity/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-claimed-identity-labelled-host-observed: Fault { path: \"/caller_statements/claimed_identity/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-claimed-identity-labelled-workload-statement: Fault { path: \"/caller_statements/claimed_identity/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-claimed-identity-labelled-host-observed: Fault { path: \"/caller_statements/claimed_identity/source\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-claimed-identity-from-new-workload: Fault { path: \"/workload_statements/claimed_identity/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-claimed-identity-not-applicable: Fault { path: \"/caller_statements/claimed_identity/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject refusal-claimed-identity-not-applicable: Fault { path: \"/caller_statements/claimed_identity/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject mediated-claimed-identity-from-caller: Fault { path: \"/caller_statements/claimed_identity/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject mediated-claimed-identity-not-applicable: Fault { path: \"/workload_statements/claimed_identity/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-workload-claimed-identity-not-supplied: Fault { path: \"/workload_statements/claimed_identity/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject mediated-caller-claimed-identity-not-supplied: Fault { path: \"/caller_statements/claimed_identity/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-with-workload-statements: Fault { path: \"/workload_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-with-workload-statements: Fault { path: \"/workload_statements\", keyword: \"falseSchema\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-with-correlation: Fault { path: \"/caller_statements\", keyword: \"additionalProperties\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject wall-time-cancellation-with-rationale: Fault { path: \"/caller_statements/rationale/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject wall-time-cancellation-rationale-not-supplied: Fault { path: \"/caller_statements/rationale/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject requested-cancellation-rationale-not-applicable: Fault { path: \"/caller_statements/rationale/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject wall-time-cancellation-with-claimed-identity: Fault { path: \"/caller_statements/claimed_identity/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject wall-time-cancellation-claimed-identity-not-supplied: Fault { path: \"/caller_statements/claimed_identity/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject requested-cancellation-claimed-identity-not-applicable: Fault { path: \"/caller_statements/claimed_identity/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-claimed-identity-too-long: Fault { path: \"/caller_statements/claimed_identity/value\", keyword: \"maxLength\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-claimed-identity-not-text: Fault { path: \"/caller_statements/claimed_identity/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-decision-inline-rationale: Fault { path: \"/caller_statements/rationale/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-claimed-identity-too-long: Fault { path: \"/caller_statements/claimed_identity/value\", keyword: \"maxLength\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-claimed-identity-not-text: Fault { path: \"/caller_statements/claimed_identity/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-inline-rationale: Fault { path: \"/caller_statements/rationale/value\", keyword: \"type\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject grant-is-its-own-parent: Fault { path: \"/body/grant_id/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject no-common-rights-with-parent-id-as-grant-id: Fault { path: \"/body/grant_id/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject request-expired-with-parent-id-as-grant-id: Fault { path: \"/body/grant_id/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject parent-not-held-with-parent-id-as-grant-id: Fault { path: \"/body/grant_id/value\", keyword: \"contract\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject wall-time-cancellation-with-requester: Fault { path: \"/body/requested_by/status\", keyword: \"const\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject wall-time-cancellation-requester-unknown: Fault { path: \"/body/requested_by/reason\", keyword: \"enum\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-names-itself-in-caused-by: Fault { path: \"/caused_by/value\", keyword: \"self_link\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject launch-names-itself-in-authorization-event-id: Fault { path: \"/body/authorization_event_id/value\", keyword: \"self_link\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-names-itself-in-caused-by: Fault { path: \"/caused_by/value\", keyword: \"self_link\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject execution-started-names-itself-in-caused-by: Fault { path: \"/caused_by/value\", keyword: \"self_link\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject decision-mediated-operation-names-itself-in-caused-by: Fault { path: \"/caused_by/value\", keyword: \"self_link\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-names-itself-in-intent-link: Fault { path: \"/intent_event_id\", keyword: \"self_link\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject cancellation-names-itself-in-intent-link: Fault { path: \"/intent_event_id\", keyword: \"self_link\" }",
+      "result": "pass"
+    },
+    {
+      "check": "reject completion-cancelled-names-itself-in-cancellation-link: Fault { path: \"/body/cancellation_event_id/value\", keyword: \"self_link\" }",
+      "result": "pass"
+    },
+    {
+      "check": "1 malformed files",
+      "result": "pass"
+    },
+    {
+      "check": "malformed duplicate-exit-status.json: duplicate member refused",
+      "result": "pass"
+    },
+    {
+      "check": "sweep tried 12448 single changes to accepted records",
+      "result": "pass"
+    },
+    {
+      "check": "fields without a sensitivity class: []",
+      "result": "pass"
+    },
+    {
+      "check": "18 protected fields match the list, differing: []",
+      "result": "pass"
+    }
+  ],
+  "ci": {
+    "event": "push",
+    "repository": "zestfuldevelopment/zcage",
+    "run_attempt": "1",
+    "run_id": "51206634726",
+    "runner_arch": "X64",
+    "runner_image": "win25-vs2026",
+    "runner_image_version": "20261213.340.1",
+    "runner_os": "Windows",
+    "workflow": "audit"
+  },
+  "findings": [],
+  "result": "pass",
+  "schema": "zcage-evidence/1",
+  "source": {
+    "commit": "8c479841dcc05017126b2059708c6081838873b3",
+    "tree": "51913c9e3b8d01c7f8765d40c02d8ac2e69e6b5c",
+    "uncommitted": ""
+  },
+  "tools": {
+    "rust": {
+      "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-pc-windows-msvc\nrelease: 1.100.1\nLLVM version: 23.1.5",
+      "sha256": {
+        "cargo.exe": "2f6ad610878d6bfcb3440ec9164f4260a009527446dde776917dd5d15ce01786",
+        "cargo.pdb": "ad9ae2f7307c184977d82e072cdfa690bc1fa2509c7614e2a0deefef6950627d",
+        "rustc.exe": "f541bdcfb8aa8d620aaefd9d61ef2766261e8aac163f63e210935093d72f92d2",
+        "rustc.pdb": "beabdbfe61df725499529a527a38d2b23a6225b29f75bb887aa42b0e22db17d9",
+        "rustc_driver-d24bea50b893912f.dll": "97c2be0f85681dbd58492ef46f67ea80c9eb8cea6bbef34f94cf707d6f63e4e5",
+        "rustc_driver-d24bea50b893912f.pdb": "b0f787393422cea7999e027821ea5e26a85d3245b600cb9a7512ac5fb01160d0"
+      }
+    }
+  }
+}

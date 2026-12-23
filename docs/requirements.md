@@ -85,6 +85,8 @@ Require independent review by a designated proof owner before merging any change
 
 *Project decision, 22 December 2026: for ZB-M0 the proof owner is the project's independent reviewer. This was decided after the earlier approvals were given. The reviewer is independent by role but shares the authors' login. From the first public release the project owner is the proof owner, and GitHub enforces that approval.*
 
+*Project decision, 23 December 2026: "specifications" means the formal specifications and the decision contract. It does not include the text of these requirements or of the verification matrix.*
+
 [CI and repository administration · ZB-M0, ZB-M1](verification-matrix.md#zb-m0) · STRIDE `TRIE`
 
 ### SEC-GOV-005

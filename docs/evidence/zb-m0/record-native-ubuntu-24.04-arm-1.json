@@ -1,0 +1,79 @@
+{
+  "commit": "8c479841dcc05017126b2059708c6081838873b3",
+  "format": "zcage.ci-record/v1",
+  "head": "8c479841dcc05017126b2059708c6081838873b3",
+  "job": "decision-vectors",
+  "repository": "zestfuldevelopment/zcage",
+  "result": "pass",
+  "run_attempt": "1",
+  "run_id": "51206634681",
+  "runner": {
+    "arch": "ARM64",
+    "image": "ubuntu24-arm64 20261213.212.1",
+    "os": "Linux"
+  },
+  "runner_tests": {
+    "failed": 0,
+    "passed": 16
+  },
+  "tools": {
+    "host": "aarch64-unknown-linux-gnu",
+    "rustc": "1.100.1"
+  },
+  "tree": "51913c9e3b8d01c7f8765d40c02d8ac2e69e6b5c",
+  "vectors": {
+    "cases": 111,
+    "file": "fixtures/decision-vectors/vectors.json",
+    "rows": 1024,
+    "runs": [
+      {
+        "arch": "aarch64",
+        "cases": 111,
+        "matched": 1135,
+        "os": "linux",
+        "profile": "debug",
+        "rows": 1024,
+        "total": 1135,
+        "vectors_sha256": "72bc6604f218e5586b61940eafcbb112ce556071befd6fdd4fb6e7dd73d30d4f"
+      },
+      {
+        "arch": "aarch64",
+        "cases": 111,
+        "matched": 1135,
+        "os": "linux",
+        "profile": "release",
+        "rows": 1024,
+        "total": 1135,
+        "vectors_sha256": "72bc6604f218e5586b61940eafcbb112ce556071befd6fdd4fb6e7dd73d30d4f"
+      }
+    ],
+    "sha256": "72bc6604f218e5586b61940eafcbb112ce556071befd6fdd4fb6e7dd73d30d4f"
+  },
+  "workflow": "native",
+  "workspace_tests": {
+    "failed": 0,
+    "passed": 44
+  },
+  "wrong_answer_checks": [
+    {
+      "expected_exit": 1,
+      "name": "wrong-reason",
+      "observed_exit": 1
+    },
+    {
+      "expected_exit": 1,
+      "name": "wrong-grant",
+      "observed_exit": 1
+    },
+    {
+      "expected_exit": 1,
+      "name": "wrong-row",
+      "observed_exit": 1
+    },
+    {
+      "expected_exit": 2,
+      "name": "removed-case",
+      "observed_exit": 2
+    }
+  ]
+}
