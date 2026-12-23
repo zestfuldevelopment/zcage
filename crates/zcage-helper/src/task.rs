@@ -64,6 +64,17 @@ fn fresh_id() -> io::Result<u128> {
     }
 }
 
+/// The first of `ids` that is not `theirs`. A record that names itself as its
+/// cause is not valid.
+fn other_than(theirs: u128, mut ids: impl FnMut() -> io::Result<u128>) -> io::Result<u128> {
+    loop {
+        let id = ids()?;
+        if id != theirs {
+            return Ok(id);
+        }
+    }
+}
+
 fn now() -> io::Result<Duration> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -97,6 +108,8 @@ struct Audit<'a> {
     records: Records<'a>,
     file: File,
     intent: Option<u128>,
+    /// The launcher's own event ID, which no record made here may have.
+    theirs: u128,
 }
 
 impl Audit<'_> {
@@ -107,9 +120,9 @@ impl Audit<'_> {
         })
     }
 
-    fn stamp() -> Result<Stamp, Reason> {
+    fn stamp(&self) -> Result<Stamp, Reason> {
         Ok(Stamp {
-            event_id: fresh_id().map_err(host("an ID"))?,
+            event_id: other_than(self.theirs, fresh_id).map_err(host("an ID"))?,
             at: now().map_err(host("the time"))?,
         })
     }
@@ -149,11 +162,11 @@ pub fn serve(mut channel: Channel) -> io::Result<()> {
         && let Some(intent) = audit.intent
     {
         let outcome = result.unwrap_or(Outcome::NotStarted);
-        let stamp = Audit::stamp();
+        let stamp = audit.stamp();
         let kept = stamp.and_then(|stamp| {
             let record = audit.records.outcome(stamp, intent, outcome);
             audit.keep(&record)?;
-            let record = audit.records.epoch_closed(Audit::stamp()?);
+            let record = audit.records.epoch_closed(audit.stamp()?);
             audit.keep(&record)
         });
         if kept.is_err() {
@@ -309,6 +322,7 @@ impl Task {
             records: Records::new(producer, launch),
             file,
             intent: None,
+            theirs: launch.granted.event_id,
         })
     }
 
@@ -321,11 +335,11 @@ impl Task {
         self.make_groups()?;
         self.copy(channel, launch)?;
 
-        let started = audit.records.epoch_started(Audit::stamp()?);
+        let started = audit.records.epoch_started(audit.stamp()?);
         audit.keep(&started)?;
         let decision = audit.records.decision(now().map_err(host("the time"))?);
         audit.keep(&decision)?;
-        let stamp = Audit::stamp()?;
+        let stamp = audit.stamp()?;
         let intent = audit.records.intent(stamp);
         audit.keep(&intent)?;
         audit.intent = Some(stamp.event_id);
@@ -584,7 +598,7 @@ impl Task {
         note("start", "done");
         let answer = step(self.runsc().wait(&self.id), deadline, "runsc wait");
         if answer.is_none() && Instant::now() >= deadline {
-            let stamp = Audit::stamp();
+            let stamp = audit.stamp();
             let cancellation = stamp.and_then(|stamp| {
                 let record = audit.records.time_limit(stamp, intent);
                 audit.keep(&record)?;
@@ -772,6 +786,15 @@ mod tests {
         ] {
             assert_eq!(code(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn no_event_gets_the_launchers_id() {
+        let mut ids = [7, 7, 8].into_iter();
+        let next = || ids.next().ok_or_else(|| io::ErrorKind::Other.into());
+        assert_eq!(other_than(7, next).unwrap(), 8);
+        let none = || Err(io::ErrorKind::Other.into());
+        assert!(other_than(7, none).is_err());
     }
 
     #[test]
