@@ -263,10 +263,10 @@ Started directly by the helper, `runsc` and, without a user namespace, its gofer
 The project owner chose this on 23 December 2026, after the trial.
 
 1. The launcher opens and reads each input with the caller's own identity. A file the caller cannot read is refused there.
-2. The copy goes in a private place. Root owns the copy and its folder. The file server can read them through its group, and nobody but root can change them.
+2. The copy goes on a filesystem in memory, made for the task, inside a folder that only root and the file server's group can enter. A user ID that nothing else uses writes it. That ID is never the file server's, the sandbox's or the caller's. The copies are readable by all who can enter the folder. When the writer has gone, the helper makes the whole filesystem read-only, not only one mount of it, so nobody but root can change the copies. Root does not take ownership of them, because changing their owner would make root open task folders.
 3. The sandbox gets only the copies. The originals are never named in the spec, and neither is `/proc/<pid>/fd/<n>`.
 
-In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. **Still to design and test:** who writes the copy before root takes it over, folders, links, special files, large inputs, an input that changes while it is copied, and deleting the copies afterwards.
+In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. The trial's script did it differently: root took ownership of two files and their folder, and nothing was remounted. The [ZB-M1 plan](../design/zb-m1-plan.md#1-how-copies-are-made) says how folders, links, special files, large inputs and inputs that change while they are copied are handled, and who deletes the copies. **None of that is tested.**
 
 **The trial must prove the condition.** Trace every open of a task file by every process, the helper included. Start before the helper first touches an input, and stop after teardown is complete. A trace that starts at `create` would miss files the helper had already opened. For each open, record the process, the resolved file and the effective authority. Where an open handle is passed on, record who first opened it and show that no privileged process reopens the file.
 
@@ -317,7 +317,7 @@ Neither gVisor nor Cloud Hypervisor runs natively on macOS or Windows: gVisor ne
 
 ## What remains before this is verified
 
-1. Design the [copies](#inputs-are-copies) for folders, links and large inputs.
+1. Build and test the [copies](#inputs-are-copies), as the [plan](../design/zb-m1-plan.md#1-how-copies-are-made) describes them.
 2. Test what the trial did not: GV2, an empty list of supplementary groups (GV19) and an explicit `HOME` (GV20).
 3. Build the launcher and the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
 

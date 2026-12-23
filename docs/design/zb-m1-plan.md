@@ -47,7 +47,7 @@ One launch goes like this.
 4. After the child exits, the helper remounts the whole filesystem read-only, not only one mount of it. We expect the kernel to refuse if any file is still open for writing. A test must show it.
 5. Teardown unmounts the filesystem, which deletes the copies.
 
-Root never creates, opens or lists a task file, as SEC-ISO-005 and the condition on `runsc` require. This changes one step of the [recorded design](../decisions/0001-linux-backend.md#inputs-are-copies): the copies are not owned by root, because changing their owner would make root walk the tree. Nobody but root can change them all the same.
+Root never creates, opens or lists a task file, as SEC-ISO-005 and the condition on `runsc` require. The copies are not owned by root, because changing their owner would make root walk the tree, and nobody but root can change them all the same. The [backend decision](../decisions/0001-linux-backend.md#inputs-are-copies) says the same.
 
 | Input | Treatment |
 | --- | --- |
