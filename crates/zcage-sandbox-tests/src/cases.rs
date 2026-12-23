@@ -62,6 +62,8 @@ pub fn run_all() -> Outcome<bool> {
     all.traces()?;
     all.guards(plain)?;
     all.records_valid(checker);
+    all.left.sort();
+    all.left.dedup();
     let left = if all.left.is_empty() {
         Ok("nothing was left after any launch".to_owned())
     } else {
@@ -427,12 +429,10 @@ impl All {
         // Not the machine's first user namespace, but all of its users.
         let mut asked = Asked::new(&folder, &command);
         asked.before = &[
-            "unshare",
-            "--user",
-            "--mount",
-            "--map-users=0:0:4294967295",
-            "--map-groups=0:0:4294967295",
-            "--",
+            "sh",
+            "-c",
+            include_str!("in-user-namespace.sh"),
+            "/run/zcage-tests/wait",
         ];
         let noswap = self.refused(&asked, Reason::Noswap);
         self.case("deny.noswap", noswap);

@@ -93,6 +93,8 @@ struct Task {
     users: PathBuf,
     ids: Ids,
     folder: PathBuf,
+    /// `runsc`'s own notes on this one task.
+    state: PathBuf,
     /// Where the helper was before, and goes back to.
     home: PathBuf,
     parent: Group,
@@ -269,6 +271,7 @@ impl Task {
                     let parent = Path::new(group::ROOT).join(GROUP).join(&id);
                     return Ok(Task {
                         folder: running.join("tasks").join(&id),
+                        state: running.join("state").join(&id),
                         users,
                         ids: Ids {
                             writer: user,
@@ -475,7 +478,7 @@ impl Task {
     fn runsc(&self) -> Runsc {
         Runsc {
             program: Path::new(INSTALLED).join("gvisor/runsc"),
-            state: Path::new(RUNNING).join("state"),
+            state: self.state.clone(),
         }
     }
 
@@ -508,6 +511,8 @@ impl Task {
             stdout,
             stderr,
         };
+        // One for each task, or their file servers would share a network namespace.
+        fs::create_dir(&self.state).map_err(host("a folder"))?;
         self.created = true;
         let mut command = self.runsc().create(&self.id, &self.folder, streams);
         let child = command.spawn();
@@ -642,6 +647,16 @@ impl Task {
                 ok.then_some(()).ok_or(io::ErrorKind::Other.into()),
             );
         }
+        // `runsc` mounts an empty network namespace here for its file server and
+        // leaves it to its caller to unmount.
+        let network = self.state.join("null-netns");
+        did(
+            "unmount runsc's namespace",
+            mount::remove_all(&network).map_err(Into::into),
+        );
+        did("remove it", gone(fs::remove_file(&network)));
+        // Anything else in there would be news, and this then fails.
+        did("remove runsc's state", gone(fs::remove_dir(&self.state)));
         did("remove the sandbox's group", self.sandbox.remove());
         did("end the writer", self.writer.end_all());
         did("remove the writer's group", self.writer.remove());
@@ -673,6 +688,12 @@ impl Task {
         did("remove the task's group", self.parent.remove());
         // Another task may still be using this one.
         let _ = fs::remove_dir(Path::new(group::ROOT).join(GROUP));
+        // Looked up and not only assumed, because other programs mount as well.
+        match fs::read_to_string("/proc/self/mountinfo") {
+            Ok(mounts) if !mount::any_left(&mounts, &self.id) => {}
+            Ok(_) => left.push("a mount of this task"),
+            Err(_) => left.push("the mounts cannot be read"),
+        }
         if !left.is_empty() {
             return Err(io::Error::other(format!("left after: {}", left.join(", "))));
         }

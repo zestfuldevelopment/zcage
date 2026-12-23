@@ -55,7 +55,7 @@ trace.refused               the same, for a refused launch
 trace.fail-after-copies     the same, for a launch that failed after the copies
 
 # Afterwards (SEC-RES-002)
-teardown.nothing-left       no mount, control group, process or file is left
+teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc
 
 # Where the unfinished helper refuses to run
 guard.not-github            not_disposable

@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 /// A device number, major and minor, and an inode.
 pub type Identity = ((u32, u32), u64);
 
-/// The longest name that `trace.bt` prints whole. See `BPFTRACE_STRLEN`.
+/// The longest name that `trace.bt` prints whole. See `BPFTRACE_MAX_STRLEN`.
 pub const NAME_MAX: usize = 99;
 
 /// The host's own user namespace. The kernel always gives it this number.

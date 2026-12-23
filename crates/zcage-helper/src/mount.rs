@@ -96,6 +96,22 @@ pub fn remove(at: &Path) -> Result<(), Errno> {
     }
 }
 
+/// Unmounts whatever is on `at`, one or several. None is no error.
+pub fn remove_all(at: &Path) -> Result<(), Errno> {
+    loop {
+        match remove(at) {
+            Ok(()) => {}
+            Err(Errno::INVAL | Errno::NOENT) => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Whether any mount has the name `id` in its place or its source.
+pub fn any_left(mountinfo: &str, id: &str) -> bool {
+    mountinfo.contains(id)
+}
+
 fn failed(_: Errno) -> Reason {
     Reason::HostFailure
 }
@@ -167,6 +183,18 @@ mod tests {
             assert_ne!(without, LINE);
             assert!(!shown(&without, false), "{part}");
         }
+    }
+
+    #[test]
+    fn a_mount_that_is_left_is_seen() {
+        let network = "404 37 0:5 net:[4] /run/zcage/state/ab12/null-netns rw - nsfs nsfs rw\n";
+        assert!(any_left(&format!("{LINE}{network}"), "ab12"));
+        assert!(!any_left(LINE, "ab12"));
+    }
+
+    #[test]
+    fn nothing_to_unmount_is_no_error() {
+        assert_eq!(remove_all(Path::new("/nothing/here")), Ok(()));
     }
 
     #[test]

@@ -110,7 +110,10 @@ impl Machine {
             "the log",
             OpenOptions::new().create(true).append(true).open(log),
         )?;
-        at("the log", writeln!(log, "{}", line.display()))?;
+        at(
+            "the log",
+            writeln!(log, "{}", line.display().to_string().replace('\n', "\\n")),
+        )?;
         Ok(command)
     }
 
@@ -233,7 +236,6 @@ impl Machine {
         let start = "echo $$ > \"$0\"; exec bpftrace -B line \"$1\"";
         let mut command = self.as_root([
             "env".as_ref(),
-            "BPFTRACE_STRLEN=100".as_ref(),
             "BPFTRACE_MAX_STRLEN=100".as_ref(),
             "BPFTRACE_PERF_RB_PAGES=1024".as_ref(),
             "sh".as_ref(),
@@ -464,7 +466,7 @@ pub fn host(part: &str) -> Outcome<Host> {
     let mounts = at("the mounts", fs::read_to_string("/proc/self/mountinfo"))?;
     let ours: Vec<&str> = mounts
         .lines()
-        .filter(|l| l.contains("/run/zcage/"))
+        .filter(|l| l.contains("/run/zcage/tasks/") && l.contains(" - tmpfs "))
         .collect();
     let [mount] = ours[..] else {
         return Err(format!("{} mounts", ours.len()));
