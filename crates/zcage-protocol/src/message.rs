@@ -5,10 +5,19 @@
 //! **The order has no place for a host path, a flag of the sandbox, a mount or an
 //! environment variable.** Its arguments are used inside the sandbox only.
 //!
+//! Before any message, each side sends a fixed word (6) and the version of these
+//! messages (2), the launcher first. A side that does not know the other's version
+//! reads nothing more. **Any change to a message is a new version.**
+//!
 //! A message is its length (4), then its kind (1) and its fields. Numbers are
 //! big-endian. A list or text is its length (2) and then its content.
 
 use std::io::{self, Read, Write};
+
+/// What both sides send first.
+const WORD: [u8; 6] = *b"zcage:";
+/// The version of all messages here and of the stream of input files.
+pub const VERSION: u16 = 1;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
@@ -150,10 +159,55 @@ pub enum Reply {
     /// Every limit is in force and nothing has run. The workload's output comes
     /// with this message.
     Ready,
-    /// The sandbox is gone.
-    Ended(Ending),
-    /// Nothing ran.
-    Refused(Reason),
+    /// The task was started and is over. This is also what the clean-up left.
+    Ended(Ending, Left),
+    /// Nothing ran. Also what the clean-up left.
+    Refused(Reason, Left),
+}
+
+/// What a launch left on the machine, as far as the helper could see.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Left(u8);
+
+impl Left {
+    pub const NOTHING: Left = Left(0);
+    pub const PROCESSES: Left = Left(1);
+    /// Control groups.
+    pub const GROUPS: Left = Left(2);
+    pub const MOUNTS: Left = Left(4);
+    pub const FILES: Left = Left(8);
+    /// The task's own user IDs, which no other task gets until they are free.
+    pub const USERS: Left = Left(16);
+    /// An audit record that was not kept.
+    pub const RECORDS: Left = Left(32);
+    const NAMES: [&str; 6] = [
+        "processes",
+        "control groups",
+        "mounts",
+        "files",
+        "user IDs",
+        "unkept records",
+    ];
+
+    pub fn and(self, more: Left) -> Left {
+        Left(self.0 | more.0)
+    }
+
+    /// Whether all of `part` is among it.
+    pub fn has(self, part: Left) -> bool {
+        self.0 & part.0 == part.0
+    }
+
+    /// For a person.
+    pub fn names(self) -> Vec<&'static str> {
+        let there = |bit: &usize| self.0 & (1 << bit) != 0;
+        let bits = (0..Self::NAMES.len()).filter(there);
+        bits.map(|bit| Self::NAMES[bit]).collect()
+    }
+
+    fn from_bits(bits: u8) -> Option<Left> {
+        (bits >> Self::NAMES.len() == 0).then_some(Left(bits))
+    }
 }
 
 /// How a workload that was started ended.
@@ -230,6 +284,8 @@ reasons! {
     HostFailure = 17 "host_failure",
     /// The task could still run when its grant expires.
     OutlastsGrant = 18 "outlasts_grant",
+    /// The other side speaks another version of these messages.
+    VersionUnknown = 19 "version_unknown",
 }
 
 /// Why no message was read.
@@ -241,6 +297,24 @@ pub enum Unread {
     Broken,
     /// It is not a message, or holds a value that is not allowed.
     Invalid,
+    /// The other side greeted with this version, which is not ours.
+    Version(u16),
+}
+
+pub fn write_greeting(to: &mut impl Write) -> io::Result<()> {
+    to.write_all(&[&WORD[..], &VERSION.to_be_bytes()].concat())
+}
+
+/// Reads the other side's first bytes, and not one more.
+pub fn read_greeting(from: &mut impl Read) -> Result<(), Unread> {
+    let greeting: [u8; 8] = read_first(from)?;
+    match greeting.split_last_chunk::<2>() {
+        Some((word, version)) if *word == WORD => match u16::from_be_bytes(*version) {
+            VERSION => Ok(()),
+            other => Err(Unread::Version(other)),
+        },
+        _ => Err(Unread::Invalid),
+    }
 }
 
 pub fn read_ask(from: &mut impl Read) -> Result<Ask, Unread> {
@@ -272,16 +346,20 @@ fn decode_reply(body: &[u8]) -> Result<Reply, Unread> {
         ENDED => {
             let how = f.byte()?;
             let code = f.byte()?;
-            match (how, code) {
-                (0, code) => Some(Reply::Ended(Ending::Exited(code))),
-                (1, 0) => Some(Reply::Ended(Ending::TimeLimit)),
-                (2, 0) => Some(Reply::Ended(Ending::Unknown)),
-                (3, 0) => Some(Reply::Ended(Ending::Unresolved)),
-                (4, signal @ 1..=64) => Some(Reply::Ended(Ending::Signalled(signal))),
-                _ => None,
-            }
+            let ending = match (how, code) {
+                (0, code) => Ending::Exited(code),
+                (1, 0) => Ending::TimeLimit,
+                (2, 0) => Ending::Unknown,
+                (3, 0) => Ending::Unresolved,
+                (4, signal @ 1..=64) => Ending::Signalled(signal),
+                _ => return None,
+            };
+            Some(Reply::Ended(ending, Left::from_bits(f.byte()?)?))
         }
-        REFUSED => Some(Reply::Refused(Reason::from_code(f.byte()?)?)),
+        REFUSED => {
+            let reason = Reason::from_code(f.byte()?)?;
+            Some(Reply::Refused(reason, Left::from_bits(f.byte()?)?))
+        }
         _ => None,
     })
 }
@@ -289,17 +367,7 @@ fn decode_reply(body: &[u8]) -> Result<Reply, Unread> {
 /// Reads one message body. A length over the most allowed is refused before any
 /// memory is set aside for it.
 fn read_message(from: &mut impl Read) -> Result<Vec<u8>, Unread> {
-    let mut length = [0u8; 4];
-    let mut got = 0;
-    while got < length.len() {
-        match from.read(&mut length[got..]) {
-            Ok(0) if got == 0 => return Err(Unread::Closed),
-            Ok(0) => return Err(Unread::Broken),
-            Ok(n) => got += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(_) => return Err(Unread::Broken),
-        }
-    }
+    let length: [u8; 4] = read_first(from)?;
     let length = usize::try_from(u32::from_be_bytes(length)).unwrap_or(usize::MAX);
     if length == 0 || length > MESSAGE_MAX {
         return Err(Unread::Invalid);
@@ -307,6 +375,22 @@ fn read_message(from: &mut impl Read) -> Result<Vec<u8>, Unread> {
     let mut body = vec![0; length];
     from.read_exact(&mut body).map_err(|_| Unread::Broken)?;
     Ok(body)
+}
+
+/// Reads the bytes that something begins with, or finds the end before them.
+fn read_first<const N: usize>(from: &mut impl Read) -> Result<[u8; N], Unread> {
+    let mut bytes = [0; N];
+    let mut got = 0;
+    while got < N {
+        match from.read(&mut bytes[got..]) {
+            Ok(0) if got == 0 => return Err(Unread::Closed),
+            Ok(0) => return Err(Unread::Broken),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(Unread::Broken),
+        }
+    }
+    Ok(bytes)
 }
 
 /// The whole body has to be used up.
@@ -436,14 +520,14 @@ pub fn encode_reply(reply: Reply) -> Vec<u8> {
     let body: &[u8] = match reply {
         Reply::SendInput => &[SEND_INPUT],
         Reply::Ready => &[READY],
-        Reply::Ended(Ending::Exited(code)) => &[ENDED, 0, code],
-        Reply::Ended(Ending::TimeLimit) => &[ENDED, 1, 0],
-        Reply::Ended(Ending::Unknown) => &[ENDED, 2, 0],
-        Reply::Ended(Ending::Unresolved) => &[ENDED, 3, 0],
-        Reply::Ended(Ending::Signalled(signal)) => &[ENDED, 4, signal],
-        Reply::Refused(reason) => &[REFUSED, reason.code()],
+        Reply::Ended(Ending::Exited(code), left) => &[ENDED, 0, code, left.0],
+        Reply::Ended(Ending::TimeLimit, left) => &[ENDED, 1, 0, left.0],
+        Reply::Ended(Ending::Unknown, left) => &[ENDED, 2, 0, left.0],
+        Reply::Ended(Ending::Unresolved, left) => &[ENDED, 3, 0, left.0],
+        Reply::Ended(Ending::Signalled(signal), left) => &[ENDED, 4, signal, left.0],
+        Reply::Refused(reason, left) => &[REFUSED, reason.code(), left.0],
     };
-    // At most three bytes.
+    // At most four bytes.
     let mut message = vec![0, 0, 0, body.len() as u8];
     message.extend(body);
     message

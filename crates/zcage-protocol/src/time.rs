@@ -1,0 +1,101 @@
+//! How long each part of a launch may take, for the launcher and the helper
+//! (SEC-RES-002, SEC-ISO-005).
+//!
+//! **All limits are here,** so that nobody waits for ever, and nobody gives up on
+//! a program that is still within its own limits. `tests/time.rs` adds them up:
+//! each outer one has to be longer than everything that can happen inside it.
+
+use std::time::{Duration, Instant};
+
+/// The whole first word and version, from either side.
+pub const GREETING: Duration = Duration::from_secs(5);
+/// The whole of the launcher's next message, and room for a reply to it.
+pub const MESSAGE: Duration = Duration::from_secs(10);
+/// The copies, from the helper's request for the input to the writer's end.
+pub const COPY: Duration = Duration::from_secs(60);
+/// `runsc create`.
+pub const CREATE: Duration = Duration::from_secs(60);
+/// Until the sandbox's processes have given up what they start with (GV22).
+pub const READY: Duration = Duration::from_secs(20);
+/// Until the Sentry has answered on the connection that is kept (GV12).
+pub const QUESTION: Duration = Duration::from_secs(20);
+/// Until the sandbox has ended by itself after its task. Less than the 15 seconds
+/// that the Sentry waits for an open connection.
+pub const GONE: Duration = Duration::from_secs(5);
+/// Until a control group is empty after everything in it was ended.
+pub const EMPTY: Duration = Duration::from_secs(10);
+/// `runsc delete`.
+pub const DELETE: Duration = Duration::from_secs(30);
+/// For what has no limit of its own on a busy machine: reading digests, writing
+/// records to disk, mounts and folders.
+pub const OTHER: Duration = Duration::from_secs(30);
+/// The end of a launch: its sandbox and its writer are ended, the sandbox is
+/// deleted and everything else is removed.
+pub const CLEAN: Duration = Duration::from_secs(60);
+
+/// How long the launcher waits for the helper's greeting.
+pub const TO_GREETING: Duration = Duration::from_secs(15);
+/// From the order to the request for the input, or to a refusal.
+pub const TO_INPUT: Duration = Duration::from_secs(120);
+/// From there until everything is ready, or to a refusal. The input is sent in it.
+pub const TO_READY: Duration = Duration::from_secs(300);
+/// From the end of the task's own time to the answer.
+pub const AFTER_TASK: Duration = Duration::from_secs(120);
+/// How much longer the launcher waits for the end of the task's output once the
+/// helper has answered or is gone.
+pub const OUTPUT: Duration = Duration::from_secs(5);
+
+/// The time until `deadline`, or `None` after it. To a socket, a time-out of zero
+/// would mean none at all.
+pub fn left(deadline: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    (!left.is_zero()).then_some(left)
+}
+
+/// A socket that nobody waits on after a deadline, however slowly the other side
+/// sends or takes. A time-out of the socket alone counts for one read only.
+#[cfg(unix)]
+pub struct Until<'a> {
+    stream: &'a std::os::unix::net::UnixStream,
+    deadline: Instant,
+}
+
+#[cfg(unix)]
+mod until {
+    use super::{Until, left};
+    use std::io::{self, Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    impl<'a> Until<'a> {
+        pub fn new(stream: &'a UnixStream, deadline: Instant) -> Self {
+            Until { stream, deadline }
+        }
+
+        fn left(&self) -> io::Result<Option<Duration>> {
+            left(self.deadline)
+                .map(Some)
+                .ok_or_else(|| io::ErrorKind::TimedOut.into())
+        }
+    }
+
+    impl Read for Until<'_> {
+        fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+            self.stream.set_read_timeout(self.left()?)?;
+            let mut stream = self.stream;
+            stream.read(into)
+        }
+    }
+
+    impl Write for Until<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.stream.set_write_timeout(self.left()?)?;
+            let mut stream = self.stream;
+            stream.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+}

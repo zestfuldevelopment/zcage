@@ -7,7 +7,7 @@ use crate::machine::{
 use serde_json::Value;
 use std::cell::RefCell;
 use std::fs::{self, Permissions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use zcage_authorize::authorize;
 use zcage_helper::order::CAPS;
 use zcage_helper::spec::WORKLOAD;
-use zcage_launcher::helper::{End, receive};
+use zcage_launcher::helper::End;
 use zcage_launcher::inputs::Why;
-use zcage_protocol::message::{Ending, Reason, Reply};
+use zcage_protocol::message::{Ending, Left, Reason, Reply, VERSION, write_greeting};
 use zcage_protocol::stream::{Name, Sender, Target};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
 use zcage_sandbox_tests::running::{facts, has_environment, judge as judge_running};
@@ -612,10 +612,13 @@ impl All {
         // The writer may refuse it before it has read all of it.
         let _ = input.write_all(stream);
         drop(input);
-        let (reply, _) = at("the reply", receive(&helper.stream))?;
+        let (reply, _) = helper.hear()?;
         let (log, status, records) = helper.finish()?;
         self.after(&records, status)?;
-        want(reply == Reply::Refused(reason), format!("{reply:?}"))?;
+        want(
+            reply == Reply::Refused(reason, Left::NOTHING),
+            format!("{reply:?}"),
+        )?;
         nothing_started(&log, &records)?;
         Ok(reason.name().to_owned())
     }
@@ -650,7 +653,39 @@ impl All {
 
         let gone = self.launcher_gone(&whole);
         self.case("deny.launcher-gone", gone);
+
+        let other = (VERSION + 1).to_be_bytes();
+        let seen = self.not_greeted(
+            &[&b"zcage:"[..], &other].concat(),
+            "refused: version_unknown",
+        );
+        self.case("deny.version-unknown", seen);
+        let seen = self.not_greeted(b"zcage:", "no greeting: Broken");
+        self.case("deny.no-greeting", seen);
         Ok(())
+    }
+
+    /// Sends `greeting` and then waits. The helper has to end by itself, and `said`
+    /// has to be in its log.
+    fn not_greeted(&mut self, greeting: &[u8], said: &str) -> Outcome<String> {
+        let helper = self.machine.helper(&[])?;
+        at("the greeting", (&helper.stream).write_all(greeting))?;
+        // Both ends stay open here, so only the helper can end this.
+        let mut answer = Vec::new();
+        let patience = Some(Duration::from_secs(30));
+        at("the socket", helper.stream.set_read_timeout(patience))?;
+        at("the answer", (&helper.stream).read_to_end(&mut answer))?;
+        // It tells its own version to whoever speaks another one, and nothing more.
+        let mut ours = Vec::new();
+        if greeting.len() == 8 {
+            at("a greeting", write_greeting(&mut ours))?;
+        }
+        want(answer == ours, format!("{:?}", answer.escape_ascii()))?;
+        let (log, status, records) = helper.finish()?;
+        self.after(&records, status)?;
+        want(log.contains(said), &log)?;
+        want(records.is_empty(), "there are records")?;
+        Ok(said.to_owned())
     }
 
     /// A link to a folder that everybody may write to, and then a folder of the
@@ -685,14 +720,14 @@ impl All {
         let mut input = helper.ask(order)?;
         at("the input", input.write_all(stream))?;
         drop(input);
-        let (reply, _) = at("the reply", receive(&helper.stream))?;
+        let (reply, _) = helper.hear()?;
         want(reply == Reply::Ready, format!("{reply:?}"))?;
         let there = group("sandbox")?.is_dir();
         // This closes the socket without a word.
         let (log, status, records) = helper.finish()?;
         self.after(&records, status)?;
         want(there, "there was no sandbox to end")?;
-        want(log.contains("result: Refused(LauncherGone)"), &log)?;
+        want(log.contains("result: Refused(LauncherGone, "), &log)?;
         nothing_started(&log, &records)?;
         Ok("launcher_gone".to_owned())
     }
@@ -751,11 +786,11 @@ impl All {
             let sent = at("a stream", to.leave().and_then(|()| to.end()))?;
             at("the input", input.write_all(&sent[..sent.len() - 1]))?;
             drop(input);
-            let (reply, _) = at("the reply", receive(&helper.stream))?;
+            let (reply, _) = helper.hear()?;
             let (log, status, records) = helper.finish()?;
             all.after(&records, status)?;
             want(
-                reply == Reply::Refused(Reason::InputRefused),
+                reply == Reply::Refused(Reason::InputRefused, Left::NOTHING),
                 format!("{reply:?}"),
             )?;
             nothing_started(&log, &records)

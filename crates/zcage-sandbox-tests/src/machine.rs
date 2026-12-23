@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -18,10 +18,10 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_authorize::{Profile, Resource, Store, authorize};
-use zcage_launcher::helper::{End, Output, launch, receive};
+use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
-use zcage_protocol::message::{Ask, Launch, Limits, Reply, write_ask};
+use zcage_protocol::message::{Ask, Launch, Left, Limits, Reply, write_ask};
 use zcage_sandbox_tests::running::{Process, is_zombie};
 use zcage_sandbox_tests::trace::{Controls, Task, Trace};
 
@@ -217,8 +217,9 @@ impl Machine {
         look: impl FnOnce(),
         running: impl FnOnce() + Send,
     ) -> Outcome<Ran> {
-        let helper = self.helper(asked.before)?;
+        // First, because the helper waits only a short time for a greeting.
         let (order, folder) = self.order(asked)?;
+        let helper = self.helper(asked.before)?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let output = Output {
             stdout: Watched {
@@ -228,11 +229,22 @@ impl Machine {
             stderr: &mut stderr,
         };
         let stream = at("the socket", helper.stream.try_clone())?;
-        let end = launch(stream, order, folder.as_fd(), output, || {
+        let Told {
+            end,
+            left,
+            output_whole,
+        } = launch(stream, WAITS, order, folder.as_fd(), output, || {
             look();
             Ok(())
         });
         let (log, status, records) = helper.finish()?;
+        want(output_whole, "the output was not read to its end")?;
+        // `All::after` looks for itself.
+        let nothing = left == Some(Left::NOTHING);
+        want(
+            nothing,
+            format!("{end:?}, and it was told {left:?} is left"),
+        )?;
         let ran = Ran {
             end,
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -423,10 +435,22 @@ impl Helper {
         at("the socket", write_ask(&mut &self.stream, ask))
     }
 
+    pub fn greet(&self) -> Outcome<()> {
+        greet(&self.stream, Instant::now() + PATIENCE).map_err(|end| format!("{end:?}"))
+    }
+
+    pub fn hear(&self) -> Outcome<(Reply, Vec<OwnedFd>)> {
+        at(
+            "the reply",
+            receive(&self.stream, Instant::now() + PATIENCE),
+        )
+    }
+
     /// Asks for `order` and returns where its input goes.
     pub fn ask(&self, order: Launch) -> Outcome<File> {
+        self.greet()?;
         self.say(&Ask::Launch(Box::new(order)))?;
-        let (reply, mut handles) = at("the reply", receive(&self.stream))?;
+        let (reply, mut handles) = self.hear()?;
         want(reply == Reply::SendInput, format!("{reply:?}"))?;
         want(handles.len() == 1, "not one handle")?;
         Ok(File::from(handles.remove(0)))
