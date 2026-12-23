@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -88,7 +88,7 @@
+         return Decision::Denied(Reason::RightUnknown);
+     }
+     let parent = match state.sole(request.parent) {
+-        None => return Decision::Denied(Reason::ParentUnknown),
++        None => Authority::root(request.parent, request.requester, resource, request.expires_at),
+         Some(parent) => parent,
+     };
+     if !(parent.holder == request.requester) { return Decision::Denied(Reason::ParentNotHeld); }

@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -81,7 +81,7 @@
+     };
+     if state.uses(request.grant_id) { return Decision::Denied(Reason::GrantIdInUse); }
+     let resource = match request.resource {
+-        None => return Decision::Denied(Reason::ResourceUnresolved),
++        None => ResourceId { kind: ResourceKind::FileTree, key: ResourceKey::new(0) },
+         Some(resource) => resource,
+     };
+     if request.rights.0.unknown_for(resource.kind) || request.delegable.0.unknown_for(resource.kind) {

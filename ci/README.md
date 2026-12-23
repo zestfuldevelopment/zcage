@@ -92,6 +92,14 @@ requires the result to pass the source rules and verify completely. `<id>.patch`
 is then a diff against that result and should change behaviour only. The gate
 does not check that it leaves proof steps alone, so review does.
 
+## Checks that cannot just be deleted
+
+Every check in `judge` has a break that removes it (SEC-AUTH-001). Four of them
+handle a missing value: the policy, the time, the resource and the parent. Rust
+does not compile `judge` with one of those deleted, so each of these breaks puts
+a value in its place: an empty policy, time zero, a default resource, and a root
+authority held by the requester.
+
 ## Add a target
 
 ```

@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -76,7 +76,7 @@
+     };
+     if !policy.is_valid() { return Decision::Denied(Reason::PolicyInvalid); }
+     let now = match request.now {
+-        None => return Decision::Denied(Reason::TimeUnavailable),
++        None => Timestamp(0),
+         Some(now) => now,
+     };
+     if state.uses(request.grant_id) { return Decision::Denied(Reason::GrantIdInUse); }

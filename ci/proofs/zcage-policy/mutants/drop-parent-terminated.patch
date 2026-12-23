@@ -1,0 +1,12 @@
+diff --git a/src/decision.rs b/src/decision.rs
+--- a/src/decision.rs
++++ b/src/decision.rs
+@@ -95,7 +95,7 @@
+     if !(parent.resource == resource) { return Decision::Denied(Reason::ParentResourceMismatch); }
+     if !parent.is_well_formed() { return Decision::Denied(Reason::ParentInvalid); }
+     match parent.standing {
+-        Standing::Terminated => return Decision::Denied(Reason::ParentTerminated),
++        Standing::Terminated => {},
+         Standing::Revoked => return Decision::Denied(Reason::ParentRevoked),
+         Standing::Active => {},
+     }
