@@ -1,0 +1,526 @@
+//! What the launcher and the helper tell each other besides the input files
+//! (SEC-ISO-005).
+//!
+//! Every field has a fixed place, so nothing can be repeated, left out or added.
+//! **The order has no place for a host path, a flag of the sandbox, a mount or an
+//! environment variable.** Its arguments are used inside the sandbox only.
+//!
+//! A message is its length (4), then its kind (1) and its fields. Numbers are
+//! big-endian. A list or text is its length (2) and then its content.
+
+use std::io::{self, Read, Write};
+
+/// The longest message, without its length.
+pub const MESSAGE_MAX: usize = 64 * 1024;
+/// The most arguments, the program's own name included.
+pub const ARGUMENTS_MAX: usize = 64;
+/// The most rules that one decision may name.
+pub const RULES_MAX: usize = 64;
+
+const LAUNCH: u8 = 1;
+const GO: u8 = 2;
+const SEND_INPUT: u8 = 3;
+const READY: u8 = 4;
+const ENDED: u8 = 5;
+const REFUSED: u8 = 6;
+
+/// A name that the policy format and the audit schema both accept: 1 to 128 ASCII
+/// letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit. So it
+/// is never `..` and never a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Label(String);
+
+impl Label {
+    pub fn new(text: &str) -> Option<Label> {
+        let first = text.bytes().next()?.is_ascii_alphanumeric();
+        let all = text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b));
+        (first && all && text.len() <= 128).then(|| Label(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What the workload runs: an absolute path inside the sandbox, then its
+/// arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command(Vec<String>);
+
+impl Command {
+    /// `None` if there is no program, its path is not absolute, there are too
+    /// many arguments or one holds a zero byte.
+    pub fn new(arguments: Vec<String>) -> Option<Command> {
+        let absolute = arguments.first()?.starts_with('/');
+        let plain = !arguments.iter().any(|a| a.contains('\0'));
+        (absolute && plain && arguments.len() <= ARGUMENTS_MAX).then_some(Command(arguments))
+    }
+
+    pub fn arguments(&self) -> &[String] {
+        &self.0
+    }
+}
+
+/// Rights vocabulary 1, on a folder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rights {
+    pub read: bool,
+    pub write: bool,
+}
+
+/// Who holds or asks for an authority, by the IDs that the launcher issued.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub subject: u128,
+    pub sandbox: u128,
+}
+
+/// The one input of a launch, and the grant that covers it. The launcher says all
+/// of this, and the helper cannot check it. It is for the audit record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Granted {
+    /// The launcher's ID for its record of this decision.
+    pub event_id: u128,
+    /// The input's name in the policy. The workload finds it under this name.
+    pub input: Label,
+    pub requester: Holder,
+    pub recipient: Holder,
+    pub parent: u128,
+    pub grant_id: u128,
+    pub resource: u128,
+    pub generation: u64,
+    pub requested: Rights,
+    pub requested_delegable: Rights,
+    pub held: Rights,
+    pub delegable: Rights,
+    pub decided_at_ms: u64,
+    pub requested_expires_at_ms: u64,
+    pub expires_at_ms: u64,
+    /// The owner's ID of each rule that applies.
+    pub rules: Vec<Label>,
+}
+
+/// What the task may use. The helper refuses a value over its own cap and never
+/// lowers one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Thousandths of one CPU.
+    pub cpu_thousandths: u32,
+    /// The sandbox's memory. It never swaps.
+    pub memory_bytes: u64,
+    /// Processes and threads that the workload may have.
+    pub processes: u32,
+    /// The size of `/tmp`.
+    pub scratch_bytes: u64,
+    /// From the start of the workload to its forced end.
+    pub wall_ms: u32,
+    /// The content of all copies.
+    pub input_bytes: u64,
+    /// Folders, files and links in the copies.
+    pub input_entries: u32,
+}
+
+/// Asks for one sandbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launch {
+    pub request_id: u128,
+    pub profile: Label,
+    /// The SHA-256 digest of the policy.
+    pub policy_revision: [u8; 32],
+    pub granted: Granted,
+    pub command: Command,
+    pub limits: Limits,
+}
+
+/// From the launcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Launch(Box<Launch>),
+    /// The launch was reported as going ahead. Start the workload.
+    Go,
+}
+
+/// From the helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// Send the input files now. The pipe for them comes with this message.
+    SendInput,
+    /// Every limit is in force and nothing has run. The workload's output comes
+    /// with this message.
+    Ready,
+    /// The sandbox is gone.
+    Ended(Ending),
+    /// Nothing ran.
+    Refused(Reason),
+}
+
+/// How a workload that was started ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// The sandbox reported this exit code. By its convention, 128 and a signal's
+    /// number stand for a workload that a signal ended.
+    Exited(u8),
+    /// It ran past its time and was stopped.
+    TimeLimit,
+    /// It is gone, and how it ended was lost. Never a success.
+    Unknown,
+    /// The host cannot say whether it is gone. Never a success.
+    Unresolved,
+}
+
+macro_rules! reasons {
+    ($($(#[$doc:meta])* $name:ident = $code:literal $text:literal,)*) => {
+        /// Why nothing ran.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Reason { $($(#[$doc])* $name,)* }
+
+        impl Reason {
+            pub const ALL: &[Reason] = &[$(Reason::$name),*];
+
+            /// The name that a person and an audit record see.
+            pub fn name(self) -> &'static str {
+                match self { $(Reason::$name => $text),* }
+            }
+
+            fn code(self) -> u8 {
+                match self { $(Reason::$name => $code),* }
+            }
+
+            fn from_code(code: u8) -> Option<Reason> {
+                match code { $($code => Some(Reason::$name),)* _ => None }
+            }
+        }
+    };
+}
+
+reasons! {
+    /// The order was damaged, or not an order.
+    InvalidOrder = 1 "invalid_order",
+    OverCap = 2 "over_cap",
+    Expired = 3 "expired",
+    /// A right that the helper cannot enforce, or no right to read.
+    RightNotEnforced = 4 "right_not_enforced",
+    /// This is not a machine that the helper may run on.
+    NotDisposable = 5 "not_disposable",
+    /// A file of the release is missing.
+    ReleaseMissing = 6 "release_missing",
+    /// A file of the release has another digest, owner or place.
+    ReleaseChanged = 7 "release_changed",
+    /// The kernel refused a filesystem in memory that never swaps.
+    Noswap = 8 "noswap",
+    ControlGroups = 9 "control_groups",
+    /// The stream of input files was refused.
+    InputRefused = 10 "input_refused",
+    /// The copies could not be made read-only.
+    CopiesNotSealed = 11 "copies_not_sealed",
+    AuditUnavailable = 12 "audit_unavailable",
+    /// The sandbox could not be made, or could not start its program.
+    SandboxFailed = 13 "sandbox_failed",
+    /// A limit read back was missing or different.
+    LimitDiffers = 14 "limit_differs",
+    /// A process of the sandbox had another user, or any extra group.
+    IdentityDiffers = 15 "identity_differs",
+    /// The launcher went away before the start.
+    LauncherGone = 16 "launcher_gone",
+    /// Any other failure of the host.
+    HostFailure = 17 "host_failure",
+}
+
+/// Why no message was read.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The other side closed before a new message.
+    Closed,
+    /// It closed inside a message, or reading failed.
+    Broken,
+    /// It is not a message, or holds a value that is not allowed.
+    Invalid,
+}
+
+pub fn read_ask(from: &mut impl Read) -> Result<Ask, Unread> {
+    decode(&read_message(from)?, |kind, f| match kind {
+        LAUNCH => Some(Ask::Launch(Box::new(launch(f)?))),
+        GO => Some(Ask::Go),
+        _ => None,
+    })
+}
+
+pub fn read_reply(from: &mut impl Read) -> Result<Reply, Unread> {
+    decode_reply(&read_message(from)?)
+}
+
+/// Reads a reply that arrived whole, its length included.
+pub fn decode_reply_message(message: &[u8]) -> Result<Reply, Unread> {
+    let mut rest = message;
+    let body = read_message(&mut rest)?;
+    if !rest.is_empty() {
+        return Err(Unread::Invalid);
+    }
+    decode_reply(&body)
+}
+
+fn decode_reply(body: &[u8]) -> Result<Reply, Unread> {
+    decode(body, |kind, f| match kind {
+        SEND_INPUT => Some(Reply::SendInput),
+        READY => Some(Reply::Ready),
+        ENDED => {
+            let how = f.byte()?;
+            let code = f.byte()?;
+            match (how, code) {
+                (0, code) => Some(Reply::Ended(Ending::Exited(code))),
+                (1, 0) => Some(Reply::Ended(Ending::TimeLimit)),
+                (2, 0) => Some(Reply::Ended(Ending::Unknown)),
+                (3, 0) => Some(Reply::Ended(Ending::Unresolved)),
+                _ => None,
+            }
+        }
+        REFUSED => Some(Reply::Refused(Reason::from_code(f.byte()?)?)),
+        _ => None,
+    })
+}
+
+/// Reads one message body. A length over the most allowed is refused before any
+/// memory is set aside for it.
+fn read_message(from: &mut impl Read) -> Result<Vec<u8>, Unread> {
+    let mut length = [0u8; 4];
+    let mut got = 0;
+    while got < length.len() {
+        match from.read(&mut length[got..]) {
+            Ok(0) if got == 0 => return Err(Unread::Closed),
+            Ok(0) => return Err(Unread::Broken),
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(Unread::Broken),
+        }
+    }
+    let length = usize::try_from(u32::from_be_bytes(length)).unwrap_or(usize::MAX);
+    if length == 0 || length > MESSAGE_MAX {
+        return Err(Unread::Invalid);
+    }
+    let mut body = vec![0; length];
+    from.read_exact(&mut body).map_err(|_| Unread::Broken)?;
+    Ok(body)
+}
+
+/// The whole body has to be used up.
+fn decode<T>(body: &[u8], read: impl FnOnce(u8, &mut Fields) -> Option<T>) -> Result<T, Unread> {
+    let mut fields = Fields(body);
+    let value = fields.byte().and_then(|kind| read(kind, &mut fields));
+    value.filter(|_| fields.0.is_empty()).ok_or(Unread::Invalid)
+}
+
+fn launch(f: &mut Fields) -> Option<Launch> {
+    Some(Launch {
+        request_id: f.id()?,
+        profile: f.label()?,
+        policy_revision: f.array()?,
+        granted: Granted {
+            event_id: f.id()?,
+            input: f.label()?,
+            requester: f.holder()?,
+            recipient: f.holder()?,
+            parent: f.id()?,
+            grant_id: f.id()?,
+            resource: f.id()?,
+            generation: f.u64()?,
+            requested: f.rights()?,
+            requested_delegable: f.rights()?,
+            held: f.rights()?,
+            delegable: f.rights()?,
+            decided_at_ms: f.u64()?,
+            requested_expires_at_ms: f.u64()?,
+            expires_at_ms: f.u64()?,
+            rules: f.list(RULES_MAX, Fields::label)?,
+        },
+        command: Command::new(f.list(ARGUMENTS_MAX, Fields::text)?)?,
+        limits: Limits {
+            cpu_thousandths: f.u32()?,
+            memory_bytes: f.u64()?,
+            processes: f.u32()?,
+            scratch_bytes: f.u64()?,
+            wall_ms: f.u32()?,
+            input_bytes: f.u64()?,
+            input_entries: f.u32()?,
+        },
+    })
+}
+
+/// What is left of a message body.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn bytes(&mut self, count: usize) -> Option<&'a [u8]> {
+        let (taken, rest) = self.0.split_at_checked(count)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.bytes(N)?.try_into().ok()
+    }
+
+    fn byte(&mut self) -> Option<u8> {
+        self.array().map(|[b]| b)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        self.array().map(u32::from_be_bytes)
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        self.array().map(u64::from_be_bytes)
+    }
+
+    fn id(&mut self) -> Option<u128> {
+        self.array().map(u128::from_be_bytes)
+    }
+
+    fn holder(&mut self) -> Option<Holder> {
+        Some(Holder {
+            subject: self.id()?,
+            sandbox: self.id()?,
+        })
+    }
+
+    fn rights(&mut self) -> Option<Rights> {
+        let bits = self.byte()?;
+        (bits <= 3).then_some(Rights {
+            read: bits & 1 != 0,
+            write: bits & 2 != 0,
+        })
+    }
+
+    fn length(&mut self) -> Option<usize> {
+        self.array().map(|b| u16::from_be_bytes(b).into())
+    }
+
+    fn text(&mut self) -> Option<String> {
+        let length = self.length()?;
+        let text = std::str::from_utf8(self.bytes(length)?).ok()?;
+        Some(text.to_owned())
+    }
+
+    fn label(&mut self) -> Option<Label> {
+        Label::new(&self.text()?)
+    }
+
+    fn list<T>(&mut self, max: usize, item: fn(&mut Self) -> Option<T>) -> Option<Vec<T>> {
+        let count = self.length().filter(|&n| n <= max)?;
+        (0..count).map(|_| item(self)).collect()
+    }
+}
+
+/// The whole message, its length included. An error means that it is longer than
+/// the other side would read.
+pub fn encode_ask(ask: &Ask) -> io::Result<Vec<u8>> {
+    let mut out = Out(Vec::new());
+    match ask {
+        Ask::Go => out.0.push(GO),
+        Ask::Launch(l) => {
+            out.0.push(LAUNCH);
+            out.launch(l)?;
+        }
+    }
+    out.framed()
+}
+
+/// The whole message, its length included.
+pub fn encode_reply(reply: Reply) -> Vec<u8> {
+    let body: &[u8] = match reply {
+        Reply::SendInput => &[SEND_INPUT],
+        Reply::Ready => &[READY],
+        Reply::Ended(Ending::Exited(code)) => &[ENDED, 0, code],
+        Reply::Ended(Ending::TimeLimit) => &[ENDED, 1, 0],
+        Reply::Ended(Ending::Unknown) => &[ENDED, 2, 0],
+        Reply::Ended(Ending::Unresolved) => &[ENDED, 3, 0],
+        Reply::Refused(reason) => &[REFUSED, reason.code()],
+    };
+    // At most three bytes.
+    let mut message = vec![0, 0, 0, body.len() as u8];
+    message.extend(body);
+    message
+}
+
+pub fn write_ask(to: &mut impl Write, ask: &Ask) -> io::Result<()> {
+    to.write_all(&encode_ask(ask)?)
+}
+
+struct Out(Vec<u8>);
+
+impl Out {
+    fn framed(self) -> io::Result<Vec<u8>> {
+        if self.0.len() > MESSAGE_MAX {
+            return Err(io::Error::other("the message is too long"));
+        }
+        let length = u32::try_from(self.0.len()).map_err(io::Error::other)?;
+        Ok([&length.to_be_bytes()[..], &self.0].concat())
+    }
+
+    fn launch(&mut self, l: &Launch) -> io::Result<()> {
+        let g = &l.granted;
+        self.id(l.request_id);
+        self.text(l.profile.as_str())?;
+        self.0.extend(l.policy_revision);
+        self.id(g.event_id);
+        self.text(g.input.as_str())?;
+        for holder in [g.requester, g.recipient] {
+            self.id(holder.subject);
+            self.id(holder.sandbox);
+        }
+        for id in [g.parent, g.grant_id, g.resource] {
+            self.id(id);
+        }
+        self.u64(g.generation);
+        for r in [g.requested, g.requested_delegable, g.held, g.delegable] {
+            self.0.push(u8::from(r.read) | u8::from(r.write) << 1);
+        }
+        for time in [g.decided_at_ms, g.requested_expires_at_ms, g.expires_at_ms] {
+            self.u64(time);
+        }
+        if g.rules.len() > RULES_MAX {
+            return Err(io::Error::other("the decision names too many rules"));
+        }
+        self.length(g.rules.len())?;
+        for rule in &g.rules {
+            self.text(rule.as_str())?;
+        }
+        self.length(l.command.0.len())?;
+        for argument in &l.command.0 {
+            self.text(argument)?;
+        }
+        self.u32(l.limits.cpu_thousandths);
+        self.u64(l.limits.memory_bytes);
+        self.u32(l.limits.processes);
+        self.u64(l.limits.scratch_bytes);
+        self.u32(l.limits.wall_ms);
+        self.u64(l.limits.input_bytes);
+        self.u32(l.limits.input_entries);
+        Ok(())
+    }
+
+    fn id(&mut self, id: u128) {
+        self.0.extend(id.to_be_bytes());
+    }
+
+    fn u64(&mut self, number: u64) {
+        self.0.extend(number.to_be_bytes());
+    }
+
+    fn u32(&mut self, number: u32) {
+        self.0.extend(number.to_be_bytes());
+    }
+
+    fn length(&mut self, length: usize) -> io::Result<()> {
+        let length = u16::try_from(length).map_err(io::Error::other)?;
+        self.0.extend(length.to_be_bytes());
+        Ok(())
+    }
+
+    fn text(&mut self, text: &str) -> io::Result<()> {
+        self.length(text.len())?;
+        self.0.extend(text.as_bytes());
+        Ok(())
+    }
+}

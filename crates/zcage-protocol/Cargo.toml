@@ -1,0 +1,8 @@
+[package]
+name = "zcage-protocol"
+version = "0.0.0"
+description = "What the launcher and the root helper say to each other. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false

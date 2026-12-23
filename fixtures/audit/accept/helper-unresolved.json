@@ -1,0 +1,182 @@
+{
+  "body": {
+    "cancellation_event_id": {
+      "reason": "unknown",
+      "status": "absent"
+    },
+    "cause": {
+      "reason": "not_observed",
+      "status": "absent"
+    },
+    "cost": {
+      "cpu_time_us": {
+        "reason": "not_observed",
+        "status": "absent"
+      },
+      "input_tokens": {
+        "reason": "not_applicable",
+        "status": "absent"
+      },
+      "output_tokens": {
+        "reason": "not_applicable",
+        "status": "absent"
+      },
+      "peak_memory_bytes": {
+        "reason": "not_observed",
+        "status": "absent"
+      },
+      "spend": {
+        "reason": "not_applicable",
+        "status": "absent"
+      }
+    },
+    "elapsed_us": {
+      "reason": "not_observed",
+      "status": "absent"
+    },
+    "ended_at": {
+      "reason": "not_observed",
+      "status": "absent"
+    },
+    "exit_status": {
+      "reason": "not_observed",
+      "status": "absent"
+    },
+    "guest_visibility": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "entry_command_only"
+    },
+    "result": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "unresolved"
+    },
+    "started_at": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "2026-01-01T00:00:03.250000000Z"
+    }
+  },
+  "caused_by": {
+    "source": "host_observed",
+    "status": "present",
+    "value": "00000000-0000-0000-0000-000000000102"
+  },
+  "event_id": "00000000-0000-0000-0000-000000000104",
+  "event_time": "2026-01-01T00:00:24.250000000Z",
+  "event_type": "execution.outcome",
+  "ingestion": {
+    "collector_id": "zcage-helper",
+    "ingested_at": "2026-01-01T00:00:24.250000000Z",
+    "log_position": 12
+  },
+  "intent_event_id": "00000000-0000-0000-0000-000000000102",
+  "phase": "outcome",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000900",
+    "id": "zcage-helper",
+    "role": "supervisor",
+    "sequence": 12
+  },
+  "request_id": "00000000-0000-0000-0000-000000000100",
+  "schema_version": "zcage.audit/v1alpha1",
+  "where": {
+    "backend": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "guest_arch": "x86_64",
+        "guest_os": "linux",
+        "name": "gvisor",
+        "version": "release-20261222.0"
+      }
+    },
+    "destination": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "host": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "host-fixture"
+    },
+    "sandbox": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000204"
+    },
+    "snapshot": {
+      "reason": "not_observed",
+      "status": "absent"
+    }
+  },
+  "who": {
+    "agent": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "caller": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "id": "uid-1001",
+        "kind": "service"
+      }
+    },
+    "model": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "parent": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000301"
+    },
+    "provider": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "workload": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000203"
+    }
+  },
+  "why": {
+    "approval": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "delegation_chain": {
+      "source": "host_observed",
+      "status": "present",
+      "value": [
+        "00000000000000000000000000000301"
+      ]
+    },
+    "policy_revision": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "policy_rules": {
+      "source": "host_observed",
+      "status": "present",
+      "value": [
+        "rule-read"
+      ]
+    },
+    "task": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000100"
+    }
+  },
+  "workload_statements": {
+    "reported_exit_status": {
+      "reason": "not_observed",
+      "status": "absent"
+    }
+  }
+}

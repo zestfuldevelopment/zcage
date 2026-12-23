@@ -366,6 +366,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-helper"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "sha2",
+ "zcage-protocol",
+]
+
+[[package]]
 name = "zcage-policy"
 version = "0.0.0"
 dependencies = [
@@ -382,6 +392,17 @@ dependencies = [
  "sha2",
  "zcage-policy",
 ]
+
+[[package]]
+name = "zcage-probe"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
+name = "zcage-protocol"
+version = "0.0.0"
 
 [[package]]
 name = "zcage-request-decoder"
