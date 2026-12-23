@@ -1,0 +1,91 @@
+//! How `runsc` is called. No other code names a flag of it (SEC-ISO-005).
+
+use std::io::{PipeReader, PipeWriter};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// All flags that do not depend on the task. Some repeat a default, so that a
+/// later release cannot change it unseen. Never here: `--rootless`,
+/// `--ignore-cgroups` or anything that debugs, traces or profiles (GV2, GV3,
+/// GV14).
+const FLAGS: &[&str] = &[
+    "--platform=systrap",      // GV15
+    "--network=none",          // GV1
+    "--overlay2=none",         // GV8
+    "--directfs=false",        // GV11
+    "--device-cgroup=enforce", // GV4
+    "--oci-seccomp=true",      // GV10
+    "--host-uds=none",         // GV15
+    "--host-fifo=none",        // GV15
+    "--character-device-policy=emulated-only",
+    "--sandbox-creation-cpu-policy=1x",  // GV6
+    "--sandbox-lifecycle-cpu-policy=1x", // GV6
+    "--sidecar-release-enforcement-policy=ALWAYS",
+];
+
+/// The three streams of the workload. `runsc` changes their owner and hands them
+/// over, so they are pipes that the helper made, by type (GV17).
+pub struct Streams {
+    pub stdin: PipeReader,
+    pub stdout: PipeWriter,
+    pub stderr: PipeWriter,
+}
+
+/// One checked `runsc` and the folder for its state.
+#[derive(Clone, Debug)]
+pub struct Runsc {
+    pub program: PathBuf,
+    pub state: PathBuf,
+}
+
+impl Runsc {
+    /// Makes the sandbox and starts nothing in it.
+    pub fn create(&self, id: &str, bundle: &Path, streams: Streams) -> Command {
+        let mut command = self.command("create");
+        command.arg("--bundle").arg(bundle).arg(id);
+        command
+            .stdin(streams.stdin)
+            .stdout(streams.stdout)
+            .stderr(streams.stderr);
+        command
+    }
+
+    pub fn start(&self, id: &str) -> Command {
+        self.short("start", &[id])
+    }
+
+    /// Prints the exit status that the sandbox reports. A separate command,
+    /// because `runsc run` can report another one as the workload's (GV12).
+    pub fn wait(&self, id: &str) -> Command {
+        self.short("wait", &[id])
+    }
+
+    pub fn delete(&self, id: &str) -> Command {
+        self.short("delete", &["--force", id])
+    }
+
+    fn short(&self, verb: &str, arguments: &[&str]) -> Command {
+        let mut command = self.command(verb);
+        command
+            .args(arguments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    /// The helper's own environment never reaches `runsc`: a variable in it could
+    /// choose the programs that `runsc` runs (GV18).
+    fn command(&self, verb: &str) -> Command {
+        let mut command = Command::new(&self.program);
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir("/")
+            .arg("--root")
+            .arg(&self.state)
+            .args(FLAGS)
+            .arg(verb);
+        command
+    }
+}

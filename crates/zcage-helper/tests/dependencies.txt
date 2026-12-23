@@ -1,0 +1,22 @@
+# Every crate built into the helper's programs on Linux. A second word limits
+# the line to that CPU.
+bitflags
+block-buffer
+cfg-if
+const-oid
+cpufeatures
+crypto-common
+digest
+hybrid-array
+itoa
+libc aarch64
+linux-raw-sys
+memchr
+rustix
+serde_core
+serde_json
+sha2
+typenum
+zcage-helper
+zcage-protocol
+zmij
