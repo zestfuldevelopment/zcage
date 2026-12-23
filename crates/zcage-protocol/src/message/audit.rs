@@ -1,0 +1,328 @@
+//! What a producer of audit records says to the collector (SEC-AUD-002).
+//!
+//! A message holds only what its sender may say. Who sent it, when it arrived
+//! and where it stands in the log are the collector's to add, so there is no
+//! place for them here. Nor is there one for the sender's role.
+//!
+//! **Unfinished.** A decision, an intent, a refusal and the start of a workload
+//! have no message yet.
+
+use super::{Fields, Label, Out, RULES_MAX, Unread, decode, read_message};
+use std::io::{self, Read};
+use std::time::Duration;
+
+/// The largest sequence number that the audit format takes.
+const MAX_SEQUENCE: u64 = (1 << 53) - 1;
+/// The end of the year 9999, the last that a record's time can name.
+const MAX_SECONDS: u64 = 253_402_300_799;
+
+const STARTED: u8 = 1;
+const CLOSED: u8 = 2;
+const TIME_LIMIT: u8 = 3;
+const OUTCOME: u8 = 4;
+
+/// One event of the sender's session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub event_id: u128,
+    /// A new random ID for each run of the sender.
+    pub epoch: u128,
+    /// 1 for the first event of the run, then one more for each.
+    pub sequence: u64,
+    /// When it happened, since 1970, by the sender's clock.
+    pub at: Duration,
+    pub event: Event,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The sender's run starts. Nothing of an earlier run is known.
+    Started,
+    /// The sender's run ends, and it says nothing more.
+    Closed,
+    /// The helper: the task ran past its time and is about to be ended.
+    TimeLimit { launch: Launched, intent: u128 },
+    /// The helper: what became of an intent.
+    Outcome {
+        launch: Launched,
+        intent: u128,
+        outcome: Outcome,
+    },
+}
+
+/// The launch that an event is about, as far as the helper knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launched {
+    pub request_id: u128,
+    /// The user whose order it was. The helper asked the kernel.
+    pub caller: u32,
+    /// The authority that the grant came from.
+    pub parent: u128,
+    pub workload: u128,
+    pub sandbox: u128,
+    pub gvisor: Label,
+    /// SHA-256 of the policy document.
+    pub policy_revision: [u8; 32],
+    pub rules: Vec<Label>,
+}
+
+/// What the helper saw. Each case holds only what a record of it may say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The workload never ran.
+    NotStarted,
+    /// The sandbox reported this exit code.
+    Exited {
+        started: Duration,
+        ended: Duration,
+        code: u8,
+    },
+    /// It ran past its time and was ended.
+    TimeLimit {
+        started: Duration,
+        ended: Duration,
+        /// The record of that, unless it could not be kept.
+        cancellation: Option<u128>,
+    },
+    /// It is gone, and how it ended was lost.
+    Unknown { started: Duration, ended: Duration },
+    /// The host cannot say whether it is gone.
+    Unresolved {
+        started: Duration,
+        /// The record of the time limit, if there is one.
+        cancellation: Option<u128>,
+    },
+}
+
+impl Said {
+    /// Whether the values can stand in a record. No event names itself.
+    fn is_sound(&self) -> bool {
+        let in_range = |t: &Duration| t.as_secs() <= MAX_SECONDS;
+        let other = |id: u128| id != self.event_id;
+        let numbered = match self.event {
+            Event::Started => self.sequence == 1,
+            _ => (2..=MAX_SEQUENCE).contains(&self.sequence),
+        };
+        let event = match &self.event {
+            Event::Started | Event::Closed => true,
+            Event::TimeLimit { launch, intent } => {
+                launch.rules.len() <= RULES_MAX && other(*intent)
+            }
+            Event::Outcome {
+                launch,
+                intent,
+                outcome,
+            } => {
+                let (times, cancellation) = match outcome {
+                    Outcome::NotStarted => ([None, None], None),
+                    Outcome::Exited { started, ended, .. }
+                    | Outcome::Unknown { started, ended } => ([Some(started), Some(ended)], None),
+                    Outcome::TimeLimit {
+                        started,
+                        ended,
+                        cancellation,
+                    } => ([Some(started), Some(ended)], *cancellation),
+                    Outcome::Unresolved {
+                        started,
+                        cancellation,
+                    } => ([Some(started), None], *cancellation),
+                };
+                launch.rules.len() <= RULES_MAX
+                    && other(*intent)
+                    && cancellation.is_none_or(other)
+                    && times.into_iter().flatten().all(in_range)
+            }
+        };
+        numbered && event && in_range(&self.at)
+    }
+}
+
+/// The whole message, its length included. An error means that the collector
+/// would not take it.
+pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
+    if !said.is_sound() {
+        return Err(io::Error::other("not an event that a record can hold"));
+    }
+    let mut out = Out(Vec::new());
+    out.0.push(match said.event {
+        Event::Started => STARTED,
+        Event::Closed => CLOSED,
+        Event::TimeLimit { .. } => TIME_LIMIT,
+        Event::Outcome { .. } => OUTCOME,
+    });
+    out.id(said.event_id);
+    out.id(said.epoch);
+    out.u64(said.sequence);
+    out.time(said.at);
+    match &said.event {
+        Event::Started | Event::Closed => {}
+        Event::TimeLimit { launch, intent } => {
+            out.launched(launch)?;
+            out.id(*intent);
+        }
+        Event::Outcome {
+            launch,
+            intent,
+            outcome,
+        } => {
+            out.launched(launch)?;
+            out.id(*intent);
+            out.outcome(*outcome);
+        }
+    }
+    out.framed()
+}
+
+/// Reads one message. Anything that [`encode`] would not write is refused.
+pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
+    let body = read_message(from)?;
+    let said = decode(&body, |kind, f| {
+        let event_id = f.id()?;
+        let epoch = f.id()?;
+        let sequence = f.u64()?;
+        let at = f.time()?;
+        let event = match kind {
+            STARTED => Event::Started,
+            CLOSED => Event::Closed,
+            TIME_LIMIT => Event::TimeLimit {
+                launch: f.launched()?,
+                intent: f.id()?,
+            },
+            OUTCOME => Event::Outcome {
+                launch: f.launched()?,
+                intent: f.id()?,
+                outcome: f.outcome()?,
+            },
+            _ => return None,
+        };
+        Some(Said {
+            event_id,
+            epoch,
+            sequence,
+            at,
+            event,
+        })
+    })?;
+    said.is_sound().then_some(said).ok_or(Unread::Invalid)
+}
+
+impl Out {
+    fn time(&mut self, t: Duration) {
+        self.u64(t.as_secs());
+        self.u32(t.subsec_nanos());
+    }
+
+    fn maybe(&mut self, id: Option<u128>) {
+        self.0.push(u8::from(id.is_some()));
+        if let Some(id) = id {
+            self.id(id);
+        }
+    }
+
+    fn launched(&mut self, l: &Launched) -> io::Result<()> {
+        self.id(l.request_id);
+        self.u32(l.caller);
+        for id in [l.parent, l.workload, l.sandbox] {
+            self.id(id);
+        }
+        self.text(l.gvisor.as_str())?;
+        self.0.extend(l.policy_revision);
+        self.length(l.rules.len())?;
+        for rule in &l.rules {
+            self.text(rule.as_str())?;
+        }
+        Ok(())
+    }
+
+    fn outcome(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::NotStarted => self.0.push(0),
+            Outcome::Exited {
+                started,
+                ended,
+                code,
+            } => {
+                self.0.push(1);
+                self.time(started);
+                self.time(ended);
+                self.0.push(code);
+            }
+            Outcome::TimeLimit {
+                started,
+                ended,
+                cancellation,
+            } => {
+                self.0.push(2);
+                self.time(started);
+                self.time(ended);
+                self.maybe(cancellation);
+            }
+            Outcome::Unknown { started, ended } => {
+                self.0.push(3);
+                self.time(started);
+                self.time(ended);
+            }
+            Outcome::Unresolved {
+                started,
+                cancellation,
+            } => {
+                self.0.push(4);
+                self.time(started);
+                self.maybe(cancellation);
+            }
+        }
+    }
+}
+
+impl Fields<'_> {
+    fn time(&mut self) -> Option<Duration> {
+        let (seconds, nanos) = (self.u64()?, self.u32()?);
+        (nanos < 1_000_000_000).then(|| Duration::new(seconds, nanos))
+    }
+
+    fn maybe(&mut self) -> Option<Option<u128>> {
+        match self.byte()? {
+            0 => Some(None),
+            1 => self.id().map(Some),
+            _ => None,
+        }
+    }
+
+    fn launched(&mut self) -> Option<Launched> {
+        Some(Launched {
+            request_id: self.id()?,
+            caller: self.u32()?,
+            parent: self.id()?,
+            workload: self.id()?,
+            sandbox: self.id()?,
+            gvisor: self.label()?,
+            policy_revision: self.array()?,
+            rules: self.list(RULES_MAX, Fields::label)?,
+        })
+    }
+
+    fn outcome(&mut self) -> Option<Outcome> {
+        Some(match self.byte()? {
+            0 => Outcome::NotStarted,
+            1 => Outcome::Exited {
+                started: self.time()?,
+                ended: self.time()?,
+                code: self.byte()?,
+            },
+            2 => Outcome::TimeLimit {
+                started: self.time()?,
+                ended: self.time()?,
+                cancellation: self.maybe()?,
+            },
+            3 => Outcome::Unknown {
+                started: self.time()?,
+                ended: self.time()?,
+            },
+            4 => Outcome::Unresolved {
+                started: self.time()?,
+                cancellation: self.maybe()?,
+            },
+            _ => return None,
+        })
+    }
+}

@@ -354,6 +354,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-audit-collector"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "zcage-protocol",
+]
+
+[[package]]
 name = "zcage-helper"
 version = "0.0.0"
 dependencies = [
