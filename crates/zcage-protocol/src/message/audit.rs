@@ -88,6 +88,13 @@ pub enum Outcome {
         ended: Duration,
         code: u8,
     },
+    /// The sandbox reported that this signal, from 1 to 64, ended it.
+    Signalled {
+        started: Duration,
+        ended: Duration,
+        signal: u8,
+        core_dumped: bool,
+    },
     /// It ran past its time and was ended.
     TimeLimit {
         started: Duration,
@@ -130,6 +137,7 @@ impl Said {
                 let (times, cancellation) = match outcome {
                     Outcome::NotStarted => ([None, None], None),
                     Outcome::Exited { started, ended, .. }
+                    | Outcome::Signalled { started, ended, .. }
                     | Outcome::Unknown { started, ended } => ([Some(started), Some(ended)], None),
                     Outcome::TimeLimit {
                         started,
@@ -141,7 +149,13 @@ impl Said {
                         cancellation,
                     } => ([Some(started), None], *cancellation),
                 };
+                // The range that the helper's own reply takes.
+                let signalled = match outcome {
+                    Outcome::Signalled { signal, .. } => (1..=64).contains(signal),
+                    _ => true,
+                };
                 are_rules(&launch.rules)
+                    && signalled
                     && other(*intent)
                     && cancellation.is_none_or(other)
                     && times.into_iter().flatten().all(in_range)
@@ -394,6 +408,18 @@ impl Out {
                 self.time(started);
                 self.maybe(cancellation);
             }
+            Outcome::Signalled {
+                started,
+                ended,
+                signal,
+                core_dumped,
+            } => {
+                self.0.push(5);
+                self.time(started);
+                self.time(ended);
+                self.0.push(signal);
+                self.0.push(u8::from(core_dumped));
+            }
         }
     }
 }
@@ -445,6 +471,16 @@ impl Fields<'_> {
             4 => Outcome::Unresolved {
                 started: self.time()?,
                 cancellation: self.maybe()?,
+            },
+            5 => Outcome::Signalled {
+                started: self.time()?,
+                ended: self.time()?,
+                signal: self.byte()?,
+                core_dumped: match self.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                },
             },
             _ => return None,
         })
