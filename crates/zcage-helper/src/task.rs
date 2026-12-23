@@ -51,6 +51,7 @@ fn note(what: &str, more: impl std::fmt::Display) {
 fn shown(status: &str) -> String {
     let facts = [
         "Name",
+        "State",
         "NSpid",
         "Uid",
         "Gid",

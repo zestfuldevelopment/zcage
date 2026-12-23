@@ -76,9 +76,13 @@ impl Group {
         if !self.exists() {
             return Ok(());
         }
-        fs::write(self.0.join("cgroup.kill"), "1")?;
         let deadline = Instant::now() + EMPTY_WITHIN;
+        // Again and again: the kernel passes over a process whose first thread is
+        // already being ended (`__cgroup_kill`). From its source, that is also so
+        // while a process starts itself again from another thread, and lives on.
+        // No test has shown it.
         loop {
+            fs::write(self.0.join("cgroup.kill"), "1")?;
             let events = fs::read_to_string(self.0.join("cgroup.events"))?;
             if events.lines().any(|line| line == "populated 0") {
                 return Ok(());
