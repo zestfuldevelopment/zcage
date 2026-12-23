@@ -16,7 +16,7 @@ status.too-late-is-unknown  `unknown`: the same, 20 seconds later
 # gives a success either.
 status.exact                0, 1, 2, 7, 128, 137, 139 and 255 of tasks that end at once
 status.signal               Signal 6 of a task that calls `abort`, and no exit code
-status.start-fails          7, although `runsc start` counts as failed after it started the task
+status.start-fails          7. **Simulated:** `runsc start` really worked, and the helper then takes it as failed
 status.connection-left-open 7, and the sandbox is ended although the connection is never closed
 status.others-still-run     7, although a process that the task started still runs. The sandbox ends by itself
 status.after-the-limit      Time limit: the task ended with 0 in time, and was asked after its limit
