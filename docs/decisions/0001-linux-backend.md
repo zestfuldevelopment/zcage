@@ -20,13 +20,25 @@
 
 The choice depended on whether zcage may require root on the host. On 22 December 2026 the project owner answered **A**: at run time, through a small helper, with ZB-M1 on gVisor.
 
-The answer decides the design. **It does not approve running anything as root on any host.** A trial run needs the project owner's separate approval. No configuration is [evaluated](#what-evaluated-means), and this record verifies no requirement.
+The answer decides the design. **By itself it does not approve running anything as root on any host.** That took a [separate permission](#project-owners-permission-to-run-as-root). No configuration is [evaluated](#what-evaluated-means), and this record verifies no requirement.
 
 On the same day the owner added a condition for `runsc`: **it may run as root only if it never opens task files as root, and a trial must prove that.** If the trial cannot, the choice returns to the owner.
 
 The trial showed that `runsc` can open an original input as root. On 23 December the owner decided to **[give the sandbox copies of its inputs](#inputs-are-copies)** and kept the condition. The one trial case with copies showed no root open on either CPU. No trial run was complete, but the owner [accepted runs 3 and 4 together](0001-trial-results.md#the-owners-answer-on-the-void-cases) as enough to continue with gVisor and copies. The condition is not met until the real helper passes its own tests. It remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
 
 The decision covers the Linux backend for ZB-M1. It does not choose a macOS or Windows backend.
+
+### Project owner's permission to run as root
+
+On 23 December 2026 the project owner gave a standing permission to run ZB-M1's tests as root, within these limits:
+
+- Only on GitHub-hosted machines. Every other machine, a developer's own included, needs a new decision.
+- No secrets, and a token that can only read.
+- gVisor at its pinned release. Every digest is checked before root runs any of it.
+- `bpftrace` from Ubuntu's packages, with its version recorded.
+- Harmless programs and made-up files.
+
+The number of runs has no limit. Anything beyond these limits goes to the owner first. The permission covers tests only. It evaluates no configuration and meets no requirement.
 
 ## Criteria
 

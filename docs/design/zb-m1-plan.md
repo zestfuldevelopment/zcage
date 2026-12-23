@@ -169,6 +169,8 @@ The helper builds the whole spec and every flag, so these are not settable by a 
 4. The helper appends a decision, an intent and an outcome record to a root-owned file, flushing the intent before `create`. The test checks them with the audit checker.
 5. The test confirms that the original folder is unchanged and no mount, control group, process or state is left.
 
+The helper listens on a socket for one launcher, serves it and ends. So it knows the caller's user from the kernel. An order whose time limit would end after its grant does is refused, before the copies are made and again just before the start.
+
 Negative tests: a denying policy starts no sandbox. A `runsc` with one changed byte never runs. A missing `runsc` refuses, with no fallback. A file that only group 0 can read is refused, and every sandbox process has an empty group list. A trace of every open shows no task file opened with root's authority, including a launch that fails after the copies exist. A task that outlives its limit is killed.
 
 The test-only mode is a build feature that no release has, and it refuses to run anywhere but a GitHub-hosted machine. Limits are CPU, memory, swap, process count and wall time, fixed in the profile. Inputs are folders and regular files. Everything else is refused.
