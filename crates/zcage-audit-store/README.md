@@ -45,6 +45,7 @@ Only `init` makes a store, and installation is to call it once. Opening never ma
 One record is written and synced before the next. So only the last record of a store can be unfinished. Nothing is ever cut or rewritten.
 
 - **A cut.** Bytes at the end of the last segment are an interrupted write if they are shorter than the two length words, or their frame reaches past the end, or they are all zeros, or they are one whole frame with a wrong sum. They are kept. The next record starts a new segment, whose header says where the old one is good and how long it is, after the old one is synced. Each of these four can also be an acknowledged record that was cut or damaged later, so the check always names both.
+- **A segment that holds no record** is one whose write was interrupted before a byte of it arrived, or one whose records were cut away. The check names it, and the writer leaves it and starts the next.
 - **Anything else that cannot be read** makes the store unreadable. It is not read or written, and its bytes stay. A power cut could in rare cases leave such bytes. Then an administrator has to set the store aside.
 - **A failed write**, such as on a full disk, is not acknowledged. The next record starts a new segment.
 - **A failed sync** stops the writer for good, because a later sync can falsely succeed. The service that runs it must not restart it by itself.
@@ -53,7 +54,7 @@ One record is written and synced before the next. So only the last record of a s
 
 ## Checking
 
-`check` reads a store or a copy of one and changes nothing. It reports missing segment files, segments shorter than they were, missing log positions, records outside every session of the collector's, missing and repeated sequence numbers, sessions without their end, records after an end, several records under one event ID, intents without an outcome and interrupted writes. A session and an event ID belong to the user that sent them, so one user's records cannot disturb another's.
+`check` reads a store or a copy of one and changes nothing. It reports missing segment files, segments shorter than they were or without a record, missing log positions, records outside every session of the collector's, missing and repeated sequence numbers, sessions without their end, records after an end, several records under one event ID, intents without an outcome and interrupted writes. A session and an event ID belong to the user that sent them, so one user's records cannot disturb another's.
 
 **Every record must lie between the start and the end of a session of the collector's.** Nothing would show that a record outside one, and all that follows it, had been cut off. So a store that was just made, with no such session, is not complete either. The collector is to write the start of its own session before anything else, its end after everything else, and to take the role `collector` from no one else.
 
@@ -61,7 +62,7 @@ A copy of a store that is still being written has a collector session without an
 
 ## What is not seen
 
-- **A cut at the end of a collector's session.** All that follows can be removed, whether by cutting a segment there, by taking later segment files away or both, and nothing shows. A test takes away each file of a store and cuts each segment at each byte, and finds no other such place.
+- **A cut at the end of a collector's session.** All that follows can be removed, whether by cutting a segment there, by taking later segment files away or both, and nothing shows. Only a header left behind with no record after it shows. A test takes away each file of a store and cuts each segment at each byte, and finds no other such place.
 - **An older copy of the whole store** put in the place of the newer one.
 - **A change made by somebody who can write the store**, which is the collector's user and root. The sums find damage. They are not signatures, and whoever rewrites a record can rewrite its sum.
 - A producer that never got a first record in leaves no session.

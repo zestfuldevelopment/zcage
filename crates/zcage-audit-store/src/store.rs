@@ -479,9 +479,11 @@ mod tests {
     /// of a session of the collector's is gone.
     #[test]
     fn a_store_is_called_complete_only_where_a_cut_is_not_seen() {
-        for interrupt in [false, true] {
+        // Two records to a segment, and one, so that a session ends inside a
+        // segment and at the end of one.
+        for (limit, interrupt) in [(700, false), (700, true), (400, false), (400, true)] {
             let (dir, mut store) = made();
-            store.limit = 700;
+            store.limit = limit;
             let written = two_runs(&mut store, interrupt);
             drop(store);
             let files: BTreeMap<String, Vec<u8>> = fs::read_dir(&dir.0)
@@ -500,7 +502,8 @@ mod tests {
             let unseen = |s: u64, len: u64| {
                 let kept = written.records.iter();
                 let kept = kept.filter(|r| **r <= (s, len)).count();
-                let boundary = len == HEADER as u64 || written.records.contains(&(s, len));
+                // A header alone is not such a place: it shows.
+                let boundary = written.records.contains(&(s, len));
                 let junk = written.junk.is_some_and(|(at, from)| (s, len) > (at, from));
                 boundary && !junk && written.ends.contains(&kept)
             };

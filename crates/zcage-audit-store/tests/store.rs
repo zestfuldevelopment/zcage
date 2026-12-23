@@ -241,3 +241,22 @@ fn every_accepted_fixture_can_be_kept() {
     assert!(count > 30);
     assert!(check(&dir.0).is_ok());
 }
+
+/// Writing into it would take away the only sign that its records are gone.
+#[test]
+fn a_segment_found_without_a_record_is_not_written_to() {
+    let dir = made();
+    let mut store = open(&dir);
+    keep(&mut store, &collected(100, 100, session(1, 1)));
+    drop(store);
+    let segment = dir.join(FIRST);
+    let bytes = fs::read(&segment).unwrap();
+    fs::write(&segment, &bytes[..HEADER]).unwrap();
+    let mut store = open(&dir);
+    keep(&mut store, &collected(200, 200, session(21, 3)));
+    drop(store);
+    assert_eq!(fs::read(&segment).unwrap().len(), HEADER);
+    let report = check(&dir.0).unwrap();
+    assert_eq!(report.empty_segments, [1]);
+    assert!(!report.complete());
+}

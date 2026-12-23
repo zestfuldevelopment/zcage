@@ -32,7 +32,8 @@ pub(crate) struct Last {
     pub first: u64,
     /// Where its good data ends.
     pub end: u64,
-    /// It has bytes past `end`, so nothing more may be written to it.
+    /// Nothing more may be written to it: it has bytes past `end`, or holds no
+    /// record, and writing there would hide that.
     pub cut: bool,
 }
 
@@ -45,6 +46,9 @@ pub(crate) struct Scanned {
     pub starts: Vec<(usize, u64)>,
     pub interrupted: Vec<Interrupted>,
     pub short: Vec<Short>,
+    /// Segments that are a header and nothing else. A segment is only made for a
+    /// record, so a write was cut off there, or records were cut from it.
+    pub empty: Vec<u64>,
     /// Segment numbers that no file has, though a later one is there.
     pub missing_segments: Vec<(u64, u64)>,
     pub last: Option<Last>,
@@ -99,6 +103,7 @@ pub(crate) fn scan(dir: &Path) -> Result<Scanned, Error> {
         starts: Vec::new(),
         interrupted: Vec::new(),
         short: Vec::new(),
+        empty: Vec::new(),
         missing_segments: Vec::new(),
         last: None,
     };
@@ -164,6 +169,9 @@ impl Scanned {
             });
         }
         self.starts.push((self.records.len(), h.first));
+        if data.len() == HEADER {
+            self.empty.push(h.number);
+        }
         let mut at = HEADER;
         let tail = loop {
             match format::next(&data[at..end]) {
@@ -205,7 +213,7 @@ impl Scanned {
                 number: h.number,
                 first: h.first,
                 end: at as u64,
-                cut: tail,
+                cut: tail || at == HEADER,
             });
         }
         Ok(())

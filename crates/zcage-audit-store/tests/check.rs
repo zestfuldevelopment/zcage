@@ -499,7 +499,10 @@ fn a_segment_shorter_than_it_was_is_reported_even_if_no_record_is() {
     let dir = store_of(&collected(100, 100, session(1, 1)));
     let end = length(&dir, FIRST);
     // It ended in 10 bytes of a write that was cut off, and they are gone.
-    let dir = with_second(dir, header_after(2, 6, end, end + 10));
+    let mut second = header_after(2, 6, end, end + 10);
+    let later = frames(&collected(200, 200, session(21, 3)), 6);
+    later.iter().for_each(|f| second.extend_from_slice(f));
+    let dir = with_second(dir, second);
     let report = checked(&dir);
     assert_eq!(
         report.short_segments,
@@ -561,7 +564,10 @@ fn one_fault_alone_is_enough() {
     // Log positions that no record has.
     let dir = store_of(&collected(100, 100, session(1, 1)));
     let end = length(&dir, FIRST);
-    let report = only(&with_second(dir, header(2, 8, end)));
+    let mut second = header(2, 8, end);
+    let later = frames(&collected(200, 200, session(21, 3)), 8);
+    later.iter().for_each(|f| second.extend_from_slice(f));
+    let report = only(&with_second(dir, second));
     assert_eq!(report.missing, [(6, 7)]);
     assert!(report.sessions.iter().all(|s| s.complete()));
 
@@ -640,4 +646,19 @@ fn a_record_that_names_no_version_is_not_one_of_another() {
     }
     let dir = store(&[frame(OWNER, b"\"text\"")]);
     assert!(matches!(refused(&dir.0), Error::Unreadable(_)));
+}
+
+/// A segment is only made for a record. One that holds none, here after a
+/// session's end, is what is left when records are cut from it.
+#[test]
+fn a_segment_without_a_record_is_reported() {
+    let dir = store_of(&collected(100, 100, session(1, 1)));
+    let end = length(&dir, FIRST);
+    let dir = with_second(dir, header(2, 6, end));
+    let report = checked(&dir);
+    assert_eq!(report.empty_segments, [2]);
+    assert!(report.missing.is_empty() && report.uncovered.is_empty());
+    assert!(!report.complete());
+    let text = report.to_string();
+    assert!(text.contains("segment 2 holds no record"), "{text}");
 }
