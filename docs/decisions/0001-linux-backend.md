@@ -1,10 +1,10 @@
 # 0001: Linux isolation backend for ZB-M1
 
-**Status: accepted, with one blocking gap. Not verified.** · 22 December 2026 · [SEC-GOV-001](../requirements.md#sec-gov-001), informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-PLAT-002](../requirements.md#sec-plat-002) and [SEC-PLAT-003](../requirements.md#sec-plat-003)
+**Status: accepted, with one blocking gap. Not verified.** · 22 December 2026, updated 23 December after the [trial](0001-trial-results.md) · [SEC-GOV-001](../requirements.md#sec-gov-001), informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-PLAT-002](../requirements.md#sec-plat-002) and [SEC-PLAT-003](../requirements.md#sec-plat-003)
 
 [Requirements](../requirements.md) · [Verification matrix](../verification-matrix.md) · [Architecture](../architecture.md) · [Threat model](../threat-model.md)
 
-**No backend has been installed or run.** This record rests on vendor documentation and source code read at the [pinned versions](#sources). A setting or mechanism named here is what zcage must use and test. None of it is enforcement evidence.
+**gVisor has run only in a [trial](0001-trial-results.md) on disposable machines, and no trial run was complete.** Everything else in this record rests on vendor documentation and source code read at the [pinned versions](#sources). A setting or mechanism named here is what zcage must use and test. None of it is enforcement evidence.
 
 ## Decision
 
@@ -22,7 +22,9 @@ The choice depended on whether zcage may require root on the host. On 22 Decembe
 
 The answer decides the design. **It does not approve running anything as root on any host.** A trial run needs the project owner's separate approval. No configuration is [evaluated](#what-evaluated-means), and this record verifies no requirement.
 
-On the same day the owner added a condition for `runsc`: **it may run as root only if it never opens task files as root, and a trial must prove that.** If the trial cannot, the choice returns to the owner. The condition is not yet met, and stock `runsc` does not meet it. It remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
+On the same day the owner added a condition for `runsc`: **it may run as root only if it never opens task files as root, and a trial must prove that.** If the trial cannot, the choice returns to the owner.
+
+The trial showed that `runsc` can open an original input as root. On 23 December the owner decided to **[give the sandbox copies of its inputs](#inputs-are-copies)** and kept the condition. The one trial case with copies showed no root open on either CPU. The condition is not met until the real helper passes its own tests. It remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
 
 The decision covers the Linux backend for ZB-M1. It does not choose a macOS or Windows backend.
 
@@ -50,7 +52,7 @@ The two finalists compared as follows. The sections below give the detail and so
 | K5 | Host cgroup, plus the Sentry for process count | Host cgroup and VMM limiter, plus the guest kernel for process count |
 | K6 | Sentry reports exit status, but a short task's can be lost (GV12). Optional lossy trace points | No host-side exit status |
 | K7 | Sandbox can run under another user ID | B: another user ID. C: the user's own |
-| K8 | [18 entries](#gvisor) | [11 entries](#cloud-hypervisor) |
+| K8 | [20 entries](#gvisor) | [11 entries](#cloud-hypervisor) |
 
 Termination is the only revocation this record relies on. Revoking access from a running task is a [ZB-M3 obligation](../requirements.md#sec-auth-004) and was not assessed.
 
@@ -115,6 +117,8 @@ The helper must build the whole runtime configuration itself. It must accept no 
 | GV16 | A memory limit alone does not set a swap limit [[G9]](#sources) | Set the spec's `memory.swap` equal to `memory.limit`, which allows no swap |
 | GV17 | Unless the spec sets `process.terminal` and a console socket is given, `runsc create` hands its own stdin, stdout and stderr to the workload. As root it also changes their owner to the sandbox user [[G26]](#sources). If one is the owner's terminal, the workload is connected to it | The helper gives `runsc` only pipes that the helper created, never a descriptor from the caller |
 | GV18 | `runsc` runs companion binaries, the Sentry among them, from a directory that `GVISOR_SIDECAR_BINARIES_DIR` can override. Its release check compares version labels, not digests [[G27]](#sources) | Clear the environment. Verify the digest of `runsc` and of every companion binary before launch |
+| GV19 | The file server and the Sentry keep the supplementary groups of the `runsc` that started them, so host group 0 when root starts it. [Seen in the trial](0001-trial-results.md#supplementary-groups). They could read a host file that only that group may read, if they can reach it | The helper sets an empty list just before it starts `runsc`. Check the groups of every process, not only its user. Never use `--host-uds=open` to clear them. Untested |
+| GV20 | `runsc` adds `HOME` to the workload's environment when the spec does not set it. [Seen in the trial](0001-trial-results.md#limits-exit-status-and-downgrades) as `HOME=/` | Set `HOME` in the spec. Compare the environment that the workload sees with the allowlist |
 
 ### Cloud Hypervisor
 
@@ -138,7 +142,7 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 
 ## ZB-M1 requirement map
 
-"zcage" marks work the backend does not do. "Gap" marks something neither has been shown to do. Every mechanism is untested, and no row claims support.
+"zcage" marks work the backend does not do. "Gap" marks something neither has been shown to do. No mechanism has been tested with the helper, and no row claims support. The [trial](0001-trial-results.md) exercised some of the gVisor ones.
 
 | Requirement | A: gVisor mechanism (chosen) | B and C: Cloud Hypervisor mechanism (rejected) | zcage responsibility | Gap or caveat |
 | --- | --- | --- | --- | --- |
@@ -170,8 +174,8 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 | [SEC-AUD-006](../requirements.md#sec-aud-006) sensitive data | None | None | Redaction, encryption, access and retention | Backend logs and dumps must be off or protected |
 | [SEC-AUD-008](../requirements.md#sec-aud-008) missing records | None | None | Close each audit session, and report one without a confirmed end as incomplete | A producer that never restarts can [lose its last records unnoticed](../design/audit-schema.md#time-producers-and-gaps) until zcage adds a heartbeat or acknowledgement check |
 | [SEC-PLAT-002](../requirements.md#sec-plat-002) preflight | Kernel 5.9 or newer [[G1]](#sources), cgroup controllers, helper | `/dev/kvm`, kernel 6.8 or newer [[C6]](#sources), Landlock | Name every unmet prerequisite and refuse | Not a backend feature |
-| [SEC-PLAT-003](../requirements.md#sec-plat-003) both CPUs | Separate x86-64 and ARM64 binaries [[G1]](#sources) | Separate binaries, guest kernels and images [[C6]](#sources) | Pin digests and refuse mismatches | Nothing has run on either CPU |
-| [SEC-PLAT-004](../requirements.md#sec-plat-004) resource identity, Linux checks | Mounts host directories, served by the gofer when `--directfs=false` | Inputs are packed into disk images before launch | Open each input once with the caller's authority, keep that handle and compare its identity with the grant | The spec names mounts by path, so a path could be replaced before it is opened. `runsc` treats a source under `/proc/` specially [[G23]](#sources), so `/proc/<pid>/fd/<n>` for a held handle may work. We found no documentation for it, and it is untested |
+| [SEC-PLAT-003](../requirements.md#sec-plat-003) both CPUs | Separate x86-64 and ARM64 binaries [[G1]](#sources) | Separate binaries, guest kernels and images [[C6]](#sources) | Pin digests and refuse mismatches | The [trial](0001-trial-results.md) ran on both. The helper has not |
+| [SEC-PLAT-004](../requirements.md#sec-plat-004) resource identity, Linux checks | Mounts host directories, served by the gofer when `--directfs=false` | Inputs are packed into disk images before launch | Open each input once with the caller's authority, keep that handle and compare its identity with the grant | The spec names mounts by path, so a path could be replaced before it is opened. Giving the sandbox [copies](#inputs-are-copies) avoids that. `/proc/<pid>/fd/<n>` for a held handle does not work: [in the trial](0001-trial-results.md#did-root-open-a-task-file) the file server was refused, and `runsc` then opened the source as root |
 | [SEC-PLAT-006](../requirements.md#sec-plat-006) launch reporting | For the exit status only: `runsc wait` returns it from the Sentry [[G17]](#sources), and a short task's [can be lost](#observation-coverage) [[G29]](#sources) | None. [No device found](#observation-coverage) that carries a workload exit status | Report on zcage's own channel, never among the streams that `runsc` hands to the workload (GV17). Keep each outcome for later questions from the same user. Name unmet and unchecked prerequisites without starting a workload | The channel and the later query are not designed. A lost status is unknown. With B and C, an exit status is the guest's own statement |
 
 ## Process count
@@ -180,7 +184,7 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 
 | Backend | Trusted enforcement point | Configured by | Status |
 | --- | --- | --- | --- |
-| A | The Sentry's `RLIMIT_NPROC` count, kept per real user ID and checked for every new task [[G19]](#sources) | The helper, through `process.rlimits` with equal soft and hard values | Untested |
+| A | The Sentry's `RLIMIT_NPROC` count, kept per real user ID and checked for every new task [[G19]](#sources) | The helper, through `process.rlimits` with equal soft and hard values | A flood stopped at the limit in the [trial](0001-trial-results.md#limits-exit-status-and-downgrades). Untested with the helper |
 | B, C | The guest kernel's `pids` controller | zcage's guest init | Untested. No guest init exists |
 
 For A, the count equals the task's count only if the workload runs as one non-root user ID, holds no capabilities and cannot change ID, with one sandbox per task. Tasks holding `CAP_SYS_ADMIN` or `CAP_SYS_RESOURCE` are exempt. The host `pids.max` also applies, and bounds the sandbox's own host tasks, not guest processes. gVisor has a `pids` controller inside the sandbox, but no code found in `runsc/boot` fills it from the OCI limit.
@@ -201,9 +205,9 @@ Until a test shows a fork and thread flood stopping at the limit, profiles that 
 | A | **Through the Sentry.** The Sentry is the kernel the workload runs on, and it runs as a host process. The status reaches `runsc` over the sandbox's control channel [[G17]](#sources). The workload chooses its exit code but cannot forge the report without compromising the Sentry. The host kernel sees only the sandbox process. GV12 applies |
 | B, C | **No.** We found no Cloud Hypervisor device that carries a workload exit status. A guest program must report it. Record `not_observable` and keep the code as a workload statement |
 
-The [audit schema](../design/audit-schema.md#who-said-it) defines `host_observed` as seen from outside the guest and leaves it to this record whether a backend can do that for exit status. **For gVisor it can, but not always.** The Sentry runs outside the workload and is part of the boundary zcage trusts. A status is `host_observed` only where zcage can show that the sandbox itself answered, and is `unknown` otherwise. From the source, a separate `runsc wait` that succeeds is that answer when the GV12 settings are used. This is untested. The label is no proof against a compromised Sentry, and the event's backend field is what tells a reader that the Sentry was trusted.
+The [audit schema](../design/audit-schema.md#who-said-it) defines `host_observed` as seen from outside the guest and leaves it to this record whether a backend can do that for exit status. **For gVisor it can, but not always.** The Sentry runs outside the workload and is part of the boundary zcage trusts. A status is `host_observed` only where zcage can show that the sandbox itself answered, and is `unknown` otherwise. From the source, a separate `runsc wait` that succeeds is that answer when the GV12 settings are used. In the trial such a `wait` reported exit statuses 7 and 137 correctly. The label is no proof against a compromised Sentry, and the event's backend field is what tells a reader that the Sentry was trusted.
 
-**A short task's status can be lost.** This was read from the source and has not been observed:
+**A short task's status can be lost.** This was read from the source, and the first point was seen in the [trial](0001-trial-results.md#limits-exit-status-and-downgrades):
 
 - The Sentry exits when the workload does [[G29]](#sources). If that happens before `wait` connects, nothing is left to ask, and `wait` returns an error [[G17]](#sources).
 - Starting `wait` before `start` does not help. The Sentry refuses the request because the workload has not started [[G29]](#sources). The command then waits up to two minutes for the sandbox to stop, and returns an error even if it does [[G17]](#sources).
@@ -230,7 +234,7 @@ The permission covers this helper, and `runsc` only under the [owner's condition
 
 ### Host identity of each process
 
-This is what the pinned source does when root invokes `runsc` with the flags above. None of it has been run.
+This is what the pinned source does when root invokes `runsc` with the flags above. In the trial, the users and capabilities of the lasting processes matched it. Their supplementary groups are a separate problem (GV19).
 
 | Process | Host identity and privilege | Lifetime |
 | --- | --- | --- |
@@ -245,20 +249,30 @@ Sentries of different tasks share host user 65534, so [SEC-ISO-004](../requireme
 
 ### Blocking gap: runtime and gofer privileges
 
-Started directly by the helper, `runsc` and, without a user namespace, its gofer run as root. That is much more code than a small helper. The owner allows `runsc` to run as root only if it never opens task files as root. That condition is not yet met. Two ways could close the gap, and neither has been tried:
+Started directly by the helper, `runsc` and, without a user namespace, its gofer run as root. That is much more code than a small helper. The owner allows `runsc` to run as root only if it never opens task files as root. That condition is not yet met. There were two ways to close the gap. The owner chose the first, with [copies](#inputs-are-copies):
 
 1. Keep `runsc` as root and meet the condition. A user namespace in the generated spec takes the gofer out of host root [[G23]](#sources). The helper must also stop `runsc` from opening task files, as described below.
 2. The helper does only the privileged setup and starts `runsc` as an unprivileged user, with ID mappings in the spec. That uses `runsc`'s rootless code paths [[G3]](#sources), which a maintainer calls generally less secure [[G2]](#sources), and may add the `newuidmap` setuid programs to the trusted base.
 
-**A user namespace does not settle file access.** When the namespace does not map every ID to itself, when a mount is ID-mapped or when a source is under `/proc/`, `runsc` offers to open mount sources for the gofer with its own identity [[G23]](#sources). The gofer uses the offer when a mount is ID-mapped or when it cannot read the source itself [[G28]](#sources). So root opens a source that the mapped user cannot read, where the launch should fail. File reads inside the mount still use the gofer's identity. We found no flag that turns this off. The helper can avoid it by using no ID-mapped mounts and refusing any source that the mapped user cannot read. The source could change between that check and its use.
+**A user namespace does not settle file access.** When the namespace does not map every ID to itself, when a mount is ID-mapped or when a source is under `/proc/`, `runsc` offers to open mount sources for the gofer with its own identity [[G23]](#sources). The gofer uses the offer when a mount is ID-mapped or when it cannot read the source itself [[G28]](#sources). So root opens a source that the mapped user cannot read, where the launch should fail. File reads inside the mount still use the gofer's identity. We found no flag that turns this off. The helper can avoid it by using no ID-mapped mounts and refusing any source that the mapped user cannot read. The source could change between that check and its use. **The trial saw this happen:** in F11 the source changed after the check, and `runsc` opened it as root. Copies avoid it.
 
 **`runsc` also opens EROFS images itself.** During `create` it opens the image with its own identity, for a mount of type `erofs` or a root filesystem annotation that asks for one [[G23]](#sources). A user namespace does not change this. The helper must emit neither.
+
+#### Inputs are copies
+
+The project owner chose this on 23 December 2026, after the trial.
+
+1. The launcher opens and reads each input with the caller's own identity. A file the caller cannot read is refused there.
+2. The copy goes in a private place. Root owns the copy and its folder. The file server can read them through its group, and nobody but root can change them.
+3. The sandbox gets only the copies. The originals are never named in the spec, and neither is `/proc/<pid>/fd/<n>`.
+
+In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. **Still to design and test:** who writes the copy before root takes it over, folders, links, special files, large inputs, an input that changes while it is copied, and deleting the copies afterwards.
 
 **The trial must prove the condition.** Trace every open of a task file by every process, the helper included. Start before the helper first touches an input, and stop after teardown is complete. A trace that starts at `create` would miss files the helper had already opened. For each open, record the process, the resolved file and the effective authority. Where an open handle is passed on, record who first opened it and show that no privileged process reopens the file.
 
 Cover a launch that succeeds, one that is refused and one that fails after the inputs are open. Include a source that the mapped user cannot read, and one swapped after the helper's check. If any open uses root's authority, the condition fails. The condition stays blocking until the trial shows that it holds. This is also what the [SEC-ISO-005 check](../verification-matrix.md#zb-m1) requires of the helper.
 
-**Check before evaluation:** the gap is closed, and a test reads the host user ID and capabilities of every process involved in a task, from the helper's first action to the end of teardown, and matches them against the approved list.
+**Check before evaluation:** the gap is closed, and a test reads the host user ID and capabilities of every process involved in a task, from the helper's first action to the end of teardown, and matches them against the approved list. It covers the supplementary groups as well.
 
 Residual risk: a Sentry flaw exposes the host system calls the sandbox is allowed. A flaw in any root process exposes root.
 
@@ -289,7 +303,7 @@ C would have to refuse any profile whose obligations it cannot meet. That may in
 | A | Hosted runner with passwordless `sudo` [[R2]](#sources) | Same. `systrap` needs no KVM |
 | B, C | Hosted runners expose nested KVM, which is not officially supported and has reported faults [[R1]](#sources) [[R3]](#sources) | Recent reports say no KVM [[R1]](#sources), though an older one saw it. Confirm with a one-step job. Without it: native runs on real hardware linked as evidence, and no regression CI |
 
-Whether either backend starts on a hosted runner is unverified.
+gVisor starts on hosted runners for both CPUs, as the [trial](0001-trial-results.md) showed. Cloud Hypervisor has not been tried.
 
 On one ARM64 Ubuntu 24.04 development host, read-only checks on 22 December 2026 showed kernel 7.0 with 4 KiB pages, `/dev/kvm` present, AppArmor restricting unprivileged user namespaces, and only `cpu`, `memory` and `pids` delegated to the user's service manager.
 
@@ -303,9 +317,9 @@ Neither gVisor nor Cloud Hypervisor runs natively on macOS or Windows: gVisor ne
 
 ## What remains before this is verified
 
-1. Design a setup that can meet the [condition on `runsc` as root](#blocking-gap-runtime-and-gofer-privileges).
-2. Get the project owner's approval for a trial run. It needs `sudo`, and nothing may be installed or run as root without that approval.
-3. In the trial, start a pinned `runsc` on each CPU, force each [gVisor downgrade path](#gvisor), read back cgroup limits, run the process flood, break the wait call and trace every open of a task file from before the helper's first input access until after teardown.
+1. Get the project owner's answer on the void cases in the [trial](0001-trial-results.md#open-the-owners-answer-on-the-void-cases).
+2. Design the [copies](#inputs-are-copies) for folders, links and large inputs.
+3. Test what the trial did not: GV2, an empty list of supplementary groups (GV19) and an explicit `HOME` (GV20).
 4. Build the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
 
 ## Sources
