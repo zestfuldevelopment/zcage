@@ -100,7 +100,7 @@ A refused launch does not always produce an `authorization.decision`. The policy
 
 | What happened | Record |
 | --- | --- |
-| The policy core denied every input | A last `authorization.decision` with `denied` for each, and nothing more |
+| No input was granted | A last `authorization.decision` with `denied` for each input that was decided, and nothing more |
 | A required input was not granted in full, and some input was granted | `launch.refused` with `input_not_granted` |
 | The host refused it for another reason, before or after a grant | `launch.refused` |
 | The host went ahead | `launch.intent`, then an outcome. Setup failure is `not_started` |
@@ -111,7 +111,7 @@ A refused launch does not always produce an `authorization.decision`. The policy
 - `launch.intent` names the decision it acted on for each input in `authorization_event_ids`. The list is not empty and names no decision twice.
 - A decision does not say that it was replaced. If a grant is the last record of its request, a reader cannot tell a lost record from a launch that never went ahead, and must treat it as a gap.
 
-`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. The last three come after a decision, which `authorization_event_id` must name: a required input was not granted in full, the files of an input were refused, or the order to the helper was refused. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1.
+`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. The last three come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, and names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1.
 
 Two limits apply. While the audit store is down, a refusal can be recorded only after recovery, and only if the launcher still holds it. Neither a denial nor a refusal records the command that was asked for.
 
@@ -183,7 +183,7 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 | `target` | What was asked for: `request_id` for `result`, `store` and `object` for `read`, and nothing for `check`. It need not exist |
 | `decision` | `allowed` or `denied` |
 
-There is no reason for a denial, so a request for something that does not exist looks like one for another user's record.
+There is no reason for a denial, so a request for something that does not exist looks like one for another user's record. An administrator can still tell them apart, by looking for the target in the store.
 
 ## Intent and outcome
 
