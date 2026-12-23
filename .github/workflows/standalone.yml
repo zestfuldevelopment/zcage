@@ -56,7 +56,7 @@ concurrency:
 
 jobs:
   standalone:
-    name: ${{ matrix.name }}
+    name: standalone-${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -252,7 +252,7 @@ jobs:
                       result(stage, "Blocked", empty)
 
           def crashed(kind, error, trace):  # whatever broke, leave evidence behind
-              result("harness", "Blocked", f"{kind.__name__}: {error}"[-500:])
+              result("harness", "Blocked", scrub(f"{kind.__name__}: {error}")[-500:])
               why = "not reached: the job step failed"
               if not any(s["stage"] == "build" for s in record["stages"]):
                   result("build", "Blocked", why)
@@ -318,7 +318,8 @@ jobs:
               entry["stderr_sha256"] = sha256(done.stderr)
               out = done.stdout.decode(errors="replace")
               err = done.stderr.decode(errors="replace")
-              entry.update(exit=done.returncode, output_tail=(out + err)[-3000:])
+              # An end of each: cargo names failed tests on stdout, and stderr can fill one tail.
+              entry.update(exit=done.returncode, output_tail=scrub(out)[-3000:] + scrub(err)[-3000:])
               return (done.returncode, out, err, done.stdout), program
 
           def strict_json(data):  # one JSON value in UTF-8: no NaN, no Infinity
@@ -520,7 +521,7 @@ jobs:
                   expected["stdout_json"] = check["expected"]
                   expected["stdout_json_sha256"] = check["expected_sha256"]
               observed = {} if not done else {
-                  "exit": done[0], "stdout": done[1][-3000:], "stdout_sha256": sha256(done[3])}
+                  "exit": done[0], "stdout": scrub(done[1])[-3000:], "stdout_sha256": sha256(done[3])}
               seen[(stage, name)] = {"started": began, "ended": now(),
                                      "expected": expected, "observed": observed}
               why = []
