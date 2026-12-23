@@ -17,6 +17,14 @@ pub struct Interrupted {
     pub bytes: u64,
 }
 
+/// A segment that is shorter than it was when the next one was made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Short {
+    pub segment: u64,
+    /// How many bytes are gone from its end.
+    pub bytes: u64,
+}
+
 /// The last segment, where a writer goes on.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) struct Last {
@@ -36,6 +44,9 @@ pub(crate) struct Scanned {
     /// Each segment's first position, with the number of records before it.
     pub starts: Vec<(usize, u64)>,
     pub interrupted: Vec<Interrupted>,
+    pub short: Vec<Short>,
+    /// Segment numbers that no file has, though a later one is there.
+    pub missing_segments: Vec<(u64, u64)>,
     pub last: Option<Last>,
 }
 
@@ -87,9 +98,19 @@ pub(crate) fn scan(dir: &Path) -> Result<Scanned, Error> {
         records: Vec::new(),
         starts: Vec::new(),
         interrupted: Vec::new(),
+        short: Vec::new(),
+        missing_segments: Vec::new(),
         last: None,
     };
-    // A header says where the good data of the segment before it ends.
+    // Segments are numbered from 1 without a gap, and none is ever removed.
+    let mut expected = 1;
+    for &number in &numbers {
+        if number > expected {
+            scanned.missing_segments.push((expected, number - 1));
+        }
+        expected = number + 1;
+    }
+    // A header says how the segment before it ended.
     let mut read_ahead: Option<(Header, Vec<u8>)> = None;
     for (at, &number) in numbers.iter().enumerate() {
         let (header, data) = match read_ahead.take() {
@@ -100,11 +121,11 @@ pub(crate) fn scan(dir: &Path) -> Result<Scanned, Error> {
             read_ahead = Some(segment(dir, next, &store)?);
         }
         // Only the segment right before can be spoken for.
-        let claimed = read_ahead
+        let next = read_ahead
             .as_ref()
-            .filter(|(next, _)| next.number == number + 1)
-            .map(|(next, _)| next.previous_end);
-        scanned.records_of(&header, &data, claimed)?;
+            .map(|(next, _)| next)
+            .filter(|next| next.number == number + 1);
+        scanned.records_of(&header, &data, next)?;
     }
     Ok(scanned)
 }
@@ -125,17 +146,22 @@ fn segment(dir: &Path, number: u64, store: &[u8; 16]) -> Result<(Header, Vec<u8>
 }
 
 impl Scanned {
-    /// Takes the records of one segment. `claimed` is where the next segment
-    /// says the good data ends, and there is none for the last segment.
-    fn records_of(&mut self, h: &Header, data: &[u8], claimed: Option<u64>) -> Result<(), Error> {
+    /// Takes the records of one segment. `next` is the header of the segment
+    /// after it, and the last segment has none.
+    fn records_of(&mut self, h: &Header, data: &[u8], next: Option<&Header>) -> Result<(), Error> {
         let name = format::segment_name(h.number);
         let unreadable =
             |at: usize, what: &str| Error::Unreadable(format!("{name} at byte {at}: {what}"));
+        let claimed = next.map(|next| next.previous_end);
         let end = claimed.map_or(data.len(), |end| {
             usize::try_from(end).map_or(data.len(), |end| end.min(data.len()))
         });
-        if end < HEADER {
-            return Err(unreadable(end, "the next segment claims no header"));
+        let gone = next.and_then(|next| next.previous_length.checked_sub(data.len() as u64));
+        if let Some(bytes) = gone.filter(|&bytes| bytes > 0) {
+            self.short.push(Short {
+                segment: h.number,
+                bytes,
+            });
         }
         self.starts.push((self.records.len(), h.first));
         let mut at = HEADER;

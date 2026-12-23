@@ -6,6 +6,9 @@ use sha2::{Digest, Sha256};
 pub const RECORD_SCHEMA: &str = "zcage.audit/v1alpha1";
 /// The longest record that a store takes, in bytes.
 pub const MAX_RECORD: usize = 1 << 20;
+/// The largest log position, sequence number and segment number: the audit
+/// format takes no larger number.
+pub(crate) const MAX_NUMBER: u64 = (1 << 53) - 1;
 
 pub(crate) const FORMAT_FILE: &str = "format";
 /// A file being made. It holds nothing that was acknowledged until it has its
@@ -16,8 +19,9 @@ const SEGMENT_PREFIX: &str = "segment-";
 const MAGIC: &[u8; 8] = b"zcageseg";
 const VERSION: u32 = 1;
 const SUM: usize = 32;
-/// Magic, version, store ID, number, first position, previous end, sum.
-pub(crate) const HEADER: usize = 8 + 4 + 16 + 8 + 8 + 8 + SUM;
+/// Magic, version, store ID, number, first position, previous end, previous
+/// length, sum.
+pub(crate) const HEADER: usize = 8 + 4 + 16 + 8 + 8 + 8 + 8 + SUM;
 /// Length, its complement, sender.
 const BEFORE_RECORD: usize = 4 + 4 + 4;
 /// No segment is longer. The writer starts the next one before that.
@@ -31,7 +35,8 @@ pub(crate) fn segment_name(number: u64) -> String {
 pub(crate) fn segment_number(name: &str) -> Option<u64> {
     let digits = name.strip_prefix(SEGMENT_PREFIX)?;
     let number: u64 = digits.parse().ok()?;
-    (number > 0 && name == segment_name(number)).then_some(number)
+    let ours = number > 0 && number <= MAX_NUMBER;
+    (ours && name == segment_name(number)).then_some(number)
 }
 
 /// The whole of the `format` file for the store `id`.
@@ -59,6 +64,24 @@ pub(crate) struct Header {
     pub first: u64,
     /// Where the good data of the segment before ends. 0 if there is none.
     pub previous_end: u64,
+    /// How long the segment before was when this one was made. More than
+    /// `previous_end` if a write to it was cut off.
+    pub previous_length: u64,
+}
+
+impl Header {
+    /// Whether a writer could have written it.
+    fn is_ours(&self) -> bool {
+        let numbered = |n| (1..=MAX_NUMBER).contains(&n);
+        let before = match self.number {
+            1 => self.first == 1 && self.previous_end == 0 && self.previous_length == 0,
+            _ => {
+                (HEADER as u64..=self.previous_length).contains(&self.previous_end)
+                    && self.previous_length <= SEGMENT_LIMIT
+            }
+        };
+        numbered(self.number) && numbered(self.first) && before
+    }
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -67,7 +90,7 @@ pub(crate) fn header(h: &Header) -> Vec<u8> {
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&VERSION.to_be_bytes());
     out.extend_from_slice(&h.store);
-    for n in [h.number, h.first, h.previous_end] {
+    for n in [h.number, h.first, h.previous_end, h.previous_length] {
         out.extend_from_slice(&n.to_be_bytes());
     }
     let sum = Sha256::digest(&out);
@@ -96,12 +119,14 @@ pub(crate) fn parse_header(data: &[u8]) -> Result<Header, BadHeader> {
         return Err(BadHeader::Damaged);
     }
     let number = |at: usize| u64::from_be_bytes(body[at..at + 8].try_into().unwrap_or_default());
-    Ok(Header {
+    let header = Header {
         store: body[12..28].try_into().unwrap_or_default(),
         number: number(28),
         first: number(36),
         previous_end: number(44),
-    })
+        previous_length: number(52),
+    };
+    header.is_ours().then_some(header).ok_or(BadHeader::Damaged)
 }
 
 /// One record as it is written. `record` is at most [`MAX_RECORD`] long.

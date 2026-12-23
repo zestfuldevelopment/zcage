@@ -7,7 +7,7 @@
 //! show that records were cut from its end.
 
 use crate::Error;
-use crate::scan::{self, Interrupted, Scanned};
+use crate::scan::{self, Interrupted, Scanned, Short};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::Path;
@@ -33,6 +33,12 @@ pub struct Report {
     /// Intents that no outcome of the same sender names.
     pub open_intents: Vec<Intent>,
     pub interrupted: Vec<Interrupted>,
+    /// Segment numbers that no file has.
+    pub missing_segments: Vec<Range>,
+    pub short_segments: Vec<Short>,
+    /// Log positions of records that are not between the start and the end of a
+    /// session of the collector's.
+    pub uncovered: Vec<Range>,
 }
 
 /// The records of one run of a producer.
@@ -82,6 +88,9 @@ impl Report {
             && self.conflicts.is_empty()
             && self.open_intents.is_empty()
             && self.interrupted.is_empty()
+            && self.missing_segments.is_empty()
+            && self.short_segments.is_empty()
+            && self.uncovered.is_empty()
             && self.sessions.iter().all(Session::complete)
     }
 
@@ -102,11 +111,14 @@ pub(crate) fn report(scanned: &Scanned) -> Report {
     let mut report = Report {
         records: scanned.records.len() as u64,
         interrupted: scanned.interrupted.clone(),
+        missing_segments: scanned.missing_segments.clone(),
+        short_segments: scanned.short.clone(),
         ..Report::default()
     };
     positions(scanned, &mut report);
     sessions(scanned, &mut report);
     events(scanned, &mut report);
+    coverage(scanned, &mut report);
     report
 }
 
@@ -184,6 +196,49 @@ fn sessions(scanned: &Scanned, report: &mut Report) {
     }
 }
 
+/// Records that no session of the collector's has around them. Nothing would
+/// show that such records, or those after them, were cut from the end.
+fn coverage(scanned: &Scanned, report: &mut Report) {
+    // Where each of the collector's sessions starts and ends in the log.
+    let mut runs: HashMap<_, (Option<usize>, Option<usize>)> = HashMap::new();
+    for (at, (sender, record)) in scanned.records.iter().enumerate() {
+        if record.role != "collector" {
+            continue;
+        }
+        let run = runs.entry((*sender, &record.producer, &record.epoch));
+        let (start, end) = run.or_default();
+        match record.event_type.as_str() {
+            "producer.epoch_started" if record.sequence == 1 => {
+                start.get_or_insert(at);
+            }
+            "producer.epoch_closed" => {
+                end.get_or_insert(at);
+            }
+            _ => {}
+        }
+    }
+    let mut covered: Vec<_> = runs.into_values().filter_map(|(s, e)| s.zip(e)).collect();
+    covered.sort_unstable();
+    let mut covered = covered.into_iter().peekable();
+    // The end of the sessions that have started, and whether the record before
+    // was outside them all.
+    let (mut until, mut outside) = (None, false);
+    for (at, (_, record)) in scanned.records.iter().enumerate() {
+        while let Some((_, end)) = covered.next_if(|(start, _)| *start <= at) {
+            until = until.max(Some(end));
+        }
+        if until.is_some_and(|until| at <= until) {
+            outside = false;
+            continue;
+        }
+        match report.uncovered.last_mut() {
+            Some(range) if outside => range.1 = record.position,
+            _ => report.uncovered.push((record.position, record.position)),
+        }
+        outside = true;
+    }
+}
+
 /// Conflicting event IDs, and intents without an outcome.
 fn events(scanned: &Scanned, report: &mut Report) {
     let mut ids: HashMap<(u32, &str), Vec<u64>> = HashMap::new();
@@ -251,6 +306,20 @@ impl fmt::Display for Report {
                 f,
                 "segment {segment}, byte {offset}: {bytes} bytes are an interrupted write, \
                  or an acknowledged record that was cut or damaged later"
+            )?;
+        }
+        for (from, to) in &self.missing_segments {
+            writeln!(f, "no file is segment {from} to {to}")?;
+        }
+        for s in &self.short_segments {
+            let (segment, bytes) = (s.segment, s.bytes);
+            writeln!(f, "segment {segment} has lost {bytes} bytes from its end")?;
+        }
+        for (from, to) in &self.uncovered {
+            writeln!(
+                f,
+                "no session of the collector's covers log positions {from} to {to}: \
+                 a cut after them would not show"
             )?;
         }
         for s in self.sessions.iter().filter(|s| !s.complete()) {
