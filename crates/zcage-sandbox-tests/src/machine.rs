@@ -41,7 +41,7 @@ pub const LIMITS: Limits = Limits {
     memory_bytes: 256 << 20,
     processes: 32,
     scratch_bytes: 1 << 20,
-    wall_ms: 30_000,
+    wall_ms: 120_000,
     input_bytes: 1 << 20,
     input_entries: 100,
 };
@@ -272,12 +272,16 @@ impl Machine {
             }
             sleep(Duration::from_millis(50));
         }
-        // `BEGIN` may run before the last probe is attached.
-        sleep(Duration::from_secs(1));
-        self.root([
-            OsStr::new("cat"),
-            self.base.join(&controls.before).as_os_str(),
-        ])?;
+        // `BEGIN` runs before the probes are attached, and nothing says when they
+        // are. So root opens its file until the tracer shows it. Only then does
+        // anything happen that has to be seen.
+        let before = self.base.join(&controls.before);
+        let shown = || fs::read_to_string(&output).is_ok_and(|t| t.contains(&controls.before));
+        while !shown() {
+            want(Instant::now() < deadline, "the tracer shows no open")?;
+            self.root([OsStr::new("cat"), before.as_os_str()])?;
+            sleep(Duration::from_millis(500));
+        }
         Ok(Tracing {
             child,
             controls,

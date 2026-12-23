@@ -189,7 +189,7 @@ The test-only mode is a build feature that no release has, and it refuses to run
 - A decision record says what the launcher said. The helper cannot check it.
 - The trace covers opens of files in memory, where the tests keep the originals and the copies. It does not cover other ways to reach a file, such as an access check or reading a link. The kernel can skip a single open without telling anyone, and the controls would not show it.
 - Processes are read at two moments: just before the start, and once while a task runs. So a process or a change of rights in between is not seen. The [backend decision](../decisions/0001-linux-backend.md#blocking-gap-runtime-and-gofer-privileges) asks for a check from the helper's first action to the end of teardown before a configuration counts as evaluated. P5 brings it.
-- `runsc` can miss the exit status of a task that ends at once. The result is then `unknown`. The tests that need a status use a task that lasts two seconds.
+- `runsc` can miss the exit status of a task that ends at once. The result is then `unknown`. The tests that need a status use a task that lasts ten seconds.
 
 **They do not touch** SEC-GOV-004, SEC-GOV-006, SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-AUTH-002, SEC-ISO-004, SEC-RES-004, SEC-AUD-002, SEC-AUD-004, SEC-AUD-006, SEC-AUD-008, SEC-OUT-002, SEC-PLAT-002, SEC-PLAT-006 and SEC-PLAT-007.
 

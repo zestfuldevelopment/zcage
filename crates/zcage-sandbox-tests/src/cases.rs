@@ -28,8 +28,9 @@ use zcage_sandbox_tests::trace::{Seen, judge};
 const LIST: &str = include_str!("../../zcage-helper/sandbox-cases.txt");
 
 /// `runsc wait` can miss the status of a task that ends at once, so each one that
-/// must report its status lasts a while.
-const LAST: &str = "wait=2";
+/// must report its status lasts a while. Nothing promises how soon `runsc wait`
+/// asks, so this is far more than the 0.1 seconds that it took.
+const LAST: &str = "wait=10";
 
 struct All {
     machine: Machine,
@@ -211,6 +212,12 @@ impl All {
             lines("net").first() == Some(&"interfaces lo"),
             format!("{:?}", lines("net")),
         )
+        // Without a route both are refused at once. Silence is no refusal.
+        .and_then(|()| {
+            let refusals = &lines("net")[1..];
+            let no_route = refusals.iter().all(|l| l.ends_with("(os error 101)"));
+            want(no_route, format!("{refusals:?}"))
+        })
         .and_then(|()| refused("net", 2, "interfaces "));
         let environment = lines("env");
         let exact = has_environment(&environment, &["PATH=/", "HOME=/"], &command);
@@ -334,10 +341,10 @@ impl All {
 
     /// Expected values: `running.rs`.
     fn while_running(&mut self) -> Outcome<String> {
-        const WAIT: Duration = Duration::from_secs(5);
+        const WAIT: Duration = Duration::from_secs(20);
         let folder = self.folder("running")?;
         let seen = Mutex::new(None);
-        let command = ["/probe", "ids", "wait=5"];
+        let command = ["/probe", "ids", "wait=20"];
         let ran = self.machine.launch_and_watch(
             &Asked::new(&folder, &command),
             || (),
@@ -658,7 +665,8 @@ impl All {
         self.case("fail.after-copies", missing);
 
         let mut asked = Asked::new(&folder, &["/probe", "wait=60"]);
-        asked.limits.wall_ms = 4000;
+        // The start counts as well, and nothing promises how long that takes.
+        asked.limits.wall_ms = 15_000;
         let ran = self.launch(&asked, || ())?;
         let limit = want(
             matches!(ran.end, End::Ended(Ending::TimeLimit)),
