@@ -330,5 +330,13 @@
   {"name": "result-read-also-naming-evidence", "base": "audit-read-result-denied", "at": "/body/target/value/store", "set": "evidence-fixture", "expect": {"path": "/body/target/value/store", "keyword": "falseSchema"}},
   {"name": "evidence-read-without-object", "base": "audit-read-evidence-allowed", "at": "/body/target/value/object", "expect": {"path": "/body/target/value/object", "keyword": "required"}},
   {"name": "evidence-read-of-a-request", "base": "audit-read-evidence-allowed", "at": "/body/target/value/request_id", "set": "00000000-0000-4000-8000-000000000100", "expect": {"path": "/body/target/value/request_id", "keyword": "falseSchema"}},
-  {"name": "check-read-with-a-target", "base": "audit-read-check-allowed", "at": "/body/target", "set": {"status": "present", "value": {"request_id": "00000000-0000-4000-8000-000000000100"}, "source": "host_observed"}, "expect": {"path": "/body/target/status", "keyword": "const"}}
+  {"name": "check-read-with-a-target", "base": "audit-read-check-allowed", "at": "/body/target", "set": {"status": "present", "value": {"request_id": "00000000-0000-4000-8000-000000000100"}, "source": "host_observed"}, "expect": {"path": "/body/target/status", "keyword": "const"}},
+  {"name": "read-record-in-wrong-phase", "base": "audit-read-result-denied", "at": "/phase", "set": "intent", "expect": {"path": "/phase", "keyword": "const"}},
+  {"name": "read-record-with-caused-by", "base": "audit-read-result-denied", "at": "/caused_by", "set": {"status": "absent", "reason": "not_applicable"}, "expect": {"path": "/caused_by", "keyword": "falseSchema"}},
+  {"name": "read-record-with-where", "base": "audit-read-result-denied", "at": "/where", "set": {}, "expect": {"path": "/where", "keyword": "falseSchema"}},
+  {"name": "read-record-with-why", "base": "audit-read-result-denied", "at": "/why", "set": {}, "expect": {"path": "/why", "keyword": "falseSchema"}},
+  {"name": "read-record-with-workload-statements", "base": "audit-read-result-denied", "at": "/workload_statements", "set": {}, "expect": {"path": "/workload_statements", "keyword": "falseSchema"}},
+  {"name": "read-record-with-caller-statements", "base": "audit-read-result-denied", "at": "/caller_statements", "set": {}, "expect": {"path": "/caller_statements", "keyword": "falseSchema"}},
+  {"name": "result-read-also-naming-an-object", "base": "audit-read-result-denied", "at": "/body/target/value/object", "set": "payload-1", "expect": {"path": "/body/target/value/object", "keyword": "falseSchema"}},
+  {"name": "evidence-read-of-nothing", "base": "audit-read-evidence-allowed", "at": "/body/target", "set": {"status": "absent", "reason": "not_applicable"}, "expect": {"path": "/body/target/status", "keyword": "const"}}
 ]
