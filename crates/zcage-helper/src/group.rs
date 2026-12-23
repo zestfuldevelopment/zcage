@@ -76,17 +76,11 @@ impl Group {
         if !self.exists() {
             return Ok(());
         }
-        let deadline = Instant::now() + EMPTY_WITHIN;
-        // More than once: the kernel passes over a process that is already being
-        // ended, and one that starts itself again can look like that and live on.
-        loop {
-            fs::write(self.0.join("cgroup.kill"), "1")?;
-            if self.empties(Duration::from_millis(100))? {
-                return Ok(());
-            }
-            if Instant::now() > deadline {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
+        fs::write(self.0.join("cgroup.kill"), "1")?;
+        if self.empties(EMPTY_WITHIN)? {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::TimedOut.into())
         }
     }
 

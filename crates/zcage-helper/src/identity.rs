@@ -89,13 +89,9 @@ fn judge(
 ) -> Seen {
     let (mut servers, mut sentries) = (0, 0);
     let mut all_ready = true;
-    let mut replacing = false;
     for (process, status) in processes {
-        // One that has ended can still have a state. But the first process of a
-        // namespace looks the same for a moment while it starts itself again from
-        // another thread, as the Sentry does. If it really ended, it is gone soon.
+        // One that has ended can still have a state.
         if status.lines().any(|l| l.starts_with("State:\tZ")) {
-            replacing |= first_of_its_namespace(&status);
             continue;
         }
         see(process, &status);
@@ -110,7 +106,6 @@ fn judge(
         }
     }
     match servers > 0 && sentries == 1 {
-        _ if replacing => Seen::NotReady,
         false => Seen::Wrong,
         true if all_ready => Seen::Planned,
         true => Seen::NotReady,
@@ -207,24 +202,6 @@ mod tests {
         // What it could take back counts as well.
         let kept = last.replace(&format!("CapPrm:\t{SERVER}"), &format!("CapPrm:\t{ALL}"));
         assert_eq!(judged(&[&kept, &sentry]), Seen::NotReady);
-    }
-
-    /// Linux shows the Sentry as ended while it starts itself again.
-    #[test]
-    fn gv22_a_process_that_replaces_itself_is_waited_for() {
-        let last = process(700_000, 1, SERVER, 1, 2);
-        let sentry = process(SENTRY, 1, NONE, 0, 0);
-        let beside = process(SENTRY, 6, FIRST, 0, 0);
-        let ended = |p: &String| p.replace("S (sleeping)", "Z (zombie)");
-        assert_eq!(judged(&[&last, &ended(&sentry), &beside]), Seen::NotReady);
-        assert_eq!(judged(&[&ended(&last), &sentry]), Seen::NotReady);
-        assert_eq!(judged(&[&last, &sentry, &beside]), Seen::Planned);
-        // One that is not the first may have ended for good.
-        assert_eq!(judged(&[&last, &sentry, &ended(&beside)]), Seen::Planned);
-        // It does not come back from here, and never excuses a wrong user.
-        assert_eq!(judged(&[&last, &beside]), Seen::Wrong);
-        let root = process(0, 1, NONE, 0, 0);
-        assert_eq!(judged(&[&last, &ended(&sentry), &root]), Seen::Wrong);
     }
 
     #[test]
