@@ -28,7 +28,14 @@ fn granted(change: impl FnOnce(&mut Granted)) -> Result<(), Reason> {
 #[test]
 fn a_good_order_passes_up_to_every_cap() {
     assert_eq!(check(&order(), NOW), Ok(()));
-    assert_eq!(limits(|l| *l = CAPS), Ok(()));
+    let mut most = order();
+    most.limits = CAPS;
+    let end = NOW + u64::from(CAPS.wall_ms);
+    (
+        most.granted.expires_at_ms,
+        most.granted.requested_expires_at_ms,
+    ) = (end, end);
+    assert_eq!(check(&most, NOW), Ok(()));
 }
 
 #[test]
@@ -69,9 +76,17 @@ fn no_limit_may_be_zero_or_over_its_cap() {
 fn an_expired_grant_is_refused() {
     let end = order().granted.expires_at_ms;
     let at = |now| check(&order(), now);
-    assert_eq!(at(end - 1), Ok(()));
+    assert_eq!(at(end - 1), Err(Reason::OutlastsGrant));
     assert_eq!(at(end), Err(Reason::Expired));
     assert_eq!(at(u64::MAX), Err(Reason::Expired));
+}
+
+#[test]
+fn a_task_that_could_outlast_its_grant_is_refused() {
+    // SEC-AUTH-004: nothing would end its access when the grant expires.
+    let last = order().granted.expires_at_ms - u64::from(order().limits.wall_ms);
+    assert_eq!(check(&order(), last), Ok(()));
+    assert_eq!(check(&order(), last + 1), Err(Reason::OutlastsGrant));
 }
 
 #[test]

@@ -152,6 +152,55 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
         "other",
     );
     need(c["root"]["readonly"] == true, "GV8");
+    // Nothing that this checker does not know, at any depth that has names.
+    let known = |at: &str, names: &[&str]| {
+        let found = c.pointer(at).map(&keys).unwrap_or_default();
+        found.iter().all(|k| names.contains(&k.as_str()))
+    };
+    let deeper = [
+        ("/root", &["path", "readonly"][..]),
+        (
+            "/process",
+            &[
+                "args",
+                "capabilities",
+                "cwd",
+                "env",
+                "noNewPrivileges",
+                "rlimits",
+                "terminal",
+                "user",
+            ],
+        ),
+        (
+            "/linux",
+            &[
+                "cgroupsPath",
+                "gidMappings",
+                "namespaces",
+                "resources",
+                "seccomp",
+                "uidMappings",
+            ],
+        ),
+        ("/linux/resources", &["cpu", "devices", "memory", "pids"]),
+        ("/linux/resources/memory", &["limit", "swap"]),
+        ("/linux/resources/pids", &["limit"]),
+        ("/linux/seccomp", &["defaultAction", "syscalls"]),
+        (
+            "/process/capabilities",
+            &[
+                "ambient",
+                "bounding",
+                "effective",
+                "inheritable",
+                "permitted",
+            ],
+        ),
+    ];
+    for (at, names) in deeper {
+        need(known(at, names), "other");
+    }
 
     let p = &c["process"];
     need(
@@ -161,6 +210,14 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
     need(p["env"] == json!(["PATH=/", "HOME=/"]), "GV20");
     need(p["noNewPrivileges"] == true, "other");
     need(p["user"] == json!({ "uid": 1000, "gid": 1000 }), "other");
+    need(
+        p["cwd"] == "/" && p["args"] == json!(["/probe", "read=/in", "two words", ""]),
+        "other",
+    );
+    need(
+        p["rlimits"].as_array().is_some_and(|r| r.len() <= 2),
+        "other",
+    );
     let caps = &p["capabilities"];
     for set in [
         "bounding",
@@ -440,6 +497,32 @@ fn nothing_else_is_there() {
         mounts.push(json!({ "destination": "/host", "type": "bind", "source": "/" }));
     });
     set("other", "/linux/uidMappings/0/hostID", json!(0));
+    // A member that nobody asked for, wherever there are names.
+    for at in [
+        "",
+        "/root",
+        "/process",
+        "/process/capabilities",
+        "/linux",
+        "/linux/resources",
+        "/linux/resources/memory",
+        "/linux/resources/pids",
+        "/linux/seccomp",
+    ] {
+        takes("other", |t| {
+            let members = t.config.pointer_mut(at).unwrap().as_object_mut().unwrap();
+            members.insert("devices2".to_owned(), json!([]));
+        });
+    }
+    for (at, member) in [
+        ("/linux", "sysctl"),
+        ("/linux", "devices"),
+        ("/process", "apparmorProfile"),
+    ] {
+        takes("other", |t| {
+            t.config.pointer_mut(at).unwrap()[member] = json!({})
+        });
+    }
     set(
         "other",
         "/process/capabilities/bounding",

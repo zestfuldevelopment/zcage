@@ -19,6 +19,8 @@ run.original-unchanged      the user's folder is as before: names, content, mode
 
 # What the host sees (SEC-ISO-005, SEC-RES-001, SEC-AUD-003)
 host.limits-read-back       CPU, memory, swap and process limits are in force before the start
+host.copies-bounded         the most links with the longest targets fit the mount, and the writer keeps its memory cap
+host.streams-apart          no message of runsc is in the workload's output
 host.writer-limits          the writer is in its control group with its limits before it gets input
 host.identities             each process has the user and rights that were planned
 host.groups-empty           no process of the launch has a supplementary group
@@ -28,6 +30,7 @@ host.records-valid          the audit check accepts every record, in order, for 
 deny.policy                 a policy without the right gives no order
 deny.expired-order          expired
 deny.over-cap               over_cap
+deny.outlasts-grant         outlasts_grant, when the time limit would end after the grant does
 deny.group0-file            the launcher cannot read a file that only group 0 may read
 deny.runsc-changed          release_changed, for one byte of runsc
 deny.companion-changed      release_changed, for one byte of a program that runsc runs
