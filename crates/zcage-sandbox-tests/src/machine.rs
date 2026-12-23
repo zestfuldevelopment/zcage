@@ -264,7 +264,7 @@ impl Machine {
         command.stderr(at("the trace", File::create(&errors))?);
         let mut child = at("the tracer", command.spawn())?;
         let deadline = Instant::now() + Duration::from_secs(60);
-        while !fs::read_to_string(&output).is_ok_and(|t| t.contains("BEGIN |\n")) {
+        while !fs::read_to_string(&output).is_ok_and(|t| t.contains("BEGIN at=")) {
             let ended = at("the tracer", child.try_wait())?;
             if ended.is_some() || Instant::now() > deadline {
                 let said = fs::read_to_string(&errors).unwrap_or_default();

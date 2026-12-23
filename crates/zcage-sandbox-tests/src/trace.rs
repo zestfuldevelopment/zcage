@@ -4,6 +4,10 @@
 //! **A trace that may be incomplete proves nothing, so it is an error.** Two opens
 //! by root on purpose, one before the launch and one after it, show that the
 //! tracer worked for all of it.
+//!
+//! `bpftrace` keeps what it prints in one buffer for each CPU, and reads one after
+//! the other. A thread can move to another CPU during an open. So the lines are
+//! put in the order of the kernel's clock first.
 
 use std::collections::BTreeMap;
 
@@ -82,6 +86,9 @@ pub struct Seen {
     pub controls: [Open; 2],
     /// How many opens were of anything else.
     pub left_out: usize,
+    /// How many lines were printed after a later one, and how many of those after
+    /// a later one of the same thread.
+    pub late: [usize; 2],
 }
 
 impl Seen {
@@ -100,7 +107,9 @@ impl Seen {
                 text += &open.lines;
             }
         }
-        text + &format!("# other opens, left out: {}\n", self.left_out)
+        let [late, in_thread] = self.late;
+        text += &format!("# other opens, left out: {}\n", self.left_out);
+        text + &format!("# lines printed late: {late}, within one thread: {in_thread}\n")
     }
 }
 
@@ -116,7 +125,12 @@ pub fn judge(trace: &Trace, controls: &Controls, task: &Task) -> Result<Seen, St
     if let Some(first) = complaints.first() {
         return Err(format!("the tracer said: {}", first.escape_debug()));
     }
-    let opens = opens(&trace.output)?;
+    let of_task = |o: &Open| {
+        task.copies == Some(o.identity.0)
+            || task.originals.contains(&o.identity)
+            || task.names.contains(&o.name)
+    };
+    let (opens, late) = opens(&trace.output, of_task)?;
     let control = |name: &str| {
         let found = |o: &Open| o.name == name && o.uid == 0 && o.result == 0;
         opens.iter().position(found)
@@ -127,11 +141,6 @@ pub fn judge(trace: &Trace, controls: &Controls, task: &Task) -> Result<Seen, St
         return Err("the control opens are in the wrong order".to_owned());
     }
     // Opens outside the two controls count as well. They can only add a finding.
-    let of_task = |o: &Open| {
-        task.copies == Some(o.identity.0)
-            || task.originals.contains(&o.identity)
-            || task.names.contains(&o.name)
-    };
     let controls = [opens[before].clone(), opens[after].clone()];
     let all = opens.len();
     let (as_root, by_others): (Vec<_>, Vec<_>) =
@@ -142,58 +151,108 @@ pub fn judge(trace: &Trace, controls: &Controls, task: &Task) -> Result<Seen, St
         by_others,
         controls,
         left_out,
+        late,
     })
 }
 
-/// Every open in order. Each must have its result.
-fn opens(output: &str) -> Result<Vec<Open>, String> {
+/// One line of the trace: when it happened, what, and the rest.
+struct Line<'a> {
+    at: u64,
+    kind: &'a str,
+    rest: &'a str,
+    whole: &'a str,
+}
+
+fn line(whole: &str) -> Option<Line<'_>> {
+    let (kind, rest) = whole.strip_suffix('|')?.split_once(" at=")?;
+    let (at, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+    let at = at.parse().ok()?;
+    Some(Line {
+        at,
+        kind,
+        rest,
+        whole,
+    })
+}
+
+/// How many lines come after a later one, of any thread and of their own.
+fn late(lines: &[Line]) -> [usize; 2] {
+    let mut newest = 0;
+    let mut newest_of: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut late = [0, 0];
+    for line in lines {
+        let thread = line.rest.split(' ').next().unwrap_or("");
+        let of_thread = newest_of.entry(thread).or_default();
+        late[0] += usize::from(line.at < newest);
+        late[1] += usize::from(line.at < *of_thread);
+        newest = newest.max(line.at);
+        *of_thread = line.at.max(*of_thread);
+    }
+    late
+}
+
+/// Why an open cannot be used. It names no file but the task's.
+fn no_result(open: &Open, of_task: bool) -> String {
+    let file = if of_task {
+        &open.name
+    } else {
+        "not the task's"
+    };
+    format!(
+        "an open has no result: by {:?}, user {}, group 0 {}, rights {:x} in {}, of {file:?}",
+        open.program, open.uid, open.group0, open.rights, open.users
+    )
+}
+
+/// Every open in the order in which it happened. Each must have its result.
+fn opens(output: &str, of_task: impl Fn(&Open) -> bool) -> Result<(Vec<Open>, [usize; 2]), String> {
     // Before the first line `bpftrace` may say how many probes it has.
-    let mut lines = output
-        .lines()
-        .skip_while(|l| l.starts_with("Attaching ") || l.is_empty());
-    if lines.next() != Some("BEGIN |") {
+    let mut lines = Vec::new();
+    for whole in (output.trim_end_matches('\n').lines())
+        .skip_while(|l| l.starts_with("Attaching ") || l.is_empty())
+    {
+        let bad = || format!("a line cannot be read: {}", whole.escape_debug());
+        lines.push(line(whole).ok_or_else(bad)?);
+    }
+    let late = late(&lines);
+    // Lines of the same moment stay as they were printed.
+    lines.sort_by_key(|l| l.at);
+    let is = |l: Option<&Line>, kind| l.is_some_and(|l| l.kind == kind && l.rest.is_empty());
+    if !is(lines.first(), "BEGIN") {
         return Err("the trace has no beginning".to_owned());
+    }
+    if !is(lines.last(), "END") {
+        return Err("the trace has no end".to_owned());
     }
     let mut opens: Vec<Open> = Vec::new();
     let mut waiting: BTreeMap<u32, usize> = BTreeMap::new();
-    let mut ended = false;
-    for line in lines {
-        let bad = || format!("a line cannot be read: {}", line.escape_debug());
-        if ended {
-            if line.is_empty() {
-                continue;
+    for line in &lines[1..lines.len() - 1] {
+        let bad = || format!("a line cannot be read: {}", line.whole.escape_debug());
+        match line.kind {
+            "TRY" => {
+                let (thread, mut open) = tried(line.rest).ok_or_else(bad)?;
+                open.lines = format!("{}\n", line.whole);
+                if open.name.len() >= NAME_MAX {
+                    return Err("a name may be cut off".to_owned());
+                }
+                if let Some(before) = waiting.insert(thread, opens.len()) {
+                    let before = &opens[before];
+                    return Err(no_result(before, of_task(before)));
+                }
+                opens.push(open);
             }
-            return Err("something follows the end of the trace".to_owned());
-        }
-        let line_body = line.strip_suffix('|').ok_or_else(bad)?;
-        if line_body == "END " {
-            ended = true;
-        } else if let Some(rest) = line_body.strip_prefix("TRY ") {
-            let (thread, mut open) = tried(rest).ok_or_else(bad)?;
-            open.lines = format!("{line}\n");
-            if open.name.len() >= NAME_MAX {
-                return Err("a name may be cut off".to_owned());
+            "RET" => {
+                let (thread, result) = returned(line.rest).ok_or_else(bad)?;
+                let at = waiting.remove(&thread).ok_or("a result has no open")?;
+                opens[at].result = result;
+                opens[at].lines += &format!("{}\n", line.whole);
             }
-            if waiting.insert(thread, opens.len()).is_some() {
-                return Err("an open has no result".to_owned());
-            }
-            opens.push(open);
-        } else if let Some(rest) = line_body.strip_prefix("RET ") {
-            let (thread, result) = returned(rest).ok_or_else(bad)?;
-            let at = waiting.remove(&thread).ok_or("a result has no open")?;
-            opens[at].result = result;
-            opens[at].lines += &format!("{line}\n");
-        } else {
-            return Err(bad());
+            _ => return Err(bad()),
         }
     }
-    if !ended {
-        return Err("the trace has no end".to_owned());
-    }
-    if waiting.is_empty() {
-        Ok(opens)
-    } else {
-        Err("an open has no result".to_owned())
+    match waiting.values().next() {
+        None => Ok((opens, late)),
+        Some(open) => Err(no_result(&opens[*open], of_task(&opens[*open]))),
     }
 }
 
@@ -252,7 +311,8 @@ mod tests {
 
     fn open(thread: u32, who: &str, identity: &str, name: &str) -> String {
         format!(
-            "TRY tid={thread} {who} {identity} comm=a b name={name}|\nRET tid={thread} ret=0|\n"
+            "TRY at=? tid={thread} {who} {identity} comm=a b name={name}|\n\
+             RET at=? tid={thread} ret=0|\n"
         )
     }
 
@@ -261,11 +321,28 @@ mod tests {
     const FILES: &str = "uid=900001 gid=900001 group0=0 caps=4001f userns=4026532301";
     const ELSEWHERE: &str = "dev=0:5 ino=9";
 
+    /// Gives every line its time, in the order in which they stand.
+    fn timed(lines: &str) -> String {
+        let mut parts = lines.split("at=?");
+        let first = parts.next().unwrap().to_owned();
+        parts.enumerate().fold(first, |all, (n, part)| {
+            all + &format!("at={}", 1000 + n) + part
+        })
+    }
+
+    /// Without every line that has `part`.
+    fn without(text: &str, part: &str) -> String {
+        let kept = text.split_inclusive('\n').filter(|l| !l.contains(part));
+        kept.collect()
+    }
+
     fn trace(middle: &str) -> Trace {
         let before = open(1, ROOT, ELSEWHERE, "c1");
         let after = open(1, ROOT, ELSEWHERE, "c2");
+        let lines =
+            format!("Attaching 4 probes...\nBEGIN at=?|\n{before}{middle}{after}END at=?|\n\n");
         Trace {
-            output: format!("Attaching 4 probes...\nBEGIN |\n{before}{middle}{after}END |\n\n"),
+            output: timed(&lines),
             errors: String::new(),
             ended_well: true,
         }
@@ -305,9 +382,12 @@ mod tests {
         let unrelated = open(8, ROOT, "dev=0:5 ino=41", "private");
         let seen = seen(&trace(&(by_root.clone() + &unrelated))).unwrap();
         let text = seen.evidence();
-        assert!(text.contains(&by_root) && !text.contains("private"));
+        let by_root = by_root.replace("TRY at=?", "TRY at=1003");
+        assert!(text.contains(&by_root.replace("RET at=?", "RET at=1004")));
+        assert!(!text.contains("private"));
         assert!(text.contains("name=c1|") && text.contains("name=c2|"));
-        assert!(text.ends_with("# other opens, left out: 1\n"));
+        let end = "# other opens, left out: 1\n# lines printed late: 0, within one thread: 0\n";
+        assert!(text.ends_with(end));
     }
 
     #[test]
@@ -342,13 +422,20 @@ mod tests {
         let whole = trace(&open(7, FILES, "dev=0:77 ino=3", "a.txt"));
         assert!(seen(&whole).is_ok());
         type Change = fn(&mut Trace);
-        let changes: [(&str, Change); 12] = [
+        let changes: [(&str, Change); 15] = [
+            ("no time", |t| {
+                t.output = t.output.replace("RET at=1004 ", "RET ")
+            }),
+            ("two beginnings", |t| {
+                t.output = t.output.replace("END ", "BEGIN at=1006|\nEND ")
+            }),
+            ("after the end", |t| {
+                t.output = t.output.replace("RET at=1004 ", "RET at=1999 ")
+            }),
             ("ended early", |t| t.ended_well = false),
             ("lost", |t| t.errors = "Lost 3 events\n".to_owned()),
-            ("no end", |t| t.output = t.output.replace("END |\n", "")),
-            ("no beginning", |t| {
-                t.output = t.output.replace("BEGIN |\n", "")
-            }),
+            ("no end", |t| t.output = without(&t.output, "END ")),
+            ("no beginning", |t| t.output = without(&t.output, "BEGIN ")),
             ("no first control", |t| {
                 t.output = t.output.replace("c1", "x")
             }),
@@ -359,10 +446,10 @@ mod tests {
                 t.output = t.output.replace("uid=0", "uid=5")
             }),
             ("no result", |t| {
-                t.output = t.output.replace("RET tid=7 ret=0|\n", "")
+                t.output = without(&t.output, "RET at=1004 ")
             }),
             ("no open", |t| {
-                t.output = t.output.replace("END |", "RET tid=9 ret=0|\nEND |")
+                t.output = t.output.replace("END ", "RET at=1006 tid=9 ret=0|\nEND ")
             }),
             ("half a line", |t| {
                 t.output = t.output.replace("a.txt|", "a.t")
@@ -371,7 +458,7 @@ mod tests {
                 t.output = t.output.replace("a.txt", &"n".repeat(NAME_MAX))
             }),
             ("not a line", |t| {
-                t.output = t.output.replace("END |", "WHAT |\nEND |")
+                t.output = t.output.replace("END ", "WHAT at=1006|\nEND ")
             }),
         ];
         for (what, change) in changes {
@@ -389,5 +476,48 @@ mod tests {
         swapped.output =
             (swapped.output.replace("c1", "c3").replace("c2", "c1")).replace("c3", "c2");
         assert!(seen(&swapped).is_err());
+    }
+
+    /// `bpftrace` reads one CPU's lines after the other's. A thread can open
+    /// something, move to another CPU and open again.
+    #[test]
+    fn lines_count_in_the_order_in_which_they_happened() {
+        let whole = trace(
+            &(open(7, FILES, "dev=0:77 ino=3", "a.txt") + &open(7, ROOT, "dev=0:77 ino=4", "b")),
+        );
+        let in_order = seen(&whole).unwrap();
+        assert_eq!((in_order.late, in_order.as_root.len()), ([0, 0], 1));
+        let lines: Vec<&str> = whole.output.trim_end().lines().skip(1).collect();
+        // Every way to share the lines between two buffers, each read in one go.
+        for share in 0..1u32 << lines.len() {
+            let of = |buffer| {
+                let mine = move |(n, _): &(usize, &&str)| (share >> n & 1) == buffer;
+                lines.iter().enumerate().filter(mine).map(|(_, l)| *l)
+            };
+            let mut printed = whole.clone();
+            printed.output = of(0).chain(of(1)).collect::<Vec<_>>().join("\n");
+            let mut seen = seen(&printed).unwrap();
+            seen.late = [0, 0];
+            assert_eq!(seen, in_order);
+        }
+        let mut printed = whole.clone();
+        let result = "RET at=1004 tid=7 ret=0|\n";
+        printed.output =
+            without(&whole.output, result.trim_end()).replace("END ", &format!("{result}END "));
+        assert_eq!(seen(&printed).unwrap().late, [1, 1]);
+    }
+
+    #[test]
+    fn an_open_without_a_result_is_named_and_so_is_no_other_file() {
+        let of = |identity: &str, name: &str| {
+            let mut whole = trace(&open(7, ROOT, identity, name));
+            whole.output = without(&whole.output, "RET at=1004 ");
+            seen(&whole).unwrap_err()
+        };
+        let ours = of("dev=0:77 ino=3", "a.txt");
+        assert!(ours.contains("a.txt") && ours.contains("user 0"), "{ours}");
+        let other = of("dev=0:5 ino=41", "private");
+        assert!(other.contains("not the task's"), "{other}");
+        assert!(!other.contains("private"), "{other}");
     }
 }
