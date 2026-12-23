@@ -282,7 +282,18 @@ Started directly by the helper, `runsc` and, without a user namespace, its gofer
 2. The copy goes on a filesystem in memory that cannot swap (`noswap`: if the kernel refuses it, nothing starts. Linux has had it since 6.4, which is only a hint), made for the task, inside a folder that only root and the file server's group can enter. A user ID from the task's own range writes it, so no two tasks share a writer. That ID is never the file server's, the sandbox's or the caller's. The copies are readable by all who can enter the folder. When the writer has gone, the helper makes the whole filesystem read-only, not only one mount of it, repeating `noswap`, so nobody but root can change the copies. Root does not take ownership of them, because changing their owner would make root open task folders.
 3. The sandbox gets only the copies. The originals are never named in the spec, and neither is `/proc/<pid>/fd/<n>`.
 
-In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. **That result does not cover this ownership.** The trial's copies were owned by root, and nothing was remounted, so **the design above is untested.** The [ZB-M1 plan](../design/zb-m1-plan.md#1-how-copies-are-made) says how folders, links, special files, large inputs and inputs that change while they are copied are handled, and who deletes the copies.
+In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. **That result does not cover this ownership.** The trial's copies were owned by root, and nothing was remounted, so the trial did not test the design above. The [ZB-M1 plan](../design/zb-m1-plan.md#1-how-copies-are-made) says how folders, links, special files, large inputs and inputs that change while they are copied are handled, and who deletes the copies.
+
+**The first two runs of the real helper,** on 23 December 2026, were tests of a pull request on GitHub's `ubuntu-24.04` and `ubuntu-24.04-arm` machines. Both CPUs gave the same results. They are not evidence for any requirement.
+
+| Run | Cases passed | What failed |
+| --- | --- | --- |
+| [First](https://github.com/zestfuldevelopment/zcage/actions/runs/51434999565) | 31 of 42 | `runsc` left a mount that the helper did not know about ([GV21](#gvisor)), and the helper said that nothing was left. The other 10 failures were mistakes in the tests, so this run did not answer who opens task files |
+| [Second](https://github.com/zestfuldevelopment/zcage/actions/runs/51435721590) | 39 of 42 | **Root opened the top folder of the copies' filesystem once in each traced launch.** It was the helper and not `runsc`. No trace showed `runsc` opening a task file with root's user, group or power |
+
+The helper's own open came from `fsmount`, which returns a handle to the new filesystem. The filesystem was still empty. We did not make an exception for it in the trace, because one exception makes the next one easier to miss. **The helper now uses the older `mount` call, which returns no handle, so that root has nothing to open.** It asks for `noswap` separately first, on a filesystem that it never mounts, to keep that reason apart from other failures.
+
+**Limit of the trace:** it sees opens of files in memory, where the tests keep the originals and the copies. It does not see access checks or reading a link.
 
 **The trial must prove the condition.** Trace every open of a task file by every process, the helper included. Start before the helper first touches an input, and stop after teardown is complete. A trace that starts at `create` would miss files the helper had already opened. For each open, record the process, the resolved file and the effective authority. Where an open handle is passed on, record who first opened it and show that no privileged process reopens the file.
 

@@ -390,7 +390,7 @@ impl Task {
 
         let page = rustix::param::page_size() as u64;
         let room = mount::room(&launch.limits, page);
-        let top = mount::make(&self.copies(), self.ids.writer, room)?;
+        mount::make(&self.copies(), self.ids.writer, room)?;
         self.mounted = true;
         self.is_mounted_as_asked(room, false)?;
 
@@ -407,11 +407,12 @@ impl Task {
         }
 
         // The writer starts in the helper's folder, which is the copies for just
-        // that long. So no path to it is ever opened.
+        // that long. Changing to a folder opens nothing, and only root can change
+        // what this path leads to.
         let (input, to_writer) = io::pipe().map_err(host("a pipe"))?;
         let entries = launch.limits.input_entries.to_string();
         let bytes = launch.limits.input_bytes.to_string();
-        rustix::process::fchdir(top.as_fd()).map_err(|e| host("the copies")(e.into()))?;
+        std::env::set_current_dir(self.copies()).map_err(host("the copies"))?;
         let spawned = Command::new(Path::new(INSTALLED).join("own/zcage-copy-writer"))
             .args([entries, bytes])
             .env_clear()
@@ -423,7 +424,6 @@ impl Task {
             .stderr(Stdio::null())
             .spawn();
         std::env::set_current_dir("/").map_err(host("a folder"))?;
-        drop(top);
         let mut writer = spawned.map_err(host("the writer"))?;
 
         // The helper still has the only sending end, so the writer has nothing
@@ -463,7 +463,7 @@ impl Task {
 
     fn is_mounted_as_asked(&self, room: mount::Room, sealed: bool) -> Result<(), Reason> {
         let text = fs::read_to_string("/proc/self/mountinfo").map_err(host("the mounts"))?;
-        let as_asked = mount::is_as_asked(&text, &self.copies(), room, sealed);
+        let as_asked = mount::is_as_asked(&text, &self.copies(), self.ids.writer, room, sealed);
         let reason = if sealed {
             Reason::CopiesNotSealed
         } else {

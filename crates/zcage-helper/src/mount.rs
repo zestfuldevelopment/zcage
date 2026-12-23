@@ -6,11 +6,11 @@
 use rustix::fs::CWD;
 use rustix::io::Errno;
 use rustix::mount::{
-    FsMountFlags, FsOpenFlags, FsPickFlags, MountAttrFlags, MoveMountFlags, UnmountFlags,
-    fsconfig_create, fsconfig_reconfigure, fsconfig_set_flag, fsconfig_set_string, fsmount, fsopen,
-    fspick, move_mount, unmount,
+    FsOpenFlags, FsPickFlags, MountFlags, UnmountFlags, fsconfig_reconfigure, fsconfig_set_flag,
+    fsopen, fspick, mount, unmount,
 };
-use std::os::fd::{AsFd, OwnedFd};
+use std::ffi::CString;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::thread::sleep;
@@ -43,30 +43,33 @@ pub fn writer_memory(room: Room) -> u64 {
     room.bytes + room.entries * PER_ENTRY + PROGRAM
 }
 
-/// Mounts a new filesystem on `at` for the user `writer`, and returns a handle to
-/// its top that cannot read it.
+/// Mounts a new filesystem on `at` for the user `writer`.
 ///
-/// Trying is the test for `noswap`. The kernel refuses it if it is too old, and
-/// anywhere but on the host itself.
-pub fn make(at: &Path, writer: u32, room: Room) -> Result<OwnedFd, Reason> {
+/// This uses the older `mount` call on purpose. The newer `fsmount` returns a
+/// handle, and for that the kernel opens the top folder as root. The trace of the
+/// second sandbox run showed it.
+///
+/// `at` is a path, and `mount` would follow a link there. **Only root can change
+/// the folder that it is in,** so nobody can put anything else in its place.
+pub fn make(at: &Path, writer: u32, room: Room) -> Result<(), Reason> {
+    can_do_without_swap()?;
+    let guards = MountFlags::NOSUID | MountFlags::NODEV;
+    let options = CString::new(asked(writer, room)).map_err(|_| Reason::HostFailure)?;
+    // Never tried again without `noswap`.
+    mount("tmpfs", at, "tmpfs", guards, options.as_c_str()).map_err(failed)
+}
+
+fn asked(writer: u32, room: Room) -> String {
+    let Room { bytes, entries } = room;
+    format!("size={bytes},nr_inodes={entries},mode=0755,uid={writer},gid={writer},noswap")
+}
+
+/// Offers `noswap` to a filesystem that is never made or mounted. The kernel
+/// refuses it if it is too old, and anywhere but on the host itself. `mount` gives
+/// one error for every bad option, so this is what tells the reason.
+fn can_do_without_swap() -> Result<(), Reason> {
     let fs = fsopen("tmpfs", FsOpenFlags::FSOPEN_CLOEXEC).map_err(failed)?;
-    let owner = writer.to_string();
-    for (key, value) in [
-        ("size", room.bytes.to_string()),
-        ("nr_inodes", room.entries.to_string()),
-        ("mode", "0755".to_owned()),
-        ("uid", owner.clone()),
-        ("gid", owner),
-    ] {
-        fsconfig_set_string(fs.as_fd(), key, value).map_err(failed)?;
-    }
-    fsconfig_set_flag(fs.as_fd(), "noswap").map_err(|_| Reason::Noswap)?;
-    fsconfig_create(fs.as_fd()).map_err(failed)?;
-    let guards = MountAttrFlags::MOUNT_ATTR_NOSUID | MountAttrFlags::MOUNT_ATTR_NODEV;
-    let top = fsmount(fs.as_fd(), FsMountFlags::FSMOUNT_CLOEXEC, guards).map_err(failed)?;
-    let from = MoveMountFlags::MOVE_MOUNT_F_EMPTY_PATH;
-    move_mount(top.as_fd(), c"", CWD, at, from).map_err(failed)?;
-    Ok(top)
+    fsconfig_set_flag(fs.as_fd(), "noswap").map_err(|_| Reason::Noswap)
 }
 
 /// Makes the whole filesystem read-only, not only this one mount of it. The
@@ -136,14 +139,15 @@ pub fn options<'a>(mountinfo: &'a str, at: &Path) -> Option<(Vec<&'a str>, Vec<&
 }
 
 /// Whether what the kernel shows is what was asked for, sealed or not.
-pub fn is_as_asked(mountinfo: &str, at: &Path, room: Room, sealed: bool) -> bool {
+pub fn is_as_asked(mountinfo: &str, at: &Path, writer: u32, room: Room, sealed: bool) -> bool {
     let Some((whole, mount)) = options(mountinfo, at) else {
         return false;
     };
     let size = format!("size={}k", room.bytes / 1024);
     let entries = format!("nr_inodes={}", room.entries);
+    let (user, group) = (format!("uid={writer}"), format!("gid={writer}"));
     let access = if sealed { "ro" } else { "rw" };
-    [access, "noswap", &size, &entries]
+    [access, "noswap", "mode=755", &size, &entries, &user, &group]
         .iter()
         .all(|o| whole.contains(o))
         && ["nosuid", "nodev"].iter().all(|o| mount.contains(o))
@@ -157,10 +161,16 @@ mod tests {
         bytes: 1 << 20,
         entries: 101,
     };
-    const LINE: &str = "99 25 0:55 / /run/zcage/tasks/1/copies rw,nosuid,nodev,relatime shared:9 - tmpfs none rw,size=1024k,nr_inodes=101,uid=9,gid=9,noswap,inode64\n";
+    const LINE: &str = "99 25 0:55 / /run/zcage/tasks/1/copies rw,nosuid,nodev,relatime shared:9 - tmpfs none rw,size=1024k,nr_inodes=101,mode=755,uid=9,gid=9,noswap,inode64\n";
 
     fn shown(text: &str, sealed: bool) -> bool {
-        is_as_asked(text, Path::new("/run/zcage/tasks/1/copies"), ROOM, sealed)
+        is_as_asked(
+            text,
+            Path::new("/run/zcage/tasks/1/copies"),
+            9,
+            ROOM,
+            sealed,
+        )
     }
 
     #[test]
@@ -176,6 +186,9 @@ mod tests {
             ",noswap",
             ",nr_inodes=101",
             "size=1024k,",
+            ",mode=755",
+            ",uid=9",
+            ",gid=9",
             ",nosuid",
             ",nodev",
         ] {
@@ -203,6 +216,14 @@ mod tests {
         assert!(!shown(&LINE.repeat(2), false));
         assert!(!shown(&LINE.replace("/1/copies", "/2/copies"), false));
         assert!(!shown(&LINE.replace("- tmpfs", "- ext4"), false));
+    }
+
+    #[test]
+    fn nothing_is_left_out_of_the_mount() {
+        assert_eq!(
+            asked(9, ROOM),
+            "size=1048576,nr_inodes=101,mode=0755,uid=9,gid=9,noswap"
+        );
     }
 
     #[test]
