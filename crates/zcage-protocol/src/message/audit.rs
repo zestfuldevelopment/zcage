@@ -1,4 +1,5 @@
-//! What a producer of audit records says to the collector (SEC-AUD-002).
+//! What a producer of audit records says to the collector (SEC-AUD-002), and
+//! what the collector answers.
 //!
 //! A message holds only what its sender may say. Who sent it, when it arrived
 //! and where it stands in the log are the collector's to add, so there is no
@@ -7,7 +8,7 @@
 //! **Unfinished.** A decision, an intent and a refusal have no message yet.
 
 use super::{Fields, Label, Out, RULES_MAX, Unread, decode, read_message};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::time::Duration;
 
 /// The largest sequence number that the audit format takes.
@@ -20,6 +21,10 @@ const SESSION_CLOSED: u8 = 2;
 const TIME_LIMIT: u8 = 3;
 const OUTCOME: u8 = 4;
 const WORKLOAD_STARTED: u8 = 5;
+
+const KEPT: u8 = 1;
+const CONFLICTING: u8 = 2;
+const REFUSED: u8 = 3;
 
 /// One event of the sender's session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,6 +239,93 @@ pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
         })
     })?;
     said.is_sound().then_some(said).ok_or(Unread::Invalid)
+}
+
+/// What the collector says to each message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The record is on disk, now or from when it was sent before.
+    Kept,
+    /// It is on disk, and so is another record of the same user's under its
+    /// event ID that says something else.
+    Conflicting,
+    /// Nothing was written.
+    Refused(Why),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The helper's socket, and the sender is not root.
+    NotRoot,
+    /// The launcher's socket, and the sender is root. `zcage` is not for root.
+    Root,
+    /// This socket does not take this message.
+    WrongSocket,
+    /// Not a message.
+    Invalid,
+    /// Too many connections are open.
+    Busy,
+    /// The store is missing, of an unknown format or unreadable.
+    StoreUnknown,
+    /// The record could not be made durable. It may be sent again.
+    NotKept,
+    /// The collector is stopping.
+    Stopping,
+}
+
+/// In the order of their codes, from 1.
+const WHY: [Why; 8] = [
+    Why::NotRoot,
+    Why::Root,
+    Why::WrongSocket,
+    Why::Invalid,
+    Why::Busy,
+    Why::StoreUnknown,
+    Why::NotKept,
+    Why::Stopping,
+];
+
+/// The whole answer, its length included.
+pub fn encode_answer(answer: Answer) -> Vec<u8> {
+    let body: &[u8] = match answer {
+        Answer::Kept => &[KEPT],
+        Answer::Conflicting => &[CONFLICTING],
+        Answer::Refused(why) => {
+            let at = WHY.iter().position(|w| *w == why);
+            &[REFUSED, at.map_or(0, |at| at as u8 + 1)]
+        }
+    };
+    // At most two bytes.
+    let mut message = vec![0, 0, 0, body.len() as u8];
+    message.extend(body);
+    message
+}
+
+pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
+    let body = read_message(from)?;
+    decode(&body, |kind, f| match kind {
+        KEPT => Some(Answer::Kept),
+        CONFLICTING => Some(Answer::Conflicting),
+        REFUSED => {
+            let at = usize::from(f.byte()?).checked_sub(1)?;
+            WHY.get(at).copied().map(Answer::Refused)
+        }
+        _ => None,
+    })
+}
+
+/// Sends one message and reads the answer. An error means that nothing is known
+/// about the record, and the same message may be sent again.
+pub fn tell(to: &mut (impl Read + Write), said: &Said) -> io::Result<Answer> {
+    let bytes = encode(said)?;
+    // A collector that refuses the sender answers without reading, so the
+    // answer is read even if the message could not be written.
+    let sent = to.write_all(&bytes);
+    match (read_answer(to), sent) {
+        (Ok(answer), _) => Ok(answer),
+        (Err(_), Err(e)) => Err(e),
+        (Err(e), Ok(())) => Err(io::Error::other(format!("no answer: {e:?}"))),
+    }
 }
 
 impl Out {

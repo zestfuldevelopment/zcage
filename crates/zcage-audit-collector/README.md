@@ -2,15 +2,48 @@
 
 Builds zcage's audit records from what producers say (SEC-AUD-002).
 
-**Unfinished.** There is no service yet: it opens no socket and writes no store.
-The records of a decision, an intent, a refusal and a read have no message yet.
+**Unfinished.** There is a service in the library but no program, and nothing
+runs it. The records of a decision, an intent, a refusal and a read have no
+message yet.
 
 ## Who says what
+
+There are two sockets, and a role comes from the socket and the user together:
+
+| Socket | Who may use it | What it takes |
+| --- | --- | --- |
+| The helper's | Root only | Session start and end, workload start, time limit, outcome |
+| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end |
 
 A producer sends a message of [`zcage_protocol::message::audit`](../zcage-protocol/src/message/audit.rs).
 It holds only what its sender may say. The collector adds the sender's role,
 when the message arrived and where the record stands in the log. The collector's
 own session has no message, so nobody else can claim its role.
+
+## The service
+
+Each message is answered before the next is read. `Kept` means the record is on
+disk. A store that is missing or not understood is left as it is, and every
+message is refused.
+
+| Limit | Value |
+| --- | --- |
+| A message, from its first byte to its last | 5 s |
+| A launcher's connection that says nothing | 5 s |
+| Open connections of the launcher's socket, and of them for one user | 64 and 8 |
+| Open connections of the helper's socket | 256 |
+
+A stop lets a record that is being written finish and be answered, and then ends
+the collector's session.
+
+Not done here:
+
+- **The sockets.** The caller makes them, so their folder, owners and modes are
+  the installer's work. Only root may be able to change their folder.
+- **A program,** and stopping it on a signal. After a failed sync the store takes
+  nothing more, and the program should then end.
+- **A limit on how much one user writes.** That is the plan's P10.
+- **The user of a peer on systems other than Linux.**
 
 ## Why the records fit the schema
 

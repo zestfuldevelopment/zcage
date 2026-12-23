@@ -1,0 +1,465 @@
+//! SEC-AUD-002 and SEC-AUD-004: what the collector takes from its two sockets
+//! and what it leaves in the store. The users of the peers are made up.
+#![cfg(unix)]
+
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
+use zcage_audit_store::{Error, Report, Store, check};
+use zcage_protocol::message::Label;
+use zcage_protocol::message::audit::{
+    Answer, Event, Launched, Outcome, Said, Why, encode, read_answer, tell,
+};
+
+const ROOT: u32 = 0;
+const USER: u32 = 1001;
+const KEPT: Answer = Answer::Kept;
+
+/// A folder for one test, with a new store in it. Short, as a socket's path is.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("zc-c-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        Store::init(&path.join("s")).unwrap();
+        Folder(path)
+    }
+
+    fn store(&self) -> PathBuf {
+        self.0.join("s")
+    }
+
+    fn report(&self) -> Report {
+        check(&self.store()).unwrap()
+    }
+
+    /// The records of the first segment, read without the store's crate.
+    fn records(&self) -> Vec<serde_json::Value> {
+        let bytes = fs::read(self.store().join("segment-0000000000000001")).unwrap();
+        let mut rest = &bytes[84..];
+        let mut records = Vec::new();
+        while !rest.is_empty() {
+            let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            records.push(serde_json::from_slice(&rest[12..12 + length]).unwrap());
+            rest = &rest[12 + length + 32..];
+        }
+        records
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A collector over a folder. The next peer to connect is `user`.
+struct Collector {
+    running: Running,
+    helper: PathBuf,
+    launcher: PathBuf,
+    user: Arc<AtomicU32>,
+}
+
+fn sockets(folder: &Folder) -> (Sockets, PathBuf, PathBuf) {
+    let bind = |name| {
+        let path = folder.0.join(name);
+        let _ = fs::remove_file(&path);
+        (UnixListener::bind(&path).unwrap(), path)
+    };
+    let (helper, helper_path) = bind("h");
+    let (launcher, launcher_path) = bind("l");
+    (Sockets { helper, launcher }, helper_path, launcher_path)
+}
+
+fn try_start(folder: &Folder, limits: Limits) -> Result<Collector, Error> {
+    let (sockets, helper, launcher) = sockets(folder);
+    let user = Arc::new(AtomicU32::new(ROOT));
+    let next = user.clone();
+    let user_of: UserOf = Box::new(move |_| Ok(next.load(Ordering::SeqCst)));
+    let host = Label::new("host-fixture").unwrap();
+    let running = start(&folder.store(), sockets, host, user_of, limits)?;
+    Ok(Collector {
+        running,
+        helper,
+        launcher,
+        user,
+    })
+}
+
+/// Longer than a busy runner needs, and short enough to wait for.
+fn short() -> Limits {
+    Limits {
+        message: Duration::from_millis(500),
+        launcher_idle: Duration::from_millis(500),
+        ..Limits::default()
+    }
+}
+
+fn patient() -> Limits {
+    Limits {
+        launcher_idle: Duration::from_secs(60),
+        ..Limits::default()
+    }
+}
+
+fn connect(path: &PathBuf) -> UnixStream {
+    let stream = UnixStream::connect(path).unwrap();
+    // macOS refuses this if the collector has refused and closed already, and
+    // then a read does not wait.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    stream
+}
+
+impl Collector {
+    fn helper(&self) -> UnixStream {
+        self.user.store(ROOT, Ordering::SeqCst);
+        connect(&self.helper)
+    }
+
+    /// A connection of the launcher's socket, once the collector has seen who it
+    /// is from: a message is answered.
+    fn launcher(&self, user: u32) -> (UnixStream, Answer) {
+        self.user.store(user, Ordering::SeqCst);
+        let mut stream = connect(&self.launcher);
+        let answer = tell(
+            &mut stream,
+            &said(u128::from(user) << 64, 1, Event::SessionStarted),
+        );
+        (stream, answer.unwrap())
+    }
+
+    fn stop(self) {
+        self.running.stop().unwrap();
+    }
+}
+
+fn said(event_id: u128, sequence: u64, event: Event) -> Said {
+    Said {
+        event_id,
+        epoch: event_id >> 64 << 64 | 0x900,
+        sequence,
+        at: Duration::from_secs(1_767_225_600),
+        event,
+    }
+}
+
+fn outcome(sequence: u64, code: u8) -> Event {
+    let launch = Launched {
+        request_id: 0x100,
+        caller: USER,
+        parent: 0x301,
+        workload: 0x203,
+        sandbox: 0x204,
+        gvisor: Label::new("release-20261222.0").unwrap(),
+        policy_revision: [0xa1; 32],
+        rules: Vec::new(),
+    };
+    Event::Outcome {
+        launch,
+        intent: 0x102 + u128::from(sequence),
+        outcome: Outcome::Exited {
+            started: Duration::from_secs(1_767_225_600),
+            ended: Duration::from_secs(1_767_225_601),
+            code,
+        },
+    }
+}
+
+/// The other side has closed, having said nothing more. It is a reset if it
+/// closed without reading what was sent to it.
+fn closed(stream: &mut UnixStream) -> bool {
+    match stream.read(&mut [0; 16]) {
+        Ok(read) => read == 0,
+        Err(e) => e.kind() == ErrorKind::ConnectionReset,
+    }
+}
+
+#[test]
+fn a_record_is_acknowledged_when_stored_and_one_sent_again_is_one_event() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let started = said(1, 1, Event::SessionStarted);
+    let mut helper = collector.helper();
+    assert_eq!(tell(&mut helper, &started).unwrap(), KEPT);
+    let exit = said(2, 2, outcome(2, 7));
+    assert_eq!(tell(&mut helper, &exit).unwrap(), KEPT);
+    assert_eq!(folder.records().len(), 3);
+    // On another connection, as from a spool.
+    let mut again = collector.helper();
+    assert_eq!(tell(&mut again, &exit).unwrap(), KEPT);
+    assert_eq!(folder.records().len(), 3);
+    let other = said(2, 2, outcome(2, 8));
+    assert_eq!(tell(&mut again, &other).unwrap(), Answer::Conflicting);
+    assert_eq!(folder.records().len(), 4);
+    collector.stop();
+    let report = folder.report();
+    assert_eq!(report.records, 5);
+    assert_eq!(report.conflicts.len(), 1);
+}
+
+#[test]
+fn each_socket_admits_its_own_users_and_takes_its_own_messages() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let (mut root, answer) = collector.launcher(ROOT);
+    assert_eq!(answer, Answer::Refused(Why::Root));
+    assert!(closed(&mut root));
+
+    collector.user.store(USER, Ordering::SeqCst);
+    let mut user = connect(&collector.helper);
+    let started = said(1, 1, Event::SessionStarted);
+    let answer = tell(&mut user, &started).unwrap();
+    assert_eq!(answer, Answer::Refused(Why::NotRoot));
+
+    let (mut launcher, answer) = collector.launcher(USER);
+    assert_eq!(answer, KEPT);
+    let exit = said(2, 2, outcome(2, 7));
+    let answer = tell(&mut launcher, &exit).unwrap();
+    assert_eq!(answer, Answer::Refused(Why::WrongSocket));
+    let end = said(u128::from(USER) << 64 | 1, 2, Event::SessionClosed);
+    assert_eq!(tell(&mut launcher, &end).unwrap(), KEPT);
+    collector.stop();
+
+    let report = folder.report();
+    assert!(report.complete(), "{report}");
+    let roles: Vec<_> = report
+        .sessions
+        .iter()
+        .map(|s| (&*s.role, s.sender))
+        .collect();
+    let me = rustix::process::geteuid().as_raw();
+    assert_eq!(roles, [("collector", me), ("launcher", USER)]);
+}
+
+#[test]
+fn a_peer_whose_user_cannot_be_known_is_not_answered() {
+    let folder = Folder::new();
+    let (sockets, helper, _) = sockets(&folder);
+    let user_of: UserOf = Box::new(|_| Err(std::io::Error::other("no credentials")));
+    let host = Label::new("host-fixture").unwrap();
+    let running = start(&folder.store(), sockets, host, user_of, patient()).unwrap();
+    let mut peer = connect(&helper);
+    assert!(tell(&mut peer, &said(1, 1, Event::SessionStarted)).is_err());
+    running.stop().unwrap();
+    assert_eq!(folder.report().records, 2);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_kernel_names_the_peers_user() {
+    let (one, _other) = UnixStream::pair().unwrap();
+    let user = zcage_audit_collector::service::user_of(&one).unwrap();
+    assert_eq!(user, rustix::process::geteuid().as_raw());
+}
+
+#[test]
+fn a_stalled_message_is_dropped_and_holds_nobody_up() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, short()).unwrap();
+    let message = encode(&said(1, 1, Event::SessionStarted)).unwrap();
+    let mut half = collector.helper();
+    half.write_all(&message[..message.len() / 2]).unwrap();
+    let mut other = collector.helper();
+    let answer = tell(&mut other, &said(2, 1, Event::SessionStarted)).unwrap();
+    assert_eq!(answer, KEPT);
+    assert!(closed(&mut half));
+    // The helper may be silent for longer than a message may take.
+    thread::sleep(Duration::from_millis(700));
+    let exit = said(3, 2, outcome(2, 7));
+    assert_eq!(tell(&mut other, &exit).unwrap(), KEPT);
+
+    // A byte now and then does not put the end off.
+    let mut slow = collector.helper();
+    let begun = Instant::now();
+    for byte in message.chunks(1) {
+        if slow.write_all(byte).is_err() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(begun.elapsed() < Duration::from_millis(100) * message.len() as u32);
+    assert!(!matches!(read_answer(&mut slow), Ok(KEPT)));
+
+    // A launcher may not be silent for long, or it keeps a place.
+    let (mut launcher, _) = collector.launcher(USER);
+    assert!(closed(&mut launcher));
+    collector.stop();
+    assert_eq!(folder.report().records, 5);
+}
+
+#[test]
+fn what_is_not_a_message_is_refused_and_ends_the_connection() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    for bytes in [&[0, 0, 0, 0][..], &[255, 255, 255, 255], &[0, 0, 0, 1, 99]] {
+        let mut peer = collector.helper();
+        peer.write_all(bytes).unwrap();
+        let answer = read_answer(&mut peer).unwrap();
+        assert_eq!(answer, Answer::Refused(Why::Invalid), "{bytes:?}");
+        assert!(closed(&mut peer));
+    }
+    collector.stop();
+    assert_eq!(folder.report().records, 2);
+}
+
+#[test]
+fn one_who_connects_many_times_keeps_only_its_own_places() {
+    let folder = Folder::new();
+    let limits = Limits {
+        helpers: 1,
+        launchers: 3,
+        each_user: 2,
+        ..patient()
+    };
+    let collector = try_start(&folder, limits).unwrap();
+    let busy = Answer::Refused(Why::Busy);
+    let held: Vec<_> = (0..2).map(|_| collector.launcher(USER)).collect();
+    assert!(held.iter().all(|(_, answer)| *answer == KEPT));
+    for _ in 0..50 {
+        assert_eq!(collector.launcher(USER).1, busy);
+    }
+    let second = collector.launcher(USER + 1);
+    assert_eq!(second.1, KEPT);
+    assert_eq!(collector.launcher(USER + 2).1, busy);
+    // No user takes a place of the helper's.
+    let mut helper = collector.helper();
+    let started = said(1, 1, Event::SessionStarted);
+    assert_eq!(tell(&mut helper, &started).unwrap(), KEPT);
+    let mut extra = collector.helper();
+    assert_eq!(tell(&mut extra, &started).unwrap(), busy);
+    // A place that is given up can be taken again.
+    drop(held);
+    let begun = Instant::now();
+    while collector.launcher(USER).1 != KEPT {
+        assert!(begun.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(10));
+    }
+    collector.stop();
+}
+
+#[test]
+fn a_stop_ends_with_the_collectors_own_record() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let acknowledged = Arc::new(AtomicUsize::new(0));
+    let sending: Vec<_> = (1..=4u128)
+        .map(|n| {
+            let mut helper = collector.helper();
+            let acknowledged = acknowledged.clone();
+            thread::spawn(move || {
+                for sequence in 2.. {
+                    let event = said(
+                        n << 64 | u128::from(sequence),
+                        sequence,
+                        outcome(sequence, 7),
+                    );
+                    match tell(&mut helper, &event) {
+                        Ok(Answer::Kept) => acknowledged.fetch_add(1, Ordering::SeqCst),
+                        Ok(Answer::Refused(Why::Stopping)) | Err(_) => break,
+                        Ok(other) => panic!("{other:?}"),
+                    };
+                }
+            })
+        })
+        .collect();
+    // One peer in the middle of a message does not put the stop off.
+    let mut half = collector.helper();
+    half.write_all(&[0, 0]).unwrap();
+    while acknowledged.load(Ordering::SeqCst) < 40 {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let begun = Instant::now();
+    collector.stop();
+    assert!(begun.elapsed() < Duration::from_secs(4));
+    sending.into_iter().for_each(|t| t.join().unwrap());
+
+    // Every record that was stored was acknowledged, and the end is last.
+    let acknowledged = acknowledged.load(Ordering::SeqCst);
+    let records = folder.records();
+    assert_eq!(records.len(), acknowledged + 2);
+    let last = &records[records.len() - 1];
+    assert_eq!(last["event_type"], "producer.epoch_closed");
+    assert_eq!(last["producer"]["role"], "collector");
+    assert!(folder.report().collector_without_end().is_none());
+}
+
+#[test]
+fn each_run_names_the_one_before() {
+    let folder = Folder::new();
+    try_start(&folder, patient()).unwrap().stop();
+    let collector = try_start(&folder, patient()).unwrap();
+    assert!(collector.running.found.as_ref().unwrap().complete());
+    collector.stop();
+    let records = folder.records();
+    let previous = &records[2]["body"]["previous_epoch"]["value"];
+    assert_eq!(previous["epoch"], records[0]["producer"]["epoch"]);
+    assert_eq!(previous["last_sequence"], 2);
+    assert!(folder.report().complete());
+}
+
+#[test]
+fn an_end_in_the_middle_of_a_record_is_reported() {
+    let folder = Folder::new();
+    try_start(&folder, patient()).unwrap().stop();
+    let segment = folder.store().join("segment-0000000000000001");
+    let bytes = fs::read(&segment).unwrap();
+    // As if it had been killed while writing its end.
+    fs::write(&segment, &bytes[..bytes.len() - 10]).unwrap();
+    let collector = try_start(&folder, patient()).unwrap();
+    let found = collector.running.found.as_ref().unwrap();
+    assert!(found.collector_without_end().is_some());
+    assert_eq!(found.interrupted.len(), 1);
+    collector.stop();
+    let report = folder.report();
+    assert!(!report.complete());
+    assert_eq!((report.sessions.len(), report.records), (2, 3));
+    assert_eq!(report.sessions.iter().filter(|s| !s.closed).count(), 1);
+}
+
+#[test]
+fn a_store_that_is_not_understood_is_left_as_it_is() {
+    let folder = Folder::new();
+    let format = folder.store().join("format");
+    for missing in [false, true] {
+        match missing {
+            false => fs::write(&format, "another format\n").unwrap(),
+            true => fs::remove_dir_all(folder.store()).unwrap(),
+        }
+        let collector = try_start(&folder, patient()).unwrap();
+        assert!(collector.running.found.is_none());
+        let mut helper = collector.helper();
+        let started = said(1, 1, Event::SessionStarted);
+        let answer = tell(&mut helper, &started).unwrap();
+        assert_eq!(answer, Answer::Refused(Why::StoreUnknown));
+        collector.stop();
+        match missing {
+            false => assert_eq!(fs::read(&format).unwrap(), b"another format\n"),
+            // A deleted store does not come back empty.
+            true => assert!(!folder.store().exists()),
+        }
+    }
+}
+
+#[test]
+fn a_second_collector_does_not_start() {
+    let folder = Folder::new();
+    let first = try_start(&folder, patient()).unwrap();
+    let elsewhere = Folder::new();
+    let (sockets, _, _) = sockets(&elsewhere);
+    let user_of: UserOf = Box::new(|_| Ok(ROOT));
+    let host = Label::new("host-fixture").unwrap();
+    let second = start(&folder.store(), sockets, host, user_of, patient());
+    assert!(matches!(second, Err(Error::InUse)));
+    first.stop();
+}

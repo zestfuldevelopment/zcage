@@ -9,16 +9,26 @@ use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use std::time::Duration;
 use zcage_protocol::message::Label;
-use zcage_protocol::message::audit::{Event, Launched, Outcome, Said};
+use zcage_protocol::message::audit::{Event, Launched, Outcome, Said, Why};
 
 /// The largest number that the audit format takes.
 const MAX_COUNT: u64 = (1 << 53) - 1;
 /// The user that the helper runs as.
 const HELPER: u32 = 0;
 
+/// The socket that a message came in on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Socket {
+    /// Root's, for the helper.
+    Helper,
+    /// The `zcage` group's, for the launcher.
+    Launcher,
+}
+
 /// What the collector knows for itself when a message arrives.
 #[derive(Clone, Copy, Debug)]
 pub struct Received<'a> {
+    pub socket: Socket,
     /// The sender's user, from the kernel.
     pub sender: u32,
     /// The collector's clock, since 1970.
@@ -29,16 +39,28 @@ pub struct Received<'a> {
     pub arch: &'a str,
 }
 
-/// The sender may not say this.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotTheSendersToSay;
+/// Whether the user may use the socket. A role comes from both together, never
+/// from the user alone.
+pub fn admit(socket: Socket, sender: u32) -> Result<(), Why> {
+    match (socket, sender == HELPER) {
+        (Socket::Helper, false) => Err(Why::NotRoot),
+        (Socket::Launcher, true) => Err(Why::Root),
+        _ => Ok(()),
+    }
+}
 
 /// The record of what `said` says.
-pub fn record(said: &Said, from: &Received) -> Result<Value, NotTheSendersToSay> {
-    let helper = from.sender == HELPER;
-    let launch_event = !matches!(said.event, Event::SessionStarted | Event::SessionClosed);
-    if launch_event && !helper {
-        return Err(NotTheSendersToSay);
+pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
+    admit(from.socket, from.sender)?;
+    let helper = from.socket == Socket::Helper;
+    let the_helpers = match said.event {
+        Event::SessionStarted | Event::SessionClosed => None,
+        Event::WorkloadStarted { .. } | Event::TimeLimit { .. } | Event::Outcome { .. } => {
+            Some(true)
+        }
+    };
+    if the_helpers.is_some_and(|theirs| theirs != helper) {
+        return Err(Why::WrongSocket);
     }
     let (kind, phase, body) = match &said.event {
         Event::SessionStarted => (

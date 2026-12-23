@@ -13,9 +13,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::num::NonZeroU64;
 use std::time::Duration;
-use zcage_audit_collector::records::{NotTheSendersToSay, Own, Received, record};
+use zcage_audit_collector::records::{Own, Received, Socket, record};
 use zcage_protocol::message::Label;
-use zcage_protocol::message::audit::{Event, Launched, Outcome, Said, encode, read};
+use zcage_protocol::message::audit::{
+    Answer, Event, Launched, Outcome, Said, Why, encode, encode_answer, read, read_answer,
+};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
 const INTENT: u128 = 0x102;
@@ -111,8 +113,14 @@ fn all() -> Vec<(&'static str, Said)> {
     all
 }
 
+/// From the helper if root, and else from the launcher.
 fn from<'a>(sender: u32, host: &'a Label) -> Received<'a> {
+    let socket = match sender {
+        0 => Socket::Helper,
+        _ => Socket::Launcher,
+    };
     Received {
+        socket,
         sender,
         at: at(30),
         log_position: 77,
@@ -238,8 +246,52 @@ fn only_the_helper_says_how_a_launch_went() {
                 assert_eq!(producer["id"], "zcage", "{name}");
                 assert_eq!(producer["role"], "launcher", "{name}");
             }
-            _ => assert_eq!(built, Err(NotTheSendersToSay), "{name}"),
+            _ => assert_eq!(built, Err(Why::WrongSocket), "{name}"),
         }
+    }
+}
+
+#[test]
+fn a_role_comes_from_the_socket_and_the_user_together() {
+    let host = label("host-fixture");
+    for (name, sent) in all() {
+        let on = |socket, sender| {
+            let from = Received {
+                socket,
+                ..from(sender, &host)
+            };
+            record(&sent, &from).map(drop)
+        };
+        assert_eq!(on(Socket::Helper, 1001), Err(Why::NotRoot), "{name}");
+        assert_eq!(on(Socket::Launcher, 0), Err(Why::Root), "{name}");
+    }
+}
+
+#[test]
+fn an_answer_arrives_as_it_was_given() {
+    let refusals = [
+        Why::NotRoot,
+        Why::Root,
+        Why::WrongSocket,
+        Why::Invalid,
+        Why::Busy,
+        Why::StoreUnknown,
+        Why::NotKept,
+        Why::Stopping,
+    ];
+    let mut answers = vec![Answer::Kept, Answer::Conflicting];
+    answers.extend(refusals.map(Answer::Refused));
+    let mut seen = BTreeSet::new();
+    for answer in answers {
+        let bytes = encode_answer(answer);
+        assert_eq!(read_answer(&mut &bytes[..]).unwrap(), answer);
+        assert!(seen.insert(bytes), "{answer:?}");
+    }
+    // A refusal with no reason, an unknown one, and an unknown kind.
+    for body in [&[3][..], &[3, 0], &[3, 9], &[4], &[1, 0]] {
+        let mut bytes = vec![0, 0, 0, body.len() as u8];
+        bytes.extend(body);
+        assert!(read_answer(&mut &bytes[..]).is_err(), "{body:?}");
     }
 }
 

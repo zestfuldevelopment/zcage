@@ -7,8 +7,14 @@ rust-version = "1.100.1"
 license = "Apache-2.0"
 publish = false
 
-# The one user that can alter the store runs this. Both were already in the
-# workspace.
+# The one user that can alter the store runs this, so it has few dependencies.
+# The outside ones were already in the workspace.
 [dependencies]
 zcage-protocol = { path = "../zcage-protocol" }
 serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+zcage-audit-store = { path = "../zcage-audit-store" }
+# The kernel's word for a peer's user, and waiting on two sockets, without
+# unsafe code here.
+rustix = { version = "1.1", features = ["event", "net", "process"] }

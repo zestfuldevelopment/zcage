@@ -357,7 +357,9 @@ dependencies = [
 name = "zcage-audit-collector"
 version = "0.0.0"
 dependencies = [
+ "rustix",
  "serde_json",
+ "zcage-audit-store",
  "zcage-protocol",
 ]
 

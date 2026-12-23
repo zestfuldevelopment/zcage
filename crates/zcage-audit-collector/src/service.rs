@@ -1,0 +1,377 @@
+//! Takes messages from two sockets and writes the store (SEC-AUD-002,
+//! SEC-AUD-004). A thread for each connection, one writer for the store.
+//!
+//! The caller makes the sockets, so their folder, owners and modes are its
+//! work. Nothing is read from a connection until the user behind it is known to
+//! be one that its socket takes.
+
+use crate::records::{Own, Received, Socket, admit, record};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::num::NonZeroU64;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_audit_store::{Appended, Error, Report, Store};
+use zcage_protocol::message::Label;
+use zcage_protocol::message::audit::{Answer, Said, Why, encode_answer, read};
+
+/// What one side can make the collector hold, and for how long.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// From the first byte of a message to its last, and for a write.
+    pub message: Duration,
+    /// How long a launcher's connection may say nothing. The helper's may for as
+    /// long as its task runs.
+    pub launcher_idle: Duration,
+    /// Open connections of the helper's socket, which no user can take.
+    pub helpers: usize,
+    /// Open connections of the launcher's socket.
+    pub launchers: usize,
+    /// And of them for one user.
+    pub each_user: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            message: Duration::from_secs(5),
+            launcher_idle: Duration::from_secs(5),
+            helpers: 256,
+            launchers: 64,
+            each_user: 8,
+        }
+    }
+}
+
+pub struct Sockets {
+    pub helper: UnixListener,
+    pub launcher: UnixListener,
+}
+
+/// Who is at the other end of a connection.
+pub type UserOf = Box<dyn Fn(&UnixStream) -> io::Result<u32> + Send>;
+
+/// The kernel's word for it, as of when the peer connected.
+#[cfg(target_os = "linux")]
+pub fn user_of(peer: &UnixStream) -> io::Result<u32> {
+    Ok(rustix::net::sockopt::socket_peercred(peer)?.uid.as_raw())
+}
+
+/// A collector that is taking messages.
+pub struct Running {
+    shared: Arc<Shared>,
+    accepting: JoinHandle<()>,
+    /// What the store held at the start. `None` if it could not be understood,
+    /// and then nothing is written and every message is refused.
+    pub found: Option<Report>,
+}
+
+struct Shared {
+    writer: Mutex<Option<Writer>>,
+    stopping: AtomicBool,
+    host: Label,
+    limits: Limits,
+}
+
+struct Writer {
+    store: Store,
+    /// The collector's own session.
+    epoch: u128,
+    sequence: u64,
+    /// The user that the collector runs as.
+    user: u32,
+}
+
+/// Opens the store, writes the start of the collector's session and takes
+/// messages until [`stop`](Running::stop).
+///
+/// A store that is missing or not understood is left as it is, and the collector
+/// still answers, so that senders are told why (SEC-CFG-002). Another error,
+/// such as a second collector, is returned.
+pub fn start(
+    store: &Path,
+    sockets: Sockets,
+    host: Label,
+    user_of: UserOf,
+    limits: Limits,
+) -> Result<Running, Error> {
+    let (writer, found) = match Store::open(store) {
+        Ok((store, found)) => {
+            let mut writer = Writer {
+                store,
+                epoch: random()?,
+                sequence: 0,
+                user: rustix::process::geteuid().as_raw(),
+            };
+            let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
+            let previous = latest.and_then(|s| {
+                let epoch = u128::from_str_radix(&s.epoch.replace('-', ""), 16).ok()?;
+                Some((epoch, NonZeroU64::new(s.last)?))
+            });
+            writer.own(|own| own.started(previous))?;
+            (Some(writer), Some(found))
+        }
+        Err(Error::Unknown(_) | Error::Unreadable(_)) => (None, None),
+        Err(e) => return Err(e),
+    };
+    sockets.helper.set_nonblocking(true)?;
+    sockets.launcher.set_nonblocking(true)?;
+    let shared = Arc::new(Shared {
+        writer: Mutex::new(writer),
+        stopping: AtomicBool::new(false),
+        host,
+        limits,
+    });
+    let accepting = thread::Builder::new().name("accept".into()).spawn({
+        let shared = shared.clone();
+        move || accept(&shared, &sockets, &user_of)
+    })?;
+    Ok(Running {
+        shared,
+        accepting,
+        found,
+    })
+}
+
+impl Running {
+    /// Takes no more messages, lets a record that is being written finish and
+    /// its sender be told, and then ends the collector's session. That is the
+    /// last record.
+    pub fn stop(self) -> Result<(), Error> {
+        self.shared.stopping.store(true, Ordering::SeqCst);
+        // It has joined every connection when it returns.
+        if self.accepting.join().is_err() {
+            return Err(io::Error::other("a thread of the collector failed").into());
+        }
+        match self.shared.writer().as_mut() {
+            Some(writer) => writer.own(|own| own.closed()),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Shared {
+    /// A thread that panicked while writing leaves the store to refuse what does
+    /// not fit, so the others go on.
+    fn writer(&self) -> std::sync::MutexGuard<'_, Option<Writer>> {
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Writer {
+    /// Writes the next record of the collector's session.
+    fn own(&mut self, build: impl FnOnce(&Own) -> serde_json::Value) -> Result<(), Error> {
+        let own = Own {
+            event_id: random()?,
+            epoch: self.epoch,
+            sequence: self.sequence + 1,
+            at: now(),
+            log_position: self.store.next_position(),
+        };
+        self.store.append(self.user, &build(&own))?;
+        self.sequence += 1;
+        Ok(())
+    }
+}
+
+struct Connection {
+    socket: Socket,
+    user: u32,
+    stream: UnixStream,
+    serving: JoinHandle<()>,
+}
+
+fn accept(shared: &Arc<Shared>, sockets: &Sockets, user_of: &UserOf) {
+    let mut open: VecDeque<Connection> = VecDeque::new();
+    let listeners = [
+        (Socket::Helper, &sockets.helper),
+        (Socket::Launcher, &sockets.launcher),
+    ];
+    while !shared.stopping.load(Ordering::SeqCst) {
+        let mut waiting = listeners.map(|(_, l)| PollFd::new(l, PollFlags::IN));
+        let wait = Timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
+        };
+        // A failed wait is retried. The accepts below do not block.
+        if poll(&mut waiting, Some(&wait)).is_err() {
+            thread::sleep(Duration::from_millis(100));
+        }
+        for (socket, listener) in listeners {
+            // One from each in turn, so neither socket holds up the other.
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) => {
+                    // Such as no descriptor left, which the next wait would not
+                    // wait for.
+                    if e.kind() != io::ErrorKind::WouldBlock {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                    continue;
+                }
+            };
+            open.retain(|c| !c.serving.is_finished());
+            if let Some(connection) = welcome(shared, socket, stream, user_of, &open) {
+                open.push_back(connection);
+            }
+        }
+    }
+    for connection in &open {
+        // Wakes a thread that is waiting for a message. It can still answer.
+        let _ = connection.stream.shutdown(Shutdown::Read);
+    }
+    for connection in open {
+        let _ = connection.serving.join();
+    }
+}
+
+/// Starts serving a connection, or tells the peer why not.
+fn welcome(
+    shared: &Arc<Shared>,
+    socket: Socket,
+    mut stream: UnixStream,
+    user_of: &UserOf,
+    open: &VecDeque<Connection>,
+) -> Option<Connection> {
+    // Some systems hand on the listener's mode.
+    stream.set_nonblocking(false).ok()?;
+    stream.set_write_timeout(Some(shared.limits.message)).ok()?;
+    // A peer whose user cannot be known is not answered.
+    let user = user_of(&stream).ok()?;
+    let limits = &shared.limits;
+    let here = || open.iter().filter(|c| c.socket == socket);
+    let full = match socket {
+        Socket::Helper => here().count() >= limits.helpers,
+        Socket::Launcher => {
+            here().count() >= limits.launchers
+                || here().filter(|c| c.user == user).count() >= limits.each_user
+        }
+    };
+    let refusal = admit(socket, user)
+        .err()
+        .or_else(|| full.then_some(Why::Busy));
+    if let Some(why) = refusal {
+        // Too small to fill the socket's buffer, so this cannot block.
+        let _ = stream.write_all(&encode_answer(Answer::Refused(why)));
+        return None;
+    }
+    let kept = stream.try_clone().ok()?;
+    let shared = shared.clone();
+    let serving = thread::Builder::new()
+        .spawn(move || {
+            serve(&shared, socket, user, &stream);
+            // The accept thread still holds the socket open.
+            let _ = stream.shutdown(Shutdown::Both);
+        })
+        .ok()?;
+    Some(Connection {
+        socket,
+        user,
+        stream: kept,
+        serving,
+    })
+}
+
+/// Answers the messages of one connection until it ends.
+fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
+    let idle = match socket {
+        Socket::Helper => None,
+        Socket::Launcher => Some(shared.limits.launcher_idle),
+    };
+    loop {
+        let mut message = Timed {
+            stream,
+            idle,
+            limit: shared.limits.message,
+            until: None,
+        };
+        let (answer, more) = match read(&mut message) {
+            Ok(said) => (keep(shared, socket, user, &said), true),
+            // What follows cannot be told apart from it.
+            Err(zcage_protocol::message::Unread::Invalid) => (Answer::Refused(Why::Invalid), false),
+            Err(_) => return,
+        };
+        let mut stream = stream;
+        if stream.write_all(&encode_answer(answer)).is_err() || !more {
+            return;
+        }
+    }
+}
+
+fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
+    let mut writer = shared.writer();
+    // What had arrived when the stop began is not kept, so it does not put the
+    // end off.
+    if shared.stopping.load(Ordering::SeqCst) {
+        return Answer::Refused(Why::Stopping);
+    }
+    let Some(writer) = writer.as_mut() else {
+        return Answer::Refused(Why::StoreUnknown);
+    };
+    let from = Received {
+        socket,
+        sender,
+        at: now(),
+        log_position: writer.store.next_position(),
+        host: &shared.host,
+        arch: std::env::consts::ARCH,
+    };
+    let record = match record(said, &from) {
+        Ok(record) => record,
+        Err(why) => return Answer::Refused(why),
+    };
+    match writer.store.append(sender, &record) {
+        Ok(Appended::Stored(_) | Appended::Again(_)) => Answer::Kept,
+        Ok(Appended::Conflicting(_)) => Answer::Conflicting,
+        Err(_) => Answer::Refused(Why::NotKept),
+    }
+}
+
+/// Reads one message within its time: a byte now and then does not put it off.
+struct Timed<'a> {
+    stream: &'a UnixStream,
+    /// How long to wait for the first byte. `None`: for ever.
+    idle: Option<Duration>,
+    limit: Duration,
+    until: Option<Instant>,
+}
+
+impl Read for Timed<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let wait = match self.until {
+            None => self.idle,
+            Some(until) => {
+                let left = until.checked_duration_since(Instant::now());
+                match left.filter(|left| !left.is_zero()) {
+                    Some(left) => Some(left),
+                    None => return Err(io::ErrorKind::TimedOut.into()),
+                }
+            }
+        };
+        self.stream.set_read_timeout(wait)?;
+        let mut stream = self.stream;
+        let got = stream.read(into)?;
+        self.until
+            .get_or_insert_with(|| Instant::now() + self.limit);
+        Ok(got)
+    }
+}
+
+fn now() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+fn random() -> io::Result<u128> {
+    let mut bytes = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(u128::from_be_bytes(bytes))
+}
