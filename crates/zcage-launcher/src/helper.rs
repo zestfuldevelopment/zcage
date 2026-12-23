@@ -1,7 +1,7 @@
 //! One launch through the helper, seen from the caller's side (SEC-ISO-005,
 //! SEC-PLAT-006).
 
-use crate::inputs::{self, Unsent};
+use crate::inputs::{self, Unsent, Why};
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
 use std::fs::File;
 use std::io::{self, IoSliceMut, Write};
@@ -90,9 +90,15 @@ pub fn launch(
                 Err(_) => return lost,
             }
         }
-        // The launcher's own reason says more than "the input was refused".
+        // The launcher's own reason says more than "the input was refused". But if
+        // the writer stopped, only the helper knows why.
         Ok((Reply::Refused(reason), _)) => {
-            return unsent.map_or(End::Refused(reason), End::InputNotSent);
+            return match unsent {
+                Some(unsent) if !matches!(unsent.why, Why::NotTaken(_)) => {
+                    End::InputNotSent(unsent)
+                }
+                _ => End::Refused(reason),
+            };
         }
         _ => return lost,
     };

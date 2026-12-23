@@ -204,6 +204,31 @@ fn an_input_that_cannot_be_sent_is_named_and_left_unfinished() {
     assert!(!seen.announced);
 }
 
+/// SEC-PLAT-006: only the helper knows why its writer stopped.
+#[test]
+fn a_writer_that_stopped_does_not_hide_the_helpers_reason() {
+    for reason in [Reason::InputRefused, Reason::HostFailure] {
+        let seen = with(&folder("stopped"), true, |mut h| {
+            h.ask().unwrap();
+            let (from, to) = pipe().unwrap();
+            drop(from);
+            h.say(Reply::SendInput, &[to.as_fd()]);
+            h.say(Reply::Refused(reason), &[]);
+        });
+        let same = matches!(seen.end, End::Refused(r) if r == reason);
+        assert!(same, "{reason:?}: {:?}", seen.end);
+        assert!(!seen.announced);
+    }
+    // Without a reason from the helper it stays a loss.
+    let seen = with(&folder("stopped"), true, |mut h| {
+        h.ask().unwrap();
+        let (from, to) = pipe().unwrap();
+        drop(from);
+        h.say(Reply::SendInput, &[to.as_fd()]);
+    });
+    assert!(matches!(seen.end, End::Lost { started: false }));
+}
+
 #[test]
 fn nothing_starts_if_it_cannot_be_announced() {
     let seen = with(&folder("announce"), false, |mut h| {
