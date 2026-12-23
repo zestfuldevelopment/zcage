@@ -6,4 +6,72 @@ For a behaviour change, describe the use case, identify the milestone and releva
 
 Keep IDs stable. When changing an obligation materially, allocate a new ID, retain the old entry with a successor link and update both documents in the same pull request. Report unknown or unsupported results explicitly.
 
+## Development
+
+You need Git, a C toolchain and [rustup](https://rustup.rs), which installs the Rust version that [`rust-toolchain.toml`](rust-toolchain.toml) pins. The first build of each workspace downloads its dependencies. Lint needs two components that the pinned profile leaves out:
+
+```sh
+rustup component add clippy rustfmt
+```
+
+Design decisions and proposed plans are in [`docs/decisions`](docs/decisions).
+
+### Crates
+
+The zcage maintainers own every crate. Changes to proof files also need the proof owner's review ([SEC-GOV-004](docs/requirements.md#sec-gov-004)). No crate is published yet.
+
+| Crate | Path | Purpose | Ships in zcage |
+| --- | --- | --- | --- |
+| [`zcage-policy`](crates/zcage-policy/README.md) | `crates/zcage-policy` | Decides whether an authority may pass rights to a child. Proved in Verus | Yes |
+| `zcage-policy-loader` | `crates/zcage-policy-loader` | Turns the owner's [policy document](docs/design/policy-format.md) into rules, or rejects it | Yes |
+| `zcage-request-decoder` | `crates/zcage-request-decoder` | Turns untrusted [request text](docs/design/request-format.md) into a request, or refuses it | Yes |
+| [`zcage-decision-vectors`](fixtures/decision-vectors/README.md) | `fixtures/decision-vectors/runner` | Runs the shared decision vectors against the compiled core | Never |
+| [`zcage-audit-check`](docs/design/audit-schema.md) | `schemas/audit/check` | Checks audit records and fixtures against the audit schema | Never |
+| [`proof-gate`](ci/README.md) | `ci/gate` | Runs the proof gate and records CI evidence | Never |
+| `stub-core` | `ci/stub-core` | Fixture that the proof gate's self-tests tamper with. Cargo never builds it | Never |
+
+### Build, test and lint
+
+The first three crates form the root workspace:
+
+```sh
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all --check
+```
+
+`ci/gate`, the vector runner and the audit checker are each their own workspace. Run these for each, with its `Cargo.toml` as `<manifest>`:
+
+```sh
+cargo build --locked --manifest-path <manifest>
+cargo test --locked --manifest-path <manifest>
+cargo clippy --all-targets --locked --manifest-path <manifest> -- -D warnings
+cargo fmt --check --manifest-path <manifest>
+```
+
+The audit checker has no tests of its own: running it is the audit schema check. `stub-core` has no build, test or lint command.
+
+```sh
+cargo run --locked --manifest-path schemas/audit/check/Cargo.toml       # audit schema check
+cargo run --locked --manifest-path fixtures/decision-vectors/runner/Cargo.toml  # decision vectors
+```
+
+Only the proof gate needs Verus. [Run it](ci/README.md#run-it) on Linux x86-64 or ARM64. [`standalone.toml`](standalone.toml) lists the build and test commands that CI runs from an anonymous clone.
+
+### Where these have run
+
+As of 23 December 2026. "CI" is a GitHub-hosted runner. "Local" is one developer machine.
+
+| Commands | Linux x86-64 | Linux ARM64 | macOS ARM64 | Windows x86-64 |
+| --- | --- | --- | --- | --- |
+| Build and test | CI | CI, local | CI | CI |
+| Audit schema check and decision vectors | CI | CI, local | CI | CI |
+| Proof gate | CI | Local | No pinned Verus | No pinned Verus |
+| Lint | Not run | Local | Not run | Not run |
+
+CI does not run clippy or rustfmt.
+
+## Licence
+
 Contributions are accepted under the [Apache License 2.0](LICENSE).
