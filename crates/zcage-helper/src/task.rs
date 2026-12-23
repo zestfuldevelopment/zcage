@@ -8,10 +8,11 @@
 
 use crate::channel::Channel;
 use crate::group::{self, Group};
+use crate::identity::{self, Seen};
 use crate::records::{Outcome, Producer, Records, Stamp, append};
 use crate::runsc::{Runsc, Streams};
 use crate::spec::{self, Ids, Place};
-use crate::{identity, mount, order, release};
+use crate::{mount, order, release};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use serde_json::Value;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
@@ -47,6 +48,26 @@ fn note(what: &str, more: impl std::fmt::Display) {
 }
 
 /// Any failure of the host that has no reason of its own.
+/// The facts in a process's status that say what it may do, on one line.
+fn shown(status: &str) -> String {
+    let facts = [
+        "Name",
+        "Uid",
+        "Gid",
+        "Groups",
+        "CapPrm",
+        "CapEff",
+        "NoNewPrivs",
+        "Seccomp",
+    ];
+    let lines: Vec<String> = status
+        .lines()
+        .filter(|l| l.split(':').next().is_some_and(|n| facts.contains(&n)))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    lines.join(", ")
+}
+
 fn host(what: &'static str) -> impl FnOnce(io::Error) -> Reason {
     move |e| {
         note(what, e);
@@ -541,25 +562,36 @@ impl Task {
         if !self.sandbox.has(&limits).map_err(host("the limits"))? {
             return Err(Reason::LimitDiffers);
         }
-        let processes = self.sandbox.processes().map_err(host("the processes"))?;
-        let planned = identity::all_planned(&processes, self.ids, |process, status| {
-            let facts = [
-                "Name",
-                "Uid",
-                "Gid",
-                "Groups",
-                "CapEff",
-                "NoNewPrivs",
-                "Seccomp",
-            ];
-            let shown: Vec<String> = status
-                .lines()
-                .filter(|l| l.split(':').next().is_some_and(|n| facts.contains(&n)))
-                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
-                .collect();
-            note("process", format!("{process} {}", shown.join(", ")));
-        });
-        planned.then_some(()).ok_or(Reason::IdentityDiffers)
+        self.wait_for_locks()
+    }
+
+    /// `runsc create` can end before its file server has given up capabilities and
+    /// filtered its system calls. Nothing starts until it has (GV22).
+    fn wait_for_locks(&self) -> Result<(), Reason> {
+        let since = Instant::now();
+        loop {
+            let late = since.elapsed() >= STEP_WITHIN;
+            let processes = self.sandbox.processes().map_err(host("the processes"))?;
+            let mut facts = Vec::new();
+            let seen = identity::look(&processes, self.ids, |process, status| {
+                facts.push(format!("{process} {}", shown(status)));
+            });
+            if seen == Seen::NotLocked && !late {
+                sleep(Duration::from_millis(5));
+                continue;
+            }
+            for fact in facts {
+                note("process", fact);
+            }
+            note(
+                "locked in after",
+                format!("{:?}: {seen:?}", since.elapsed()),
+            );
+            return match seen {
+                Seen::Planned => Ok(()),
+                Seen::NotLocked | Seen::Wrong => Err(Reason::IdentityDiffers),
+            };
+        }
     }
 
     /// Steps 12 and 13.

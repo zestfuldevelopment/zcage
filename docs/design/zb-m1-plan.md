@@ -151,6 +151,7 @@ The helper builds the whole spec and every flag, so these are not settable by a 
 | Empty supplementary groups | GV19 |
 | `HOME` set in the spec | GV20 |
 | A state folder for each task, and removal of the network namespace that `runsc` mounts there | GV21 |
+| Wait until the file server has locked itself in | GV22 |
 
 **Setup time.** The limits of SEC-RES-001 cover the task and its descendants. So they are in force and read back before any workload instruction runs, and a test shows it. Setup is zcage's own work: the helper's unit limits it, and it is recorded separately.
 

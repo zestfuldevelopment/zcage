@@ -1,6 +1,6 @@
 # The cases of the sandbox tests, on each Linux CPU: a name, then what must be
-# seen. **None has run yet.** They need root, on GitHub's machines only.
-#
+# seen. Runs on a pull request are tests, not evidence. They need root, on GitHub's
+# machines only.
 # A listed case that did not run fails the job, and so does an unlisted one that
 # did. An unknown exit status, a time-out or a crash is never a pass. A `deny`
 # case passes only if the refusal has the named reason and nothing started.
