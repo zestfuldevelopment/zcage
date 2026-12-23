@@ -576,6 +576,7 @@ impl Task {
     /// what they have to. Nothing starts until they have (GV22).
     fn wait_until_ready(&self) -> Result<(), Reason> {
         let since = Instant::now();
+        let (mut again, mut zombies) = (0, 0);
         loop {
             let late = since.elapsed() >= STEP_WITHIN;
             let processes = self.sandbox.processes().map_err(host("the processes"))?;
@@ -583,7 +584,10 @@ impl Task {
             let seen = identity::look(&processes, self.ids, |process, status| {
                 facts.push(format!("{process} {}", shown(status)));
             });
-            if seen == Seen::NotReady && !late {
+            let wait = matches!(seen, Seen::NotReady | Seen::Zombie);
+            if wait && !late {
+                again += 1;
+                zombies += u32::from(seen == Seen::Zombie);
                 sleep(Duration::from_millis(5));
                 continue;
             }
@@ -591,9 +595,13 @@ impl Task {
                 note("process", fact);
             }
             note("ready after", format!("{:?}: {seen:?}", since.elapsed()));
+            if again > 0 {
+                let text = format!("{again} times, {zombies} of them for a zombie");
+                note("looked again", text);
+            }
             return match seen {
                 Seen::Planned => Ok(()),
-                Seen::NotReady | Seen::Wrong => Err(Reason::IdentityDiffers),
+                Seen::NotReady | Seen::Zombie | Seen::Wrong => Err(Reason::IdentityDiffers),
             };
         }
     }
