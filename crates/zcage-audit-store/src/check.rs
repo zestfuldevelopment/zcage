@@ -36,6 +36,8 @@ pub struct Report {
     /// Segment numbers that no file has.
     pub missing_segments: Vec<Range>,
     pub short_segments: Vec<Short>,
+    /// Segments that hold nothing but their header.
+    pub empty_segments: Vec<u64>,
     /// Log positions of records that are not between the start and the end of a
     /// session of the collector's.
     pub uncovered: Vec<Range>,
@@ -92,6 +94,7 @@ impl Report {
             && self.interrupted.is_empty()
             && self.missing_segments.is_empty()
             && self.short_segments.is_empty()
+            && self.empty_segments.is_empty()
             && self.uncovered.is_empty()
             && self.sessions.iter().all(Session::complete)
     }
@@ -115,6 +118,7 @@ pub(crate) fn report(scanned: &Scanned) -> Report {
         interrupted: scanned.interrupted.clone(),
         missing_segments: scanned.missing_segments.clone(),
         short_segments: scanned.short.clone(),
+        empty_segments: scanned.empty.clone(),
         ..Report::default()
     };
     positions(scanned, &mut report);
@@ -318,6 +322,13 @@ impl fmt::Display for Report {
         for s in &self.short_segments {
             let (segment, bytes) = (s.segment, s.bytes);
             writeln!(f, "segment {segment} has lost {bytes} bytes from its end")?;
+        }
+        for segment in &self.empty_segments {
+            writeln!(
+                f,
+                "segment {segment} holds no record: a write there was interrupted, \
+                 or its records were cut away"
+            )?;
         }
         for (from, to) in &self.uncovered {
             writeln!(
