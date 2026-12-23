@@ -1,12 +1,19 @@
-//! SEC-AUD-002: the records built from messages are the records of the fixtures
-//! `fixtures/audit/accept/helper-*.json`, which the audit check holds against the
-//! schema. Only `ingestion`, the collector's own, differs.
+//! SEC-AUD-002: every kind of record that the collector builds is a fixture in
+//! `fixtures/audit/accept`, and the audit check holds the fixtures against the
+//! schema.
+//!
+//! The `helper-*.json` fixtures are what the helper writes today, so for those
+//! only `ingestion`, the collector's own, differs.
+//!
+//! After a change on purpose, write the collector's fixtures again with
+//! `WRITE_FIXTURES=1 cargo test -p zcage-audit-collector --test records`.
 
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
+use std::num::NonZeroU64;
 use std::time::Duration;
-use zcage_audit_collector::records::{NotTheSendersToSay, Received, record};
+use zcage_audit_collector::records::{NotTheSendersToSay, Own, Received, record};
 use zcage_protocol::message::Label;
 use zcage_protocol::message::audit::{Event, Launched, Outcome, Said, encode, read};
 
@@ -78,12 +85,18 @@ fn all() -> Vec<(&'static str, Said)> {
         ("unresolved", unresolved(None)),
         ("unresolved-after-limit", unresolved(Some(LIMIT))),
     ];
+    let running = Event::WorkloadStarted {
+        launch: launch(),
+        intent: INTENT,
+        started,
+    };
     let limit = Event::TimeLimit {
         launch: launch(),
         intent: INTENT,
     };
     let mut all = vec![
-        ("epoch-started", said(0x110, 1, 0, Event::Started)),
+        ("epoch-started", said(0x110, 1, 0, Event::SessionStarted)),
+        ("started", said(0x105, 4, 3, running)),
         ("time-limit", said(LIMIT, 4, 23, limit)),
     ];
     for (sequence, (name, outcome)) in (5..).zip(ends) {
@@ -94,7 +107,7 @@ fn all() -> Vec<(&'static str, Said)> {
         };
         all.push((name, said(0x104, sequence, 24, event)));
     }
-    all.push(("epoch-closed", said(0x111, 14, 25, Event::Closed)));
+    all.push(("epoch-closed", said(0x111, 14, 25, Event::SessionClosed)));
     all
 }
 
@@ -123,11 +136,67 @@ fn a_message_arrives_as_it_was_sent() {
     }
 }
 
+/// The records that no `helper-*.json` fixture holds, by fixture.
+fn others() -> Vec<(&'static str, Value)> {
+    let host = label("host-fixture");
+    let run = |event_id, sequence, second, log_position| Own {
+        event_id,
+        epoch: 0x800,
+        sequence,
+        at: at(second),
+        log_position,
+    };
+    let launcher = |event_id, sequence, event| {
+        record(&said(event_id, sequence, 1, event), &from(1001, &host)).unwrap()
+    };
+    vec![
+        (
+            "collector-epoch-started-first",
+            run(0x120, 1, 0, 1).started(None),
+        ),
+        (
+            "collector-epoch-started",
+            run(0x121, 1, 40, 50).started(Some((0x800, NonZeroU64::new(7).unwrap()))),
+        ),
+        ("collector-epoch-closed", run(0x122, 2, 41, 51).closed()),
+        (
+            "launcher-epoch-started",
+            launcher(0x130, 1, Event::SessionStarted),
+        ),
+        (
+            "launcher-epoch-closed",
+            launcher(0x131, 3, Event::SessionClosed),
+        ),
+    ]
+}
+
+fn check_own_fixture(name: &str, built: &Value) {
+    let path = format!("{FIXTURES}/{name}.json");
+    if std::env::var_os("WRITE_FIXTURES").is_some() {
+        fs::write(&path, format!("{built:#}\n")).unwrap();
+    }
+    let text = fs::read(&path).unwrap();
+    let fixture: Value = serde_json::from_slice(&text).unwrap();
+    assert_eq!(*built, fixture, "{name}");
+}
+
+#[test]
+fn the_collectors_and_the_launchers_sessions_are_checked_fixtures() {
+    for (name, built) in others() {
+        check_own_fixture(name, &built);
+    }
+}
+
 #[test]
 fn the_records_are_those_of_the_checked_fixtures() {
     let host = label("host-fixture");
     for (name, sent) in all() {
         let mut built = record(&sent, &from(0, &host)).unwrap();
+        // The helper writes no record of a workload's start yet.
+        if name == "started" {
+            check_own_fixture("helper-started", &built);
+            continue;
+        }
         let mut expected = fixture(name);
         let ingestion = json!({
             "collector_id": "zcage-collector",
@@ -164,7 +233,7 @@ fn only_the_helper_says_how_a_launch_went() {
     for (name, sent) in all() {
         let built = record(&sent, &from(1001, &host));
         match sent.event {
-            Event::Started | Event::Closed => {
+            Event::SessionStarted | Event::SessionClosed => {
                 let producer = &built.unwrap()["producer"];
                 assert_eq!(producer["id"], "zcage", "{name}");
                 assert_eq!(producer["role"], "launcher", "{name}");
@@ -191,15 +260,47 @@ fn a_message_that_no_record_could_hold_is_not_sent() {
         ..launch()
     };
     for sent in [
-        said(1, 2, 0, Event::Started),
-        said(1, 1, 0, Event::Closed),
-        said(1, 0, 0, Event::Closed),
-        said(1, 1 << 53, 0, Event::Closed),
+        said(1, 2, 0, Event::SessionStarted),
+        said(1, 1, 0, Event::SessionClosed),
+        said(1, 0, 0, Event::SessionClosed),
+        said(1, 1 << 53, 0, Event::SessionClosed),
         Said {
             at: after_year_9999,
-            ..said(1, 2, 0, Event::Closed)
+            ..said(1, 2, 0, Event::SessionClosed)
         },
         said(1, 2, 0, named_itself(1)),
+        said(
+            1,
+            2,
+            0,
+            Event::WorkloadStarted {
+                launch: launch(),
+                intent: 1,
+                started: at(1),
+            },
+        ),
+        said(
+            1,
+            2,
+            0,
+            outcome(Outcome::TimeLimit {
+                started: at(1),
+                ended: at(2),
+                cancellation: Some(1),
+            }),
+        ),
+        said(
+            1,
+            2,
+            0,
+            Event::TimeLimit {
+                launch: Launched {
+                    rules: vec![label("r"), label("s"), label("r")],
+                    ..launch()
+                },
+                intent: INTENT,
+            },
+        ),
         said(
             1,
             2,

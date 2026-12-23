@@ -4,8 +4,7 @@
 //! and where it stands in the log are the collector's to add, so there is no
 //! place for them here. Nor is there one for the sender's role.
 //!
-//! **Unfinished.** A decision, an intent, a refusal and the start of a workload
-//! have no message yet.
+//! **Unfinished.** A decision, an intent and a refusal have no message yet.
 
 use super::{Fields, Label, Out, RULES_MAX, Unread, decode, read_message};
 use std::io::{self, Read};
@@ -16,10 +15,11 @@ const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 /// The end of the year 9999, the last that a record's time can name.
 const MAX_SECONDS: u64 = 253_402_300_799;
 
-const STARTED: u8 = 1;
-const CLOSED: u8 = 2;
+const SESSION_STARTED: u8 = 1;
+const SESSION_CLOSED: u8 = 2;
 const TIME_LIMIT: u8 = 3;
 const OUTCOME: u8 = 4;
+const WORKLOAD_STARTED: u8 = 5;
 
 /// One event of the sender's session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,9 +37,15 @@ pub struct Said {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The sender's run starts. Nothing of an earlier run is known.
-    Started,
+    SessionStarted,
     /// The sender's run ends, and it says nothing more.
-    Closed,
+    SessionClosed,
+    /// The helper: the workload of an intent is running.
+    WorkloadStarted {
+        launch: Launched,
+        intent: u128,
+        started: Duration,
+    },
     /// The helper: the task ran past its time and is about to be ended.
     TimeLimit { launch: Launched, intent: u128 },
     /// The helper: what became of an intent.
@@ -100,14 +106,17 @@ impl Said {
         let in_range = |t: &Duration| t.as_secs() <= MAX_SECONDS;
         let other = |id: u128| id != self.event_id;
         let numbered = match self.event {
-            Event::Started => self.sequence == 1,
+            Event::SessionStarted => self.sequence == 1,
             _ => (2..=MAX_SEQUENCE).contains(&self.sequence),
         };
         let event = match &self.event {
-            Event::Started | Event::Closed => true,
-            Event::TimeLimit { launch, intent } => {
-                launch.rules.len() <= RULES_MAX && other(*intent)
-            }
+            Event::SessionStarted | Event::SessionClosed => true,
+            Event::WorkloadStarted {
+                launch,
+                intent,
+                started,
+            } => are_rules(&launch.rules) && other(*intent) && in_range(started),
+            Event::TimeLimit { launch, intent } => are_rules(&launch.rules) && other(*intent),
             Event::Outcome {
                 launch,
                 intent,
@@ -127,7 +136,7 @@ impl Said {
                         cancellation,
                     } => ([Some(started), None], *cancellation),
                 };
-                launch.rules.len() <= RULES_MAX
+                are_rules(&launch.rules)
                     && other(*intent)
                     && cancellation.is_none_or(other)
                     && times.into_iter().flatten().all(in_range)
@@ -135,6 +144,12 @@ impl Said {
         };
         numbered && event && in_range(&self.at)
     }
+}
+
+/// A record names at most [`RULES_MAX`] rules, and each only once.
+fn are_rules(rules: &[Label]) -> bool {
+    let once = |(i, rule)| !rules[..i].contains(rule);
+    rules.len() <= RULES_MAX && rules.iter().enumerate().all(once)
 }
 
 /// The whole message, its length included. An error means that the collector
@@ -145,8 +160,9 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
     }
     let mut out = Out(Vec::new());
     out.0.push(match said.event {
-        Event::Started => STARTED,
-        Event::Closed => CLOSED,
+        Event::SessionStarted => SESSION_STARTED,
+        Event::SessionClosed => SESSION_CLOSED,
+        Event::WorkloadStarted { .. } => WORKLOAD_STARTED,
         Event::TimeLimit { .. } => TIME_LIMIT,
         Event::Outcome { .. } => OUTCOME,
     });
@@ -155,7 +171,16 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
     out.u64(said.sequence);
     out.time(said.at);
     match &said.event {
-        Event::Started | Event::Closed => {}
+        Event::SessionStarted | Event::SessionClosed => {}
+        Event::WorkloadStarted {
+            launch,
+            intent,
+            started,
+        } => {
+            out.launched(launch)?;
+            out.id(*intent);
+            out.time(*started);
+        }
         Event::TimeLimit { launch, intent } => {
             out.launched(launch)?;
             out.id(*intent);
@@ -182,8 +207,13 @@ pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
         let sequence = f.u64()?;
         let at = f.time()?;
         let event = match kind {
-            STARTED => Event::Started,
-            CLOSED => Event::Closed,
+            SESSION_STARTED => Event::SessionStarted,
+            SESSION_CLOSED => Event::SessionClosed,
+            WORKLOAD_STARTED => Event::WorkloadStarted {
+                launch: f.launched()?,
+                intent: f.id()?,
+                started: f.time()?,
+            },
             TIME_LIMIT => Event::TimeLimit {
                 launch: f.launched()?,
                 intent: f.id()?,

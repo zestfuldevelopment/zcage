@@ -6,6 +6,7 @@
 //! audit schema.
 
 use serde_json::{Value, json};
+use std::num::NonZeroU64;
 use std::time::Duration;
 use zcage_protocol::message::Label;
 use zcage_protocol::message::audit::{Event, Launched, Outcome, Said};
@@ -35,20 +36,22 @@ pub struct NotTheSendersToSay;
 /// The record of what `said` says.
 pub fn record(said: &Said, from: &Received) -> Result<Value, NotTheSendersToSay> {
     let helper = from.sender == HELPER;
+    let launch_event = !matches!(said.event, Event::SessionStarted | Event::SessionClosed);
+    if launch_event && !helper {
+        return Err(NotTheSendersToSay);
+    }
     let (kind, phase, body) = match &said.event {
-        Event::Started => (
+        Event::SessionStarted => (
             "producer.epoch_started",
             "standalone",
             json!({ "previous_epoch": absent("unknown") }),
         ),
-        Event::Closed => (
-            "producer.epoch_closed",
-            "standalone",
-            json!({ "reason": seen("shutdown") }),
+        Event::SessionClosed => closed(),
+        Event::WorkloadStarted { started, .. } => (
+            "execution.started",
+            "progress",
+            json!({ "started_at": seen(utc(*started)) }),
         ),
-        Event::TimeLimit { .. } | Event::Outcome { .. } if !helper => {
-            return Err(NotTheSendersToSay);
-        }
         Event::TimeLimit { .. } => (
             "cancellation.request",
             "progress",
@@ -63,27 +66,23 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, NotTheSendersToSay>
         true => ("zcage-helper", "supervisor"),
         false => ("zcage", "launcher"),
     };
-    let mut record = json!({
-        "schema_version": "zcage.audit/v1alpha1",
-        "event_id": uuid(said.event_id),
-        "event_type": kind,
-        "phase": phase,
-        "producer": {
-            "id": producer,
-            "role": role,
-            "epoch": uuid(said.epoch),
-            "sequence": said.sequence,
-        },
-        "event_time": utc(said.at),
-        "ingestion": {
-            "collector_id": "zcage-collector",
-            "ingested_at": utc(from.at),
-            "log_position": from.log_position,
-        },
-        "body": body,
-    });
+    let mut record = Envelope {
+        event_id: said.event_id,
+        producer,
+        role,
+        epoch: said.epoch,
+        sequence: said.sequence,
+        at: said.at,
+        ingested_at: from.at,
+        log_position: from.log_position,
+    }
+    .around(kind, phase, body);
     match &said.event {
-        Event::Started | Event::Closed => {}
+        Event::SessionStarted | Event::SessionClosed => {}
+        Event::WorkloadStarted { launch, intent, .. } => {
+            about(&mut record, launch, *intent, from);
+            record["intent_event_id"] = uuid(*intent).into();
+        }
         Event::TimeLimit { launch, intent } => {
             about(&mut record, launch, *intent, from);
             record["intent_event_id"] = uuid(*intent).into();
@@ -103,6 +102,90 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, NotTheSendersToSay>
         }
     }
     Ok(record)
+}
+
+/// One event of the collector's own session. No message makes these, so no
+/// producer can claim the role.
+#[derive(Clone, Copy, Debug)]
+pub struct Own {
+    pub event_id: u128,
+    pub epoch: u128,
+    pub sequence: u64,
+    pub at: Duration,
+    pub log_position: u64,
+}
+
+impl Own {
+    /// The start of the collector's run. `previous` is the run before and its
+    /// last sequence number, or `None` for the first run over a store.
+    pub fn started(&self, previous: Option<(u128, NonZeroU64)>) -> Value {
+        let previous = match previous {
+            Some((epoch, last)) => seen(json!({ "epoch": uuid(epoch), "last_sequence": last })),
+            None => absent("not_applicable"),
+        };
+        let body = json!({ "previous_epoch": previous });
+        self.envelope()
+            .around("producer.epoch_started", "standalone", body)
+    }
+
+    pub fn closed(&self) -> Value {
+        let (kind, phase, body) = closed();
+        self.envelope().around(kind, phase, body)
+    }
+
+    fn envelope(&self) -> Envelope {
+        Envelope {
+            event_id: self.event_id,
+            producer: "zcage-collector",
+            role: "collector",
+            epoch: self.epoch,
+            sequence: self.sequence,
+            at: self.at,
+            ingested_at: self.at,
+            log_position: self.log_position,
+        }
+    }
+}
+
+fn closed() -> (&'static str, &'static str, Value) {
+    let body = json!({ "reason": seen("shutdown") });
+    ("producer.epoch_closed", "standalone", body)
+}
+
+/// What every record carries.
+struct Envelope {
+    event_id: u128,
+    producer: &'static str,
+    role: &'static str,
+    epoch: u128,
+    sequence: u64,
+    at: Duration,
+    ingested_at: Duration,
+    log_position: u64,
+}
+
+impl Envelope {
+    fn around(self, kind: &str, phase: &str, body: Value) -> Value {
+        json!({
+            "schema_version": "zcage.audit/v1alpha1",
+            "event_id": uuid(self.event_id),
+            "event_type": kind,
+            "phase": phase,
+            "producer": {
+                "id": self.producer,
+                "role": self.role,
+                "epoch": uuid(self.epoch),
+                "sequence": self.sequence,
+            },
+            "event_time": utc(self.at),
+            "ingestion": {
+                "collector_id": "zcage-collector",
+                "ingested_at": utc(self.ingested_at),
+                "log_position": self.log_position,
+            },
+            "body": body,
+        })
+    }
 }
 
 /// Who, where and why.
