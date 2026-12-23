@@ -16,7 +16,7 @@ use crate::{mount, order, release};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use serde_json::Value;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, PipeReader, Read};
+use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
@@ -446,32 +446,12 @@ impl Task {
             .stderr(Stdio::null())
             .spawn();
         std::env::set_current_dir("/").map_err(host("a folder"))?;
-        let mut writer = spawned.map_err(host("the writer"))?;
+        let writer = spawned.map_err(host("the writer"))?;
 
-        // The helper still has the only sending end, so the writer has nothing
-        // to work on until it is where its limits are.
-        let inside = self
-            .writer
-            .add(writer.id())
-            .and_then(|()| Ok(self.writer.processes()? == [writer.id()]))
-            .and_then(|there| Ok(there && self.writer.has(&limits)?));
-        let result = match inside {
-            Ok(true) => {
-                note("writer", "limited, and has had no input yet");
-                let sent = channel.reply(Reply::SendInput, &[to_writer.as_fd()]);
-                drop(to_writer);
-                match sent {
-                    Ok(()) => finish(&mut writer, COPY_WITHIN).map_err(host("the writer")),
-                    Err(_) => Err(Reason::LauncherGone),
-                }
-            }
-            Ok(false) => Err(Reason::LimitDiffers),
-            Err(e) => Err(host("the writer")(e)),
-        };
-        // Whatever it left is ended before the copies are sealed.
-        self.writer.end_all().map_err(host("the writer"))?;
-        let _ = writer.wait();
-        match result?.and_then(|status| status.code()) {
+        let status = attend(&self.writer, &limits, writer, to_writer, |to_writer| {
+            channel.reply(Reply::SendInput, &[to_writer.as_fd()])
+        })?;
+        match status.and_then(|status| status.code()) {
             Some(0) => {}
             Some(1) => return Err(Reason::InputRefused),
             other => {
@@ -738,6 +718,47 @@ fn gone(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
+/// Puts the writer into `group`, has its input sent, and waits for it. It has ended
+/// afterwards, unless its group cannot be ended, which is an error.
+fn attend<E>(
+    group: &Group,
+    limits: &[(&str, String)],
+    mut writer: Child,
+    to_writer: PipeWriter,
+    send: impl FnOnce(&PipeWriter) -> Result<(), E>,
+) -> Result<Option<ExitStatus>, Reason> {
+    // The helper still has the only sending end, so the writer has nothing
+    // to work on until it is where its limits are.
+    let inside = group
+        .add(writer.id())
+        .and_then(|()| Ok(group.processes()? == [writer.id()]))
+        .and_then(|there| Ok(there && group.has(limits)?));
+    let result = if let Ok(true) = inside {
+        note("writer", "limited, and has had no input yet");
+        let sent = send(&to_writer);
+        drop(to_writer);
+        match sent {
+            Ok(()) => finish(&mut writer, COPY_WITHIN).map_err(host("the writer")),
+            Err(_) => Err(Reason::LauncherGone),
+        }
+    } else {
+        // It may be outside its group, and then ending the group would leave it
+        // waiting for input, and the helper waiting for it.
+        drop(to_writer);
+        if let Err(e) = writer.kill() {
+            note("the writer was not ended", e);
+        }
+        match inside {
+            Ok(_) => Err(Reason::LimitDiffers),
+            Err(e) => Err(host("the writer")(e)),
+        }
+    };
+    // Whatever it left is ended before the copies are sealed.
+    group.end_all().map_err(host("the writer"))?;
+    let _ = writer.wait();
+    result
+}
+
 /// Waits for `child`, and ends it if it takes longer. `None` then.
 fn finish(child: &mut Child, within: Duration) -> io::Result<Option<ExitStatus>> {
     let deadline = Instant::now() + within;
@@ -814,6 +835,37 @@ fn exit_code(id: &str, printed: &[u8]) -> Option<u8> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// Needs no root: there is no such group, so nothing can be put into it.
+    #[test]
+    fn a_writer_that_cannot_enter_its_group_is_ended() {
+        // One waits for its input, and one does not care about it.
+        for command in [&["cat"][..], &["sleep", "600"]] {
+            let (input, to_writer) = io::pipe().unwrap();
+            let writer = Command::new(command[0])
+                .args(&command[1..])
+                .stdin(input)
+                .stdout(Stdio::null())
+                .spawn()
+                .unwrap();
+            let process = PathBuf::from(format!("/proc/{}", writer.id()));
+            assert!(process.exists());
+            let (done, wait) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let group = Group::at("/nonexistent/zcage".into());
+                let mut asked = false;
+                let result = attend(&group, &[], writer, to_writer, |_| {
+                    asked = true;
+                    Ok::<(), ()>(())
+                });
+                done.send((result, asked))
+            });
+            let (result, asked) = wait.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(result, Err(Reason::HostFailure));
+            assert!(!asked, "its input was asked for");
+            assert!(!process.exists(), "{command:?} is still there");
+        }
+    }
 
     #[test]
     fn only_a_whole_answer_for_this_sandbox_is_a_status() {

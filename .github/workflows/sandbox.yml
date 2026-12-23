@@ -54,6 +54,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       - name: Record what runs and where
+        env:
+          # `GITHUB_SHA` is GitHub's test merge on a pull request.
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           EVIDENCE="$RUNNER_TEMP/evidence" WORK="$RUNNER_TEMP/work"
           mkdir "$EVIDENCE" "$WORK"
@@ -62,6 +65,7 @@ jobs:
           {
             echo "event: $GITHUB_EVENT_NAME"
             echo "commit: $GITHUB_SHA"
+            echo "head of the pull request: ${PR_HEAD:-none}"
             echo "workflow sha256: $(sha256sum .github/workflows/sandbox.yml | cut -d' ' -f1)"
             echo "image: $ImageOS $ImageVersion"
             echo "kernel: $(uname -srm)"

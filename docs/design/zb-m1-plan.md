@@ -235,7 +235,7 @@ Each case of each row, and the piece that proves it. S0 and S1 show some cases e
 | SEC-ISO-002 | **P11:** host-only markers are absent from environment, open handles, devices and mounts |
 | SEC-ISO-003 | **P11:** effective settings of parent and child. An allowed call works and a disallowed one fails |
 | SEC-ISO-004 | **P11:** two concurrent tasks see their own markers and nothing of each other. The side-channel limit and the settings that reduce it are published |
-| SEC-ISO-005 | **P5:** the workload and unlisted users are refused. An unknown operation, a path and an extra option do nothing. Binaries and configuration cannot be written. A readable file arrives and an unreadable one is refused. Opens are traced in both, and in a later failure. The separate review is linked |
+| SEC-ISO-005 | **P5:** the workload and unlisted users are refused. An unknown operation, a path and an extra option do nothing. Binaries and configuration cannot be written. A readable file arrives and an unreadable one is refused. Opens are traced in both, and in a later failure. A run on main is never started again, because GitHub then lists only the new attempt's evidence. A second run is a new one, and a failed one keeps its evidence. The separate review is linked |
 | SEC-FS-001 | **P3:** source writes fail, scratch writes succeed up to the cap, host files are unchanged |
 | SEC-FS-002 | **P5:** after every exit path and a simulated restart, the next task recovers no file or handle. A real restart cannot be shown on hosted machines |
 | SEC-NET-001 | **P11:** IPv4, IPv6 and DNS fixtures receive nothing |
