@@ -14,14 +14,29 @@ use std::fs;
 use std::num::NonZeroU64;
 use std::time::Duration;
 use zcage_audit_collector::records::{Own, Received, Socket, record};
-use zcage_protocol::message::Label;
 use zcage_protocol::message::audit::{
-    Answer, Event, Launched, Outcome, Said, Why, encode, encode_answer, read, read_answer,
+    Answer, Correlation, Decision, Denial, Event, Launched, Outcome, Refusal, Refused, Said,
+    Verdict, Why, encode, encode_answer, read, read_answer,
 };
+use zcage_protocol::message::{Command, Holder, Label, Rights};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
 const INTENT: u128 = 0x102;
 const LIMIT: u128 = 0x103;
+/// The launcher's record of its decision.
+const DECIDED: u128 = 0x101;
+const BOTH: Rights = Rights {
+    read: true,
+    write: true,
+};
+const READ: Rights = Rights {
+    read: true,
+    write: false,
+};
+const NONE: Rights = Rights {
+    read: false,
+    write: false,
+};
 
 fn label(text: &str) -> Label {
     Label::new(text).unwrap()
@@ -54,7 +69,6 @@ fn said(event_id: u128, sequence: u64, second: u64, event: Event) -> Said {
     }
 }
 
-/// Every kind of message, by the name of its fixture.
 fn signalled(signal: u8) -> Outcome {
     Outcome::Signalled {
         started: at(3),
@@ -62,6 +76,150 @@ fn signalled(signal: u8) -> Outcome {
         signal,
         core_dumped: false,
     }
+}
+
+/// What the helper runs, as its own fixtures have it.
+fn intent(decisions: Vec<u128>) -> Event {
+    let arguments = ["/probe", "read=/in", "two words", ""].map(String::from);
+    Event::Intent {
+        launch: launch(),
+        profile: label("explorer"),
+        decisions,
+        command: Command::new(arguments.to_vec()).unwrap(),
+    }
+}
+
+/// The decision of the helper's sample order.
+fn decision() -> Decision {
+    let holder = |subject| Holder {
+        subject,
+        sandbox: subject + 1,
+    };
+    Decision {
+        request_id: 0x100,
+        input: label("source"),
+        requester: holder(0x201),
+        recipient: holder(0x203),
+        parent: 0x301,
+        grant_id: 0x302,
+        resource: Some(0x401),
+        requested: BOTH,
+        requested_delegable: NONE,
+        requested_expires_at_ms: 1_767_225_700_000,
+        decided_at_ms: Some(1_767_225_600_000),
+        generation: 1,
+        policy_revision: Some([0xa1; 32]),
+        rules: vec![label("rule-read")],
+        correlation: Correlation::NotSupplied,
+        verdict: Verdict::Granted {
+            held: READ,
+            expires_at_ms: 1_767_225_660_000,
+            committed: true,
+        },
+    }
+}
+
+fn refusal(reason: Refused) -> Refusal {
+    Refusal {
+        request_id: 0x100,
+        reason,
+        profile: Some(label("explorer")),
+        correlation: Correlation::Given(0x7d3f),
+        parent: Some(0x301),
+        workload: Some(0x203),
+        sandbox: Some(0x204),
+        policy_revision: Some([0xa1; 32]),
+        rules: vec![label("rule-read")],
+    }
+}
+
+fn decided(decision: Decision) -> Event {
+    Event::Decision(Box::new(decision))
+}
+
+fn refused(refusal: Refusal) -> Event {
+    Event::Refusal(Box::new(refusal))
+}
+
+/// The launcher's messages about launches, by the name of their fixtures. Each
+/// field that may be absent is so in one of them.
+fn launchers() -> Vec<(&'static str, Said)> {
+    let no_policy = Decision {
+        resource: None,
+        decided_at_ms: None,
+        policy_revision: None,
+        rules: Vec::new(),
+        correlation: Correlation::Redacted,
+        verdict: Verdict::Denied(Denial::PolicyUnavailable),
+        ..decision()
+    };
+    let unresolved = Decision {
+        resource: None,
+        correlation: Correlation::Given(0x7d3f),
+        verdict: Verdict::Denied(Denial::ResourceUnresolved),
+        ..decision()
+    };
+    let in_part = Decision {
+        verdict: Verdict::Granted {
+            held: READ,
+            expires_at_ms: 1_767_225_660_000,
+            committed: false,
+        },
+        ..decision()
+    };
+    let bare = Refusal {
+        profile: None,
+        correlation: Correlation::NotSupplied,
+        parent: None,
+        workload: None,
+        sandbox: None,
+        policy_revision: None,
+        rules: Vec::new(),
+        ..refusal(Refused::InvalidRequest)
+    };
+    let unmet = || vec!["kvm_access".to_owned()];
+    let prerequisite = Refused::PrerequisiteUnmet {
+        unmet: unmet(),
+        after: Some(DECIDED),
+    };
+    let messages = [
+        ("launcher-decision-no-policy", decided(no_policy)),
+        ("launcher-decision-unresolved", decided(unresolved)),
+        ("launcher-decision-in-part", decided(in_part)),
+        ("launcher-refused-invalid-request", refused(bare)),
+        (
+            "launcher-refused-platform-unsupported",
+            refused(refusal(Refused::PlatformUnsupported { unmet: unmet() })),
+        ),
+        (
+            "launcher-refused-profile-unsupported",
+            refused(refusal(Refused::ProfileUnsupported { unmet: unmet() })),
+        ),
+        (
+            "launcher-refused-prerequisite-unmet",
+            refused(refusal(prerequisite)),
+        ),
+        (
+            "launcher-refused-audit-unavailable",
+            refused(refusal(Refused::AuditUnavailable { after: None })),
+        ),
+        (
+            "launcher-refused-input-not-granted",
+            refused(refusal(Refused::InputNotGranted { after: DECIDED })),
+        ),
+        (
+            "launcher-refused-input-refused",
+            refused(refusal(Refused::InputRefused { after: DECIDED })),
+        ),
+        (
+            "launcher-refused-order-refused",
+            refused(refusal(Refused::OrderRefused { after: DECIDED })),
+        ),
+    ];
+    let numbered = (2..).zip(messages);
+    numbered
+        .map(|(sequence, (name, event))| (name, said(0x140, sequence, 1, event)))
+        .collect()
 }
 
 fn all() -> Vec<(&'static str, Said)> {
@@ -108,6 +266,7 @@ fn all() -> Vec<(&'static str, Said)> {
     };
     let mut all = vec![
         ("epoch-started", said(0x110, 1, 0, Event::SessionStarted)),
+        ("intent", said(INTENT, 3, 2, intent(vec![DECIDED]))),
         ("started", said(0x105, 4, 3, running)),
         ("time-limit", said(LIMIT, 4, 23, limit)),
     ];
@@ -146,7 +305,7 @@ fn fixture(name: &str) -> Value {
 
 #[test]
 fn a_message_arrives_as_it_was_sent() {
-    for (name, sent) in all() {
+    for (name, sent) in all().into_iter().chain(launchers()) {
         let bytes = encode(&sent).unwrap();
         let mut rest = &bytes[..];
         assert_eq!(read(&mut rest).unwrap(), sent, "{name}");
@@ -199,10 +358,30 @@ fn check_own_fixture(name: &str, built: &Value) {
 }
 
 #[test]
-fn the_collectors_and_the_launchers_sessions_are_checked_fixtures() {
+fn the_collectors_and_the_launchers_records_are_checked_fixtures() {
     for (name, built) in others() {
         check_own_fixture(name, &built);
     }
+    let host = label("host-fixture");
+    for (name, sent) in launchers() {
+        check_own_fixture(name, &record(&sent, &from(1001, &host)).unwrap());
+    }
+}
+
+/// The helper's fixture of a decision is the launcher's record, but for who
+/// made it.
+#[test]
+fn a_decision_is_recorded_as_the_helper_recorded_it() {
+    let host = label("host-fixture");
+    let sent = said(DECIDED, 2, 1, decided(decision()));
+    let mut built = record(&sent, &from(1001, &host)).unwrap();
+    let mut expected = fixture("decision");
+    assert_eq!(built["producer"]["role"], "launcher");
+    for member in ["producer", "ingestion"] {
+        built[member] = Value::Null;
+        expected[member] = Value::Null;
+    }
+    assert_eq!(built, expected);
 }
 
 #[test]
@@ -228,9 +407,10 @@ fn the_records_are_those_of_the_checked_fixtures() {
     }
 }
 
-/// A new fixture of the helper's needs a message, or a reason here.
+/// A new fixture of the helper's needs a message, or a reason here. The
+/// launcher sends the decision, and the helper everything else.
 #[test]
-fn only_the_decision_and_the_intent_have_no_message_yet() {
+fn every_record_of_the_helpers_has_a_message() {
     let named = |f: fs::DirEntry| {
         let name = f.file_name().into_string().unwrap();
         let name = name.strip_prefix("helper-")?.strip_suffix(".json")?;
@@ -241,7 +421,7 @@ fn only_the_decision_and_the_intent_have_no_message_yet() {
         .filter_map(|f| named(f.unwrap()))
         .collect();
     let mut sent: BTreeSet<String> = all().iter().map(|(n, _)| (*n).to_owned()).collect();
-    sent.extend(["decision".to_owned(), "intent".to_owned()]);
+    sent.insert("decision".to_owned());
     assert_eq!(fixtures, sent);
 }
 
@@ -258,6 +438,18 @@ fn only_the_helper_says_how_a_launch_went() {
             }
             _ => assert_eq!(built, Err(Why::WrongSocket), "{name}"),
         }
+    }
+}
+
+#[test]
+fn only_the_launcher_says_what_was_decided() {
+    let host = label("host-fixture");
+    for (name, sent) in launchers() {
+        assert_eq!(
+            record(&sent, &from(0, &host)),
+            Err(Why::WrongSocket),
+            "{name}"
+        );
     }
 }
 
@@ -288,6 +480,7 @@ fn an_answer_arrives_as_it_was_given() {
         Why::StoreUnknown,
         Why::NotKept,
         Why::Stopping,
+        Why::NotDecided,
     ];
     let mut answers = vec![Answer::Kept, Answer::Conflicting];
     answers.extend(refusals.map(Answer::Refused));
@@ -298,7 +491,7 @@ fn an_answer_arrives_as_it_was_given() {
         assert!(seen.insert(bytes), "{answer:?}");
     }
     // A refusal with no reason, an unknown one, and an unknown kind.
-    for body in [&[3][..], &[3, 0], &[3, 9], &[4], &[1, 0]] {
+    for body in [&[3][..], &[3, 0], &[3, 10], &[4], &[1, 0]] {
         let mut bytes = vec![0, 0, 0, body.len() as u8];
         bytes.extend(body);
         assert!(read_answer(&mut &bytes[..]).is_err(), "{body:?}");
@@ -414,7 +607,7 @@ fn a_message_that_no_record_could_hold_is_not_sent() {
 /// The other side is not trusted to have used `encode`.
 #[test]
 fn a_damaged_message_is_refused_or_means_what_it_says() {
-    for (name, sent) in all() {
+    for (name, sent) in all().into_iter().chain(launchers()) {
         let bytes = encode(&sent).unwrap();
         for cut in 0..bytes.len() {
             assert!(read(&mut &bytes[..cut]).is_err(), "{name} cut at {cut}");
@@ -436,4 +629,166 @@ fn a_damaged_message_is_refused_or_means_what_it_says() {
             }
         }
     }
+}
+
+/// The rules that the types do not hold by themselves.
+#[test]
+fn a_decision_that_contradicts_itself_is_not_sent() {
+    use Denial::*;
+    let granted = |held, expires_at_ms| Verdict::Granted {
+        held,
+        expires_at_ms,
+        committed: true,
+    };
+    let denied = |why| Decision {
+        verdict: Verdict::Denied(why),
+        ..decision()
+    };
+    let now = decision().decided_at_ms.unwrap();
+    let asked = decision().requested_expires_at_ms;
+    let wrong = [
+        // A grant.
+        Decision {
+            verdict: granted(NONE, asked),
+            ..decision()
+        },
+        Decision {
+            requested: READ,
+            verdict: granted(BOTH, asked),
+            ..decision()
+        },
+        Decision {
+            requested: NONE,
+            verdict: granted(READ, asked),
+            ..decision()
+        },
+        Decision {
+            resource: None,
+            ..decision()
+        },
+        Decision {
+            policy_revision: None,
+            rules: Vec::new(),
+            ..decision()
+        },
+        Decision {
+            rules: Vec::new(),
+            ..decision()
+        },
+        Decision {
+            grant_id: decision().parent,
+            ..decision()
+        },
+        Decision {
+            decided_at_ms: None,
+            ..decision()
+        },
+        Decision {
+            verdict: granted(READ, now),
+            ..decision()
+        },
+        Decision {
+            verdict: granted(READ, asked + 1),
+            ..decision()
+        },
+        // A denial.
+        denied(PolicyUnavailable),
+        Decision {
+            policy_revision: None,
+            rules: Vec::new(),
+            ..denied(PolicyInvalid)
+        },
+        denied(TimeUnavailable),
+        Decision {
+            decided_at_ms: None,
+            ..denied(GrantIdInUse)
+        },
+        denied(ResourceUnresolved),
+        Decision {
+            resource: None,
+            ..denied(ParentUnknown)
+        },
+        Decision {
+            grant_id: decision().parent,
+            ..denied(ParentExpired)
+        },
+        denied(RequestExpired),
+        Decision {
+            decided_at_ms: Some(asked),
+            ..denied(NoCommonRights)
+        },
+        // Rules.
+        Decision {
+            rules: vec![label("r"); 2],
+            ..decision()
+        },
+        Decision {
+            policy_revision: None,
+            ..denied(PolicyUnavailable)
+        },
+    ];
+    for decision in wrong {
+        let sent = said(1, 2, 0, decided(decision));
+        assert!(encode(&sent).is_err(), "{sent:?}");
+    }
+    let right = [
+        Decision {
+            grant_id: decision().parent,
+            ..denied(ParentUnknown)
+        },
+        Decision {
+            decided_at_ms: Some(asked),
+            ..denied(RequestExpired)
+        },
+        denied(NoCommonRights),
+        Decision {
+            decided_at_ms: None,
+            ..denied(TimeUnavailable)
+        },
+    ];
+    for decision in right {
+        let sent = said(1, 2, 0, decided(decision));
+        assert!(encode(&sent).is_ok(), "{sent:?}");
+    }
+}
+
+#[test]
+fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
+    let unmet = |unmet: &[&str]| {
+        refusal(Refused::ProfileUnsupported {
+            unmet: unmet.iter().map(|&n| n.to_owned()).collect(),
+        })
+    };
+    let long = "a".repeat(65);
+    let many: Vec<String> = (0..65).map(|n| format!("m{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let wrong = [
+        refused(unmet(&[])),
+        refused(unmet(&["a", "a"])),
+        refused(unmet(&["Not-a-token"])),
+        refused(unmet(&["1a"])),
+        refused(unmet(&[""])),
+        refused(unmet(&[&long])),
+        refused(unmet(&many)),
+        refused(Refusal {
+            profile: None,
+            ..unmet(&["a"])
+        }),
+        refused(Refusal {
+            policy_revision: None,
+            ..refusal(Refused::InvalidRequest)
+        }),
+        // It names itself.
+        refused(refusal(Refused::OrderRefused { after: 1 })),
+        intent(vec![]),
+        intent(vec![DECIDED, DECIDED]),
+        intent(vec![DECIDED, 1]),
+        intent((1000..1065).collect()),
+    ];
+    for event in wrong {
+        let sent = said(1, 2, 0, event);
+        assert!(encode(&sent).is_err(), "{sent:?}");
+    }
+    let right = said(1, 2, 0, intent((1000..1064).collect()));
+    assert!(encode(&right).is_ok());
 }

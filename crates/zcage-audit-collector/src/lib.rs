@@ -5,6 +5,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+mod grants;
 pub mod records;
 #[cfg(unix)]
 pub mod service;

@@ -3,8 +3,7 @@
 Builds zcage's audit records from what producers say (SEC-AUD-002).
 
 **Unfinished.** There is a service in the library but no program, and nothing
-runs it. The records of a decision, an intent, a refusal and a read have no
-message yet.
+runs it. The record of a read has no message yet.
 
 ## Who says what
 
@@ -12,13 +11,28 @@ There are two sockets, and a role comes from the socket and the user together:
 
 | Socket | Who may use it | What it takes |
 | --- | --- | --- |
-| The helper's | Root only | Session start and end, workload start, time limit, outcome |
-| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end |
+| The helper's | Root only | Session start and end, intent, workload start, time limit, outcome |
+| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end, decision, refusal |
 
 A producer sends a message of [`zcage_protocol::message::audit`](../zcage-protocol/src/message/audit.rs).
 It holds only what its sender may say. The collector adds the sender's role,
 when the message arrived and where the record stands in the log. The collector's
 own session has no message, so nobody else can claim its role.
+
+## When an intent is taken
+
+The helper's intent names the launcher's decision for each input. The collector
+takes it only if each of those is a committed grant that it has kept, from the
+user whose order it is, for this request, under this policy, that has not
+expired by the collector's clock. Otherwise it answers `NotDecided`, and
+nothing may start.
+
+It holds those grants in memory only. After a restart it refuses an intent for
+an earlier decision, until the launcher sends that decision again. An event ID
+that two records of one user have is no grant.
+
+This stops mistakes and shows a skipped decision. It is no boundary against a
+program that runs as the owner, which can send a decision that never happened.
 
 ## The service
 
@@ -44,8 +58,10 @@ the collector's session.
 
 Not done here:
 
-- **Intents.** Nothing checks that a workload's start, a time limit or an outcome
-  names an intent that the store holds. It comes with the intent's message.
+- **Links to an intent.** Nothing checks that a workload's start, a time limit or
+  an outcome names an intent that the store holds.
+- **Statements.** A caller's reason and claimed identity are recorded as not
+  supplied. No message holds them yet.
 - **The sockets.** The caller makes them, so their folder, owners and modes are
   the installer's work. Only root may be able to change their folder.
 - **A program,** and stopping it on a signal. After a failed sync the store takes
@@ -63,6 +79,11 @@ The schema check also has two rules of its own:
 
 | Rule | How the collector keeps it |
 | --- | --- |
-| `check_links`: an event names itself as no link | Checked: the message is refused. A test covers each link a message can carry |
+| `check_links`: an event names itself as no link, also in an intent's list | Checked: the message is refused. A test covers each link a message can carry |
 | `check_links`: the same, for the collector's own session | By the types: those records have no link |
-| `check_decision`: a decision's fields agree | Not yet: there is no decision message |
+| `check_decision`: `withheld` is the rest of `requested`, and `delegable` is what `requested_delegable` and `held` share | By the types: a message holds neither, and the collector works them out |
+| `check_decision`: `held` is within `requested` | Checked |
+| `check_decision`: a grant's ID is not its parent's, nor is that of a denial that says the parent exists | Checked |
+| `check_decision`: a grant was made before both expiries, and ends no later than asked | Checked |
+| `check_decision`: `request_expired` and `no_common_rights` agree with the times | Checked |
+| `check_decision`: `right_unknown` | By the types: a request here holds only `read` and `write`, of a file tree, and there is no such reason to send |

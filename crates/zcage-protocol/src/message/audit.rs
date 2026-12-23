@@ -4,10 +4,13 @@
 //! A message holds only what its sender may say. Who sent it, when it arrived
 //! and where it stands in the log are the collector's to add, so there is no
 //! place for them here. Nor is there one for the sender's role.
-//!
-//! **Unfinished.** A decision, an intent and a refusal have no message yet.
 
-use super::{Fields, Label, Out, RULES_MAX, Unread, decode, read_message};
+mod decided;
+
+pub use decided::{Correlation, Decision, Denial, Refusal, Refused, Verdict};
+
+use super::{ARGUMENTS_MAX, Command, Fields, Label, Out, RULES_MAX, Unread, decode, read_message};
+use decided::are_rules;
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
@@ -21,6 +24,12 @@ const SESSION_CLOSED: u8 = 2;
 const TIME_LIMIT: u8 = 3;
 const OUTCOME: u8 = 4;
 const WORKLOAD_STARTED: u8 = 5;
+const DECISION: u8 = 6;
+const REFUSAL: u8 = 7;
+const INTENT: u8 = 8;
+
+/// The most decisions that one intent names, one for each input.
+pub const DECISIONS_MAX: usize = 64;
 
 const KEPT: u8 = 1;
 const CONFLICTING: u8 = 2;
@@ -45,6 +54,18 @@ pub enum Event {
     SessionStarted,
     /// The sender's run ends, and it says nothing more.
     SessionClosed,
+    /// The launcher: what the core answered for one input.
+    Decision(Box<Decision>),
+    /// The launcher: a launch will not go ahead.
+    Refusal(Box<Refusal>),
+    /// The helper: what is about to run. It must be kept before anything does.
+    Intent {
+        launch: Launched,
+        profile: Label,
+        /// The launcher's decision for each input.
+        decisions: Vec<u128>,
+        command: Command,
+    },
     /// The helper: the workload of an intent is running.
     WorkloadStarted {
         launch: Launched,
@@ -123,6 +144,20 @@ impl Said {
         };
         let event = match &self.event {
             Event::SessionStarted | Event::SessionClosed => true,
+            Event::Decision(decision) => decision.is_sound(),
+            Event::Refusal(refusal) => {
+                refusal.is_sound() && refusal.reason.after().is_none_or(other)
+            }
+            Event::Intent {
+                launch, decisions, ..
+            } => {
+                let once = |(i, id)| !decisions[..i].contains(id);
+                are_rules(&launch.rules)
+                    && !decisions.is_empty()
+                    && decisions.len() <= DECISIONS_MAX
+                    && decisions.iter().enumerate().all(once)
+                    && decisions.iter().all(|&id| other(id))
+            }
             Event::WorkloadStarted {
                 launch,
                 intent,
@@ -165,12 +200,6 @@ impl Said {
     }
 }
 
-/// A record names at most [`RULES_MAX`] rules, and each only once.
-fn are_rules(rules: &[Label]) -> bool {
-    let once = |(i, rule)| !rules[..i].contains(rule);
-    rules.len() <= RULES_MAX && rules.iter().enumerate().all(once)
-}
-
 /// The whole message, its length included. An error means that the collector
 /// would not take it.
 pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
@@ -184,6 +213,9 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
         Event::WorkloadStarted { .. } => WORKLOAD_STARTED,
         Event::TimeLimit { .. } => TIME_LIMIT,
         Event::Outcome { .. } => OUTCOME,
+        Event::Decision(_) => DECISION,
+        Event::Refusal(_) => REFUSAL,
+        Event::Intent { .. } => INTENT,
     });
     out.id(said.event_id);
     out.id(said.epoch);
@@ -191,6 +223,25 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
     out.time(said.at);
     match &said.event {
         Event::SessionStarted | Event::SessionClosed => {}
+        Event::Decision(decision) => out.decision(decision)?,
+        Event::Refusal(refusal) => out.refusal(refusal)?,
+        Event::Intent {
+            launch,
+            profile,
+            decisions,
+            command,
+        } => {
+            out.launched(launch)?;
+            out.text(profile.as_str())?;
+            out.length(decisions.len())?;
+            for &decision in decisions {
+                out.id(decision);
+            }
+            out.length(command.arguments().len())?;
+            for argument in command.arguments() {
+                out.text(argument)?;
+            }
+        }
         Event::WorkloadStarted {
             launch,
             intent,
@@ -228,6 +279,14 @@ pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
         let event = match kind {
             SESSION_STARTED => Event::SessionStarted,
             SESSION_CLOSED => Event::SessionClosed,
+            DECISION => Event::Decision(Box::new(f.decision()?)),
+            REFUSAL => Event::Refusal(Box::new(f.refusal()?)),
+            INTENT => Event::Intent {
+                launch: f.launched()?,
+                profile: f.label()?,
+                decisions: f.list(DECISIONS_MAX, Fields::id)?,
+                command: Command::new(f.list(ARGUMENTS_MAX, Fields::text)?)?,
+            },
             WORKLOAD_STARTED => Event::WorkloadStarted {
                 launch: f.launched()?,
                 intent: f.id()?,
@@ -287,10 +346,14 @@ pub enum Why {
     NotKept,
     /// The collector is stopping.
     Stopping,
+    /// A decision that the intent names is not one the collector has kept
+    /// since it started: a committed grant from the ordering user, for this
+    /// request, under this policy, that has not expired.
+    NotDecided,
 }
 
 /// In the order of their codes, from 1.
-const WHY: [Why; 8] = [
+const WHY: [Why; 9] = [
     Why::NotRoot,
     Why::Root,
     Why::WrongSocket,
@@ -299,6 +362,7 @@ const WHY: [Why; 8] = [
     Why::StoreUnknown,
     Why::NotKept,
     Why::Stopping,
+    Why::NotDecided,
 ];
 
 /// The whole answer, its length included.

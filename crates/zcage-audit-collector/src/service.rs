@@ -5,6 +5,7 @@
 //! work. Nothing is read from a connection until the user behind it is known to
 //! be one that its socket takes.
 
+use crate::grants::Grants;
 use crate::records::{Own, Received, Socket, admit, record};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::VecDeque;
@@ -87,6 +88,7 @@ struct Writer {
     sequence: u64,
     /// The user that the collector runs as.
     user: u32,
+    grants: Grants,
 }
 
 /// Opens the store, writes the start of the collector's session and takes
@@ -109,6 +111,7 @@ pub fn start(
                 epoch: random()?,
                 sequence: 0,
                 user: rustix::process::geteuid().as_raw(),
+                grants: Grants::default(),
             };
             let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
             let previous = latest.and_then(|s| {
@@ -325,13 +328,24 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         host: &shared.host,
         arch: std::env::consts::ARCH,
     };
+    let now_ms = u64::try_from(from.at.as_millis()).unwrap_or(u64::MAX);
     let record = match record(said, &from) {
         Ok(record) => record,
         Err(why) => return Answer::Refused(why),
     };
+    // After the socket was checked, so the message is the helper's.
+    if !writer.grants.allow(&said.event, now_ms) {
+        return Answer::Refused(Why::NotDecided);
+    }
     match writer.store.append(sender, &record) {
-        Ok(Appended::Stored(_) | Appended::Again(_)) => Answer::Kept,
-        Ok(Appended::Conflicting(_)) => Answer::Conflicting,
+        Ok(Appended::Stored(_) | Appended::Again(_)) => {
+            writer.grants.kept(sender, said, now_ms);
+            Answer::Kept
+        }
+        Ok(Appended::Conflicting(_)) => {
+            writer.grants.disputed(sender, said.event_id);
+            Answer::Conflicting
+        }
         Err(_) => Answer::Refused(Why::NotKept),
     }
 }
