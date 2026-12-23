@@ -38,7 +38,7 @@ fn told() -> Told {
     };
     let runsc = Runsc {
         program: "/opt/zcage/runsc".into(),
-        state: "/run/zcage/state".into(),
+        states: "/run/zcage/state".into(),
     };
     let (stdin, _) = std::io::pipe().unwrap();
     let (_, stdout) = std::io::pipe().unwrap();
@@ -71,7 +71,7 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
     // Each flag exactly once and with this value. All others are refused.
     let (flags, rest): (Vec<&str>, Vec<&str>) = {
         let all: Vec<&str> = told.create.iter().map(String::as_str).collect();
-        let is_flag = |a: &&str| a.starts_with("--") || *a == "/run/zcage/state";
+        let is_flag = |a: &&str| a.starts_with("--") || a.starts_with("/run/zcage/state");
         let verb = all.iter().take_while(|a| is_flag(a)).count();
         (all[..verb].to_vec(), all[verb..].to_vec())
     };
@@ -104,6 +104,8 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
             "--ignore-cgroups" => "GV3",
             "--allow-flag-override" => "GV7",
             "--no-root-container" => "GV12",
+            "--shared-root" => "GV21",
+            n if n.starts_with("/run/zcage/state") => "GV21",
             n if [
                 "debug",
                 "strace",
@@ -119,8 +121,8 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
             }
             _ => twice.map_or("other", |k| k.1),
         };
-        let allowed =
-            known.iter().any(|k| k.0 == *flag) || ["--root", "/run/zcage/state"].contains(flag);
+        let allowed = known.iter().any(|k| k.0 == *flag)
+            || ["--root", "/run/zcage/state/task-1"].contains(flag);
         need(allowed, blame);
     }
 
@@ -503,6 +505,30 @@ fn gv20_the_environment_is_exact() {
         "/process/env",
         json!(["PATH=/", "HOME=/", "TOKEN=x"]),
     );
+}
+
+#[test]
+fn gv21_each_task_has_its_own_state() {
+    let state = |t: &Told| t.create.iter().position(|a| a == "--root").unwrap() + 1;
+    // One folder for all tasks, or the folder of another one.
+    takes("GV21", |t| {
+        let at = state(t);
+        t.create[at] = "/run/zcage/state".to_owned();
+    });
+    takes("GV21", |t| {
+        let at = state(t);
+        t.create[at] = "/run/zcage/state/task-2".to_owned();
+    });
+    add_flag("GV21", "--shared-root=/run/zcage/state");
+    // Every later command looks in the same place.
+    let runsc = Runsc {
+        program: "/opt/zcage/runsc".into(),
+        states: "/run/zcage/state".into(),
+    };
+    for command in [runsc.start("a"), runsc.wait("a"), runsc.delete("a")] {
+        let arguments: Vec<_> = command.get_args().collect();
+        assert_eq!(arguments[..2], ["--root", "/run/zcage/state/a"]);
+    }
 }
 
 #[test]
