@@ -113,8 +113,33 @@ impl Seen {
     }
 }
 
-/// Every open of the task's files, or why the trace cannot be used.
+impl Task {
+    fn has(&self, open: &Open) -> bool {
+        self.copies == Some(open.identity.0)
+            || self.originals.contains(&open.identity)
+            || self.names.contains(&open.name)
+    }
+}
+
+/// Every open of the task's files, or why the trace cannot be used. An open with
+/// root's authority is a finding in a trace that cannot be used as well, and is
+/// then named first.
 pub fn judge(trace: &Trace, controls: &Controls, task: &Task) -> Result<Seen, String> {
+    judge_complete(trace, controls, task).map_err(|why| {
+        let by_root: Vec<Open> = (trace.output.lines().filter_map(line))
+            .filter(|l| l.kind == "TRY")
+            .filter_map(|l| Some(tried(l.rest)?.1))
+            .filter(|o| task.has(o) && o.as_root())
+            .collect();
+        if by_root.is_empty() {
+            why
+        } else {
+            format!("BY ROOT: {by_root:?}. The trace cannot be used either: {why}")
+        }
+    })
+}
+
+fn judge_complete(trace: &Trace, controls: &Controls, task: &Task) -> Result<Seen, String> {
     if !trace.ended_well {
         return Err("the tracer did not end by itself".to_owned());
     }
@@ -125,12 +150,7 @@ pub fn judge(trace: &Trace, controls: &Controls, task: &Task) -> Result<Seen, St
     if let Some(first) = complaints.first() {
         return Err(format!("the tracer said: {}", first.escape_debug()));
     }
-    let of_task = |o: &Open| {
-        task.copies == Some(o.identity.0)
-            || task.originals.contains(&o.identity)
-            || task.names.contains(&o.name)
-    };
-    let (opens, late) = opens(&trace.output, of_task)?;
+    let (opens, late) = opens(&trace.output, task)?;
     let control = |name: &str| {
         let found = |o: &Open| o.name == name && o.uid == 0 && o.result == 0;
         opens.iter().position(found)
@@ -143,8 +163,9 @@ pub fn judge(trace: &Trace, controls: &Controls, task: &Task) -> Result<Seen, St
     // Opens outside the two controls count as well. They can only add a finding.
     let controls = [opens[before].clone(), opens[after].clone()];
     let all = opens.len();
-    let (as_root, by_others): (Vec<_>, Vec<_>) =
-        opens.into_iter().filter(of_task).partition(Open::as_root);
+    let (as_root, by_others): (Vec<_>, Vec<_>) = (opens.into_iter())
+        .filter(|o| task.has(o))
+        .partition(Open::as_root);
     let left_out = all - as_root.len() - by_others.len() - controls.len();
     Ok(Seen {
         as_root,
@@ -191,21 +212,21 @@ fn late(lines: &[Line]) -> [usize; 2] {
     late
 }
 
-/// Why an open cannot be used. It names no file but the task's.
-fn no_result(open: &Open, of_task: bool) -> String {
-    let file = if of_task {
+/// An open without a result. It names no file but the task's.
+fn no_result(why: &str, open: &Open, task: &Task) -> String {
+    let file = if task.has(open) {
         &open.name
     } else {
         "not the task's"
     };
     format!(
-        "an open has no result: by {:?}, user {}, group 0 {}, rights {:x} in {}, of {file:?}",
+        "{why}: by {:?}, user {}, group 0 {}, rights {:x} in {}, of {file:?}",
         open.program, open.uid, open.group0, open.rights, open.users
     )
 }
 
 /// Every open in the order in which it happened. Each must have its result.
-fn opens(output: &str, of_task: impl Fn(&Open) -> bool) -> Result<(Vec<Open>, [usize; 2]), String> {
+fn opens(output: &str, task: &Task) -> Result<(Vec<Open>, [usize; 2]), String> {
     // Before the first line `bpftrace` may say how many probes it has.
     let mut lines = Vec::new();
     for whole in (output.trim_end_matches('\n').lines())
@@ -217,6 +238,11 @@ fn opens(output: &str, of_task: impl Fn(&Open) -> bool) -> Result<(Vec<Open>, [u
     let late = late(&lines);
     // Lines of the same moment stay as they were printed.
     lines.sort_by_key(|l| l.at);
+    Ok((in_order(&lines, task)?, late))
+}
+
+/// Joins each open with its result. It trusts the order of `lines`.
+fn in_order(lines: &[Line], task: &Task) -> Result<Vec<Open>, String> {
     let is = |l: Option<&Line>, kind| l.is_some_and(|l| l.kind == kind && l.rest.is_empty());
     if !is(lines.first(), "BEGIN") {
         return Err("the trace has no beginning".to_owned());
@@ -236,8 +262,8 @@ fn opens(output: &str, of_task: impl Fn(&Open) -> bool) -> Result<(Vec<Open>, [u
                     return Err("a name may be cut off".to_owned());
                 }
                 if let Some(before) = waiting.insert(thread, opens.len()) {
-                    let before = &opens[before];
-                    return Err(no_result(before, of_task(before)));
+                    let why = "a thread opened again before the result of an open";
+                    return Err(no_result(why, &opens[before], task));
                 }
                 opens.push(open);
             }
@@ -251,8 +277,11 @@ fn opens(output: &str, of_task: impl Fn(&Open) -> bool) -> Result<(Vec<Open>, [u
         }
     }
     match waiting.values().next() {
-        None => Ok((opens, late)),
-        Some(open) => Err(no_result(&opens[*open], of_task(&opens[*open]))),
+        None => Ok(opens),
+        Some(open) => {
+            let why = "an open was still going on at the end";
+            Err(no_result(why, &opens[*open], task))
+        }
     }
 }
 
@@ -353,12 +382,15 @@ mod tests {
             before: "c1".to_owned(),
             after: "c2".to_owned(),
         };
-        let task = Task {
+        judge(trace, &controls, &task())
+    }
+
+    fn task() -> Task {
+        Task {
             copies: Some(DEVICE),
             originals: vec![((0, 5), 40)],
             names: vec!["only here.txt".to_owned()],
-        };
-        judge(trace, &controls, &task)
+        }
     }
 
     #[test]
@@ -507,17 +539,66 @@ mod tests {
         assert_eq!(seen(&printed).unwrap().late, [1, 1]);
     }
 
+    /// The first of two opens ends on another CPU, whose lines are read last.
     #[test]
-    fn an_open_without_a_result_is_named_and_so_is_no_other_file() {
+    fn a_thread_that_moved_is_refused_without_sorting_and_accepted_with_it() {
+        let twice = open(7, FILES, "dev=0:77 ino=3", "a") + &open(7, FILES, "dev=0:77 ino=4", "b");
+        let whole = trace(&twice);
+        let moved = "RET at=1004 tid=7 ret=0|\n";
+        let mut printed = whole.clone();
+        let next = "RET at=1006 tid=7 ret=0|\n";
+        printed.output =
+            without(&whole.output, moved.trim_end()).replace(next, &format!("{next}{moved}"));
+        let lines: Vec<Line> = printed.output.lines().filter_map(line).collect();
+        let why = in_order(&lines, &task()).unwrap_err();
+        assert!(why.contains("opened again"), "{why}");
+        let accepted = seen(&printed).unwrap();
+        assert_eq!(accepted.by_others, seen(&whole).unwrap().by_others);
+        // One that is really missing is still missed.
+        printed.output = without(&printed.output, moved.trim_end());
+        let why = seen(&printed).unwrap_err();
+        assert!(why.contains("opened again"), "{why}");
+    }
+
+    #[test]
+    fn an_open_without_a_result_names_no_other_file() {
         let of = |identity: &str, name: &str| {
-            let mut whole = trace(&open(7, ROOT, identity, name));
+            let mut whole = trace(&open(7, FILES, identity, name));
             whole.output = without(&whole.output, "RET at=1004 ");
             seen(&whole).unwrap_err()
         };
         let ours = of("dev=0:77 ino=3", "a.txt");
-        assert!(ours.contains("a.txt") && ours.contains("user 0"), "{ours}");
+        assert!(ours.contains("at the end") && ours.contains("a.txt"));
+        assert!(ours.contains("user 900001"), "{ours}");
         let other = of("dev=0:5 ino=41", "private");
         assert!(other.contains("not the task's"), "{other}");
         assert!(!other.contains("private"), "{other}");
+    }
+
+    #[test]
+    fn an_open_by_root_is_a_finding_in_every_trace() {
+        let by_root = trace(&open(7, ROOT, "dev=0:77 ino=3", "a.txt"));
+        let by_other = trace(&open(7, FILES, "dev=0:77 ino=3", "a.txt"));
+        let elsewhere = trace(&open(7, ROOT, "dev=0:5 ino=41", "private"));
+        type Change = fn(&mut Trace);
+        let changes: [Change; 5] = [
+            |t| t.output = without(&t.output, "RET at=1004 "),
+            |t| t.output = without(&t.output, "END "),
+            |t| t.output = without(&t.output, "c2"),
+            |t| t.errors = "Lost 3 events\n".to_owned(),
+            |t| t.ended_well = false,
+        ];
+        for change in changes {
+            let broken = |whole: &Trace| {
+                let mut broken = whole.clone();
+                change(&mut broken);
+                seen(&broken).unwrap_err()
+            };
+            let why = broken(&by_root);
+            assert!(why.starts_with("BY ROOT: ") && why.contains("cannot be used"));
+            assert!(!broken(&by_other).contains("BY ROOT"));
+            let why = broken(&elsewhere);
+            assert!(!why.contains("BY ROOT") && !why.contains("private"));
+        }
     }
 }
