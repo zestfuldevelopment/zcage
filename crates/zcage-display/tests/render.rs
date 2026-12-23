@@ -243,6 +243,41 @@ fn a_joiner_is_shown_where_it_joins_nothing() {
     }
 }
 
+/// Never a joiner with nothing after it on its row.
+#[test]
+fn a_joiner_is_shown_when_what_it_joins_wraps() {
+    // The first emoji just fits, and the joiner would fit in the kept columns.
+    let start = "A".repeat(28);
+    assert_eq!(
+        narrow(&format!("{start}👨\u{200d}👩")),
+        format!("out| {start}👨\nout+ <U+200D>👩\n")
+    );
+    // With room for both, it is kept.
+    let start = "A".repeat(24);
+    assert_eq!(
+        narrow(&format!("{start}👨\u{200d}👩")),
+        format!("out| {start}👨\u{200d}👩\n")
+    );
+
+    // The same before a mark, which has the whole row.
+    let letter = |text: &str| show(24, Plain, &[(Out, text.as_bytes())]);
+    let start = "a".repeat(12);
+    assert_eq!(
+        letter(&format!("{start}क\u{200d}\u{94d}")),
+        format!("out| {start}क\u{200d}\u{94d}\n")
+    );
+    assert_eq!(
+        letter(&format!("{start}क\u{93c}\u{200d}\u{94d}")),
+        format!("out| {start}क\u{93c}\nout+ <U+200D>\nout+ <U+094D>\n")
+    );
+    // Nor before the mark that would be the ninth.
+    let marks = "\u{93c}".repeat(7);
+    assert_eq!(
+        out(format!("क{marks}\u{200d}\u{94d}")),
+        format!("out| क{marks}<U+200D><U+094D>\n")
+    );
+}
+
 #[test]
 fn a_selector_is_shown_unless_the_sequence_is_listed() {
     for (text, shown) in [
@@ -346,6 +381,7 @@ fn nothing_in_a_quotation_joins_the_marks_around_it() {
         ("\u{301}", "<U+0301>"),
         ("1\u{600}", "1<U+0600>"),
         ("م\u{200d}", "م<U+200D>"),
+        ("م\u{200d}\u{600}", "م<U+200D><U+0600>"),
     ] {
         assert_eq!(
             cannot_read(80, name),

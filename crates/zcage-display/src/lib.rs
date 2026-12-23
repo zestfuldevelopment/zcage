@@ -226,8 +226,11 @@ impl Pending {
     fn unit(&mut self, screen: &mut Screen, unit: Unit, shown: &mut String) {
         if let Some(joiner) = self.joiner.take() {
             let joins = match unit {
-                Unit::Char(next) => screen.joins(self.source, joiner, next),
-                Unit::Byte(_) => false,
+                // In a quotation a prepending character is shown as its code.
+                Unit::Char(next) if !(self.quoted && prepends(next)) => {
+                    screen.joins(self.source, joiner, next)
+                }
+                _ => false,
             };
             if !(joins && screen.attach(self.source, joiner, shown)) {
                 self.code_point(screen, joiner, shown);
@@ -483,13 +486,24 @@ impl Screen {
         true
     }
 
-    /// Whether a joiner between this source's last character and `next` changes
-    /// how they are drawn: letters of one joining script, or two emoji.
+    /// Whether to draw a joiner between this source's last character and `next`:
+    /// it changes how they are drawn, as between letters of one joining script or
+    /// two emoji, and `next` fits on the row after it.
     fn joins(&self, source: Source, joiner: char, next: char) -> bool {
-        let Some(cluster) = self.cluster(source) else {
+        let Some(row) = self.row.as_ref().filter(|row| row.source == source) else {
             return false;
         };
-        if hidden(next) {
+        let Some(cluster) = row.cluster else {
+            return false;
+        };
+        // What `attach` and `room` will ask of the two.
+        let end = row.column + width(joiner) + width(next);
+        let fits = if mark(next) {
+            cluster.marks + 2 <= MAX_MARKS && end <= self.limit()
+        } else {
+            end <= self.limit() - RESERVE
+        };
+        if !fits || hidden(next) {
             return false;
         }
         let script = joining_script(cluster.base);
