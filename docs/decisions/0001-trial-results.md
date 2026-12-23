@@ -1,6 +1,6 @@
 # 0001: Results of the gVisor trial
 
-**Status: draft. Four runs, none of them complete. Nothing here is verified.** · 23 December 2026 · ZCAG-20 · informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-RES-001](../requirements.md#sec-res-001) and [SEC-ISO-005](../requirements.md#sec-iso-005)
+**Status: finished, and recorded as incomplete. Four runs, none of them complete. The project owner accepted runs 3 and 4 as enough to continue. Nothing here is verified.** · 23 December 2026 · ZCAG-20 · informs [SEC-ISO-001](../requirements.md#sec-iso-001), [SEC-RES-001](../requirements.md#sec-res-001) and [SEC-ISO-005](../requirements.md#sec-iso-005)
 
 [Trial plan](0001-trial-plan.md) · [Backend decision](0001-linux-backend.md) · [Verification matrix](../verification-matrix.md)
 
@@ -10,14 +10,18 @@ The project owner's condition is that **`runsc` may run as root only if it never
 
 - **Giving the sandbox the original files does not meet the condition.** In F10 and F11, `runsc` opened the input file itself as root, on both CPUs, in both runs that gave them a verdict. It opened the path only and did not read the contents.
 - **Giving the sandbox copies met it in the one case we ran.** In F15 no root open or attempt was seen on either CPU, and the workload read both copies.
-- **No run was complete.** By the plan's rule, every run had at least one void case. Runs 3 and 4 together give every case a verdict on both CPUs, but not at one commit.
+- **No run was complete.** By the plan's rule, every run had at least one void case. Runs 3 and 4 together give every case a verdict on both CPUs, but not at one commit. The owner [accepted them](#the-owners-answer-on-the-void-cases) as enough to continue with gVisor and copies.
 - **The file server and the Sentry keep root's supplementary group.** With original files, this could let the sandbox read a file that its caller cannot, which would break [SEC-AUTH-001](../requirements.md#sec-auth-001). The helper must [drop it](#finding-the-sandbox-keeps-roots-supplementary-group). This comes from the source and the process lists. No case tested it.
 
 No [matrix](../verification-matrix.md) entry changes. The helper does not exist yet, so nothing here shows that zcage enforces anything.
 
-## Open: the owner's answer on the void cases
+## The owner's answer on the void cases
 
-**Not answered yet.** The question is whether runs 3 and 4 can be accepted together as the trial's evidence, although neither is complete. This section will record the answer.
+On 23 December 2026 at 18:14 UTC the project owner answered **"Yes, continue"**. Runs 3 and 4 are accepted together as enough to continue with gVisor and copies.
+
+- The trial stays recorded as incomplete, and the fifth push stays unused.
+- The condition on `runsc` does not change.
+- Nothing counts as verified until the real launcher and helper pass their own tests.
 
 ## What the project owner decided
 
@@ -27,6 +31,7 @@ No [matrix](../verification-matrix.md) entry changes. The helper does not exist 
 | 22 December, 23:33 | F5 may be refused at `start` as well as at `create`, with the same trace evidence. P19 makes its null device in `/opt/zcage-trial` |
 | 22 December, 23:58 | Finish the trial before choosing what to do about root opens |
 | 23 December, 16:23 | Give the sandbox copies of its inputs. One new case, F15, may test that. The condition on `runsc` does not change |
+| 23 December, 18:14 | [Continue](#the-owners-answer-on-the-void-cases) with gVisor and copies, on the evidence of runs 3 and 4 together |
 
 ## Runs
 
@@ -81,10 +86,11 @@ All four ran `release-20261222.0` on GitHub's `ubuntu-24.04` and `ubuntu-24.04-a
 - F1's five opens were all by its file server, which runs as root in stock use: three of the folder and two of the file.
 - In F3, F4, F5, F7, F10 and F11 the file server was refused, and then `runsc` opened the source. The workload was refused in all of them. F5's launch failed at `start`. The others went ahead, and the workload got "Permission denied".
 - "None seen" is limited to this release, these kernels, these cases and opens through `vfs_open`.
+- **The trace does not record groups.** "None seen" therefore cannot show an open that succeeded only through [host group 0](#finding-the-sandbox-keeps-roots-supplementary-group). F15 could not have had one: each folder above the copies is open to everyone or to the file server's own group, and the copies are readable by everyone. The same user also read them with an empty list of extra groups, before the launch.
 
 ### Raw lines: the originals
 
-GitHub deletes its logs after a time, so the lines this record relies on are copied here. `userns=4026531837` is the machine's first user namespace. `fsuid=0` there is real root.
+GitHub deletes its logs after a time, so the lines this record relies on are copied here. `userns=4026531837` is the machine's first user namespace. `fsuid=0` there is real root. For each case the log prints every open first and the access check after them, so the order of the lines is not the order of events. From the source, the check comes first ([`gofer_mount.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/sandboxsetup/gofer_mount.go) `SetupMounts`).
 
 <details>
 <summary>Run 4, x86-64: every root open in F1 to F14, and the file server's answer</summary>
@@ -176,13 +182,13 @@ The `exe` lines are the file server. Its capabilities count only inside its own 
 created pid=7957 runsc-gofer ... Uid: 700000 700000 700000 700000 Gid: 700000 700000 700000 700000 Groups: 0 CapPrm: 000000000004001f CapEff: 000000000004001f
 ```
 
-**Cause, from the source.** `runsc` starts both with ID mappings and does not allow `setgroups` in the new user namespace ([`container.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/container.go) `createGoferProcess`, [`sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go) `createSandboxProcess`). Go then skips clearing the list, so each child keeps the one `runsc` has (read at Go 1.27.4, the version gVisor's `go.mod` names: [`exec_linux.go`](https://github.com/golang/go/blob/go1.27.4/src/syscall/exec_linux.go) `forkAndExecInChild1`). The file server clears it only with `--host-uds=open` ([`gofer.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/gofer.go)). The runs agree: only the file servers in P11 and P12, which use that setting, show an empty list. zcage must not use it, because it opens host sockets.
+**Cause, from the source.** `runsc` starts both with ID mappings and does not allow `setgroups` in the new user namespace ([`container.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/container.go) `createGoferProcess`, [`sandbox.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/sandbox/sandbox.go) `createSandboxProcess`). Go then skips clearing the list, so each child keeps the one `runsc` has (read at Go 1.27.4, the version gVisor's `go.mod` names: [`exec_linux.go`](https://github.com/golang/go/blob/go1.27.4/src/syscall/exec_linux.go) `forkAndExecInChild1`). The list is cleared only for the file server, and only with `--host-uds=open` or `all` (`createGoferProcess` and [`gofer.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/gofer.go)). The runs agree: only the file servers in P11 and P12, which use `open`, show an empty list. zcage must use neither, because both open host sockets.
 
 **What it means.** The kernel lets either process read a host file that group 0 may read, if the process can reach it. Without an escape, the file server reaches only what is mounted for it. **If zcage granted an original folder, the sandbox could read a `root:root` file with mode 0640 inside it, although the caller cannot.** The sandbox would then have more than its caller has, which breaks [SEC-AUTH-001](../requirements.md#sec-auth-001). This follows from the source and the process lists. No case tested it.
 
 **Copies avoid it for inputs,** because the caller reads each original.
 
-**What the helper must do.** Empty its supplementary groups just before it starts `runsc`, and never use `--host-uds=open`. From the source, everything `runsc` starts then inherits an empty list, and gVisor needs no change. **This is untested.**
+**What the helper must do.** Empty its supplementary groups just before it starts `runsc`, and keep `--host-uds=none`. From the source, everything `runsc` starts then inherits an empty list, and gVisor needs no change. **This is untested.**
 
 **What ZB-M1 has to check.** Grant a folder with a file that only group 0 can read, and confirm that the sandbox cannot read it. Confirm an empty list for every process in the sandbox.
 
@@ -222,7 +228,7 @@ The recorded values below are the same in runs 3 and 4 on both CPUs, except for 
 | --- | --- |
 | `runsc` opens a source its file server cannot read | Do not give the sandbox original files. Give it copies that the caller's identity read, that the file server can read and that no one but root can change |
 | `/proc/<pid>/fd/<n>` is refused to the file server, and root then opens it | Do not pass inputs that way |
-| Host group 0 is kept | The helper empties its supplementary groups just before it starts `runsc`, and never uses `--host-uds=open`. ZB-M1 checks both (GV19) |
+| Host group 0 is kept | The helper empties its supplementary groups just before it starts `runsc`, and keeps `--host-uds=none`. ZB-M1 checks both (GV19) |
 | `HOME=/` is added | The specification must set `HOME` itself. gVisor adds it only when it is missing ([`user.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/fsimpl/user/user.go) `MaybeAddExecUserHome`). Untested |
 | GV2 is untested | The rule stands: never use `do` or `--rootless` |
 | A short task's status can be lost | Seen in P21. Report it as `unknown`, never as success |

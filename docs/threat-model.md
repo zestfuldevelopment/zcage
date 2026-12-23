@@ -463,8 +463,8 @@ Answered on 22 December 2026:
 
 | Decision | Answer |
 | --- | --- |
-| May zcage require root on the host? | Yes, at run time, through a small helper. No trial run as root has been approved. See the [backend decision](decisions/0001-linux-backend.md) |
-| May gVisor's `runsc` run as root as well as the helper? | Only if it never opens task files as root, and a trial must prove that. Not yet met. If the trial cannot prove it, the choice returns to the owner. See [GAP-05] |
+| May zcage require root on the host? | Yes, at run time, through a small helper. The owner also approved a trial as root on disposable GitHub machines only, which [has run](decisions/0001-trial-results.md). See the [backend decision](decisions/0001-linux-backend.md) |
+| May gVisor's `runsc` run as root as well as the helper? | Only if it never opens task files as root, and a trial must prove that. Not yet met. In the [trial](decisions/0001-trial-results.md), `runsc` opened some original inputs as root. The owner chose to give the sandbox copies, and the helper still has to meet the condition in its own tests. See [GAP-05] |
 | Who may set policy and choose a profile? | Only the owner. Callers and repositories may only narrow access. See [SEC-POL-004] |
 | How is a policy that contains an unknown right treated? | It is rejected whole. The loader refuses it, and the core denies every request under it. See the [decision contract](design/decision-contract.md#tightening-a-policy) |
 | Must the proof check pass before a change reaches `main`? | Yes, with no bypass for administrators. Independent review is not enforced yet. See [GAP-09] |

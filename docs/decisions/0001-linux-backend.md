@@ -24,7 +24,7 @@ The answer decides the design. **It does not approve running anything as root on
 
 On the same day the owner added a condition for `runsc`: **it may run as root only if it never opens task files as root, and a trial must prove that.** If the trial cannot, the choice returns to the owner.
 
-The trial showed that `runsc` can open an original input as root. On 23 December the owner decided to **[give the sandbox copies of its inputs](#inputs-are-copies)** and kept the condition. The one trial case with copies showed no root open on either CPU. The condition is not met until the real helper passes its own tests. It remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
+The trial showed that `runsc` can open an original input as root. On 23 December the owner decided to **[give the sandbox copies of its inputs](#inputs-are-copies)** and kept the condition. The one trial case with copies showed no root open on either CPU. No trial run was complete, but the owner [accepted runs 3 and 4 together](0001-trial-results.md#the-owners-answer-on-the-void-cases) as enough to continue with gVisor and copies. The condition is not met until the real helper passes its own tests. It remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
 
 The decision covers the Linux backend for ZB-M1. It does not choose a macOS or Windows backend.
 
@@ -47,7 +47,7 @@ The two finalists compared as follows. The sections below give the detail and so
 | --- | --- | --- |
 | K1 | Sentry, then the host system calls it is allowed | KVM and emulated devices, then the VMM |
 | K2 | Root helper at every launch. Stock `runsc` and gofer [also run as root](#blocking-gap-runtime-and-gofer-privileges) | B: installer and a service user. C: none |
-| K3 | No KVM. Both CPUs testable on hosted runners, unverified | KVM. ARM64 likely needs real hardware |
+| K3 | No KVM. `runsc` ran on hosted runners for both CPUs in the [trial](0001-trial-results.md). Tests of zcage's own enforcement do not exist yet | KVM. ARM64 likely needs real hardware |
 | K4 | One binary set per CPU | Also a guest kernel, guest init and root image per CPU |
 | K5 | Host cgroup, plus the Sentry for process count | Host cgroup and VMM limiter, plus the guest kernel for process count |
 | K6 | Sentry reports exit status, but a short task's can be lost (GV12). Optional lossy trace points | No host-side exit status |
@@ -117,7 +117,7 @@ The helper must build the whole runtime configuration itself. It must accept no 
 | GV16 | A memory limit alone does not set a swap limit [[G9]](#sources) | Set the spec's `memory.swap` equal to `memory.limit`, which allows no swap |
 | GV17 | Unless the spec sets `process.terminal` and a console socket is given, `runsc create` hands its own stdin, stdout and stderr to the workload. As root it also changes their owner to the sandbox user [[G26]](#sources). If one is the owner's terminal, the workload is connected to it | The helper gives `runsc` only pipes that the helper created, never a descriptor from the caller |
 | GV18 | `runsc` runs companion binaries, the Sentry among them, from a directory that `GVISOR_SIDECAR_BINARIES_DIR` can override. Its release check compares version labels, not digests [[G27]](#sources) | Clear the environment. Verify the digest of `runsc` and of every companion binary before launch |
-| GV19 | The file server and the Sentry keep the supplementary groups of the `runsc` that started them, so host group 0 when root starts it. [Seen in the trial](0001-trial-results.md#finding-the-sandbox-keeps-roots-supplementary-group). With an original folder, the sandbox could read a file that its caller cannot, which breaks [SEC-AUTH-001](../requirements.md#sec-auth-001) | The helper empties its supplementary groups just before it starts `runsc`. Keep `--host-uds=none`, although `open` would also clear the file server's. Test with a file that only group 0 can read, and confirm an empty list for every process. Untested |
+| GV19 | The file server and the Sentry keep the supplementary groups of the `runsc` that started them, so host group 0 when root starts it. [Seen in the trial](0001-trial-results.md#finding-the-sandbox-keeps-roots-supplementary-group). With an original folder, the sandbox could read a file that its caller cannot, which breaks [SEC-AUTH-001](../requirements.md#sec-auth-001) | The helper empties its supplementary groups just before it starts `runsc`. Keep `--host-uds=none`, although `open` or `all` would clear the file server's. Test with a file that only group 0 can read, and confirm an empty list for every process. Untested |
 | GV20 | `runsc` adds `HOME` to the workload's environment when the spec does not set it. [Seen in the trial](0001-trial-results.md#limits-exit-status-and-downgrades) as `HOME=/` | Set `HOME` in the spec. Compare the environment that the workload sees with the allowlist |
 
 ### Cloud Hypervisor
@@ -317,10 +317,9 @@ Neither gVisor nor Cloud Hypervisor runs natively on macOS or Windows: gVisor ne
 
 ## What remains before this is verified
 
-1. Get the project owner's answer on the void cases in the [trial](0001-trial-results.md#open-the-owners-answer-on-the-void-cases).
-2. Design the [copies](#inputs-are-copies) for folders, links and large inputs.
-3. Test what the trial did not: GV2, an empty list of supplementary groups (GV19) and an explicit `HOME` (GV20).
-4. Build the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
+1. Design the [copies](#inputs-are-copies) for folders, links and large inputs.
+2. Test what the trial did not: GV2, an empty list of supplementary groups (GV19) and an explicit `HOME` (GV20).
+3. Build the launcher and the helper and run every ZB-M1 check against each configuration. Record the results in the verification matrix after review. This record does not change the matrix.
 
 ## Sources
 
