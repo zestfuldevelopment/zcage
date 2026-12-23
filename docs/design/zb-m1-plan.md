@@ -2,12 +2,12 @@
 
 **23 December 2026 · Proposed · Nothing here is built or verified** · [Milestones](../milestones.md) · [Verification matrix](../verification-matrix.md) · [Requirements](../requirements.md) · [Backend decision](../decisions/0001-linux-backend.md)
 
-This plan says what zcage builds for ZB-M1, in which order, and how each of the 31 requirements is proved. It assumes gVisor with a small root helper, and a sandbox that gets copies of its inputs. The [trial results](https://github.com/zestfuldevelopment/zcage/pull/35) and settings GV19 and GV20 are still in review.
+This plan says what zcage builds for ZB-M1, in which order, and how each requirement is proved: the 31 ZB-M1 rows of the matrix, and SEC-PLAT-007, which is approved and being added. It assumes gVisor with a small root helper, and a sandbox that gets copies of its inputs. Settings named GV1 to GV20 are those of the backend decision, and the [trial results](../decisions/0001-trial-results.md) show which of the problems behind them were seen.
 
 ## Summary
 
 - **Shape.** An unprivileged launcher asks the proved core for a grant. A root helper, one instance per task, runs the sandbox. A collector under its own user ID keeps the audit store.
-- **First slice.** One read-only task on GitHub's machines, with copies, no network, limits, audit records and cleanup. It is a test build that cannot be installed.
+- **First slice.** Two pull requests: the authorization crate, then one read-only task on GitHub's machines, with copies, no network, limits, audit records and cleanup. The second is a test build that cannot be installed.
 - **Largest risk: exit status.** With the settings chosen today, a short task's exit status can be lost, so a caller could not tell a passing test from a failing one. This is settled right after the first slice.
 - **Proof.** Unit tests on every host, and sandbox tests as root only on GitHub's disposable machines.
 
@@ -23,7 +23,8 @@ This plan says what zcage builds for ZB-M1, in which order, and how each of the 
 | Audit collector and store | Keeping records, stamping identity, showing what is missing | A system user, `zcage-audit` | A local socket | Remote storage, signatures, search |
 | Policy, resource and settings stores | What the owner allows | Files the owner writes | Versioned files outside every workspace | Editing commands. Rollback refusal (ZB-M3) |
 | Report channel | Telling the caller how the launch went | Written by the launcher | A file descriptor the caller opens | Anything the workload can write to |
-| Read-only commands | Answering without starting a workload | The caller | `zcage profiles`, `result`, `settings`, `audit check` | Listing and stopping launches. SEC-PLAT-007 would add them. It is optional and not approved |
+| Read-only commands | Answering without starting a workload | The caller | `zcage profiles`, `result`, `settings`, `audit check` | Stopping anything |
+| Own-launch commands | Listing and stopping one's own launches (SEC-PLAT-007, approved and being added) | The caller | `zcage list`, `zcage stop <request-id>` | Anything about another user's launches |
 
 One launch goes like this.
 
@@ -41,12 +42,12 @@ One launch goes like this.
 **Recommendation: the launcher reads, an unprivileged writer writes, and the copies sit on a per-task filesystem in memory that is then made read-only.**
 
 1. The launcher opens the resource's directory once and walks it from that handle. It never follows a link or crosses a mount point (`openat2` with `RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS` and `RESOLVE_NO_XDEV`). It sends each entry over the helper's socket.
-2. The helper mounts a `tmpfs` for the task, with `size`, `nr_inodes` and `noswap`, inside a folder that only root and the file server's group can enter. The mount belongs to a user ID that nothing else uses.
+2. The helper mounts a `tmpfs` for the task, with `size`, `nr_inodes` and `noswap`, inside a folder that only root and the file server's group can enter. The mount belongs to a writer's user ID that nothing else uses. It is never the file server's, the sandbox's or the caller's.
 3. A child of the helper moves into the mount, then drops to that user ID with no groups, and writes the entries. So no process has to open the folder as root. It creates each entry anew and follows no link. Files and folders end up readable by all and writable by none.
-4. After the child exits, the helper remounts the filesystem read-only. We expect the kernel to refuse if any file is still open for writing. A test must show it.
+4. After the child exits, the helper remounts the whole filesystem read-only, not only one mount of it. We expect the kernel to refuse if any file is still open for writing. A test must show it.
 5. Teardown unmounts the filesystem, which deletes the copies.
 
-Root never creates, opens or lists a task file, as SEC-ISO-005 and the condition on `runsc` require. This changes one step of the design recorded in [pull request 35](https://github.com/zestfuldevelopment/zcage/pull/35): the copies are not owned by root, because changing their owner would make root walk the tree. Nobody but root can change them all the same. The record needs that edit.
+Root never creates, opens or lists a task file, as SEC-ISO-005 and the condition on `runsc` require. This changes one step of the [recorded design](../decisions/0001-linux-backend.md#inputs-are-copies): the copies are not owned by root, because changing their owner would make root walk the tree. Nobody but root can change them all the same.
 
 | Input | Treatment |
 | --- | --- |
@@ -66,10 +67,11 @@ A copy is not a snapshot of one instant. A change that leaves every file's own f
 **Recommendation: a socket-activated systemd service, one root instance for each launch.** It is not a setuid program or a `sudo` rule, because both inherit state from the caller: environment, descriptors, limits and terminal.
 
 - **Authentication.** The kernel gives the caller's user ID on the socket. Only members of a `zcage` group may connect. The list is root-owned.
-- **Messages.** A closed set: `check` (facts that only root can see), `launch` and `cancel`. An unknown message or member ends the connection.
+- **Messages.** A closed set: `check` (facts that only root can see), `launch`, `list` and `cancel`. An unknown message or member ends the connection.
 - **`launch` carries** the request ID, the decision's event ID, the name of an installed root image, the argument vector, limits, a time limit and then the input stream. It carries no host path, `runsc` flag, mount, spec or environment name. The argument vector runs inside the sandbox only.
 - **Ceilings.** A root-owned file caps every limit. An order above a cap is refused, never lowered.
-- **Cancel** works by request ID, for the user who launched. Repeating it changes nothing.
+- **Repeats.** An order with a request ID that was already used is refused. The used IDs are kept where only root can write, so a new instance or a reboot does not forget them.
+- **List and cancel** (SEC-PLAT-007) need no launcher, so they work after it, or the program that started it, is gone. A new instance answers from a root-owned record of running tasks and passes a cancel to the instance that holds the task. If that one does not act, its unit is stopped. A cancel is confirmed only as accepted, and the end is reported separately. Asking again changes nothing. For another user's launch, or an ID with no record, the answer is unknown and nothing more. **Published limit:** another program running as the same user can also stop these launches. It cannot start anything or widen access that way.
 - **Groups.** The helper empties its supplementary groups just before it starts `runsc`. Before `start` it reads each sandbox process's groups and refuses a list that is not empty.
 - **Identities.** Each running task gets its own range of host IDs, reserved at installation, so two sandboxes never share a user.
 - **Installation.** An administrator installs it once: binaries, `runsc`, root image and reviewed list in a root-owned folder, configuration in `/etc/zcage`, the units, the `zcage-audit` user, the group and the ID range. None of these can be changed without root. No test installs anything outside a disposable machine.
@@ -94,12 +96,14 @@ The helper does not call the core. A grant cannot leave the process that made it
 **Recommendation: a collector service under its own user ID, with a store only that user can open.** The owner's ordinary identity cannot alter it. Root can.
 
 - The collector takes each producer's identity from the kernel. It accepts intent, start, cancellation and outcome records from the helper only, and decisions and refusals from the launcher. It stamps identity, ingestion time and log position itself.
+- It refuses an intent unless the decision it names is a grant, from the same user and for the same request. This is no boundary against a program running as the owner, which can send both. It stops mistakes and makes a skipped decision visible.
 - It acknowledges a record only once it is on disk. The same event ID again is one event. Different content under it is a conflict, and both are kept.
 - Each launcher run and each helper instance is a new producer that closes its own session. So no producer lives long enough to hide its last records: a session without its closing record, or an intent without an outcome, is reported as incomplete.
+- Protected evidence is encrypted (SEC-AUD-006), to protect a copy that leaves the store, such as a backup or a removed disk. The key is kept apart from the store, and only the collector can read it. This does not protect against root, and we publish that.
 - The checks now in `schemas/audit/check` move into a library that the collector and `zcage audit check` both use.
 - Schema changes, such as a trigger for a launcher that has gone, land before the first writer makes the version `zcage.audit/v1`.
 
-Removing a whole newest session from a copy of the store leaves no trace without an outside anchor. ZB-M1's check does not ask for one.
+Removing a whole newest session from a copy of the store leaves no trace without an outside anchor. ZB-M1's check does not ask for one. P4 publishes this limit.
 
 ### 5. Where the core sits
 
@@ -127,11 +131,15 @@ The helper builds the whole spec and every flag, so these are not settable by a 
 | Empty supplementary groups | GV19 |
 | `HOME` set in the spec | GV20 |
 
+**Setup time.** The limits of SEC-RES-001 cover the task and its descendants. So they are in force and read back before any workload instruction runs, and a test shows it. Setup is zcage's own work: the helper's unit limits it, and it is recorded separately.
+
 ## First slice
 
-**One pull request.** It adds `zcage-authorize`, a Linux sandbox crate, a test-only helper mode, a probe program and the sandbox workflow.
+**Two pull requests.**
 
-What runs, on both Linux CPUs:
+**S0, `zcage-authorize`.** It needs no root and no sandbox. It loads a fixture policy, builds the request, calls `decide`, commits and returns a `LaunchOrder`. Negative tests: a denying policy gives no order. Other code cannot build or change one. A grant for an earlier request, one that was never committed and one whose state has changed give no order.
+
+**S1, the sandbox.** It adds a Linux sandbox crate, a test-only helper mode, a probe program and the sandbox workflow. What runs, on both Linux CPUs:
 
 1. A test user owns a small folder. `zcage` loads a fixture policy, asks the core, commits and streams the folder.
 2. The helper, started with `sudo` by the test, makes the copies, verifies the pinned `runsc` and its companions, and builds the spec.
@@ -143,31 +151,29 @@ Negative tests: a denying policy starts no sandbox. A `runsc` with one changed b
 
 The test-only mode is a build feature that no release has, and it refuses to run anywhere but a GitHub-hosted machine. Limits are CPU, memory, swap, process count and wall time, fixed in the profile. Inputs are folders and regular files. Everything else is refused.
 
-**It touches** SEC-POL-001, SEC-AUTH-005, SEC-GOV-005, SEC-ISO-001, SEC-ISO-002, SEC-ISO-003, SEC-ISO-005, SEC-FS-001, SEC-FS-002, SEC-NET-001, SEC-RES-001, SEC-RES-002, SEC-AUD-003, SEC-AUD-005, SEC-PLAT-003 and SEC-PLAT-004. **It meets none of them in full.** In particular it authenticates no caller, has no installed helper, no audit identity, no reviewed seccomp allowlist, no disk I/O limit and no output cap, and it may report exit status as unknown.
+**S0 and S1 together touch** SEC-POL-001, SEC-AUTH-005, SEC-GOV-005, SEC-ISO-001, SEC-ISO-002, SEC-ISO-003, SEC-ISO-005, SEC-FS-001, SEC-FS-002, SEC-NET-001, SEC-RES-001, SEC-RES-002, SEC-AUD-003, SEC-AUD-005, SEC-PLAT-003 and SEC-PLAT-004. S0 alone touches SEC-AUTH-005 and SEC-POL-001. **Neither meets any requirement in full.** In particular S1 authenticates no caller, has no installed helper, no audit identity, no reviewed seccomp allowlist, no disk I/O limit and no output cap, and it may report exit status as unknown.
 
-**It does not touch** SEC-GOV-004, SEC-GOV-006, SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-AUTH-002, SEC-ISO-004, SEC-RES-004, SEC-AUD-002, SEC-AUD-004, SEC-AUD-006, SEC-AUD-008, SEC-OUT-002, SEC-PLAT-002 and SEC-PLAT-006.
-
-If the diff is too large to review well, split off `zcage-authorize` as its own pull request first. It needs no sandbox.
+**They do not touch** SEC-GOV-004, SEC-GOV-006, SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-AUTH-002, SEC-ISO-004, SEC-RES-004, SEC-AUD-002, SEC-AUD-004, SEC-AUD-006, SEC-AUD-008, SEC-OUT-002, SEC-PLAT-002, SEC-PLAT-006 and SEC-PLAT-007.
 
 ## Order after the first slice
 
-One pull request each. S1 is the first slice.
+One pull request each. S0 and S1 are the first slice.
 
 | Piece | Needs | Proves | Negative tests |
 | --- | --- | --- | --- |
 | **P1.** Say what may be added to the policy and request formats without a new version | None | SEC-CFG-002 (part) | Documents only. Existing refusals of unknown members stay |
-| **P2.** Exit status that survives a short task. Try a second container under `--no-root-container`, and an idle first process with `runsc exec`. Recheck every GV setting for the one chosen | S1 | SEC-AUD-003, SEC-PLAT-006 | A task that ends at once, many times on both CPUs, with no unknown status. A killed Sentry gives unknown, never success. A workload that kills or imitates the first process gains no false success |
+| **P2.** Exit status that survives a short task. Try a second container under `--no-root-container`, and an idle first process with `runsc exec`. Recheck every GV setting for the one chosen | S1 | SEC-AUD-003, SEC-PLAT-006 | A task that ends at once, many times on both CPUs, with no unknown status. A killed Sentry gives unknown, never success. A workload that kills or imitates the first process gains no false success. If neither way keeps the status, the piece stops and goes back to the squad lead. SEC-PLAT-006 is not weakened |
 | **P3.** Copies in full: links, hard links, special files, mounts, caps, changing inputs | S1 | SEC-PLAT-004, SEC-FS-001, SEC-ISO-002, SEC-RES-004 (input size) | Each row of the table above. A link out of scope, another alias, a path swapped between check and open. A hostile stream with `..`, an absolute name, or a link followed by a child. A held writable handle makes the remount fail |
-| **P4.** Audit collector, store and completeness check | S1 | SEC-AUD-002, SEC-AUD-004, SEC-AUD-005, SEC-AUD-008, SEC-CFG-002 (audit) | The owner and the workload cannot alter the store. A duplicate is one event. A gap, a removed closing record and a removed tail are reported. An unknown format is left unchanged and nothing starts. Sink loss before and after dispatch |
-| **P5.** Installed helper: socket, caller checks, units, ID ranges, crash and boot cleanup. **Separate security review** | S1, P4 | SEC-ISO-005, SEC-AUTH-002, SEC-FS-002, SEC-RES-002 | An unlisted user and the workload are refused. An unknown message, a path, an extra member. Non-root cannot write binaries or configuration. Kill the launcher, the helper and the collector. Simulated restart. Trace of opens. Two sessions with the same name are told apart |
+| **P4.** Audit collector, store and completeness check | S1 | SEC-AUD-002, SEC-AUD-004, SEC-AUD-005, SEC-AUD-008, SEC-CFG-002 (audit) | The owner and the workload cannot alter the store. A duplicate is one event. A gap, a removed closing record and a removed tail are reported. An unknown format is left unchanged and nothing starts. Sink loss before and after dispatch. An intent with no allowing decision, or one from another user or for another request, is refused. **Published limit:** a whole newest session removed from a copy leaves no trace |
+| **P5.** Installed helper: socket, caller checks, units, ID ranges, crash and boot cleanup. **Separate security review** | S1, P4 | SEC-ISO-005, SEC-AUTH-002, SEC-FS-002, SEC-RES-002, SEC-PLAT-007 | An unlisted user and the workload are refused. An unknown message, a path, an extra member. Non-root cannot write binaries or configuration. Kill the launcher, the helper and the collector. Simulated restart. Trace of opens. Two sessions with the same name are told apart. A request ID used before is refused. A stop after the launcher and the program that started it are gone. A stop by another user and for an ID without a record answers unknown and stops nothing. A repeated stop changes nothing |
 | **P6.** Preflight, backend selector, reviewed artifact list, preview root image | P5 | SEC-PLAT-002, SEC-PLAT-003, SEC-ISO-001, SEC-GOV-005 | For `runsc` and the image on both CPUs: altered, unlisted publisher, withdrawn, below minimum, replaced after verification, wrong CPU. A missing controller or backend refuses with its name and starts nothing |
-| **P7.** Owner's stores, profiles, settings and `zcage settings` | S1 | SEC-POL-004, SEC-POL-001, SEC-CFG-001, SEC-CFG-002 (policy, settings), SEC-AUTH-005 | A repository file and a caller cannot widen. Another user and the workload cannot write the store. An unknown format is refused unchanged, with no default or older copy. A resource that contains a zcage store is refused. A settings marker outside the grant never shows |
-| **P8.** Report channel, `zcage result` and `zcage profiles` | P2, P4, P6 | SEC-PLAT-006, SEC-PLAT-002 | The matrix row for SEC-PLAT-006: a forged refusal, a killed launcher, a closed channel, another user's ID, an unchecked prerequisite |
+| **P7.** Owner's stores, profiles, settings and `zcage settings` | S1 | SEC-POL-004, SEC-POL-001, SEC-CFG-001, SEC-CFG-002 (policy, settings), SEC-AUTH-005 | A repository file and a caller cannot widen. Another user and the workload cannot write the store. An unknown format is refused unchanged, with no default or older copy. A resource that contains a zcage store is refused. A settings marker outside the grant never shows. For SEC-AUTH-005, every mount, handle, device and channel of a launched workload matches its grant. With one right removed, that access is gone. A denial starts nothing. A grant from an earlier request and one never committed are refused |
+| **P8.** Report channel, `zcage result`, `profiles`, `list` and `stop` | P2, P4, P6 | SEC-PLAT-006, SEC-PLAT-002, SEC-PLAT-007 | The matrix row for SEC-PLAT-006: a forged refusal, a killed launcher, a closed channel, another user's ID, an unchecked prerequisite. For SEC-PLAT-007: a list shows only one's own running launches, a stop is confirmed only as accepted with the end reported separately, and another user, an ID without a record and a repeated stop behave as in P5 |
 | **P9.** Safe display of output | S1 | SEC-OUT-002 | Cursor, title, clipboard and link sequences, bidirectional and invisible characters, a forged zcage message |
-| **P10.** All limits and shared capacity | P4, P5 | SEC-RES-001, SEC-RES-002, SEC-RES-004 | Each quota against outside counters, output cap, fork and thread floods, task count and combined reservation over the ceiling, one task over its audit quota with room kept for containment records, oversized policy and request |
+| **P10.** All limits and shared capacity | P4, P5 | SEC-RES-001, SEC-RES-002, SEC-RES-004 | Each quota against outside counters, output cap, fork and thread floods, task count and combined reservation over the ceiling, one task over its audit quota with room kept for containment records, oversized policy and request. A limit missing or different when read back means no workload instruction runs |
 | **P11.** Explorer's seccomp allowlist, isolation between tasks and the network checks | P5 | SEC-ISO-003, SEC-ISO-004, SEC-ISO-002, SEC-NET-001 | A disallowed call fails in parent and child. Two tasks see no marker of each other. Host-only markers never appear. IPv4, IPv6 and DNS fixtures see no traffic. Publish the side-channel limit |
-| **P12.** Protected evidence: encryption, read access, access log, retention | P4 | SEC-AUD-006 | Synthetic secrets are redacted, a denied read is logged, expired records go |
-| **P13.** Run every ZB-M1 check on each configuration and record the results | All above | All 31 except SEC-GOV-004 and SEC-GOV-006 | The matrix rows as written |
+| **P12.** Protected evidence: encryption, read access, access log, retention | P4 | SEC-AUD-006 | Synthetic secrets are redacted, a denied read is logged, expired records go. A copy of the store without the key shows no protected content, and only the collector can read the key. Publish that root can |
+| **P13.** Run every ZB-M1 check on each configuration and record the results | All above | Every ZB-M1 requirement except SEC-GOV-004 and SEC-GOV-006 | The matrix rows as written |
 | **P14.** Before the first public release | P13 | SEC-GOV-004, SEC-GOV-006 | The matrix rows: unapproved changes to each protected surface cannot merge. A rebuild from the record matches, and fails with an input removed. The release traces to its published provenance (SEC-GOV-005) |
 
 P2, P3, P4, P7 and P9 can run side by side after S1.
@@ -189,8 +195,6 @@ P2, P3, P4, P7 and P9 can run side by side after S1.
 
 ## Open problems
 
-- **SEC-AUD-006 and encryption.** On one computer, a key that the collector can read protects copies of the store, not the store from root. The requirement does not say what the encryption is for. P12 needs that answered.
-- **SEC-RES-001 and setup time.** CPU used before the task's control group exists is outside its limit (GV6). The plan bounds it with the helper's own unit and records it. Whether that satisfies the requirement is open.
 - **Disk I/O.** Inputs and scratch are in memory, so the limit applies to reading the root image. The test must use a case that reaches the disk.
 - **Memory.** Copies occupy memory for the whole task. The preview therefore suits small projects. A disk-backed copy is later work.
 - **Profile names.** This plan uses `explorer`. Whether `readonly` is an alias is still to be settled.
