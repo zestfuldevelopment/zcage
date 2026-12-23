@@ -16,10 +16,13 @@ use zcage_protocol::message::Ending;
 /// 128 and 2 are also what `runsc` and a crashed Sentry end with, and 137 and 139
 /// what a shell says for two signals.
 const CODES: [u8; 8] = [0, 1, 2, 7, 128, 137, 139, 255];
-/// What `abort` of glibc ends the first process of a namespace with: SIGABRT does
-/// nothing there, and then comes an instruction that is not allowed.
-const ABORTED: u8 = if cfg!(target_arch = "x86_64") { 11 } else { 5 };
+/// SIGABRT, from `abort`. On Linux the first process of a namespace would survive
+/// it. gVisor protects that process only with `--signal-unkillable-policy=linux`.
+const ABORTED: u8 = 6;
 const OLD_WAY: &[&str] = &["old-way", "late=1"];
+const VERY_LATE: &[&str] = &["late=10"];
+/// The Sentry waits for 15 seconds.
+const TOO_LATE: &[&str] = &["late=20"];
 
 /// What the helper said after `what`.
 fn said<'a>(ran: &'a Ran, what: &str) -> &'a str {
@@ -81,7 +84,17 @@ impl All {
 
     pub fn statuses(&mut self) -> Outcome<()> {
         let folder = self.folder("status")?;
-        self.asked_late(&folder)?;
+        // `short_tasks` asks very late more often.
+        for (name, changes, times, kept) in [
+            ("status.old-way-loses-it", OLD_WAY, 5, false),
+            ("status.kept-at-once", &[], 5, true),
+            ("status.kept-after-1s", &["late=1"], 5, true),
+            ("status.kept-after-10s", VERY_LATE, 1, true),
+            ("status.too-late-is-unknown", TOO_LATE, 1, false),
+        ] {
+            let seen = self.asked_late(&folder, changes, times, kept)?;
+            self.case(name, seen);
+        }
 
         let mut wrong = Vec::new();
         for code in CODES {
@@ -156,27 +169,24 @@ impl All {
     }
 
     /// A task that ends at once, and a helper that asks late on purpose.
-    fn asked_late(&mut self, folder: &Path) -> Outcome<()> {
-        for (name, changes, times, kept) in [
-            ("status.old-way-loses-it", OLD_WAY, 5, false),
-            ("status.kept-at-once", &[], 5, true),
-            ("status.kept-after-1s", &["late=1"], 5, true),
-            ("status.kept-after-10s", &["late=10"], 5, true),
-            ("status.too-late-is-unknown", &["late=20"], 3, false),
-        ] {
-            let mut seen = Vec::new();
-            let mut wrong = false;
-            for _ in 0..times {
-                let ran = self.with(changes, folder, &["/probe", "exit=7"])?;
-                let as_wanted = if kept { exited(&ran, 7) } else { unknown(&ran) };
-                wrong |= as_wanted.is_err();
-                let why = as_wanted.err().unwrap_or_default();
-                seen.push(format!("{:?} ({}) {why}", ran.end, said(&ran, "answer")));
-            }
-            let seen = seen.join(", ");
-            self.case(name, if wrong { Err(seen) } else { Ok(seen) });
+    fn asked_late(
+        &mut self,
+        folder: &Path,
+        changes: &[&'static str],
+        times: usize,
+        kept: bool,
+    ) -> Outcome<Outcome<String>> {
+        let mut seen = Vec::new();
+        let mut wrong = false;
+        for _ in 0..times {
+            let ran = self.with(changes, folder, &["/probe", "exit=7"])?;
+            let as_wanted = if kept { exited(&ran, 7) } else { unknown(&ran) };
+            wrong |= as_wanted.is_err();
+            let why = as_wanted.err().unwrap_or_default();
+            seen.push(format!("{:?} ({}) {why}", ran.end, said(&ran, "answer")));
         }
-        Ok(())
+        let seen = seen.join(", ");
+        Ok(if wrong { Err(seen) } else { Ok(seen) })
     }
 
     /// Ends the Sentry two seconds after the task has written something. `Err` in
@@ -247,15 +257,22 @@ impl All {
         .map(|()| many)
     }
 
-    /// Only the count of short tasks. Whether no status was lost or wrong, and
-    /// nothing was left.
+    /// Only the count of short tasks, and those that are asked very late. Whether no
+    /// status was lost or wrong, and nothing was left.
     pub fn short_tasks(&mut self, count: usize) -> Outcome<bool> {
         let folder = self.folder("short")?;
         let many = self.many(&folder, count, &[])?;
         // To compare, today's way without any delay. It may lose some.
         let old = self.many(&folder, count.min(50), &["old-way"])?;
+        let very_late = self.asked_late(&folder, VERY_LATE, 5, true)?;
+        let too_late = self.asked_late(&folder, TOO_LATE, 3, false)?;
         let left = std::mem::take(&mut self.left);
         let mut text = String::new();
+        let late_as_wanted = very_late.is_ok() && too_late.is_ok();
+        for (name, seen) in [("10", very_late), ("20", too_late)] {
+            let (Ok(seen) | Err(seen)) = seen;
+            text += &format!("asked {name} seconds late: {seen}\n");
+        }
         for (name, many) in [("open connection", &many), ("runsc wait", &old)] {
             let (count, lost) = (many.took.len(), many.lost.len());
             text += &format!("{name}: {count} launches, {lost} without their status\n");
@@ -271,7 +288,7 @@ impl All {
             "the evidence",
             fs::write(self.machine.out.join("short-tasks.txt"), text),
         )?;
-        Ok(many.took.len() == count && many.lost.is_empty() && left.is_empty())
+        Ok(late_as_wanted && many.took.len() == count && many.lost.is_empty() && left.is_empty())
     }
 }
 

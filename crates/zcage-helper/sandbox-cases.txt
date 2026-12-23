@@ -10,12 +10,12 @@
 status.old-way-loses-it     `unknown`, 5 times of 5: `runsc wait` 1 second after the start
 status.kept-at-once         7, 5 times of 5: asked on the open connection right after the start
 status.kept-after-1s        7, 5 times of 5: the same, 1 second later
-status.kept-after-10s       7, 5 times of 5: the same, 10 seconds later
-status.too-late-is-unknown  `unknown`, 3 times of 3: the same, 20 seconds later
+status.kept-after-10s       7: the same, 10 seconds later
+status.too-late-is-unknown  `unknown`: the same, 20 seconds later
 # The launcher is told the same as the record says. No other way of losing a status
 # gives a success either.
 status.exact                0, 1, 2, 7, 128, 137, 139 and 255 of tasks that end at once
-status.signal               The signal's number, and no exit code
+status.signal               Signal 6 of a task that calls `abort`, and no exit code
 status.start-fails          7, although `runsc start` counts as failed after it started the task
 status.connection-left-open 7, and the sandbox is ended although the connection is never closed
 status.others-still-run     7, although a process that the task started still runs. The sandbox ends by itself
