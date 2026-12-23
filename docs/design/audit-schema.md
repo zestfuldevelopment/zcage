@@ -55,7 +55,7 @@ Workload statements appear only under `workload_statements`, and caller statemen
 | Explicit cancellation | `caller_statements` of `cancellation.request` |
 | Cancellation the host triggered, such as a time limit | `not_applicable`, because nobody asked |
 
-`launch.intent` does not repeat them. Its `authorization_event_id` names the decision that has them. `request_id` is not enough, because one request may have several decisions.
+`launch.intent` does not repeat them. Its `authorization_event_ids` name the decisions that have them. `request_id` is not enough, because one request may have several decisions.
 
 A host-triggered cancellation has no `requested_by` either. If the trigger is unknown, these fields may be unknown too.
 
@@ -67,18 +67,19 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 
 | Event type | Phase | Must be present | May be absent with a reason |
 | --- | --- | --- | --- |
-| `authorization.decision` | standalone | Operation, decision, grant ID, parent, requester, recipient, rights vocabulary, requested rights, generation, requested expiry | Request time, decision time, prompt and tool input references, resource, reason, held, delegable and withheld rights, expiry |
+| `authorization.decision` | standalone | Operation, decision, committed, grant ID, parent, requester, recipient, rights vocabulary, requested rights, generation, requested expiry | Input, request time, decision time, prompt and tool input references, resource, reason, held, delegable and withheld rights, expiry |
 | `launch.refused` | standalone | Reason | Request time, unmet prerequisites, profile, authorization event, caller, workload, sandbox |
-| `launch.intent` | intent | Authorization event, profile, arguments, guest visibility | Executable, working directory |
+| `launch.intent` | intent | Authorization events, profile, arguments, guest visibility | Executable, working directory |
 | `execution.started` | progress | Intent link | Start time |
 | `cancellation.request` | progress | Intent link | Trigger, requester |
 | `execution.outcome` | outcome | Intent link, result | Exit status, cause, cancellation link, start, end, elapsed time, guest visibility, each cost |
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
+| `audit.read` | standalone | Requester, operation, decision | Target, for `check` only |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
-See [Launch requests](#launch-requests) and [Decisions](#decisions) for the conditions on each.
+See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last three types are not workload events.
 
 The contract's dimensions map to the record as follows.
 
@@ -99,17 +100,18 @@ A refused launch does not always produce an `authorization.decision`. The policy
 
 | What happened | Record |
 | --- | --- |
-| The policy core denied it | A last `authorization.decision` with `denied`, and nothing more |
+| The policy core denied every input | A last `authorization.decision` with `denied` for each, and nothing more |
+| A required input was not granted in full, and some input was granted | `launch.refused` with `input_not_granted` |
 | The host refused it for another reason, before or after a grant | `launch.refused` |
 | The host went ahead | `launch.intent`, then an outcome. Setup failure is `not_started` |
 
-**One request can have several decisions.** If the state changes before a grant is committed, the host decides again, and SEC-AUD-003 records both. They share a `request_id`, and each has its own `event_id`.
+**One request can have several decisions.** There is one for each input of a launch, which its `input` names. And if the state changes before a grant is committed, the host decides again, and SEC-AUD-003 records both. All of them share a `request_id`, and each has its own `event_id`.
 
-- A `granted` record does not show that a launch happened. A later decision, even a denial, can replace it. A grant followed by another decision is not a gap.
-- `launch.intent` names the decision it acted on in `authorization_event_id`.
+- A `granted` record does not show that a launch happened. A later decision for the same input, even a denial, can replace it. A grant followed by another decision is not a gap.
+- `launch.intent` names the decision it acted on for each input in `authorization_event_ids`. The list is not empty and names no decision twice.
 - A decision does not say that it was replaced. If a grant is the last record of its request, a reader cannot tell a lost record from a launch that never went ahead, and must treat it as a gap.
 
-`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet` or `audit_unavailable`. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1.
+`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. The last three come after a decision, which `authorization_event_id` must name: a required input was not granted in full, the files of an input were refused, or the order to the helper was refused. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1.
 
 Two limits apply. While the audit store is down, a refusal can be recorded only after recovery, and only if the launcher still holds it. Neither a denial nor a refusal records the command that was asked for.
 
@@ -133,7 +135,7 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 
 `authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and the record gives the reason for what the core was given. If the loader rejects the document and the host supplies no accepted policy, the reason is `policy_unavailable`, with no policy revision. If the core receives a policy that holds an unknown right, the reason is `policy_invalid`, with that policy's revision.
 
-These records are still `zcage.audit/v1alpha1`. The version becomes `zcage.audit/v1` when the first writer ships at ZB-M1.
+These records are still `zcage.audit/v1alpha1`, a draft version. It changes in place, and no store outside a throwaway machine holds it. It becomes `zcage.audit/v1` with the last schema change in ZB-M1.
 
 | Contract field | In the record |
 | --- | --- |
@@ -142,7 +144,9 @@ These records are still `zcage.audit/v1alpha1`. The version becomes `zcage.audit
 | `parent_id` | `who.parent` |
 | `policy_revision` | `why.policy_revision` |
 
-`operation` is in `body` but is not a contract field. The host records it, and the policy core does not see it.
+`operation`, `input` and `committed` are in `body` but are not contract fields. The host records them, and the policy core does not see them. A decision about a launch names its `input`, and no other decision has one.
+
+`committed` says whether the host added the granted authority to its state. A denial never is. zcage uses an input only with every right it asked for, so it does not commit a grant with a right withheld. A reader says access was given only for a committed grant that an intent names.
 
 - **A grant** has at least one held right, plus `delegable`, `withheld` and an expiry. It has no reason. A narrowed request is a grant with a non-empty `withheld`.
 - **A denial** has exactly one reason and none of those four fields.
@@ -154,6 +158,7 @@ Some contradictions are visible in one record, because the contract fixes what a
 
 | Record says | Must also hold |
 | --- | --- |
+| A denial | `committed` is false |
 | `policy_unavailable` | No policy revision. Every other decision has one |
 | `time_unavailable` | No decision time. Every later reason, and every grant, has one |
 | `resource_unresolved` | No resource. Every later reason, and every grant, has one |
@@ -166,6 +171,19 @@ Some contradictions are visible in one record, because the contract fixes what a
 Only `file_tree` has rights in vocabulary 1, so any right requested on another kind is unknown. A reason hides the ones after it. A record with `grant_id_in_use`, for example, may also hold an unknown right or a past expiry.
 
 The checker enforces the last four rows and the per-kind part of `right_unknown`, because they compare fields. A schema-only validator does not.
+
+## Reads of the store
+
+`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. No writer makes one yet.
+
+| Field | What it holds |
+| --- | --- |
+| `requester` | The user the kernel named. Protected |
+| `operation` | `result`, `check` or `read` |
+| `target` | What was asked for: `request_id` for `result`, `store` and `object` for `read`, and nothing for `check`. It need not exist |
+| `decision` | `allowed` or `denied` |
+
+There is no reason for a denial, so a request for something that does not exist looks like one for another user's record.
 
 ## Intent and outcome
 
@@ -181,7 +199,7 @@ An intent with no outcome is open. Readers show it as unresolved and never as su
 
 ## Time, producers and gaps
 
-`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. In a decision, `event_time` is when the record was made, and `decided_at_unix_ms` is the time the core used. `requested_at` is when the host received the initiating request. `authorization.decision` and `launch.refused` record it. A launch reaches its decision through `authorization_event_id`. Use `elapsed_us`, from a monotonic clock, for duration.
+`event_time` is the producer's clock. `ingested_at` is the collector's clock. They can disagree, and that disagreement is evidence, so the schema does not compare them. In a decision, `event_time` is when the record was made, and `decided_at_unix_ms` is the time the core used. `requested_at` is when the host received the initiating request. `authorization.decision` and `launch.refused` record it. A launch reaches its decisions through `authorization_event_ids`. Use `elapsed_us`, from a monotonic clock, for duration.
 
 A producer has an `id`, a new random `epoch` each time it starts, and a `sequence` that begins at 1 in each epoch. A restart therefore looks like neither a gap nor a duplicate. `log_position` is the collector's own sequence across all producers.
 
@@ -213,7 +231,7 @@ Detecting credentials in arguments is best effort. An undetected one will be rec
 Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it. `fixtures/audit/protected-fields.json` lists the protected fields, and the checker fails if the schema differs.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester (of a decision or a cancellation), snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all caller and workload statements.
+- `protected` fields stay in the evidence store: caller, requester (of a decision, a cancellation or a read), snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all caller and workload statements.
 
 Credentials belong in neither class.
 
@@ -236,7 +254,7 @@ A reader refuses a record whose `schema_version` it does not know, reports it, a
 
 A writer refuses as well. It adds nothing to a store whose format it does not know, and leaves its bytes unchanged. It never starts a new store or uses an older copy instead ([SEC-CFG-002](../requirements.md#sec-cfg-002)). Without a usable store no workload starts, and preflight names the store as the unmet prerequisite ([SEC-PLAT-002](../requirements.md#sec-plat-002)). Running work can still be cancelled and stopped ([SEC-AUD-005](../requirements.md#sec-aud-005)). No writer exists before ZB-M1.
 
-A new event type does not change the version. Any change to the envelope or an existing type does, including a new decision reason or any other enum value. The reason list therefore needs no version of its own. A new type must not change the meaning of an existing record.
+A new event type does not change the version. Once a version is final, any change to the envelope or an existing type does too, including a new decision reason or any other enum value. The reason list therefore needs no version of its own. A new type must not change the meaning of an existing record.
 
 When the version is known and the type is not, the reader checks the envelope only and gives a third verdict, `Unrecognised`. It then keeps the record, counts its sequence, treats its contents as protected and draws no conclusion from it. An unrecognised record never closes an intent. The collector must refuse unrecognised types from its own producers, because a misspelt type looks the same as a new one.
 
@@ -250,6 +268,7 @@ The schema judges one record at a time. A valid record can still be false. These
 | `event_id` is stable across retries. The same ID with different content is a conflict, and both are kept | SEC-AUD-004 |
 | Sequences have no gaps, and links name records that exist and belong to the same request | SEC-AUD-004 |
 | Each intent has one final outcome | SEC-AUD-005 |
+| Each decision an intent names is a committed grant for the same request, from the same user, under the same policy revision, and not expired | SEC-AUD-002 |
 | The decision matches what the core returned, including anything that depends on the parent or the policy | SEC-AUD-003 |
 | `policy_rules` lists every matching rule | SEC-AUD-002 |
 | `unmet` lists every missing item | SEC-PLAT-002 |
@@ -257,7 +276,7 @@ The schema judges one record at a time. A valid record can still be false. These
 | Withheld Windows segments and arguments cover the same text | SEC-AUD-003 |
 | Stored records were not altered or removed. There is no hash chain in the record | SEC-AUD-004 |
 
-The checker also refuses an event that links to itself.
+The checker also refuses an event that links to itself, also as one of a list.
 
 Readers must also refuse duplicate member names, because JSON parsers resolve them differently. The checker does. Viewers must escape workload text before showing it.
 

@@ -25,10 +25,12 @@
         ]
       }
     },
-    "authorization_event_id": {
+    "authorization_event_ids": {
       "source": "host_observed",
       "status": "present",
-      "value": "00000000-0000-0000-0000-000000000101"
+      "value": [
+        "00000000-0000-0000-0000-000000000101"
+      ]
     },
     "executable": {
       "source": "host_observed",
