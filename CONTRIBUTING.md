@@ -25,6 +25,7 @@ The zcage maintainers own every crate. Changes to proof files also need the proo
 | [`zcage-policy`](crates/zcage-policy/README.md) | `crates/zcage-policy` | Decides whether an authority may pass rights to a child. Proved in Verus | Yes |
 | `zcage-policy-loader` | `crates/zcage-policy-loader` | Turns the owner's [policy document](docs/design/policy-format.md) into rules, or rejects it | Yes |
 | `zcage-request-decoder` | `crates/zcage-request-decoder` | Turns untrusted [request text](docs/design/request-format.md) into a request, or refuses it | Yes |
+| [`zcage-authorize`](crates/zcage-authorize/README.md) | `crates/zcage-authorize` | Loads a policy, asks the core and returns the only thing that can start a workload | Yes |
 | `zcage-protocol` | `crates/zcage-protocol` | What the launcher and the root helper say to each other, and the stream of input files | Yes |
 | `zcage-helper` | `crates/zcage-helper` | Makes one gVisor sandbox for one launch order. Linux only, and unfinished: nothing in it runs as root yet | Yes, once finished |
 | `zcage-launcher` | `crates/zcage-launcher` | Reads the inputs of a launch as the caller and sends them. Linux only, and unfinished | Yes, once finished |
