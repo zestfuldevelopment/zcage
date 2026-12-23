@@ -48,7 +48,7 @@ fn a_complete_release_passes() {
 #[test]
 fn each_change_is_refused() {
     type Change = fn(&Path);
-    let changes: [(&str, Change); 9] = [
+    let changes: [(&str, Change); 10] = [
         ("byte", |f| fs::write(f.join("runsc"), "abd").unwrap()),
         ("longer", |f| {
             fs::write(f.join("gvisor-bin/sentry"), "x").unwrap()
@@ -62,6 +62,13 @@ fn each_change_is_refused() {
         }),
         ("folder-open-to-all", |f| mode(&f.join("gvisor-bin"), 0o757)),
         ("top-open-to-all", |f| mode(f, 0o777)),
+        // It reads as empty, like the file that belongs there.
+        ("pipe", |f| {
+            fs::remove_file(f.join("gvisor-bin/sentry")).unwrap();
+            let bits = rustix::fs::Mode::from(0o644);
+            let at = f.join("gvisor-bin/sentry");
+            rustix::fs::mkfifoat(rustix::fs::CWD, &at, bits).unwrap();
+        }),
         // The same content, but in a place that is not checked.
         ("link", |f| {
             fs::rename(f.join("runsc"), f.with_extension("elsewhere")).unwrap();

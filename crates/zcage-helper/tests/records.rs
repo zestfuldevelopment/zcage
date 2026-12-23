@@ -152,7 +152,13 @@ fn a_record_is_one_line_at_the_end() {
 
 #[test]
 fn a_record_that_cannot_be_kept_is_an_error() {
-    // Every write to it fails for want of space.
-    let mut full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    assert!(append(&mut full, &json!({})).is_err());
+    let path = folder("records-lost").join("log");
+    fs::write(&path, "").unwrap();
+    // Opened for reading only: the write fails, and a flush would succeed.
+    let mut unwritable = fs::File::open(&path).unwrap();
+    assert!(append(&mut unwritable, &json!({})).is_err());
+    // A pipe takes the write and cannot be flushed to a disk.
+    let (_from, to) = std::io::pipe().unwrap();
+    let mut unflushed = fs::File::from(std::os::fd::OwnedFd::from(to));
+    assert!(append(&mut unflushed, &json!({})).is_err());
 }
