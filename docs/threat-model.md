@@ -82,6 +82,7 @@ A guarantee holds only while every component in the second column behaves correc
 | Displayed workload content cannot act on the display, pass for zcage's own messages or fetch remote content. What an approval prompt displayed is on record | Output renderer in the terminal, approval prompt, patch view and evidence viewer, and the label that says where the content came from. The launcher or helper that connects the workload's output, because a direct connection to the owner's terminal bypasses the renderer. For approvals, the audit writer | [SEC-OUT-002] |
 | A verification result is independent | Independent verifier, its check definitions and its own sandbox | [SEC-VER-001] |
 | The caller learns how its launch went from zcage, not from the workload, and an unknown outcome is never reported as a refusal or a success. Asking what can run starts no workload and names every unmet or unchecked prerequisite | Launcher, the channel it reports on and the handles it passes into the workload. Execution observer and backend, for how a launch ended. For later answers, the audit store and the check of which user is asking. Backend preflight, for what can run | [SEC-PLAT-006] |
+| A user can find and stop their own running launches, also after the program that started them is gone, and learns nothing about another user's. Accepting a stop is never reported as the end. Published limit: another program running as the same user can also stop these launches. It cannot start anything or widen access that way. | Launcher, the record that links each launch to its user and request ID, and the check of which user is asking. Host watchdog and the backend's teardown, for the stop itself. Execution observer, for the separate report of the end | [SEC-PLAT-007], [SEC-RES-002] |
 | Unsupported guarantees are refused | Backend preflight, backend selector and the conformance suite | [SEC-ISO-001], [SEC-PLAT-002], [SEC-PLAT-003], [SEC-PLAT-005], [SEC-GOV-002] |
 | Published claims match the evidence | Release engineering, CI and the reviewers | [SEC-GOV-003], [SEC-GOV-004], [SEC-GOV-005] |
 | A released artifact can be rebuilt from its record | Release engineering, the record itself, and the toolchain and locked dependencies it names | [SEC-GOV-006] |
@@ -537,6 +538,7 @@ Review this document when a boundary, backend, privileged component or external 
 [SEC-PLAT-004]: requirements.md#sec-plat-004
 [SEC-PLAT-005]: requirements.md#sec-plat-005
 [SEC-PLAT-006]: requirements.md#sec-plat-006
+[SEC-PLAT-007]: requirements.md#sec-plat-007
 [GAP-01]: #gap-01
 [GAP-02]: #gap-02
 [GAP-03]: #gap-03
