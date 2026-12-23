@@ -1,0 +1,804 @@
+//! One launch, from the order to the last thing removed (SEC-ISO-001,
+//! SEC-ISO-005, SEC-RES-001, SEC-RES-002, SEC-AUD-005).
+//!
+//! **This runs as root and has only the test-only mode.** It never opens, reads
+//! or lists a copy. Everything it makes is noted in [`Task`] before it is used,
+//! so that [`Task::clean`] can remove it after any failure. If the helper itself
+//! dies, nothing is removed.
+
+use crate::channel::Channel;
+use crate::group::{self, Group};
+use crate::records::{Outcome, Producer, Records, Stamp, append};
+use crate::runsc::{Runsc, Streams};
+use crate::spec::{self, Ids, Place};
+use crate::{identity, mount, order, release};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use serde_json::Value;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, PipeReader, Read};
+use std::os::fd::AsFd;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_protocol::message::{Ask, Ending, Label, Launch, Reason, Reply, Unread};
+
+/// Everything that root or the sandbox runs. Only root can change any of it.
+pub const INSTALLED: &str = "/opt/zcage";
+/// What exists only while a task runs.
+pub const RUNNING: &str = "/run/zcage";
+/// The audit records, one file for each run of the helper.
+pub const RECORDS: &str = "/var/lib/zcage/records";
+/// zcage's own control group, below the top.
+const GROUP: &str = "zcage";
+/// The first host user for tasks, and how many tasks may run at once.
+const FIRST_USER: u32 = 900_000;
+const TASKS: u32 = 10_000;
+/// How long the copies may take, and each step of `runsc`.
+const COPY_WITHIN: Duration = Duration::from_secs(60);
+const STEP_WITHIN: Duration = Duration::from_secs(60);
+
+/// Prints what the helper did. The caller of the helper sees it, never the
+/// workload or the launcher.
+fn note(what: &str, more: impl std::fmt::Display) {
+    eprintln!("helper: {what}: {more}");
+}
+
+/// Any failure of the host that has no reason of its own.
+fn host(what: &'static str) -> impl FnOnce(io::Error) -> Reason {
+    move |e| {
+        note(what, e);
+        Reason::HostFailure
+    }
+}
+
+fn fresh_id() -> io::Result<u128> {
+    let mut bytes = [0u8; 16];
+    let got = rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty())?;
+    if got == bytes.len() {
+        Ok(u128::from_ne_bytes(bytes))
+    } else {
+        Err(io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+fn now() -> io::Result<Duration> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)
+}
+
+fn now_ms() -> Result<u64, Reason> {
+    let now = now().map_err(host("the time"))?;
+    Ok(u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Everything that one launch made, noted before it is used.
+struct Task {
+    id: String,
+    /// Holds the task's users for as long as it exists.
+    users: PathBuf,
+    ids: Ids,
+    folder: PathBuf,
+    /// Where the helper was before, and goes back to.
+    home: PathBuf,
+    parent: Group,
+    setup: Group,
+    writer: Group,
+    sandbox: Group,
+    mounted: bool,
+    created: bool,
+}
+
+/// The records of this launch, and whether an intent is still open.
+struct Audit<'a> {
+    records: Records<'a>,
+    file: File,
+    intent: Option<u128>,
+}
+
+impl Audit<'_> {
+    fn keep(&mut self, record: &Value) -> Result<(), Reason> {
+        append(&mut self.file, record).map_err(|e| {
+            note("a record was not kept", e);
+            Reason::AuditUnavailable
+        })
+    }
+
+    fn stamp() -> Result<Stamp, Reason> {
+        Ok(Stamp {
+            event_id: fresh_id().map_err(host("an ID"))?,
+            at: now().map_err(host("the time"))?,
+        })
+    }
+}
+
+/// Serves one launcher and removes everything. `Err` means that something may be
+/// left on this machine.
+pub fn serve(mut channel: Channel) -> io::Result<()> {
+    let caller = channel.caller()?;
+    let launch = match channel.ask() {
+        Ok(Ask::Launch(launch)) => launch,
+        Err(Unread::Closed) => return Ok(()),
+        _ => return channel.reply(Reply::Refused(Reason::InvalidOrder), &[]),
+    };
+    let checked = now_ms().and_then(|now| order::check(&launch, now));
+    let ready = checked.and_then(|()| check_installed());
+    let mut task = match ready.and_then(|()| Task::prepare()) {
+        Ok(task) => task,
+        Err(reason) => {
+            note("refused", reason.name());
+            return channel.reply(Reply::Refused(reason), &[]);
+        }
+    };
+
+    let mut audit = None;
+    let result = task
+        .open_records(&launch, caller)
+        .and_then(|opened| task.run(&mut channel, &launch, audit.insert(opened)));
+    let clean = task.clean();
+    let gone = !task.sandbox.exists();
+    let result = match result {
+        // Without this, a sandbox that is still there would count as ended.
+        Ok(outcome) if !gone => Ok(unresolved(outcome)),
+        other => other,
+    };
+    if let Some(audit) = &mut audit
+        && let Some(intent) = audit.intent
+    {
+        let outcome = result.unwrap_or(Outcome::NotStarted);
+        let stamp = Audit::stamp();
+        let kept = stamp.and_then(|stamp| {
+            let record = audit.records.outcome(stamp, intent, outcome);
+            audit.keep(&record)?;
+            let record = audit.records.epoch_closed(Audit::stamp()?);
+            audit.keep(&record)
+        });
+        if kept.is_err() {
+            note("the outcome", "is not in the records");
+        }
+    }
+    let reply = match result {
+        Ok(Outcome::Started { ending, .. }) => Reply::Ended(ending),
+        Ok(Outcome::NotStarted) => Reply::Refused(Reason::HostFailure),
+        Err(reason) => Reply::Refused(reason),
+    };
+    note("result", format!("{reply:?}"));
+    // The launcher may be gone. The task has ended all the same.
+    if let Err(e) = channel.reply(reply, &[]) {
+        note("the launcher was not told", e);
+    }
+    clean
+}
+
+fn unresolved(outcome: Outcome) -> Outcome {
+    match outcome {
+        Outcome::NotStarted => Outcome::NotStarted,
+        Outcome::Started {
+            started,
+            cancellation,
+            ..
+        } => Outcome::Started {
+            ending: Ending::Unresolved,
+            started,
+            ended: None,
+            cancellation,
+        },
+    }
+}
+
+/// Step 3: every file that will run is the listed one, and only root can have
+/// put it there. zcage's own files are listed beside them.
+fn check_installed() -> Result<(), Reason> {
+    let installed = Path::new(INSTALLED);
+    let list = installed.join("own.sums");
+    release::only_root_can_replace(&list)?;
+    release::check(
+        &installed.join("gvisor"),
+        0,
+        release::GVISOR_FILES.iter().copied(),
+    )?;
+    let text = fs::read_to_string(&list).map_err(|_| Reason::ReleaseMissing)?;
+    let own: Option<Vec<(&str, &str)>> = text
+        .lines()
+        .map(|line| line.split_once("  ").map(|(digest, path)| (path, digest)))
+        .collect();
+    release::check(
+        &installed.join("own"),
+        0,
+        own.ok_or(Reason::ReleaseChanged)?,
+    )
+}
+
+impl Task {
+    /// Names everything and takes the users. Nothing else exists yet.
+    fn prepare() -> Result<Task, Reason> {
+        let running = Path::new(RUNNING);
+        for part in ["", "tasks", "users", "state"] {
+            let made = DirBuilder::new()
+                .recursive(true)
+                .mode(0o755)
+                .create(running.join(part));
+            made.map_err(host("a folder"))?;
+        }
+        release::only_root_can_replace(&running.join("tasks"))?;
+        let text = fs::read_to_string("/proc/self/cgroup").map_err(host("its group"))?;
+        let home = group::own(&text).ok_or(Reason::ControlGroups)?;
+
+        let random = fresh_id().map_err(host("an ID"))?;
+        let id = format!("{random:032x}");
+        let first = u32::try_from(random % u128::from(TASKS)).unwrap_or(0);
+        for n in 0..TASKS {
+            let slot = (first + n) % TASKS;
+            let users = running.join("users").join(slot.to_string());
+            match fs::create_dir(&users) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(host("the task's users")(e)),
+                Ok(()) => {
+                    let user = FIRST_USER + 3 * slot;
+                    let parent = Path::new(group::ROOT).join(GROUP).join(&id);
+                    return Ok(Task {
+                        folder: running.join("tasks").join(&id),
+                        users,
+                        ids: Ids {
+                            writer: user,
+                            files: user + 1,
+                            workload: user + 2,
+                        },
+                        home,
+                        setup: Group::at(parent.join("setup")),
+                        writer: Group::at(parent.join("writer")),
+                        sandbox: Group::at(parent.join("sandbox")),
+                        parent: Group::at(parent),
+                        id,
+                        mounted: false,
+                        created: false,
+                    });
+                }
+            }
+        }
+        Err(Reason::HostFailure)
+    }
+
+    fn copies(&self) -> PathBuf {
+        self.folder.join("copies")
+    }
+
+    fn open_records<'a>(&self, launch: &'a Launch, caller: u32) -> Result<Audit<'a>, Reason> {
+        let unavailable = |e| {
+            note("the records", e);
+            Reason::AuditUnavailable
+        };
+        let mut folder = DirBuilder::new();
+        folder.recursive(true).mode(0o755);
+        folder.create(RECORDS).map_err(unavailable)?;
+        let epoch = fresh_id().map_err(unavailable)?;
+        let path = Path::new(RECORDS).join(format!("{epoch:032x}.jsonl"));
+        let mut new = OpenOptions::new();
+        let file = new.append(true).create_new(true).open(&path);
+        let file = file.map_err(unavailable)?;
+        // The file's name has to be on disk too.
+        File::open(RECORDS)
+            .and_then(|folder| folder.sync_all())
+            .map_err(unavailable)?;
+        note("records", path.display());
+        let producer = Producer {
+            epoch,
+            host: Label::new("github-hosted").ok_or(Reason::AuditUnavailable)?,
+            caller,
+            gvisor: release::GVISOR,
+        };
+        Ok(Audit {
+            records: Records::new(producer, launch),
+            file,
+            intent: None,
+        })
+    }
+
+    fn run(
+        &mut self,
+        channel: &mut Channel,
+        launch: &Launch,
+        audit: &mut Audit,
+    ) -> Result<Outcome, Reason> {
+        self.make_groups()?;
+        self.copy(channel, launch)?;
+
+        let started = audit.records.epoch_started(Audit::stamp()?);
+        audit.keep(&started)?;
+        let decision = audit.records.decision(now().map_err(host("the time"))?);
+        audit.keep(&decision)?;
+        let stamp = Audit::stamp()?;
+        let intent = audit.records.intent(stamp);
+        audit.keep(&intent)?;
+        audit.intent = Some(stamp.event_id);
+
+        let output = self.create(launch)?;
+        self.read_back(launch)?;
+        self.start(channel, launch, output, audit, stamp.event_id)
+    }
+
+    /// Step 4: the control groups. From here on the helper and every `runsc` it
+    /// calls are limited themselves (GV6).
+    fn make_groups(&mut self) -> Result<(), Reason> {
+        let failed = |e| {
+            note("control groups", e);
+            Reason::ControlGroups
+        };
+        let top = Group::at(group::ROOT.into());
+        top.share_controllers().map_err(failed)?;
+        let own = top.path().join(GROUP);
+        if let Err(e) = fs::create_dir(&own)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(failed(e));
+        }
+        Group::at(own).share_controllers().map_err(failed)?;
+        self.parent = Group::make(self.parent.path().to_owned()).map_err(failed)?;
+        self.parent.share_controllers().map_err(failed)?;
+        self.setup = Group::make(self.setup.path().to_owned()).map_err(failed)?;
+        let limits = [
+            ("cpu.max", "100000 100000".to_owned()),
+            ("memory.max", (1u64 << 30).to_string()),
+            ("memory.swap.max", "0".to_owned()),
+            ("pids.max", "256".to_owned()),
+        ];
+        let limited = self.setup.limit(&limits).map_err(failed)?;
+        self.setup.add(std::process::id()).map_err(failed)?;
+        limited.then_some(()).ok_or(Reason::LimitDiffers)
+    }
+
+    /// Steps 5 to 8: the copies, made by the writer and then sealed.
+    fn copy(&mut self, channel: &Channel, launch: &Launch) -> Result<(), Reason> {
+        // Only root and the file server's group get past this folder.
+        let mut private = DirBuilder::new();
+        private.mode(0o750);
+        private.create(&self.folder).map_err(host("a folder"))?;
+        chown(&self.folder, Some(0), Some(self.ids.files)).map_err(host("a folder"))?;
+        fs::create_dir(self.copies()).map_err(host("a folder"))?;
+
+        let page = rustix::param::page_size() as u64;
+        let room = mount::room(&launch.limits, page);
+        let top = mount::make(&self.copies(), self.ids.writer, room)?;
+        self.mounted = true;
+        self.is_mounted_as_asked(room, false)?;
+
+        self.writer = Group::make(self.writer.path().to_owned()).map_err(host("a group"))?;
+        let limits = [
+            ("cpu.max", "100000 100000".to_owned()),
+            ("memory.max", mount::writer_memory(room).to_string()),
+            ("memory.swap.max", "0".to_owned()),
+            ("pids.max", "1".to_owned()),
+        ];
+        let limited = self.writer.limit(&limits).map_err(host("a group"))?;
+        if !limited {
+            return Err(Reason::LimitDiffers);
+        }
+
+        // The writer starts in the helper's folder, which is the copies for just
+        // that long. So no path to it is ever opened.
+        let (input, to_writer) = io::pipe().map_err(host("a pipe"))?;
+        let entries = launch.limits.input_entries.to_string();
+        let bytes = launch.limits.input_bytes.to_string();
+        rustix::process::fchdir(top.as_fd()).map_err(|e| host("the copies")(e.into()))?;
+        let spawned = Command::new(Path::new(INSTALLED).join("own/zcage-copy-writer"))
+            .args([entries, bytes])
+            .env_clear()
+            // This also empties the groups, because the helper is root.
+            .uid(self.ids.writer)
+            .gid(self.ids.writer)
+            .stdin(input)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        std::env::set_current_dir("/").map_err(host("a folder"))?;
+        drop(top);
+        let mut writer = spawned.map_err(host("the writer"))?;
+
+        // The helper still has the only sending end, so the writer has nothing
+        // to work on until it is where its limits are.
+        let inside = self
+            .writer
+            .add(writer.id())
+            .and_then(|()| Ok(self.writer.processes()? == [writer.id()]))
+            .and_then(|there| Ok(there && self.writer.has(&limits)?));
+        let result = match inside {
+            Ok(true) => {
+                note("writer", "limited, and has had no input yet");
+                let sent = channel.reply(Reply::SendInput, &[to_writer.as_fd()]);
+                drop(to_writer);
+                match sent {
+                    Ok(()) => finish(&mut writer, COPY_WITHIN).map_err(host("the writer")),
+                    Err(_) => Err(Reason::LauncherGone),
+                }
+            }
+            Ok(false) => Err(Reason::LimitDiffers),
+            Err(e) => Err(host("the writer")(e)),
+        };
+        // Whatever it left is ended before the copies are sealed.
+        self.writer.end_all().map_err(host("the writer"))?;
+        let _ = writer.wait();
+        match result?.and_then(|status| status.code()) {
+            Some(0) => {}
+            Some(1) => return Err(Reason::InputRefused),
+            other => {
+                note("the writer failed", format!("{other:?}"));
+                return Err(Reason::HostFailure);
+            }
+        }
+        mount::seal(&self.copies())?;
+        self.is_mounted_as_asked(room, true)
+    }
+
+    fn is_mounted_as_asked(&self, room: mount::Room, sealed: bool) -> Result<(), Reason> {
+        let text = fs::read_to_string("/proc/self/mountinfo").map_err(host("the mounts"))?;
+        let as_asked = mount::is_as_asked(&text, &self.copies(), room, sealed);
+        let reason = if sealed {
+            Reason::CopiesNotSealed
+        } else {
+            Reason::LimitDiffers
+        };
+        as_asked.then_some(()).ok_or(reason)
+    }
+
+    fn runsc(&self) -> Runsc {
+        Runsc {
+            program: Path::new(INSTALLED).join("gvisor/runsc"),
+            state: Path::new(RUNNING).join("state"),
+        }
+    }
+
+    /// Step 10: the sandbox, with nothing running in it. Returns the reading ends
+    /// of the workload's output.
+    fn create(&mut self, launch: &Launch) -> Result<[PipeReader; 2], Reason> {
+        let cgroup = format!("/{GROUP}/{}/sandbox", self.id);
+        let image = Path::new(INSTALLED).join("own/image");
+        let place = Place {
+            image: &image,
+            copies: &self.copies(),
+            cgroup: &cgroup,
+            ids: self.ids,
+        };
+        if self.sandbox.exists() {
+            return Err(Reason::ControlGroups);
+        }
+        let config = spec::config(launch, place).to_string();
+        let path = self.folder.join("config.json");
+        fs::write(&path, config).map_err(host("the specification"))?;
+        fs::set_permissions(&path, Permissions::from_mode(0o644))
+            .map_err(host("the specification"))?;
+
+        let pipe = || io::pipe().map_err(host("a pipe"));
+        let ((stdin, no_input), (output, stdout), (errors, stderr)) = (pipe()?, pipe()?, pipe()?);
+        // The workload's input is at its end from the beginning.
+        drop(no_input);
+        let streams = Streams {
+            stdin,
+            stdout,
+            stderr,
+        };
+        self.created = true;
+        let mut command = self.runsc().create(&self.id, &self.folder, streams);
+        let child = command.spawn();
+        // It holds the writing ends of the output.
+        drop(command);
+        let mut child = child.map_err(host("runsc create"))?;
+        let status = finish(&mut child, STEP_WITHIN).map_err(host("runsc create"))?;
+        // `runsc create` shares these two with the workload, which has not run
+        // yet. So all that is in them now is from `runsc`, and it has ended.
+        let mut output = [output, errors];
+        for pipe in &mut output {
+            let said = drain(pipe).map_err(host("a pipe"))?;
+            if !said.is_empty() {
+                note("runsc create", said.escape_ascii());
+            }
+        }
+        match status {
+            Some(status) if status.success() => Ok(output),
+            _ => Err(Reason::SandboxFailed),
+        }
+    }
+
+    /// Step 11: what the host really did, before anything of the workload runs.
+    fn read_back(&self, launch: &Launch) -> Result<(), Reason> {
+        let limits = spec::expected_limits(launch);
+        for (file, _) in &limits {
+            let value = fs::read_to_string(self.sandbox.path().join(file));
+            note(file, value.as_deref().unwrap_or("missing").trim_end());
+        }
+        if !self.sandbox.has(&limits).map_err(host("the limits"))? {
+            return Err(Reason::LimitDiffers);
+        }
+        let processes = self.sandbox.processes().map_err(host("the processes"))?;
+        let planned = identity::all_planned(&processes, self.ids, |process, status| {
+            let facts = [
+                "Name",
+                "Uid",
+                "Gid",
+                "Groups",
+                "CapEff",
+                "NoNewPrivs",
+                "Seccomp",
+            ];
+            let shown: Vec<String> = status
+                .lines()
+                .filter(|l| l.split(':').next().is_some_and(|n| facts.contains(&n)))
+                .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect();
+            note("process", format!("{process} {}", shown.join(", ")));
+        });
+        planned.then_some(()).ok_or(Reason::IdentityDiffers)
+    }
+
+    /// Steps 12 and 13.
+    fn start(
+        &self,
+        channel: &mut Channel,
+        launch: &Launch,
+        [output, errors]: [PipeReader; 2],
+        audit: &mut Audit,
+        intent: u128,
+    ) -> Result<Outcome, Reason> {
+        let handles = [output.as_fd(), errors.as_fd()];
+        channel
+            .reply(Reply::Ready, &handles)
+            .map_err(|_| Reason::LauncherGone)?;
+        drop((output, errors));
+        match channel.ask() {
+            Ok(Ask::Go) => {}
+            Ok(Ask::Launch(_)) | Err(Unread::Invalid) => return Err(Reason::InvalidOrder),
+            Err(Unread::Closed | Unread::Broken) => return Err(Reason::LauncherGone),
+        }
+        order::check(launch, now_ms()?)?;
+
+        let started = now().map_err(host("the time"))?;
+        let deadline = Instant::now() + Duration::from_millis(launch.limits.wall_ms.into());
+        let ended = |ending, cancellation| Outcome::Started {
+            ending,
+            started,
+            ended: now().ok(),
+            cancellation,
+        };
+        // From here on the workload may have run, so nothing is "refused".
+        let Some((true, _)) = step(self.runsc().start(&self.id), deadline, "runsc start") else {
+            return Ok(ended(Ending::Unknown, None));
+        };
+        note("start", "done");
+        let answer = step(self.runsc().wait(&self.id), deadline, "runsc wait");
+        if answer.is_none() && Instant::now() >= deadline {
+            let stamp = Audit::stamp();
+            let cancellation = stamp.and_then(|stamp| {
+                let record = audit.records.time_limit(stamp, intent);
+                audit.keep(&record)?;
+                Ok(stamp.event_id)
+            });
+            // It is ended even if the record could not be kept.
+            if let Err(e) = self.sandbox.end_all() {
+                note("the sandbox was not ended", e);
+            }
+            return Ok(ended(Ending::TimeLimit, cancellation.ok()));
+        }
+        let code = answer.and_then(|(ok, text)| exit_code(&self.id, &text).filter(|_| ok));
+        Ok(ended(code.map_or(Ending::Unknown, Ending::Exited), None))
+    }
+
+    /// Step 14: ends and removes everything, in the opposite order. It goes on
+    /// after a failure, and reports one at the end.
+    fn clean(&self) -> io::Result<()> {
+        let mut left = Vec::new();
+        let mut did = |what: &'static str, result: io::Result<()>| {
+            if let Err(e) = result {
+                note(what, e);
+                left.push(what);
+            }
+        };
+        did("end the sandbox", self.sandbox.end_all());
+        if self.created {
+            let deadline = Instant::now() + STEP_WITHIN;
+            let deleted = step(self.runsc().delete(&self.id), deadline, "runsc delete");
+            let ok = matches!(deleted, Some((true, _)));
+            did(
+                "delete the sandbox",
+                ok.then_some(()).ok_or(io::ErrorKind::Other.into()),
+            );
+        }
+        did("remove the sandbox's group", self.sandbox.remove());
+        did("end the writer", self.writer.end_all());
+        did("remove the writer's group", self.writer.remove());
+        if self.mounted {
+            did(
+                "unmount the copies",
+                mount::remove(&self.copies()).map_err(Into::into),
+            );
+        }
+        // Not `remove_dir_all`: if the copies are still there, root must not
+        // walk through them.
+        did(
+            "remove the mount point",
+            gone(fs::remove_dir(self.copies())),
+        );
+        did(
+            "remove the specification",
+            gone(fs::remove_file(self.folder.join("config.json"))),
+        );
+        did(
+            "remove the task's folder",
+            gone(fs::remove_dir(&self.folder)),
+        );
+        did(
+            "go back",
+            Group::at(self.home.clone()).add(std::process::id()),
+        );
+        did("remove the setup group", self.setup.remove());
+        did("remove the task's group", self.parent.remove());
+        // Another task may still be using this one.
+        let _ = fs::remove_dir(Path::new(group::ROOT).join(GROUP));
+        if !left.is_empty() {
+            return Err(io::Error::other(format!("left after: {}", left.join(", "))));
+        }
+        // Last, so that no other task gets these users while any of it is left.
+        fs::remove_dir(&self.users)?;
+        note("clean", "nothing is left");
+        Ok(())
+    }
+}
+
+fn gone(result: io::Result<()>) -> io::Result<()> {
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
+/// Waits for `child`, and ends it if it takes longer. `None` then.
+fn finish(child: &mut Child, within: Duration) -> io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + within;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            child.kill()?;
+            child.wait()?;
+            return Ok(None);
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// Runs one short `runsc` command until `deadline`: whether it succeeded, and
+/// what it printed. What it says on its error stream is noted.
+fn step(mut command: Command, deadline: Instant, name: &'static str) -> Option<(bool, Vec<u8>)> {
+    let within = deadline.saturating_duration_since(Instant::now());
+    let result = command.spawn().and_then(|mut child| {
+        let (out, err) = (child.stdout.take(), child.stderr.take());
+        let status = finish(&mut child, within)?;
+        // A few lines at most, which fit in a pipe. The sandbox can hold the
+        // other end of neither.
+        let mut said = [Vec::new(), Vec::new()];
+        if status.is_some() {
+            out.map(|mut p| p.read_to_end(&mut said[0])).transpose()?;
+            err.map(|mut p| p.read_to_end(&mut said[1])).transpose()?;
+        }
+        Ok((status, said))
+    });
+    match result {
+        Ok((status, [out, err])) => {
+            if !err.is_empty() {
+                note(name, err.escape_ascii());
+            }
+            let status = status?;
+            Some((status.success(), out))
+        }
+        Err(e) => {
+            note(name, e);
+            None
+        }
+    }
+}
+
+/// Takes everything that is in the pipe now, without waiting for more.
+fn drain(pipe: &mut PipeReader) -> io::Result<Vec<u8>> {
+    let before = fcntl_getfl(&*pipe)?;
+    fcntl_setfl(&*pipe, before | OFlags::NONBLOCK)?;
+    let mut said = Vec::new();
+    let result = pipe.read_to_end(&mut said);
+    // The launcher gets this same open pipe and expects reads to wait.
+    fcntl_setfl(&*pipe, before)?;
+    match result {
+        Err(e) if e.kind() != io::ErrorKind::WouldBlock => Err(e),
+        _ => Ok(said),
+    }
+}
+
+/// The exit code in what `runsc wait` printed for the sandbox `id`: exactly these
+/// two members and nothing else.
+fn exit_code(id: &str, printed: &[u8]) -> Option<u8> {
+    let answer: Value = serde_json::from_slice(printed).ok()?;
+    let members = answer.as_object()?;
+    if members.len() != 2 || members.get("id")?.as_str()? != id {
+        return None;
+    }
+    members.get("exitStatus")?.as_u64()?.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn only_a_whole_answer_for_this_sandbox_is_a_status() {
+        let code = |text: &str| exit_code("a", text.as_bytes());
+        assert_eq!(code("{\"id\":\"a\",\"exitStatus\":0}\n"), Some(0));
+        assert_eq!(code("{\"id\":\"a\",\"exitStatus\":137}"), Some(137));
+        for bad in [
+            "",
+            "0",
+            "{}",
+            "{\"id\":\"b\",\"exitStatus\":0}",
+            "{\"id\":\"a\"}",
+            "{\"id\":\"a\",\"exitStatus\":256}",
+            "{\"id\":\"a\",\"exitStatus\":-1}",
+            "{\"id\":\"a\",\"exitStatus\":null}",
+            "{\"id\":\"a\",\"exitStatus\":0,\"more\":1}",
+            "{\"id\":\"a\",\"exitStatus\":0}{}",
+        ] {
+            assert_eq!(code(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_pipe_is_drained_without_waiting_and_waits_again() {
+        let (mut from, mut to) = io::pipe().unwrap();
+        assert_eq!(drain(&mut from).unwrap(), b"");
+        to.write_all(b"of runsc").unwrap();
+        assert_eq!(drain(&mut from).unwrap(), b"of runsc");
+        assert!(!fcntl_getfl(&from).unwrap().contains(OFlags::NONBLOCK));
+        to.write_all(b"later").unwrap();
+        drop(to);
+        assert_eq!(io::read_to_string(from).unwrap(), "later");
+    }
+
+    #[test]
+    fn a_step_that_takes_too_long_is_ended() {
+        let mut slow = Command::new("sleep").arg("60").spawn().unwrap();
+        let within = Duration::from_millis(50);
+        assert_eq!(finish(&mut slow, within).unwrap(), None);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut quick = Command::new("sh");
+        quick.args(["-c", "echo out; echo err >&2; exit 3"]);
+        quick.stdout(Stdio::piped()).stderr(Stdio::piped());
+        assert_eq!(
+            step(quick, deadline, "sh"),
+            Some((false, b"out\n".to_vec()))
+        );
+        let missing = Command::new("/nothing/here");
+        assert_eq!(step(missing, deadline, "missing"), None);
+    }
+
+    #[test]
+    fn a_sandbox_that_is_still_there_is_never_a_success() {
+        let ended = Outcome::Started {
+            ending: Ending::Exited(0),
+            started: Duration::ZERO,
+            ended: Some(Duration::ZERO),
+            cancellation: Some(1),
+        };
+        let Outcome::Started {
+            ending,
+            ended,
+            cancellation,
+            ..
+        } = unresolved(ended)
+        else {
+            panic!("it was started");
+        };
+        assert_eq!(
+            (ending, ended, cancellation),
+            (Ending::Unresolved, None, Some(1))
+        );
+    }
+}

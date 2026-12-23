@@ -42,7 +42,7 @@ deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
 
 # What fails after it began (SEC-RES-002)
-fail.after-copies           sandbox_failed, and all of it is removed
+fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
 
 # Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.

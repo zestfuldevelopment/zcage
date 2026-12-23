@@ -1,0 +1,120 @@
+//! Control groups (SEC-RES-001, SEC-RES-002).
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+/// Where the control groups are mounted.
+pub const ROOT: &str = "/sys/fs/cgroup";
+/// `runsc` needs `io`, although no I/O limit is set yet.
+const CONTROLLERS: &str = "+cpu +memory +pids +io";
+const EMPTY_WITHIN: Duration = Duration::from_secs(10);
+
+/// One control group that this helper made, or that `runsc` made for it.
+#[derive(Debug)]
+pub struct Group(PathBuf);
+
+impl Group {
+    /// Makes the group. It is an error if it exists, because it could then have
+    /// processes and limits of its own (GV5).
+    pub fn make(path: PathBuf) -> io::Result<Group> {
+        fs::create_dir(&path)?;
+        Ok(Group(path))
+    }
+
+    /// A group that another program made, or will make.
+    pub fn at(path: PathBuf) -> Group {
+        Group(path)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn exists(&self) -> bool {
+        self.0.exists()
+    }
+
+    /// Lets the groups below this one have limits.
+    pub fn share_controllers(&self) -> io::Result<()> {
+        fs::write(self.0.join("cgroup.subtree_control"), CONTROLLERS)
+    }
+
+    /// Sets each limit and reads it back.
+    pub fn limit(&self, limits: &[(&str, String)]) -> io::Result<bool> {
+        for (file, value) in limits {
+            fs::write(self.0.join(file), value)?;
+        }
+        self.has(limits)
+    }
+
+    /// Whether every limit is in force with exactly this value.
+    pub fn has(&self, limits: &[(&str, String)]) -> io::Result<bool> {
+        for (file, value) in limits {
+            if fs::read_to_string(self.0.join(file))?.trim_end() != value {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn add(&self, process: u32) -> io::Result<()> {
+        fs::write(self.0.join("cgroup.procs"), process.to_string())
+    }
+
+    pub fn processes(&self) -> io::Result<Vec<u32>> {
+        let text = fs::read_to_string(self.0.join("cgroup.procs"))?;
+        text.lines()
+            .map(|line| line.parse().map_err(io::Error::other))
+            .collect()
+    }
+
+    /// Ends everything in the group and below it, and waits until it is gone.
+    pub fn end_all(&self) -> io::Result<()> {
+        if !self.exists() {
+            return Ok(());
+        }
+        fs::write(self.0.join("cgroup.kill"), "1")?;
+        let deadline = Instant::now() + EMPTY_WITHIN;
+        loop {
+            let events = fs::read_to_string(self.0.join("cgroup.events"))?;
+            if events.lines().any(|line| line == "populated 0") {
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Removes the group, which must be empty. One that is gone is no error.
+    pub fn remove(&self) -> io::Result<()> {
+        match fs::remove_dir(&self.0) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+}
+
+/// The group that this process is in, by the text of `/proc/self/cgroup`.
+pub fn own(text: &str) -> Option<PathBuf> {
+    let path = text.lines().find_map(|line| line.strip_prefix("0::/"))?;
+    Some(Path::new(ROOT).join(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_own_group_is_found() {
+        let found = own("0::/system.slice/a.service\n").unwrap();
+        assert_eq!(found, Path::new("/sys/fs/cgroup/system.slice/a.service"));
+        assert_eq!(own("0::/\n").unwrap(), Path::new("/sys/fs/cgroup"));
+        // Only the older kind of control groups, which cannot do this.
+        assert_eq!(own("4:memory:/x\n"), None);
+    }
+}
