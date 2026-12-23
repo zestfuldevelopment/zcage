@@ -32,6 +32,7 @@ deny.expired-order          expired
 deny.over-cap               over_cap
 deny.outlasts-grant         outlasts_grant, when the time limit would end after the grant does
 deny.group0-file            the launcher cannot read a file that only group 0 may read
+deny.writer-group0          the copy writer refuses root's group, as its own and as an extra one
 deny.runsc-changed          release_changed, for one byte of runsc
 deny.companion-changed      release_changed, for one byte of a program that runsc runs
 deny.image-changed          release_changed, for one byte of the root image

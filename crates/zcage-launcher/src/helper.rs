@@ -122,7 +122,7 @@ fn pass_on(mut from: File, mut to: impl Write) {
 }
 
 /// Reads one reply and the handles that came with it.
-fn receive(helper: &UnixStream) -> io::Result<(Reply, Vec<OwnedFd>)> {
+pub fn receive(helper: &UnixStream) -> io::Result<(Reply, Vec<OwnedFd>)> {
     let invalid = || io::Error::from(io::ErrorKind::InvalidData);
     let mut message = Vec::new();
     let mut handles = Vec::new();

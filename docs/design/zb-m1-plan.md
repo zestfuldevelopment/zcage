@@ -161,9 +161,9 @@ The helper builds the whole spec and every flag, so these are not settable by a 
 
 **S1a, the parts that need no root.** The messages and the input stream, the writer, the spec and `runsc` flags with a test for each setting, the checks of the order and of the release's digests, the audit records, the probe program and the [list of sandbox cases](../../crates/zcage-helper/sandbox-cases.txt). It starts no sandbox, so it shows what `runsc` is told and not what `runsc` does. The tests for GV19 and for reading limits back (GV5) come with S1b, because they need root.
 
-**S1b, the sandbox.** It adds the launcher, the helper's steps as root in a test-only mode, and the sandbox workflow. What runs, on both Linux CPUs:
+**S1b, the sandbox.** It adds the launcher as a library, the helper's steps as root in a test-only mode, a program that runs the listed cases, and the `sandbox` workflow. The `zcage` command comes later. What runs, on both Linux CPUs:
 
-1. A test user owns a small folder. `zcage` loads a fixture policy, asks the core, commits and streams the folder.
+1. A test user owns a small folder. The launcher loads a fixture policy, asks the core, commits and streams the folder.
 2. The helper, started with `sudo` by the test, makes the copies, verifies the pinned `runsc` and its companions, and builds the spec.
 3. The sandbox runs the probe, a static program that is the whole root image. It reads the copies, then tries to write them and the root, to reach the network and to fork past the limit.
 4. The helper appends a decision, an intent and an outcome record to a root-owned file, flushing the intent before `create`. The test checks them with the audit checker.
@@ -184,6 +184,8 @@ The test-only mode is a build feature that no release has, and it refuses to run
 - Digests are checked before the first use, in a folder that only root can change. A change by root between the check and the use is not noticed. P6 decides whether to close this.
 - A refusal before the intent record is reported to the launcher and not recorded.
 - A decision record says what the launcher said. The helper cannot check it.
+- The trace covers opens of files in memory, where the tests keep the originals and the copies. It does not cover other ways to reach a file, such as an access check or reading a link.
+- `runsc` can miss the exit status of a task that ends at once. The result is then `unknown`. The tests that need a status use a task that lasts two seconds.
 
 **They do not touch** SEC-GOV-004, SEC-GOV-006, SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-AUTH-002, SEC-ISO-004, SEC-RES-004, SEC-AUD-002, SEC-AUD-004, SEC-AUD-006, SEC-AUD-008, SEC-OUT-002, SEC-PLAT-002, SEC-PLAT-006 and SEC-PLAT-007.
 

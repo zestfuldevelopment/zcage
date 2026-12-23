@@ -27,8 +27,9 @@ The zcage maintainers own every crate. Changes to proof files also need the proo
 | `zcage-request-decoder` | `crates/zcage-request-decoder` | Turns untrusted [request text](docs/design/request-format.md) into a request, or refuses it | Yes |
 | [`zcage-authorize`](crates/zcage-authorize/README.md) | `crates/zcage-authorize` | Loads a policy, asks the core and returns the only thing that can start a workload | Yes |
 | `zcage-protocol` | `crates/zcage-protocol` | What the launcher and the root helper say to each other, and the stream of input files | Yes |
-| `zcage-helper` | `crates/zcage-helper` | Makes one gVisor sandbox for one launch order. Linux only, and unfinished: nothing in it runs as root yet | Yes, once finished |
+| `zcage-helper` | `crates/zcage-helper` | Makes one gVisor sandbox for one launch order. Linux only, and unfinished: its root part is built with the feature `test-only` and runs only on GitHub-hosted machines | Yes, once finished |
 | `zcage-launcher` | `crates/zcage-launcher` | Reads the inputs of a launch as the caller and sends them. Linux only, and unfinished | Yes, once finished |
+| `zcage-sandbox-tests` | `crates/zcage-sandbox-tests` | Runs the [listed sandbox cases](crates/zcage-helper/sandbox-cases.txt) in the `sandbox` workflow, and reads the trace of opens | Never |
 | `zcage-probe` | `crates/zcage-probe` | Runs inside a sandbox under test and says what it could do there | Never |
 | [`zcage-decision-vectors`](fixtures/decision-vectors/README.md) | `fixtures/decision-vectors/runner` | Runs the shared decision vectors against the compiled core | Never |
 | [`zcage-audit-check`](docs/design/audit-schema.md) | `schemas/audit/check` | Checks audit records and fixtures against the audit schema | Never |

@@ -1,0 +1,148 @@
+name: sandbox
+
+# Runs the cases of crates/zcage-helper/sandbox-cases.txt in a real gVisor
+# sandbox on both Linux CPUs (SEC-ISO-001, SEC-ISO-005, SEC-RES-001).
+#
+# This is the only workflow that runs anything of ours as root. The permission
+# and its limits are in docs/decisions/0001-linux-backend.md: GitHub's own
+# machines only, no secrets, pinned gVisor, harmless programs, made-up files.
+#
+# A run on a pull request is a test. Only a run on main counts as evidence.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    name: sandbox (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      # Each CPU reports its own result.
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            cpu: x86_64
+            archive: e4423520273a343a3ad51b3147036999553facaec9a06fdf1039282d868b6496
+          - os: ubuntu-24.04-arm
+            cpu: aarch64
+            archive: 10e4a3cc4433f6b9877cb3753d9ef696929f0a6dc4060ee04d3fb8dbf1471b09
+    env:
+      CPU: ${{ matrix.cpu }}
+      ARCHIVE_SHA256: ${{ matrix.archive }}
+      GVISOR: https://github.com/gvisor/gvisor/releases/download/release-20261222.0
+    defaults:
+      run:
+        # Fails on any error, also inside a pipe.
+        shell: bash
+    steps:
+      # Everything down to "Install" runs as the ordinary user.
+
+      # Git alone, with no token, so no credential is on the machine.
+      - name: Clone
+        run: |
+          git init --quiet .
+          git -c credential.helper= fetch --quiet --depth 1 \
+            "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Record what runs and where
+        run: |
+          EVIDENCE="$RUNNER_TEMP/evidence" WORK="$RUNNER_TEMP/work"
+          mkdir "$EVIDENCE" "$WORK"
+          printf 'EVIDENCE=%s\nWORK=%s\n' "$EVIDENCE" "$WORK" >> "$GITHUB_ENV"
+          test "$(uname -m)" = "$CPU"
+          {
+            echo "event: $GITHUB_EVENT_NAME"
+            echo "commit: $GITHUB_SHA"
+            echo "workflow sha256: $(sha256sum .github/workflows/sandbox.yml | cut -d' ' -f1)"
+            echo "image: $ImageOS $ImageVersion"
+            echo "kernel: $(uname -srm)"
+            echo "cpu: $(lscpu | sed -n 's/^Model name: *//p' | head -1), $(nproc) processors"
+          } | tee "$EVIDENCE/run.txt"
+
+      - name: Build
+        run: |
+          rustup toolchain install
+          cargo build --locked -p zcage-helper --features test-only
+          cargo build --locked -p zcage-sandbox-tests --features test-only
+          cargo build --locked --manifest-path schemas/audit/check/Cargo.toml
+          # The probe is the whole root image, so it has no libraries.
+          RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked \
+            -p zcage-probe --target "$CPU-unknown-linux-gnu" --target-dir "$WORK/static"
+          # A normal build, which must not have the helper.
+          cargo build --locked -p zcage-helper --target-dir "$WORK/plain"
+
+      - name: Unit tests
+        run: |
+          cargo test --locked -p zcage-helper --features test-only
+          cargo test --locked -p zcage-protocol -p zcage-launcher -p zcage-sandbox-tests
+
+      - name: Get gVisor and check its digest
+        run: |
+          cd "$WORK"
+          curl --fail --silent --show-error --location --output gvisor.tar.zstd \
+            "$GVISOR/gvisor-$CPU.tar.zstd"
+          echo "$ARCHIVE_SHA256  gvisor.tar.zstd" | sha256sum --check --strict
+          mkdir gvisor
+          tar --zstd --extract --file gvisor.tar.zstd --directory gvisor
+          echo "runsc sha256: $(sha256sum gvisor/runsc | cut -d' ' -f1)" | tee -a "$EVIDENCE/run.txt"
+
+      # The helper refuses to run anything that differs from this list.
+      - name: Put our own files together and list their digests
+        run: |
+          cd "$WORK"
+          mkdir -p own/image/{proc,dev,sys,tmp,in}
+          cp "$GITHUB_WORKSPACE/target/debug/zcage-copy-writer" own/
+          cp "static/$CPU-unknown-linux-gnu/debug/zcage-probe" own/image/probe
+          readelf --program-headers own/image/probe > headers.txt
+          if grep -q INTERP headers.txt; then echo 'the probe needs libraries'; exit 1; fi
+          (cd own && sha256sum zcage-copy-writer image/probe) > own.sums
+          (cd "$GITHUB_WORKSPACE/target/debug" && sha256sum zcage-helper zcage-sandbox-tests) \
+            | cat own.sums - | tee -a "$EVIDENCE/run.txt"
+
+      # From here on some commands run as root.
+      - name: Install
+        run: |
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --quiet --no-install-recommends bpftrace
+          echo "bpftrace: $(bpftrace --version)" | tee -a "$EVIDENCE/run.txt"
+          # Everybody may write to /opt in GitHub's image. The helper runs nothing
+          # from a place that somebody else can change.
+          sudo chmod go-w /opt
+          sudo install -d -m 0755 /opt/zcage
+          sudo cp -r --no-preserve=all "$WORK/gvisor" "$WORK/own" /opt/zcage/
+          sudo install -m 0644 "$WORK/own.sums" /opt/zcage/own.sums
+          sudo install -m 0755 target/debug/zcage-helper /opt/zcage/zcage-helper
+          sudo chmod -R u=rwX,go=rX /opt/zcage
+          sudo find /opt/zcage/gvisor /opt/zcage/own -type f -exec chmod 0755 {} +
+
+      # As the ordinary user, who starts each root command with sudo. The list of
+      # those commands is part of the evidence. A case that is listed and did not
+      # run fails the job, and so does one that ran and is not listed.
+      - name: Run the cases
+        run: |
+          timeout --kill-after=30 1200 target/debug/zcage-sandbox-tests \
+            "$WORK/plain/debug" schemas/audit/check/target/debug/zcage-audit-check \
+            "$EVIDENCE/cases"
+
+      # The raw traces name files of other programs on the machine, so they stay.
+      - name: Leave out the raw traces
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/evidence/cases/trace-*.txt
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sandbox-evidence-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 90

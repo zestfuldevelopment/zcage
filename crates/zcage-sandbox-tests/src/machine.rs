@@ -1,0 +1,551 @@
+//! Launches through the real helper, and what the host shows meanwhile.
+//!
+//! What the helper says about itself is never the evidence for a host case. This
+//! reads the control groups, processes and mounts itself, as the ordinary user.
+
+use rustix::fs::{major, minor};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fmt::Display;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::fd::AsFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use zcage_authorize::{Profile, Resource, Store, authorize};
+use zcage_launcher::helper::{End, Output, launch, receive};
+use zcage_launcher::order::message;
+use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
+use zcage_protocol::message::{Ask, Launch, Limits, Reply, write_ask};
+use zcage_sandbox_tests::trace::{Controls, Task, Trace};
+
+pub type Outcome<T> = Result<T, String>;
+
+pub const INSTALLED: &str = "/opt/zcage";
+const HELPER: &str = "/opt/zcage/zcage-helper";
+/// Only root can change this folder, as the helper asks.
+const MEETING: &str = "/run/zcage-tests";
+const GROUPS: &str = "/sys/fs/cgroup/zcage";
+/// The trace covers files in memory, so the originals are there as well.
+const MEMORY: &str = "/dev/shm";
+const PATIENCE: Duration = Duration::from_secs(90);
+
+pub const LIMITS: Limits = Limits {
+    cpu_thousandths: 1000,
+    memory_bytes: 256 << 20,
+    processes: 32,
+    scratch_bytes: 1 << 20,
+    wall_ms: 30_000,
+    input_bytes: 1 << 20,
+    input_entries: 100,
+};
+
+/// `Err` with `what` and more, unless `true`.
+pub fn want(so: bool, what: impl Display) -> Outcome<()> {
+    if so { Ok(()) } else { Err(what.to_string()) }
+}
+
+/// Puts what was being done in front of an error.
+pub fn at<T, E: Display>(what: &str, result: Result<T, E>) -> Outcome<T> {
+    result.map_err(|e| format!("{what}: {e}"))
+}
+
+pub struct Machine {
+    /// Holds the callers' folders.
+    pub base: PathBuf,
+    pub out: PathBuf,
+    count: u32,
+}
+
+/// What one launch left behind.
+pub struct Ran {
+    pub end: End,
+    pub stdout: String,
+    pub stderr: String,
+    /// What the helper said.
+    pub log: String,
+    /// The helper's exit status. 0 says that nothing is left.
+    pub helper: Option<i32>,
+    pub records: Vec<Value>,
+}
+
+/// What the host showed while the sandbox existed and nothing in it had started.
+#[derive(Clone, Debug, Default)]
+pub struct Host {
+    pub limits: BTreeMap<String, String>,
+    /// `/proc/<pid>/status` of each process.
+    pub processes: Vec<String>,
+    /// The options of the copies' filesystem.
+    pub mount: String,
+    pub device: Option<(u32, u32)>,
+}
+
+impl Machine {
+    pub fn new(out: PathBuf) -> Outcome<Machine> {
+        at("the evidence folder", fs::create_dir(&out))?;
+        let base = PathBuf::from(MEMORY).join(format!("zcage-tests-{}", std::process::id()));
+        at("the callers' folder", fs::create_dir(&base))?;
+        let machine = Machine {
+            base,
+            out,
+            count: 0,
+        };
+        machine.root(["install", "-d", "-m", "0755", MEETING])?;
+        Ok(machine)
+    }
+
+    /// A command that will run as root. It is written down first.
+    fn as_root(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outcome<Command> {
+        let mut command = Command::new("sudo");
+        command.arg("-n").args(arguments);
+        let words: Vec<_> = command.get_args().skip(1).collect();
+        let line = words.join(OsStr::new(" "));
+        let log = self.out.join("ran-as-root.txt");
+        let mut log = at(
+            "the log",
+            OpenOptions::new().create(true).append(true).open(log),
+        )?;
+        at("the log", writeln!(log, "{}", line.display()))?;
+        Ok(command)
+    }
+
+    /// Runs one command as root and wants it to succeed.
+    pub fn root(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outcome<String> {
+        let mut command = self.as_root(arguments)?;
+        let done = at("sudo", command.stdin(Stdio::null()).output())?;
+        let said = String::from_utf8_lossy(&done.stderr);
+        want(done.status.success(), format!("{command:?}: {said}"))?;
+        Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+    }
+
+    /// Runs one command as root and gives its exit status and what it said.
+    pub fn root_status(
+        &self,
+        folder: &Path,
+        arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Outcome<(Option<i32>, String)> {
+        let mut command = self.as_root(arguments)?;
+        command.stdin(Stdio::null()).current_dir(folder);
+        let done = at("sudo", command.output())?;
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        Ok((done.status.code(), said))
+    }
+
+    /// Starts the helper and connects to it. `before` goes in front of it.
+    pub fn helper(&mut self, before: &[&str]) -> Outcome<Helper> {
+        self.count += 1;
+        let socket = format!("{MEETING}/{}", self.count);
+        let log = self.out.join(format!("helper-{}.txt", self.count));
+        let hosted = std::env::var("RUNNER_ENVIRONMENT").unwrap_or_default();
+        let hosted = format!("RUNNER_ENVIRONMENT={hosted}");
+        let actions = std::env::var("GITHUB_ACTIONS").unwrap_or_default();
+        let actions = format!("GITHUB_ACTIONS={actions}");
+        let mut words = before.to_vec();
+        words.extend(["env", "-i", &hosted, &actions, HELPER, &socket]);
+        let mut command = self.as_root(words)?;
+        let file = at("the helper's log", File::create(&log))?;
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(file);
+        let mut child = at("the helper", command.spawn())?;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            // It removes the socket as soon as somebody has connected.
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                return Ok(Helper { stream, child, log });
+            }
+            let ended = at("the helper", child.try_wait())?;
+            if ended.is_some() || Instant::now() > deadline {
+                let said = fs::read_to_string(&log).unwrap_or_default();
+                return Err(format!("the helper does not answer: {said}"));
+            }
+            sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// An order for `folder` from a policy that allows reading it, changed by
+    /// `change` afterwards. The core decided everything that `change` leaves.
+    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, File)> {
+        let order = authorize(&store(asked.folder, true)?, &["source"])
+            .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
+        let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
+        let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
+        let mut order = message(&order, fresh_id()?, command, asked.limits)
+            .map_err(|why| format!("not asked: {why:?}"))?;
+        (asked.change)(&mut order);
+        let folder = at("the folder", File::open(asked.folder))?;
+        Ok((order, folder))
+    }
+
+    /// One whole launch. `look` is called while the sandbox exists and nothing in
+    /// it has started.
+    pub fn launch(&mut self, asked: &Asked, look: impl FnOnce()) -> Outcome<Ran> {
+        let helper = self.helper(asked.before)?;
+        let (order, folder) = self.order(asked)?;
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let output = Output {
+            stdout: &mut stdout,
+            stderr: &mut stderr,
+        };
+        let stream = at("the socket", helper.stream.try_clone())?;
+        let end = launch(stream, order, folder.as_fd(), output, || {
+            look();
+            Ok(())
+        });
+        let (log, status, records) = helper.finish()?;
+        let ran = Ran {
+            end,
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr).into_owned(),
+            log,
+            helper: status,
+            records,
+        };
+        let output = format!("{:?}\n{}--\n{}", ran.end, ran.stdout, ran.stderr);
+        let name = self.out.join(format!("workload-{}.txt", self.count));
+        at("the evidence", fs::write(name, output))?;
+        Ok(ran)
+    }
+
+    /// Starts tracing. Root opens a file of its own before anything else.
+    pub fn trace(&self, name: &str) -> Outcome<Tracing> {
+        // Long names, so that a shorter limit than expected would cut them off.
+        let long = |part: &str| format!("control-{name}-{part}-{}", "x".repeat(120));
+        let controls = Controls {
+            before: long("before"),
+            after: long("after"),
+        };
+        for control in [&controls.before, &controls.after] {
+            at("a control file", fs::write(self.base.join(control), "x"))?;
+        }
+        let script = self.out.join("trace.bt");
+        at("the trace", fs::write(&script, include_str!("trace.bt")))?;
+        let output = self.out.join(format!("trace-{name}.txt"));
+        let errors = self.out.join(format!("trace-{name}-errors.txt"));
+        let pid_file = format!("{MEETING}/tracer-{name}");
+        // `sh` writes its own process ID, which the tracer then keeps.
+        let start = "echo $$ > \"$0\"; exec bpftrace -B line \"$1\"";
+        let mut command = self.as_root([
+            "env".as_ref(),
+            "BPFTRACE_STRLEN=200".as_ref(),
+            "BPFTRACE_MAX_STRLEN=200".as_ref(),
+            "BPFTRACE_PERF_RB_PAGES=1024".as_ref(),
+            "sh".as_ref(),
+            "-c".as_ref(),
+            start.as_ref(),
+            pid_file.as_ref(),
+            script.as_os_str(),
+        ])?;
+        command.stdin(Stdio::null());
+        command.stdout(at("the trace", File::create(&output))?);
+        command.stderr(at("the trace", File::create(&errors))?);
+        let mut child = at("the tracer", command.spawn())?;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !fs::read_to_string(&output).is_ok_and(|t| t.contains("BEGIN |\n")) {
+            let ended = at("the tracer", child.try_wait())?;
+            if ended.is_some() || Instant::now() > deadline {
+                let said = fs::read_to_string(&errors).unwrap_or_default();
+                return Err(format!("the tracer did not start: {said}"));
+            }
+            sleep(Duration::from_millis(50));
+        }
+        // `BEGIN` may run before the last probe is attached.
+        sleep(Duration::from_secs(1));
+        self.root([
+            OsStr::new("cat"),
+            self.base.join(&controls.before).as_os_str(),
+        ])?;
+        Ok(Tracing {
+            child,
+            controls,
+            output,
+            errors,
+            pid_file,
+        })
+    }
+
+    /// Ends the tracer. With `kill` it gets no chance to end by itself.
+    pub fn end_trace(&self, mut tracing: Tracing, kill: bool) -> Outcome<(Trace, Controls)> {
+        let after = self.base.join(&tracing.controls.after);
+        self.root([OsStr::new("cat"), after.as_os_str()])?;
+        sleep(Duration::from_secs(1));
+        let pid = at("the tracer", fs::read_to_string(&tracing.pid_file))?;
+        let signal = if kill { "-KILL" } else { "-INT" };
+        self.root(["kill", signal, pid.trim()])?;
+        let status = finish(&mut tracing.child)?;
+        let read = |path: &Path| -> Outcome<String> {
+            Ok(String::from_utf8_lossy(&at("the trace", fs::read(path))?).into_owned())
+        };
+        let trace = Trace {
+            output: read(&tracing.output)?,
+            errors: read(&tracing.errors)?,
+            ended_well: status == Some(0),
+        };
+        Ok((trace, tracing.controls))
+    }
+
+    /// Everything of zcage that is still on the machine.
+    pub fn left(&self) -> Outcome<Vec<String>> {
+        let mut left = Vec::new();
+        if Path::new(GROUPS).exists() {
+            left.push(format!("the control group {GROUPS}"));
+        }
+        let mounts = at("the mounts", fs::read_to_string("/proc/self/mountinfo"))?;
+        for line in mounts.lines().filter(|l| l.contains("/run/zcage/")) {
+            left.push(format!("a mount: {line}"));
+        }
+        let files = self.root(["find", "/run/zcage", "-mindepth", "2"])?;
+        left.extend(files.lines().map(|f| format!("a file: {f}")));
+        for entry in at("the processes", fs::read_dir("/proc"))?.flatten() {
+            let name = fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
+            let ours = ["runsc", "gvisor", "zcage-copy", "zcage-helper"];
+            if ours.iter().any(|o| name.starts_with(o)) {
+                left.push(format!("a process: {}", name.trim_end()));
+            }
+        }
+        Ok(left)
+    }
+}
+
+/// What to launch.
+pub struct Asked<'a> {
+    pub folder: &'a Path,
+    pub command: &'a [&'a str],
+    pub limits: Limits,
+    /// Goes in front of the helper's own command.
+    pub before: &'a [&'a str],
+    pub change: fn(&mut Launch),
+}
+
+impl<'a> Asked<'a> {
+    pub fn new(folder: &'a Path, command: &'a [&'a str]) -> Asked<'a> {
+        Asked {
+            folder,
+            command,
+            limits: LIMITS,
+            before: &[],
+            change: |_| (),
+        }
+    }
+}
+
+/// A store with the one resource `source`. Without `allowed` its policy has a rule
+/// for another resource only.
+pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
+    let facts = at("the folder", fs::metadata(folder))?;
+    let mut resources = vec![Resource {
+        name: "source".to_owned(),
+        key: ResourceKey::new(7),
+        path: folder.to_owned(),
+        device: facts.dev(),
+        inode: facts.ino(),
+    }];
+    let named = if allowed { "source" } else { "other" };
+    if !allowed {
+        let parent = folder.parent().ok_or("the folder")?;
+        let facts = at("the folder", fs::metadata(parent))?;
+        resources.push(Resource {
+            name: "other".to_owned(),
+            key: ResourceKey::new(8),
+            path: parent.to_owned(),
+            device: facts.dev(),
+            inode: facts.ino(),
+        });
+    }
+    let policy = format!(
+        r#"{{"format":"zcage.policy/v1alpha1","rules":[{{"id":"read-it","subject":"explorer","resource":{{"kind":"file_tree","name":"{named}"}},"allow":["read"]}}]}}"#
+    );
+    let profile = Profile {
+        name: "explorer".to_owned(),
+        subject: SubjectId::new(5),
+        lifetime: Duration::from_secs(300),
+        rights: RightSet::none().with(Right::Read),
+        required: vec!["source".to_owned()],
+    };
+    Ok(Store::fixture(policy.into_bytes(), profile, resources))
+}
+
+/// A helper that has one connection.
+pub struct Helper {
+    pub stream: UnixStream,
+    child: Child,
+    log: PathBuf,
+}
+
+impl Helper {
+    pub fn say(&self, ask: &Ask) -> Outcome<()> {
+        at("the socket", write_ask(&mut &self.stream, ask))
+    }
+
+    /// Asks for `order` and returns where its input goes.
+    pub fn ask(&self, order: Launch) -> Outcome<File> {
+        self.say(&Ask::Launch(Box::new(order)))?;
+        let (reply, mut handles) = at("the reply", receive(&self.stream))?;
+        want(reply == Reply::SendInput, format!("{reply:?}"))?;
+        want(handles.len() == 1, "not one handle")?;
+        Ok(File::from(handles.remove(0)))
+    }
+
+    /// Waits for the helper to end: what it said, its status and its records.
+    pub fn finish(mut self) -> Outcome<(String, Option<i32>, Vec<Value>)> {
+        drop(self.stream);
+        let status = finish(&mut self.child)?;
+        let log = at("the helper's log", fs::read_to_string(&self.log))?;
+        let mut records = Vec::new();
+        let path = log
+            .lines()
+            .find_map(|l| l.strip_prefix("helper: records: "));
+        if let Some(path) = path {
+            let text = at("the records", fs::read_to_string(path))?;
+            for line in text.lines() {
+                records.push(at("a record", serde_json::from_str(line))?);
+            }
+        }
+        Ok((log, status, records))
+    }
+}
+
+pub struct Tracing {
+    child: Child,
+    controls: Controls,
+    output: PathBuf,
+    errors: PathBuf,
+    pid_file: String,
+}
+
+/// The exit status, or an error if it takes too long. `None` for a signal.
+fn finish(child: &mut Child) -> Outcome<Option<i32>> {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(status) = at("waiting", child.try_wait())? {
+            return Ok(status.code());
+        }
+        want(Instant::now() < deadline, "a program did not end")?;
+        sleep(Duration::from_millis(20));
+    }
+}
+
+/// The control group `part` of the one task that runs.
+pub fn group(part: &str) -> Outcome<PathBuf> {
+    let tasks: Vec<PathBuf> = at("the control groups", fs::read_dir(GROUPS))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    let [only] = &tasks[..] else {
+        return Err(format!("{} tasks", tasks.len()));
+    };
+    Ok(only.join(part))
+}
+
+/// What the host shows about the group `part` and the copies.
+pub fn host(part: &str) -> Outcome<Host> {
+    let group = group(part)?;
+    let mut host = Host::default();
+    for file in ["cpu.max", "memory.max", "memory.swap.max", "pids.max"] {
+        let value = at(file, fs::read_to_string(group.join(file)))?;
+        host.limits
+            .insert(file.to_owned(), value.trim_end().to_owned());
+    }
+    let processes = at(
+        "the processes",
+        fs::read_to_string(group.join("cgroup.procs")),
+    )?;
+    for process in processes.lines() {
+        let status = fs::read_to_string(format!("/proc/{process}/status"));
+        host.processes.push(at("a process", status)?);
+    }
+    let mounts = at("the mounts", fs::read_to_string("/proc/self/mountinfo"))?;
+    let ours: Vec<&str> = mounts
+        .lines()
+        .filter(|l| l.contains("/run/zcage/"))
+        .collect();
+    let [mount] = ours[..] else {
+        return Err(format!("{} mounts", ours.len()));
+    };
+    host.mount = mount.to_owned();
+    let device = mount.split(' ').nth(2).and_then(|d| d.split_once(':'));
+    let (high, low) = device.ok_or("the device")?;
+    host.device = Some((at("a device", high.parse())?, at("a device", low.parse())?));
+    Ok(host)
+}
+
+/// One field of a process's status, with single spaces.
+pub fn field(status: &str, name: &str) -> String {
+    let line = status
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'));
+    let words: Vec<&str> = line.unwrap_or("missing").split_whitespace().collect();
+    words.join(" ")
+}
+
+/// Everything below `folder` with it, as a line for each: name, mode, owner, size,
+/// times and content. Nothing here follows a link.
+pub fn snapshot(folder: &Path) -> Outcome<Vec<String>> {
+    let facts = at("a file", fs::symlink_metadata(folder))?;
+    let content = if facts.is_file() {
+        fs::read(folder).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut lines = vec![format!(
+        "{} {:o} {}:{} {} {}.{} {}.{} {}",
+        folder.display(),
+        facts.permissions().mode(),
+        facts.uid(),
+        facts.gid(),
+        facts.len(),
+        facts.mtime(),
+        facts.mtime_nsec(),
+        facts.ctime(),
+        facts.ctime_nsec(),
+        content.escape_ascii()
+    )];
+    if facts.is_dir() {
+        let mut entries: Vec<_> = at("a folder", fs::read_dir(folder))?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        entries.sort();
+        for entry in entries {
+            lines.extend(snapshot(&entry)?);
+        }
+    }
+    Ok(lines)
+}
+
+/// The task's own files, for the trace: `folder` and everything below it.
+pub fn task(folder: &Path, copies: Option<(u32, u32)>) -> Outcome<Task> {
+    let mut task = Task {
+        copies,
+        ..Task::default()
+    };
+    let mut open = vec![folder.to_owned()];
+    while let Some(path) = open.pop() {
+        let facts = at("a file", fs::symlink_metadata(&path))?;
+        let device = (major(facts.dev()), minor(facts.dev()));
+        task.originals.push((device, facts.ino()));
+        if facts.is_dir() {
+            let entries = at("a folder", fs::read_dir(&path))?;
+            open.extend(entries.flatten().map(|e| e.path()));
+        } else {
+            // Every file of a traced launch has a name of its own.
+            let name = path.file_name().unwrap_or_default();
+            task.names.push(name.to_string_lossy().into_owned());
+        }
+    }
+    Ok(task)
+}
+
+pub fn fresh_id() -> Outcome<u128> {
+    let mut bytes = [0u8; 16];
+    let read = |mut f: File| io::Read::read_exact(&mut f, &mut bytes);
+    at("an ID", File::open("/dev/urandom").and_then(read))?;
+    Ok(u128::from_ne_bytes(bytes))
+}
