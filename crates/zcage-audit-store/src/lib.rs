@@ -19,7 +19,7 @@ mod store;
 
 pub use check::{Conflict, Intent, Report, Session, check};
 pub use format::{MAX_RECORD, RECORD_SCHEMA};
-pub use scan::Interrupted;
+pub use scan::{Interrupted, Short};
 #[cfg(unix)]
 pub use store::{Appended, Store};
 

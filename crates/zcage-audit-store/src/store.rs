@@ -3,7 +3,7 @@
 //! It writes one record at a time and syncs it before the next, so only the last
 //! record of a store can be unfinished. It never cuts or rewrites a segment.
 
-use crate::format::{self, FORMAT_FILE, HEADER, Header, MAX_RECORD, NEW_FILE};
+use crate::format::{self, FORMAT_FILE, HEADER, Header, MAX_NUMBER, MAX_RECORD, NEW_FILE};
 use crate::record::{self, Bad};
 use crate::scan::{self, Scanned};
 use crate::{Error, Report, check};
@@ -158,6 +158,9 @@ impl Store {
         if self.stopped {
             return Err(Error::Stopped);
         }
+        if self.next_position > MAX_NUMBER {
+            return Err(Error::Record("no log position is left".into()));
+        }
         let bytes = record.to_string().into_bytes();
         if bytes.len() > MAX_RECORD {
             return Err(Error::Record("it is too long".into()));
@@ -227,14 +230,31 @@ impl Store {
     }
 
     /// Makes the segment after `before`, whose header says where the good data of
-    /// `before` ends.
+    /// `before` ends and how long it is.
     fn start_segment(&mut self, before: Option<&Segment>) -> Result<Segment, Error> {
         let number = before.map_or(1, |s| s.number + 1);
+        if number > MAX_NUMBER {
+            return Err(Error::Record("no segment number is left".into()));
+        }
+        let previous_length = match before {
+            None => 0,
+            Some(before) => {
+                // The length that the header gives must be on disk before it is.
+                if before.cut
+                    && let Err(e) = self.sync(&before.file)
+                {
+                    self.stopped = true;
+                    return Err(e.into());
+                }
+                before.file.metadata()?.len()
+            }
+        };
         let header = format::header(&Header {
             store: self.id,
             number,
             first: self.next_position,
             previous_end: before.map_or(0, |s| s.length),
+            previous_length,
         });
         match create(&self.dir, &format::segment_name(number), &header) {
             Ok(file) => Ok(Segment {
@@ -294,6 +314,7 @@ fn sync_folder(dir: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[derive(Clone, Copy)]
@@ -389,5 +410,180 @@ mod tests {
             assert!(matches!(keep(&mut store, event), Err(Error::Stopped)));
         }
         assert_eq!(size(), before);
+    }
+
+    /// A record of one of two runs: the collector's (role `collector`) or a
+    /// launcher's inside it.
+    fn of_run(run: u64, role: &str, sequence: u64, kind: &str, position: u64) -> Value {
+        let number = run * 100 + u64::from(role == "launcher") * 10 + sequence;
+        json!({
+            "schema_version": crate::RECORD_SCHEMA,
+            "event_id": format!("event-{number}"),
+            "event_type": kind,
+            "producer": {
+                "id": role,
+                "role": role,
+                "epoch": format!("run-{run}"),
+                "sequence": sequence,
+            },
+            "ingestion": { "log_position": position },
+        })
+    }
+
+    struct Written {
+        /// The segment and length after each record, in order.
+        records: Vec<(u64, u64)>,
+        /// How many records there were at the end of each collector session.
+        ends: Vec<usize>,
+        /// The segment with an interrupted write, and where it starts there.
+        junk: Option<(u64, u64)>,
+    }
+
+    fn two_runs(store: &mut Store, interrupt: bool) -> Written {
+        let mut written = Written {
+            records: Vec::new(),
+            ends: Vec::new(),
+            junk: None,
+        };
+        let at = |store: &Store| {
+            let segment = store.segment.as_ref().unwrap();
+            (segment.number, segment.length)
+        };
+        for run in 1..=2 {
+            let steps = [
+                ("collector", 1, "producer.epoch_started"),
+                ("launcher", 1, "producer.epoch_started"),
+                ("launcher", 2, "authorization.decision"),
+                ("launcher", 3, "producer.epoch_closed"),
+                ("collector", 2, "producer.epoch_closed"),
+            ];
+            for (role, sequence, kind) in steps {
+                let record = of_run(run, role, sequence, kind, store.next_position());
+                if interrupt && run == 2 && kind == "authorization.decision" {
+                    written.junk = Some(at(store));
+                    store.fault = Some(Fault::HalfWritten);
+                    assert!(store.append(1, &record).is_err());
+                    store.fault = None;
+                }
+                store.append(1, &record).unwrap();
+                written.records.push(at(store));
+            }
+            written.ends.push(written.records.len());
+        }
+        written
+    }
+
+    /// Each file is taken away, and each segment is cut at each byte, alone and
+    /// with all that follows it. The check may call what is left complete only
+    /// where `README.md` says that a cut is not seen: all that follows the end
+    /// of a session of the collector's is gone.
+    #[test]
+    fn a_store_is_called_complete_only_where_a_cut_is_not_seen() {
+        for interrupt in [false, true] {
+            let (dir, mut store) = made();
+            store.limit = 700;
+            let written = two_runs(&mut store, interrupt);
+            drop(store);
+            let files: BTreeMap<String, Vec<u8>> = fs::read_dir(&dir.0)
+                .unwrap()
+                .map(|e| e.unwrap())
+                .map(|e| {
+                    let name = e.file_name().into_string().unwrap();
+                    (name, fs::read(e.path()).unwrap())
+                })
+                .collect();
+            let segments = files.len() as u64 - 1;
+            assert!(segments >= 4, "{segments}");
+            let length = |s: u64| files[&format::segment_name(s)].len() as u64;
+
+            // What is left is all up to `len` of segment `s`.
+            let unseen = |s: u64, len: u64| {
+                let kept = written.records.iter();
+                let kept = kept.filter(|r| **r <= (s, len)).count();
+                let boundary = len == HEADER as u64 || written.records.contains(&(s, len));
+                let junk = written.junk.is_some_and(|(at, from)| (s, len) > (at, from));
+                boundary && !junk && written.ends.contains(&kept)
+            };
+
+            let copy = Folder(dir.0.with_extension("copy"));
+            let complete = |changed: &BTreeMap<String, Vec<u8>>| {
+                let _ = fs::remove_dir_all(&copy.0);
+                fs::create_dir(&copy.0).unwrap();
+                for (name, bytes) in changed {
+                    fs::write(copy.0.join(name), bytes).unwrap();
+                }
+                crate::check(&copy.0).is_ok_and(|report| report.complete())
+            };
+            assert_eq!(complete(&files), !interrupt);
+
+            let mut without_format = files.clone();
+            without_format.remove(FORMAT_FILE);
+            assert!(!complete(&without_format));
+
+            let mut seen_as_complete = 0;
+            for s in 1..=segments {
+                let name = format::segment_name(s);
+                let mut gone = files.clone();
+                gone.remove(&name);
+                // Taking the last segment away cuts all that follows the one before.
+                let expected = s == segments && unseen(s - 1, length(s - 1));
+                assert_eq!(complete(&gone), expected, "without segment {s}");
+
+                for len in 0..=length(s) {
+                    let mut cut = files.clone();
+                    cut.get_mut(&name).unwrap().truncate(len as usize);
+                    if s < segments && len < length(s) {
+                        assert!(!complete(&cut), "segment {s} cut at {len}");
+                    }
+                    cut.retain(|n, _| *n <= name);
+                    let expected = unseen(s, len);
+                    assert_eq!(complete(&cut), expected, "all after {len} of segment {s}");
+                    seen_as_complete += u32::from(expected);
+                }
+            }
+            // The first run's end is one such place, and the store's own end is
+            // another if nothing was interrupted.
+            assert!(seen_as_complete >= if interrupt { 1 } else { 2 });
+        }
+    }
+
+    #[test]
+    fn at_the_largest_number_nothing_more_is_taken() {
+        let (dir, mut store) = made();
+        keep(&mut store, 9).unwrap();
+        store.next_position = MAX_NUMBER;
+        assert_eq!(keep(&mut store, 1).unwrap(), Appended::Stored(MAX_NUMBER));
+        let refused = |result: Result<Appended, Error>| match result {
+            Err(Error::Record(why)) => why,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused(keep(&mut store, 2)).contains("no log position"));
+        drop(store);
+        let (mut store, _) = Store::open(&dir.0).unwrap();
+        assert!(refused(keep(&mut store, 2)).contains("no log position"));
+        // Not even a record that is there already.
+        assert!(refused(keep(&mut store, 1)).contains("no log position"));
+
+        // The last segment number there is, and it is full.
+        let (_dir, mut store) = made();
+        keep(&mut store, 1).unwrap();
+        store.segment.as_mut().unwrap().number = MAX_NUMBER;
+        store.limit = 1;
+        assert!(refused(keep(&mut store, 2)).contains("no segment number"));
+    }
+
+    /// The next header gives the length of a segment that a write was cut off
+    /// in, so that length is made durable first.
+    #[test]
+    fn a_segment_after_a_failed_write_is_synced_before_its_length_is_given() {
+        let (dir, mut store) = made();
+        keep(&mut store, 1).unwrap();
+        store.fault = Some(Fault::HalfWritten);
+        assert!(keep(&mut store, 2).is_err());
+        store.fault = Some(Fault::NoSync);
+        assert!(matches!(keep(&mut store, 2), Err(Error::Io(_))));
+        store.fault = None;
+        assert!(matches!(keep(&mut store, 2), Err(Error::Stopped)));
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
     }
 }

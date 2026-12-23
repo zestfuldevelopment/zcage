@@ -8,7 +8,7 @@ use common::*;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
-use zcage_audit_store::{Error, MAX_RECORD, Report, check};
+use zcage_audit_store::{Error, MAX_RECORD, Report, Short, check};
 
 fn checked(dir: &Folder) -> Report {
     check(&dir.0).unwrap()
@@ -79,7 +79,7 @@ fn a_missing_segment_leaves_a_gap() {
     // The third segment of a store whose second one is gone.
     let dir = store_of(&collected(100, 100, session(1, 1)));
     let third = frames(&session(11, 2), 9);
-    let mut segment = header(3, 9, 0);
+    let mut segment = header(3, 9, HEADER as u64);
     third.iter().for_each(|f| segment.extend_from_slice(f));
     fs::write(dir.join("segment-0000000000000003"), segment).unwrap();
     let report = checked(&dir);
@@ -224,13 +224,21 @@ fn bytes_that_no_cut_off_write_leaves_make_the_store_unreadable() {
 fn a_damaged_or_foreign_segment_makes_the_store_unreadable() {
     let dir = store_of(&session(1, 1));
     let mut bytes = fs::read(dir.join(FIRST)).unwrap();
-    bytes[40] ^= 1; // The first log position, which only the sum covers.
+    bytes[HEADER - 1] ^= 1;
     fs::write(dir.join(FIRST), bytes).unwrap();
+    assert!(matches!(refused(&dir.0), Error::Unreadable(_)));
+
+    // A first log position that could be right, under the sum of another.
+    let dir = store_of(&session(1, 1));
+    let end = length(&dir, FIRST);
+    let mut second = header(2, 4, end);
+    second[43] ^= 1;
+    let dir = with_second(dir, second);
     assert!(matches!(refused(&dir.0), Error::Unreadable(_)));
 
     // Its name is not its number.
     let dir = store_of(&session(1, 1));
-    fs::write(dir.join(SECOND), header(3, 4, 0)).unwrap();
+    fs::write(dir.join(SECOND), header(3, 4, HEADER as u64)).unwrap();
     assert!(matches!(refused(&dir.0), Error::Unreadable(_)));
 
     // Of another store, or another kind of file, with a right sum.
@@ -448,4 +456,188 @@ fn a_cut_at_the_end_of_a_collectors_session_is_not_seen() {
     let kept = records.len();
     records.extend(collected(200, 200, session(11, 2)));
     assert!(checked(&store_of(&records[..kept])).complete());
+}
+
+/// A store of a second segment after the first.
+fn with_second(dir: Folder, header: Vec<u8>) -> Folder {
+    fs::write(dir.join(SECOND), header).unwrap();
+    dir
+}
+
+fn length(dir: &Folder, name: &str) -> u64 {
+    fs::metadata(dir.join(name)).unwrap().len()
+}
+
+#[test]
+fn a_missing_segment_is_reported_even_if_no_record_is() {
+    // Segments 2 and 3 hold nothing, so their loss leaves no gap in the log.
+    let dir = store_of(&collected(100, 100, session(1, 1)));
+    let end = length(&dir, FIRST);
+    let dir = with_second(dir, header(2, 6, end));
+    let fourth = header(4, 6, HEADER as u64);
+    fs::write(dir.join("segment-0000000000000004"), fourth).unwrap();
+    let report = checked(&dir);
+    assert_eq!(report.missing_segments, [(3, 3)]);
+    assert!(report.missing.is_empty() && !report.complete());
+    let text = report.to_string();
+    assert!(text.contains("no file is segment 3 to 3"), "{text}");
+
+    // The first one.
+    let records = frames(&collected(100, 100, session(1, 1)), 1);
+    let mut segment = header(2, 1, HEADER as u64);
+    records.iter().for_each(|f| segment.extend_from_slice(f));
+    let dir = store(&[]);
+    fs::remove_file(dir.join(FIRST)).unwrap();
+    fs::write(dir.join(SECOND), segment).unwrap();
+    let report = checked(&dir);
+    assert_eq!(report.missing_segments, [(1, 1)]);
+    assert!(!report.complete());
+}
+
+#[test]
+fn a_segment_shorter_than_it_was_is_reported_even_if_no_record_is() {
+    let dir = store_of(&collected(100, 100, session(1, 1)));
+    let end = length(&dir, FIRST);
+    // It ended in 10 bytes of a write that was cut off, and they are gone.
+    let dir = with_second(dir, header_after(2, 6, end, end + 10));
+    let report = checked(&dir);
+    assert_eq!(
+        report.short_segments,
+        [Short {
+            segment: 1,
+            bytes: 10
+        }]
+    );
+    assert!(report.missing.is_empty() && !report.complete());
+    let text = report.to_string();
+    assert!(text.contains("segment 1 has lost 10 bytes"), "{text}");
+    // With them there, they are what was interrupted.
+    append(&dir.join(FIRST), &[0; 10]);
+    let report = checked(&dir);
+    assert!(report.short_segments.is_empty());
+    assert_eq!(report.interrupted[0].bytes, 10);
+}
+
+/// SEC-AUD-008: a record that no session of the collector's has around it could
+/// be cut off with all that follows, and nothing would show.
+#[test]
+fn every_record_must_be_inside_a_session_of_the_collectors() {
+    let first = collected(100, 100, session(1, 1));
+    let second = collected(200, 200, session(21, 3));
+    let outside = session(11, 2);
+    let cases = [
+        ([&outside[..], &first].concat(), (1, 3)),
+        ([&first[..], &outside].concat(), (6, 8)),
+        ([&first[..], &outside, &second].concat(), (6, 8)),
+    ];
+    for (records, range) in cases {
+        let report = checked(&store_of(&records));
+        assert!(report.sessions.iter().all(|s| s.complete()), "{report}");
+        assert_eq!(report.uncovered, [range]);
+        assert!(!report.complete());
+        let text = report.to_string();
+        assert!(text.contains("covers log positions"), "{text}");
+    }
+    assert!(checked(&store_of(&[first, second].concat())).complete());
+
+    // A start alone covers nothing: its end is not known to be there.
+    let running = collected(100, 100, session(1, 1));
+    let report = checked(&store_of(&running[..4]));
+    assert_eq!(report.uncovered, [(1, 4)]);
+    // Nor does an end without the start.
+    let report = checked(&store_of(&running[1..]));
+    assert_eq!(report.uncovered, [(1, 4)]);
+}
+
+/// Each of these is the only thing wrong with its store.
+#[test]
+fn one_fault_alone_is_enough() {
+    let only = |dir: &Folder| {
+        let report = checked(dir);
+        assert!(!report.complete(), "{report}");
+        assert!(report.uncovered.is_empty() && report.interrupted.is_empty());
+        report
+    };
+    // Log positions that no record has.
+    let dir = store_of(&collected(100, 100, session(1, 1)));
+    let end = length(&dir, FIRST);
+    let report = only(&with_second(dir, header(2, 8, end)));
+    assert_eq!(report.missing, [(6, 7)]);
+    assert!(report.sessions.iter().all(|s| s.complete()));
+
+    // Log positions that are used twice.
+    let mut records = frames(&collected(100, 100, session(1, 1)), 1);
+    let close = records.pop().unwrap();
+    records.extend(frames(&session(11, 2), 2));
+    records.push(close);
+    let report = only(&store(&records));
+    assert_eq!(report.misplaced, [2, 3, 4]);
+    assert!(report.missing.is_empty() && report.sessions.iter().all(|s| s.complete()));
+
+    // A session without its end.
+    let unclosed = session(1, 1)[..2].to_vec();
+    let report = only(&store_of(&collected(100, 100, unclosed)));
+    assert!(report.missing.is_empty() && !report.sessions[1].complete());
+}
+
+#[test]
+fn a_header_that_no_writer_writes_is_refused() {
+    let over = 1 << 53;
+    let end = HEADER as u64;
+    // The first segment's first position, previous end and previous length.
+    for (first, previous_end, previous_length) in [(0, 0, 0), (2, 0, 0), (1, end, 0), (1, 0, 1)] {
+        let dir = store(&[]);
+        let bytes = header_after(1, first, previous_end, previous_length);
+        fs::write(dir.join(FIRST), bytes).unwrap();
+        let error = refused(&dir.0);
+        assert!(matches!(error, Error::Unreadable(_)), "{first}: {error}");
+    }
+    let long = (64 << 20) + 1;
+    for (first, previous_end, previous_length) in [
+        (0, end, end),
+        (over, end, end),
+        (1, end - 1, end),
+        (1, end + 1, end),
+        (1, end, long),
+    ] {
+        let dir = store(&[]);
+        let dir = with_second(dir, header_after(2, first, previous_end, previous_length));
+        let error = refused(&dir.0);
+        assert!(matches!(error, Error::Unreadable(_)), "{first}: {error}");
+    }
+}
+
+#[test]
+fn a_number_past_what_the_audit_format_takes_is_refused() {
+    let largest = (1u64 << 53) - 1;
+    let with = |sequence: u64, position: u64| {
+        let record = launcher(1, 1, sequence, STARTED).at(position);
+        store(&[frame(OWNER, record.to_string().as_bytes())])
+    };
+    let report = checked(&with(largest, largest));
+    assert_eq!(report.sessions[0].missing, [(1, largest - 1)]);
+    for dir in [
+        with(largest + 1, 1),
+        with(1, largest + 1),
+        with(u64::MAX, 1),
+    ] {
+        assert!(matches!(refused(&dir.0), Error::Unreadable(_)));
+    }
+
+    let dir = store_of(&session(1, 1));
+    let name = format!("segment-{:016}", largest + 1);
+    fs::write(dir.join(&name), header(largest + 1, 4, HEADER as u64)).unwrap();
+    assert!(matches!(refused(&dir.0), Error::Unknown(_)));
+}
+
+#[test]
+fn a_record_that_names_no_version_is_not_one_of_another() {
+    for version in [serde_json::Value::Null, 2.into()] {
+        let mut record = launcher(1, 1, 1, STARTED).at(1);
+        record["schema_version"] = version;
+        let dir = store(&[frame(OWNER, record.to_string().as_bytes())]);
+        assert!(matches!(refused(&dir.0), Error::Unreadable(_)));
+    }
+    let dir = store(&[frame(OWNER, b"\"text\"")]);
+    assert!(matches!(refused(&dir.0), Error::Unreadable(_)));
 }

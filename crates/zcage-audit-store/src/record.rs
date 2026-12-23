@@ -1,7 +1,7 @@
 //! What the store reads from a record: who made it, where it stands, and which
 //! intent it names. Nothing else in a record matters here.
 
-use crate::format::RECORD_SCHEMA;
+use crate::format::{MAX_NUMBER, RECORD_SCHEMA};
 use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
@@ -34,15 +34,17 @@ pub(crate) enum Bad {
 pub(crate) fn facts(bytes: &[u8]) -> Result<Facts, Bad> {
     let Strict(mut record) =
         serde_json::from_slice(bytes).map_err(|_| Bad::Not("not JSON, or a member is repeated"))?;
-    if record["schema_version"] != RECORD_SCHEMA {
-        return Err(Bad::Version);
+    match record.get("schema_version").and_then(Value::as_str) {
+        Some(RECORD_SCHEMA) => {}
+        Some(_) => return Err(Bad::Version),
+        None => return Err(Bad::Not("schema_version")),
     }
     let name = |value: &Value, what| match value.as_str() {
         Some(s) if !s.is_empty() && s.len() <= LONGEST_NAME => Ok(s.to_owned()),
         _ => Err(Bad::Not(what)),
     };
     let number = |value: &Value, what| match value.as_u64() {
-        Some(n) if n > 0 => Ok(n),
+        Some(n) if (1..=MAX_NUMBER).contains(&n) => Ok(n),
         _ => Err(Bad::Not(what)),
     };
     let producer = &record["producer"];

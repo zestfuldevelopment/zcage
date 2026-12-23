@@ -13,7 +13,7 @@ pub const ID: [u8; 16] = [7; 16];
 pub const OWNER: u32 = 1000;
 pub const ROOT: u32 = 0;
 pub const COLLECTOR: u32 = 998;
-pub const HEADER: usize = 84;
+pub const HEADER: usize = 92;
 pub const FIRST: &str = "segment-0000000000000001";
 pub const SECOND: &str = "segment-0000000000000002";
 
@@ -143,11 +143,16 @@ pub fn format_text() -> String {
     format!("zcage audit store 1\nrecords zcage.audit/v1alpha1\nstore {id}\n")
 }
 
+/// The header of a segment after one that ended well at `previous_end`.
 pub fn header(number: u64, first: u64, previous_end: u64) -> Vec<u8> {
+    header_after(number, first, previous_end, previous_end)
+}
+
+pub fn header_after(number: u64, first: u64, previous_end: u64, previous_length: u64) -> Vec<u8> {
     let mut out = b"zcageseg".to_vec();
     out.extend_from_slice(&1u32.to_be_bytes());
     out.extend_from_slice(&ID);
-    for n in [number, first, previous_end] {
+    for n in [number, first, previous_end, previous_length] {
         out.extend_from_slice(&n.to_be_bytes());
     }
     let sum = Sha256::digest(&out);
