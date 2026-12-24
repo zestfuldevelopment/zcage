@@ -21,13 +21,13 @@ A task gets the calls on the list below. Every other call fails with an error th
 
 Every call on our list is also on both runtimes' lists, and gVisor has it, some in part.
 
-**The measurement:** `strace -f` on ARM64 with Ubuntu 24.04, without root, on made-up files: dash 0.5.12, bash 5.2, coreutils 9.4, grep, sed, awk, diff, find, tar, gzip, jq 1.7, perl 5.38, ripgrep 14.1, git 2.43, Python 3.12 and Node 26.14. They used 108 calls. Then the same commands ran with this list as a filter of the Linux kernel. All gave the same results, apart from times, disk use and the order of parallel output.
+**The measurement:** `strace -f` on ARM64 with Ubuntu 24.04, without root, on made-up files: dash 0.5.12, bash 5.2, coreutils 9.4, grep, sed, awk, diff, find, tar, gzip, jq 1.7, perl 5.38, ripgrep 14.1, git 2.43, Python 3.12 and Node 26.14. They used 114 calls. Then the same commands ran with this list as a filter of the Linux kernel. All gave the same results, apart from times, disk use and the order of parallel output.
 
 **What that does not show:** gVisor was not involved, and nothing ran on x86-64. The sandbox cases have to show both.
 
 ## The list
 
-There are 200 calls on x86-64 and 167 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on ARM64: 101 of them. Of the four with an argument, all were measured, but not every allowed value. The other 99 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
+There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on ARM64: 107 of them. Of the four with an argument, all were measured, but not every allowed value. The other 91 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
 
 | Group, and why a read-only task needs it | Measured on ARM64 | From a source only | Only on x86-64, from a source only |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ There are 200 calls on x86-64 and 167 on ARM64, and four more that are limited b
 | **Threads.** ripgrep, git and Node work in parallel. `nice` needs `setpriority` | `futex`, `set_robust_list`, `set_tid_address`, `rseq`, `gettid`, `sched_getaffinity`, `sched_getparam`, `sched_getscheduler`, `setpriority` | `get_robust_list`, `sched_yield`, `sched_get_priority_max`, `sched_get_priority_min`, `getcpu`, `getpriority` | – |
 | **Pipes and waiting.** Pipelines, Python and Node | `pipe2`, `eventfd2`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `clock_nanosleep` | `epoll_pwait2`, `pselect6`, `nanosleep` | `pipe`, `eventfd`, `epoll_create`, `epoll_wait`, `poll`, `select` |
 | **Facts and limits.** The time, random numbers, who am I, own limits | `getpid`, `getppid`, `getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`, `getpgid`, `setpgid`, `capget`, `prlimit64`, `sysinfo`, `uname`, `getrandom`, `setfsuid`, `setfsgid` | `getresuid`, `getresgid`, `getsid`, `setsid`, `getrlimit`, `setrlimit`, `getrusage`, `times`, `gettimeofday`, `clock_gettime`, `clock_getres` | `getpgrp`, `time` |
-| **Sockets.** Python and Node talk to their children this way. Which kind: see below | `socketpair`, `connect`, `getsockname`, `getpeername`, `setsockopt`, `sendto`, `recvfrom`, `shutdown` | `bind`, `listen`, `accept`, `accept4`, `getsockopt`, `sendmsg`, `recvmsg`, `sendmmsg`, `recvmmsg` | – |
+| **Sockets.** Python and Node talk to their children this way. Only `AF_UNIX`, see below | `socketpair`, `bind`, `listen`, `accept4`, `connect`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown` | `accept` | – |
 
 The files are protected by the read-only mounts, not by this list. The writing calls are there because `/tmp` can be written.
 
@@ -47,7 +47,7 @@ The files are protected by the read-only mounts, not by this list. The writing c
 
 **It will probably find calls that are missing.** The last column has the older forms of calls in the other two, and `arch_prctl`, with which each x86-64 program sets up its first thread. So the building starts with a run that looks for them:
 
-1. The same commands run with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox. That gives the measured list for x86-64.
+1. The same commands run with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox. `strace` is one of the unpacked packages below. That gives the measured list for x86-64.
 2. Each call that is missing gets a reason and goes through the review, like any later one. It is not added just to make the run pass.
 3. Then the table says "measured" for x86-64 as well, and the sandbox cases run.
 
@@ -58,14 +58,15 @@ A tool that needs an unexpected call fails by its name and with the call's error
 | Call | Allowed | Otherwise |
 | --- | --- | --- |
 | `clone` | No flag that makes a namespace (`0x7e020000`) | `EPERM` |
-| `socket` | `AF_UNIX`, `AF_INET`, `AF_INET6` | `EAFNOSUPPORT` |
+| `socket` | `AF_UNIX` | `EAFNOSUPPORT` |
 | `ioctl` | `TCGETS`, `TCGETS2`, `TIOCGWINSZ`, `TIOCGPGRP`, `FIONREAD`, `FIONBIO`, `FIOCLEX`, `FIONCLEX` | `ENOTTY` |
 | `prctl` | Name, parent-death signal, and reading the state: `PR_SET_NAME`, `PR_GET_NAME`, `PR_SET_PDEATHSIG`, `PR_GET_PDEATHSIG`, `PR_GET_DUMPABLE`, `PR_GET_SECCOMP`, `PR_CAPBSET_READ`, `PR_GET_NO_NEW_PRIVS`. Also `PR_SET_NO_NEW_PRIVS`, which is on already | `EINVAL` |
 
 - **`clone3` is left out and gets `ENOSYS`.** Its flags are in memory, where a filter cannot look. The C library then uses `clone`, as it does under Docker's list.
 - **This closes a gap.** Today's short list refuses `unshare`, but not `clone` with `CLONE_NEWUSER`. By its source, gVisor lets a task make a user namespace that way. It would stay inside the sandbox. We have not tried it there.
 - **Measured values:** `clone` without a namespace, `socket` with `AF_UNIX`, `prctl` with `PR_SET_NAME`, and `ioctl` with `TCGETS`, `TIOCGWINSZ`, `TIOCGPGRP`, `FIONBIO` and `FIOCLEX`. `ioctl` with `FICLONE` was measured too and is refused: `cp` then copies in the ordinary way.
-- **`socket` allows more than the tools used.** They used only `AF_UNIX`. The other two reach nothing but the task's own loopback, and the network check (SEC-NET-001) has to show that the sandbox has no network, not that the filter hides it.
+- **`socket` allows only what the tools used.** Without IPv4, IPv6 and netlink a task cannot reach most of gVisor's network code. A program that serves something on its own loopback does not work.
+- **The order of the rules matters.** For each of these four calls, the rule that allows comes first, and one without a condition that refuses comes after it. This works because `runsc` takes the first rule that matches ([`syscallActions` and `buildProgram`](https://github.com/google/gvisor/blob/release-20261222.0/runsc/specutils/seccomp/seccomp.go)). In the other order the call would always be refused. Other runtimes may read the rules differently, so this holds for the pinned `runsc` only.
 - **Only the lower 32 bits count** for `socket`, `ioctl` and `prctl`, because the kernel reads only those. A C library may fill the upper half with ones.
 - **Each allowed value is a rule of its own.** `runsc` reads two conditions on the same argument in one rule as "one of them", not as "both".
 
@@ -84,6 +85,16 @@ Docker's list allows most of these.
 | `inotify_*` | The inputs do not change. `tail -f` said so and looked again and again instead |
 | `setuid`, `setgid`, `setgroups` and their family, `capset` | The user is fixed and has no rights to give up |
 | `mlock*`, `sched_set*`, `ioprio_*`, `signalfd*`, `timerfd_*`, `splice`, `tee`, `sync`, `syncfs`, `sync_file_range`, `personality` | No tool here needed them. `taskset` fails |
+
+## The network is shown without the filter
+
+The filter refuses IPv4 and IPv6 before gVisor looks at them. So a refused connection no longer shows that the sandbox has no network (SEC-NET-001). It is shown in other ways:
+
+- Inside, `/proc/net/dev` lists only loopback.
+- Outside, `/proc/<pid>/net/dev` of the Sentry lists only loopback too. The filter has no part in that.
+- [Run 51487144024 on `main`](https://github.com/zestfuldevelopment/zcage/actions/runs/51487144024) had no such filter. There gVisor itself refused TCP and UDP to the outside, on both CPUs.
+
+The case `run.no-network` then expects `EAFNOSUPPORT` for IPv4 and IPv6, and says that the filter refuses them.
 
 ## What a refused call gets
 
@@ -107,18 +118,27 @@ A call that a later Linux or gVisor adds is not on the list, so it gets `ENOSYS`
 
 The list belongs to the profile `explorer`, not to the helper as a whole. The helper takes it by the name of the profile, and refuses a name that has none. No order, setting or repository file can change it.
 
-A new call needs a reason from the three above, the program that needs it, and cage-review's approval of the change. A call that breaks no program is not added in advance. Letting in a group from "Left out" is a change of this design.
+**The list is treated like a proof file (SEC-GOV-004):** each verdict of cage-review on a change names it. A new call needs a reason from the three above and the program that needs it. A call that breaks no program is not added in advance. Letting in a group from "Left out" is a change of this design.
 
 ## Tests
 
-**Without root:** the finished specification is compared with the list, both ways. Each rule taken out, a default of "allow" and a missing list fail a test.
+**Without root:** the finished specification is compared with the list, both ways. Each rule taken out, a default of "allow", a missing list and a swapped order of the rules for one call fail a test.
 
 **In the sandbox, on both CPUs, in the first process and in its child:**
 
 - `/proc/self/status` says `Seccomp: 2`, `NoNewPrivs: 1` and no capability. The values are kept with the run.
 - An allowed call works.
-- These fail with their own error: `mknodat` for a pipe and `clone` with `CLONE_NEWUSER` (`EPERM`), `memfd_create` (`ENOSYS`), `socket` with `AF_NETLINK` (`EAFNOSUPPORT`), an `ioctl` and a `prctl` that are not allowed. gVisor would answer most of them otherwise, so the case shows the filter and not a missing call.
+- These fail with their own error: `mknodat` for a pipe and `clone` with `CLONE_NEWUSER` (`EPERM`), `memfd_create` (`ENOSYS`), `socket` with `AF_INET`, `AF_INET6` and `AF_NETLINK` (`EAFNOSUPPORT`), an `ioctl` and a `prctl` that are not allowed. gVisor would answer most of them otherwise, so the case shows the filter and not a missing call.
+- With the upper 32 bits set, an allowed `ioctl` still works and a refused `socket` family stays refused.
 - Each tool named above gives its normal result.
+- One launch with a real tool and its libraries has a trace of opens, like the [other traces](../decisions/0001-linux-backend.md#what-is-shown-so-far) (SEC-ISO-005).
+- Once, with the old short list: whether `clone` with `CLONE_NEWUSER` really worked. The result goes into this page.
+
+### The image with the tools
+
+**It is for these tests only, and is not the root image of the preview (P6).** The tools come as packages from a dated snapshot of a Linux distribution. A committed file names each package with its version, CPU, address, SHA-256, source and licence. No program is in the repository.
+
+The ordinary user downloads the packages, checks each digest and unpacks them. No install script runs, nothing is installed on the machine, and a wrong digest ends the run before root starts anything. The tools run only in the sandbox.
 
 ## Limits
 
