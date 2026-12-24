@@ -163,16 +163,16 @@ A refused request keeps its connection for 100 ms, as today.
 
 ### The count
 
-- The collector counts for each member and kind of request, in the file `/var/lib/zcage/usage/usage`. It is replaced as a whole at most every 10 seconds, and when the collector stops.
+- The collector counts for each member and kind of request, in the file `/var/lib/zcage/usage/usage`. It is replaced as a whole at most every 10 seconds after a change, every 10 minutes while only time passes for an allowance or a count, and when the collector stops.
 - **A crash loses the counts of 10 seconds at most.** With 16 connections that wait 100 ms each, that is up to 1,600 requests for one member. So a count always means "at least".
-- **Once a day, a count that isn't zero becomes a record,** `requests.counted`: the member, the kinds, the numbers and the time that it covers. It is a new type, so the version of the audit format stays. It costs each member 4 KiB a day at most, from the collector's own 64 MiB. If these are ever used up, the count stays in the file alone.
+- **Once a day, a count that isn't zero becomes a record,** and a day is one that the computer was on, added up over restarts. The record is `requests.counted`: the member, the kinds, the numbers and the time that it covers. It is a new type, so the version of the audit format stays. It costs each member 4 KiB a day at most, from the collector's own 64 MiB. If these are ever used up, the count stays in the file alone.
 - The helper tells the collector its counts of unknown stops once a minute. If the collector is away, these are lost. The stops themselves don't wait for it.
 
 ### Restarts and the clock
 
 - **The allowance is measured with the clock that nobody can set** and that goes on during sleep (`CLOCK_BOOTTIME`), as for grants. So a jump of the date changes nothing.
 - The file also holds the allowances, with the boot ID and the last record that they include. After a restart of the collector it adds the records that came later. **So a crash gives nobody a new allowance.**
-- **After a restart of the machine, the time it was off doesn't count,** because only the date could tell how long that was. A limit can last longer because of that, and never shorter.
+- **After a restart of the machine, the time it was off doesn't count,** because only the date could tell how long that was. A limit can last longer because of that, and never shorter. The time it was on counts. After a crash, up to 10 minutes of it can be lost.
 - If the file is missing or damaged, every allowance starts empty, and the log says so. The next launch then waits a minute or a few.
 - The part of the store is worked out from the records themselves at each start. For the records that name no user, the file has the member. If it is lost, they count as the collector's own.
 

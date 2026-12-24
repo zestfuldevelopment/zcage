@@ -188,11 +188,10 @@ pub fn start_limited(
     limits: Limits,
     allowances: Option<Allowances>,
 ) -> Result<Running, Error> {
-    // A store that is not understood is refused below.
-    let mut account = allowances.and_then(|allowances| {
-        let id = zcage_audit_store::identity(store).ok()?;
-        Some(Account::open(allowances, u128::from_be_bytes(id)))
-    });
+    let mut account = match allowances {
+        Some(allowances) => account_of(zcage_audit_store::identity(store), allowances)?,
+        None => None,
+    };
     let mut answers = Answers::default();
     let mut commands = Commands::default();
     let mut intents = Vec::new();
@@ -248,7 +247,7 @@ pub fn start_limited(
                 && let Err(e) = Account::save(&account.folder(), &picture)
             {
                 eprintln!("the file of usage was not written: {e}");
-                account.not_saved();
+                account.behind();
             }
             (Some(writer), Some(found))
         }
@@ -335,8 +334,11 @@ impl Running {
             Some(writer) => writer.own(|own| own.closed()),
             None => Ok(()),
         };
-        let account = writer.as_ref().and_then(|w| w.account.as_ref());
-        let folder = account.map(Account::folder);
+        let account = writer.as_mut().and_then(|w| w.account.as_mut());
+        let folder = account.map(|account| {
+            account.behind();
+            account.folder()
+        });
         drop(writer);
         if let Some(folder) = folder {
             save(&self.shared, &folder);
@@ -437,13 +439,36 @@ fn keep_usage(shared: &Shared, folder: &Path, every: Duration) {
     }
 }
 
+/// The account of a collector that is to limit its members. A store whose ID
+/// cannot be read because it is not understood takes no record anyway. Any
+/// other error stops the start: the collector never runs without limits because
+/// of one.
+fn account_of(
+    id: Result<[u8; 16], Error>,
+    allowances: Allowances,
+) -> Result<Option<(Account, u64)>, Error> {
+    match id {
+        Ok(id) => Ok(Some(Account::open(allowances, u128::from_be_bytes(id)))),
+        Err(Error::Unknown(_) | Error::Unreadable(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// One record for each count that is due, each at a turn of its own, so that
+/// whoever waits comes first.
 fn write_counts(shared: &Shared) {
-    let mut turn = shared.writer.take(Who::Member(None));
-    let Some(writer) = turn.as_mut() else {
-        return;
-    };
-    let due = writer.account.as_ref().map(Account::due);
-    for (user, counted, since) in due.unwrap_or_default() {
+    let mut from = Some(0);
+    while let Some(next) = from
+        && !shared.stopping.load(Ordering::SeqCst)
+    {
+        let mut turn = shared.writer.take(Who::Member(None));
+        let Some(writer) = turn.as_mut() else {
+            return;
+        };
+        let account = writer.account.as_ref();
+        let Some((user, counted, since)) = account.and_then(|account| account.due(next)) else {
+            return;
+        };
         let Counted {
             launches,
             results,
@@ -456,6 +481,7 @@ fn write_counts(shared: &Shared) {
             shared.stopped.store(stopped, Ordering::SeqCst);
             return;
         }
+        from = user.checked_add(1);
     }
 }
 
@@ -476,7 +502,7 @@ fn save(shared: &Shared, folder: &Path) {
         eprintln!("the file of usage was not written: {e}");
         let mut turn = shared.writer.take(Who::Member(None));
         if let Some(account) = turn.as_mut().and_then(|w| w.account.as_mut()) {
-            account.not_saved();
+            account.behind();
         }
     }
 }
@@ -1270,6 +1296,8 @@ fn random() -> io::Result<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicU64;
     use zcage_protocol::message::audit::{
         Launched, Outcome, encode, encode_check, encode_room, read_answer,
     };
@@ -1584,6 +1612,96 @@ mod tests {
         until(|| serving.is_finished());
         serving.join().unwrap();
         assert_eq!(shared.writer.lined_up(), (0, Vec::new()));
+    }
+
+    /// Allowances with no file yet, so that everybody starts with nothing.
+    fn empty(folder: &Path, clock: &Arc<AtomicU64>) -> Allowances {
+        let clock = clock.clone();
+        Allowances {
+            folder: folder.to_owned(),
+            audit_bytes: 1 << 30,
+            members: 2,
+            boot: 1,
+            clock: Box::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
+            every: Duration::from_secs(1),
+        }
+    }
+
+    fn folder(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("zc-u-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
+        path
+    }
+
+    /// SEC-RES-004: the collector never runs without limits because of an error.
+    #[test]
+    fn a_store_whose_id_cannot_be_read_stops_the_start() {
+        let clock = Arc::default();
+        let none = Path::new("none");
+        let of = |id| account_of(id, empty(none, &clock));
+        let failed = of(Err(Error::Io(io::ErrorKind::Other.into())));
+        assert!(matches!(failed, Err(Error::Io(_))));
+        // Such a store takes nothing, and is left as it is.
+        let unknown = of(Err(Error::Unknown("made up".into())));
+        assert!(matches!(unknown, Ok(None)));
+        assert!(matches!(of(Ok([0; 16])), Ok(Some(_))));
+    }
+
+    /// SEC-RES-004: whoever waits comes between two counts.
+    #[test]
+    fn each_count_is_written_at_a_turn_of_its_own() {
+        let dir = folder("counts");
+        Store::init(&dir.join("s")).unwrap();
+        let (store, _) = Store::open(&dir.join("s")).unwrap();
+        let clock = Arc::default();
+        let (mut account, _) = Account::open(empty(&dir, &clock), 1);
+        for user in [1001, 1002] {
+            assert!(account.room(user, Need::Session).is_err());
+        }
+        clock.store(86_400, Ordering::SeqCst);
+        let writer = Writer {
+            store,
+            epoch: 1,
+            sequence: 0,
+            user: 0,
+            grants: Grants::default(),
+            answers: Answers::default(),
+            commands: Commands::default(),
+            account: Some(account),
+        };
+        let shared = Arc::new(Shared {
+            writer: Turns::new(Some(writer)),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            asking: AtomicU64::new(0),
+            evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
+            host: Label::new("host-fixture").unwrap(),
+            limits: Limits::default(),
+        });
+        let lined_up = |count| {
+            let started = Instant::now();
+            while shared.writer.lined_up().1.len() < count {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                thread::yield_now();
+            }
+        };
+        let holds = shared.writer.take(Who::End);
+        let other = shared.clone();
+        let counting = thread::spawn(move || write_counts(&other));
+        lined_up(1);
+        let other = shared.clone();
+        let member = thread::spawn(move || {
+            let turn = other.writer.take(Who::Member(Some(1003)));
+            turn.as_ref().map(|writer| writer.sequence)
+        });
+        lined_up(2);
+        drop(holds);
+        assert_eq!(member.join().unwrap(), Some(1));
+        counting.join().unwrap();
+        let turn = shared.writer.take(Who::End);
+        assert_eq!(turn.as_ref().map(|writer| writer.sequence), Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// SEC-RES-004: a helper's session start names nobody. The connection that
