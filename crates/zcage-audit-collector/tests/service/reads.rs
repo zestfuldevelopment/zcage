@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use zcage_protocol::message::Unread;
 use zcage_protocol::message::audit::{
     Checked, Connection, Found, LISTED_MAX, Listed, Refusal, Refused, Standing, State,
-    encode_check, encode_question, read_checked,
+    encode_check, encode_question, read_checked, read_reply,
 };
 
 #[path = "compare.rs"]
@@ -221,33 +221,27 @@ fn a_foreign_request_and_a_missing_one_get_the_same_answer_and_record() {
 }
 
 #[test]
-fn a_refused_result_holds_back_what_follows_on_its_connection() {
+fn a_refused_question_ends_its_connection() {
     let folder = Folder::new();
-    let limits = Limits {
-        refused: Duration::from_millis(500),
-        ..roomy()
-    };
-    let collector = try_start(&folder, limits).unwrap();
+    let collector = try_start(&folder, roomy()).unwrap();
     let mut launcher = Producer::start(&collector, USER, 1);
     launcher.keep(2, decided());
+    // Answered questions leave it open.
     let mut asker = collector.asker(USER);
-    // Questions that are answered are not held back.
-    let begun = Instant::now();
-    for _ in 0..4 {
-        assert!(asker.ask(REQUEST).unwrap().is_ok());
-        assert!(asker.check().unwrap().is_ok());
-    }
-    assert!(begun.elapsed() < limits.refused, "{:?}", begun.elapsed());
-    let begun = Instant::now();
-    for _ in 0..3 {
-        assert_eq!(asker.ask(UNUSED).unwrap(), Err(Why::NoResult));
-    }
-    // The second waited out the first's pause, and the third the second's.
-    let took = begun.elapsed();
-    assert!(took >= 2 * limits.refused, "{took:?}");
     assert!(asker.ask(REQUEST).unwrap().is_ok());
+    assert!(asker.check().unwrap().is_ok());
+    assert!(asker.ask(REQUEST).unwrap().is_ok());
+    assert_eq!(asker.ask(UNUSED).unwrap(), Err(Why::NoResult));
+    assert!(!asker.is_open());
+    // And the collector reads no question that follows a refused one.
+    let mut stream = greeted(&collector.launcher);
+    let questions = [encode_question(UNUSED), encode_question(REQUEST)].concat();
+    stream.write_all(&questions).unwrap();
+    let first = read_answer(&mut stream).unwrap();
+    assert_eq!(first, Answer::Refused(Why::NoResult));
+    assert!(closed(&mut stream));
     collector.stop();
-    assert_eq!(reads(&folder).len(), 3);
+    assert_eq!(reads(&folder).len(), 2);
 }
 
 #[test]
@@ -565,6 +559,12 @@ fn a_store_that_is_not_understood_answers_no_question() {
     assert_eq!(collector.result(USER, REQUEST), Err(Why::StoreUnknown));
     let checked = collector.asker(USER).check().unwrap();
     assert_eq!(checked, Err(Why::StoreUnknown));
+    // A refused check ends its connection too.
+    let mut stream = greeted(&collector.launcher);
+    stream.write_all(&encode_check()).unwrap();
+    let refused = read_checked(&mut stream).unwrap();
+    assert_eq!(refused, Err(Why::StoreUnknown));
+    assert!(closed(&mut stream));
     collector.stop();
     assert_eq!(fs::read(&format).unwrap(), b"another format\n");
     assert_eq!(fs::read_dir(folder.store()).unwrap().count(), 1);
@@ -630,11 +630,12 @@ fn a_read_that_cannot_be_recorded_is_not_answered() {
             other => break other,
         }
     };
-    // One that was tried and not kept holds back what follows too.
-    let mut asker = collector.asker(USER);
-    let again = asker.ask(UNUSED).unwrap();
+    // One that was tried and not kept holds its connection's place too.
+    let mut stream = greeted(&collector.launcher);
     let begun = Instant::now();
-    assert_eq!(asker.ask(UNUSED).unwrap(), Err(Why::NotKept));
+    stream.write_all(&encode_question(UNUSED)).unwrap();
+    let again = read_reply(&mut stream).unwrap();
+    assert!(closed(&mut stream));
     let took = begun.elapsed();
     mode(0o700).unwrap();
     assert!(took >= limits.refused, "{took:?}");
@@ -645,23 +646,6 @@ fn a_read_that_cannot_be_recorded_is_not_answered() {
     let stored = fs::read(folder.store().join("segment-0000000000000001")).unwrap();
     let text = String::from_utf8_lossy(&stored);
     assert_eq!(text.matches("\"audit.read\"").count(), recorded);
-}
-
-#[test]
-fn a_stop_is_not_put_off_by_questions_that_wait_to_be_read() {
-    let folder = Folder::new();
-    let collector = try_start(&folder, patient()).unwrap();
-    collector.user.store(USER, Ordering::SeqCst);
-    let mut stream = greeted(&collector.launcher);
-    let questions = encode_question(UNUSED).repeat(100);
-    stream.write_all(&questions).unwrap();
-    // The first is answered, so the others are on their way.
-    read_answer(&mut stream).unwrap();
-    let begun = Instant::now();
-    collector.stop();
-    // Each refused one would take its pause.
-    let took = begun.elapsed();
-    assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
 #[test]
