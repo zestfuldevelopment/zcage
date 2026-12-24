@@ -162,6 +162,8 @@ enum Collector {
     TakesNoIntent,
     /// It keeps the next message, and its answer does not arrive.
     LosesAnswer,
+    /// It holds another record under the ID of each message, and keeps this one beside it.
+    Disputes,
 }
 
 /// The machine and the collector. Each step first asks whether it still lives.
@@ -174,6 +176,8 @@ struct World {
     /// How often the group of [`Group::Ours`] or [`Group::Stuck`] was ended.
     ended: Cell<usize>,
     touched_another: Cell<bool>,
+    /// How long it takes to end a group.
+    takes: Cell<Duration>,
     /// This launch gets another version while a group is being ended.
     changes: Cell<Option<u128>>,
     slots: RefCell<Vec<(u16, Name)>>,
@@ -199,6 +203,7 @@ impl World {
             group: Cell::new(Group::Ours),
             ended: Cell::new(0),
             touched_another: Cell::new(false),
+            takes: Cell::new(Duration::ZERO),
             changes: Cell::new(None),
             slots: RefCell::new(Vec::new()),
             slots_fail: Cell::new(false),
@@ -406,6 +411,7 @@ impl Host for World {
         self.touched_another
             .set(self.touched_another.get() || !ours);
         self.ended.set(self.ended.get() + 1);
+        std::thread::sleep(self.takes.get());
         if let Some(other) = self.changes.take() {
             self.make_another_version(other);
         }
@@ -442,11 +448,16 @@ impl Host for World {
                     self.collector.set(Collector::Keeps);
                     return Err(not_yet());
                 }
-                Collector::Keeps | Collector::TakesNoIntent => self.keep(id, &message.bytes),
+                Collector::Keeps | Collector::TakesNoIntent | Collector::Disputes => {
+                    self.keep(id, &message.bytes);
+                }
             }
             self.step();
             let delivered = Entry::Delivered(message.sequence);
             file.add(&delivered).map_err(NotSaid::File)?;
+            if self.collector.get() == Collector::Disputes {
+                return Err(NotSaid::Disputed);
+            }
         }
         Ok(())
     }
@@ -514,6 +525,7 @@ fn every_death_ends_the_same_way() {
         Collector::TakesNoIntent,
         Collector::LosesAnswer,
         Collector::Away,
+        Collector::Disputes,
     ];
     let whole = life().len();
     let deaths: usize = std::thread::scope(|scope| {
@@ -835,6 +847,13 @@ fn recover_keeps_to_its_limits_and_lets_everybody_have_a_turn() {
     let nine = from(Some(name(9)));
     assert_eq!(ids(&nine), [1, 2]);
 
+    // The one that it had begun is finished, however long it takes, and no other is begun.
+    w.takes.set(Duration::from_millis(300));
+    let soon = Instant::now() + Duration::from_millis(100);
+    let one = w.settler().recover(None, 4, soon).unwrap();
+    assert_eq!((ids(&one), left(&one)), (vec![1], vec![2, 3, 4, 5, 6]));
+    w.takes.set(Duration::ZERO);
+
     // The time is over: all are named, and nothing was done.
     w.ended.set(0);
     let late = w
@@ -868,6 +887,22 @@ fn a_collector_that_does_not_answer_is_asked_once_by_recover() {
         .recover(Some(name(4)), usize::MAX, later())
         .unwrap();
     assert_eq!(w.asked.take().len(), 1);
+}
+
+/// It holds both records then, so the message is not sent again. The rest still is.
+#[test]
+fn a_disputed_record_is_named_and_holds_up_nothing() {
+    let w = World::new("disputed");
+    w.launch(1, STARTING);
+    w.collector.set(Collector::Disputes);
+    let mut log = Vec::new();
+    assert_eq!(w.settler().settle(name(1), &mut log), End::Over);
+    // The outcome and the end of the session, each once.
+    let line = format!("{}: a record says something else", name(1).text());
+    assert_eq!(log, [line.clone(), line]);
+    assert_eq!(w.asked.take().len(), 2);
+    check_over(&w, 1, STARTING, "disputed");
+    assert_eq!(w.records_of(1).len(), 4);
 }
 
 #[test]

@@ -17,7 +17,7 @@ StandardError=journal
 
 WatchdogSec=30
 WatchdogSignal=SIGKILL
-RuntimeMaxSec=1200
+RuntimeMaxSec=1260
 TimeoutStopSec=60
 KillSignal=SIGKILL
 KillMode=control-group

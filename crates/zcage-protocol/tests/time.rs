@@ -14,13 +14,18 @@ fn each_limit_is_longer_than_everything_inside_it() {
         (
             "TO_READY",
             TO_READY,
-            // The writer's group is ended before the copies are sealed.
-            &[COPY, EMPTY, CREATE, READY, QUESTION, OTHER, CLEAN],
+            // The first three are for launches of others that nobody has settled. The
+            // writer's group is ended before the copies are sealed.
+            &[
+                OTHERS, EMPTY, RECORD, COPY, EMPTY, CREATE, READY, QUESTION, OTHER, CLEAN,
+            ],
         ),
         // One of the first two: it ends by itself, or is ended at its limit.
         ("AFTER_TASK", AFTER_TASK, &[GONE, EMPTY, OTHER, CLEAN]),
         // The longest waits in which the helper cannot report.
         ("WATCHDOG", WATCHDOG, &[REPORT, MESSAGE, ANSWER]),
+        // One launch of others. It has to report before each.
+        ("WATCHDOG", WATCHDOG, &[REPORT, EMPTY, RECORD]),
         ("TO_ANSWER", TO_ANSWER, &[MESSAGE, ANSWER]),
         // `settle` ends the groups and hands over the last record.
         ("STOP", STOP, &[EMPTY, RECORD, OTHER]),

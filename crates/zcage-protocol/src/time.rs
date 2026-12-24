@@ -51,8 +51,11 @@ pub const STOP: Duration = Duration::from_secs(60);
 pub const RECOVER: Duration = Duration::from_secs(120);
 /// How long systemd lets it run. It can have begun one more right before its time.
 pub const RECOVERED: Duration = Duration::from_secs(180);
+/// How long a helper goes on to the next launch of others before its own. It settles the
+/// one that it has begun, so all of them together have this time, [`EMPTY`] and [`RECORD`].
+pub const OTHERS: Duration = Duration::from_secs(10);
 /// How long one helper may live at all. This stands behind the watchdog.
-pub const RUN: Duration = Duration::from_secs(1200);
+pub const RUN: Duration = Duration::from_secs(1260);
 
 /// How long the helper looks for the answer to a question about launches.
 pub const ANSWER: Duration = Duration::from_secs(5);
@@ -66,7 +69,7 @@ pub const TO_GREETING: Duration = Duration::from_secs(15);
 /// From the order to the request for the input, or to a refusal.
 pub const TO_INPUT: Duration = Duration::from_secs(120);
 /// From there until everything is ready, or to a refusal. The input is sent in it.
-pub const TO_READY: Duration = Duration::from_secs(300);
+pub const TO_READY: Duration = Duration::from_secs(360);
 /// From the end of the task's own time to the answer.
 pub const AFTER_TASK: Duration = Duration::from_secs(120);
 /// How much longer the launcher waits for the end of the task's output once the

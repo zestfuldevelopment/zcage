@@ -47,7 +47,7 @@ const SERVICE: &[(&str, &str, &str)] = &[
     ("Service", "StandardError", "journal"),
     ("Service", "WatchdogSec", "30"),
     ("Service", "WatchdogSignal", "SIGKILL"),
-    ("Service", "RuntimeMaxSec", "1200"),
+    ("Service", "RuntimeMaxSec", "1260"),
     ("Service", "TimeoutStopSec", "60"),
     ("Service", "KillSignal", "SIGKILL"),
     ("Service", "KillMode", "control-group"),

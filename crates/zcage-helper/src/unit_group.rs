@@ -27,7 +27,7 @@ pub enum Part {
 impl Part {
     pub const ALL: [Part; 4] = [Part::Helper, Part::Setup, Part::Writer, Part::Sandbox];
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Part::Helper => "helper",
             Part::Setup => "setup",
@@ -73,9 +73,7 @@ impl Unit {
         let theirs = path
             .strip_prefix(slice)
             .and_then(|rest| rest.strip_prefix('/'))
-            .and_then(|rest| rest.strip_prefix(INSTANCE))
-            .and_then(|rest| rest.strip_suffix(".service"))
-            .and_then(user_of)
+            .and_then(user_in)
             .ok_or(Refused::OtherUnit)?;
         if theirs != user {
             return Err(Refused::OtherUser);
@@ -90,6 +88,11 @@ impl Unit {
     pub fn group(&self, part: Part) -> PathBuf {
         self.0.join(part.name())
     }
+}
+
+/// The user in the name of an instance. `None`: no unit of the helper's has this name.
+pub(crate) fn user_in(unit: &str) -> Option<u32> {
+    user_of(unit.strip_prefix(INSTANCE)?.strip_suffix(".service")?)
 }
 
 /// The user at the end of what `instance_from_socket` in systemd makes of a connection.

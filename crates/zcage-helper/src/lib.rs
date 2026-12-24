@@ -29,6 +29,7 @@ pub mod guard;
 pub mod identity;
 pub mod launch_file;
 pub mod launch_state;
+pub mod machine;
 pub mod mount;
 pub mod order;
 pub mod places;
