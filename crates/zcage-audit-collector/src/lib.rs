@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
+mod allowance;
+#[cfg(unix)]
 mod answers;
 #[cfg(unix)]
 mod commands;
@@ -21,3 +23,7 @@ pub mod records;
 pub mod service;
 #[cfg(unix)]
 pub mod setting;
+#[cfg(unix)]
+mod turns;
+#[cfg(unix)]
+pub mod usage;

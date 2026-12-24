@@ -597,6 +597,10 @@ fn others() -> Vec<(&'static str, Value)> {
             run(0x126, 6, 45, 55).read(1001, REQUEST, Shown::Denied),
         ),
         (
+            "collector-requests-counted",
+            run(0x127, 7, 86_446, 56).counted(1001, at(45), 3, 1, 0),
+        ),
+        (
             "launcher-epoch-started",
             launcher(0x130, 1, Event::SessionStarted),
         ),

@@ -80,11 +80,22 @@ jobs:
             return "$code"
           }
           kept git -c credential.helper= clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" product
-          kept git -C product -c credential.helper= fetch --quiet origin "$GITHUB_REF"
+          # The commit itself, not $GITHUB_REF: a pull request's test merge can be remade after
+          # the run begins, and then no ref holds the commit the run is for.
+          kept git -C product -c credential.helper= fetch --quiet origin "$GITHUB_SHA" || {
+            echo "::error::commit $GITHUB_SHA, which this run is for, could not be fetched;" \
+                 "no other commit is tested"
+            exit 1
+          }
           kept git -C product checkout --quiet --detach "$GITHUB_SHA"
           kept git -C product -c credential.helper= submodule update --quiet --init --recursive
+          # A commit fetched by itself need not be on any branch. The records say if it is not.
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
+            kept git -C product merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main || true
+          fi
 
       - name: Build, install and run the baseline
+        if: ${{ !cancelled() }}  # also after a failed clone: the records then say so
         env:
           TARGET: ${{ matrix.name }}
           EXPECTED_ARCH: ${{ matrix.arch }}
@@ -132,8 +143,7 @@ jobs:
                       int(done.stdout) if done.returncode == 0
                       else done.stderr.strip().splitlines()[-1][-200:]}
 
-          # What has been checked so far. Cloning with no credential helper came first.
-          checked = {"S1": "checked"}
+          checked = {}  # what has been checked so far; nothing until the clone step is read
 
           omitted = []  # tests the declaration says build leaves out; a reviewer judges them
 
@@ -216,6 +226,11 @@ jobs:
                   ("the runner image is not identified", not record["host"]["image_version"]),
                   ("the workflow file that ran could not be read", workflow_sha256 is None),
                   ("the clone commands were not captured", not any(c["stage"] == "clone" for c in ran)),
+                  ("the commit is not shown to be on the main branch",
+                   os.environ.get("GITHUB_REF") == "refs/heads/main"
+                   and any(c["stage"] == "clone" for c in ran)
+                   and not any(c["stage"] == "clone" and "merge-base" in c["command"]
+                               and c["exit"] == 0 for c in ran)),
               ) if found]
               product = repository.split("/")[-1] or "product"
               folder = pathlib.Path("records")
@@ -357,9 +372,21 @@ jobs:
           # Which version of this file ran; line endings do not count.
           workflow_path = (os.environ.get("GITHUB_WORKFLOW_REF", "").split("@")[0][len(repository) + 1:]
                            or ".github/workflows/standalone.yml")
+          record["commands"] = cloned()
+
+          # The submodules come last: without them the checkout is not the whole commit, and
+          # may be none of it. A log that is missing, empty or cut off does not show them.
+          if not any(c["exit"] == 0 and "submodule" in c["command"] for c in record["commands"]):
+              failed = next((c for c in record["commands"]
+                             if c["exit"] and "merge-base" not in c["command"]), None)
+              said = (f"`git {' '.join(failed['command'][1:])}` exited {failed['exit']}" if failed
+                      else "the clone step did not finish")
+              stop("Blocked", f"commit {record['commit']}, with its submodules, could not be had: "
+                              f"{said}; no other commit is tested")
+          # Only now: until here the files may be another commit's, so nothing is claimed of them.
+          checked["S1"] = "checked"  # cloned with no credential helper, submodules included
           workflow_sha256 = (hashlib.sha256((root / workflow_path).read_bytes().replace(b"\r\n", b"\n"))
                              .hexdigest() if (root / workflow_path).is_file() else None)
-          record["commands"] = cloned()  # after the above, which a crash record needs
 
           def call(stage, argv, cwd, offline=True, toolchain=True, expected_exit=0):
               argv = [a.replace("{prefix}", str(prefix)) for a in argv]

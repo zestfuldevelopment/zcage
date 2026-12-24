@@ -349,6 +349,89 @@ fn another_users_launch_has_evidence_of_its_own() {
     collector.stop();
 }
 
+/// What the check at the start found, once it is done, and how many it took as
+/// expired.
+fn checked(collector: &Collector) -> (Held, u64) {
+    match collector.running.compared.as_ref().unwrap().wait() {
+        Compared::Done { held, expired } => (held.clone(), *expired),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A collector whose check of the evidence reads no file until the test lets
+/// it.
+fn held_back(folder: &Folder) -> (Collector, &'static AtomicBool) {
+    let waits = Box::leak(Box::new(AtomicBool::new(true)));
+    let limits = Limits {
+        check_waits: Some(waits),
+        ..patient()
+    };
+    (try_start(folder, limits).unwrap(), waits)
+}
+
+/// Records are taken while the evidence is still being read, a file that a new
+/// intent writes meanwhile is not called one that no record names, and a stop
+/// does not wait for the rest.
+#[test]
+fn connections_are_taken_while_the_evidence_is_checked_and_a_stop_does_not_wait() {
+    let folder = Folder::new();
+    let (collector, mut helper) = ready(&folder);
+    assert_eq!(send(&mut helper, &message(USER, COMMAND)), KEPT);
+    drop(helper);
+    collector.stop();
+
+    let (collector, waits) = held_back(&folder);
+    let mut helper = started_helper(&collector);
+    let (mut theirs, _) = collector.launcher(OTHER);
+    assert_eq!(decide(&mut theirs, OTHER, 2, grant()), KEPT);
+    let mut second = message(OTHER, COMMAND);
+    (second.event_id, second.sequence) = (3 << 32, 3);
+    assert_eq!(send(&mut helper, &second), KEPT);
+    let compared = collector.running.compared.clone().unwrap();
+    assert!(compared.get().is_none(), "checked while it was held back");
+    waits.store(false, Ordering::SeqCst);
+    let (held, _) = checked(&collector);
+    assert_eq!(held.kept, 1, "{held:?}");
+    assert!(held.intact() && held.unnamed.is_empty(), "{held:?}");
+    drop((helper, theirs));
+    collector.stop();
+
+    let (collector, _) = held_back(&folder);
+    let compared = collector.running.compared.clone().unwrap();
+    assert_eq!(collector.launcher(USER).1, KEPT);
+    let asked = Instant::now();
+    collector.stop();
+    assert!(asked.elapsed() < Duration::from_secs(30));
+    assert!(matches!(compared.get(), Some(Compared::Stopped)));
+}
+
+/// A file that is gone is not lost if the store says that it expired.
+#[test]
+fn evidence_whose_expiry_is_recorded_is_not_called_lost() {
+    let folder = Folder::new();
+    let (collector, mut helper) = ready(&folder);
+    assert_eq!(send(&mut helper, &message(USER, COMMAND)), KEPT);
+    drop(helper);
+    collector.stop();
+    let object = object(&intents(&folder)[0]);
+    fs::remove_file(evidence_folder(&folder).join(&object)).unwrap();
+    let found = || {
+        let collector = try_start(&folder, patient()).unwrap();
+        let (held, expired) = checked(&collector);
+        collector.stop();
+        (held.lost.len(), expired)
+    };
+    assert_eq!(found(), (1, 0));
+    let fixture = include_str!("../../../../fixtures/audit/accept/collector-evidence-expired.json");
+    let mut record: Value = serde_json::from_str(fixture).unwrap();
+    let (mut store, _) = Store::open(&folder.store()).unwrap();
+    record["body"]["evidence"]["value"]["object"] = object.into();
+    record["ingestion"]["log_position"] = store.next_position().into();
+    store.append(ROOT, &record).unwrap();
+    drop(store);
+    assert_eq!(found(), (0, 1));
+}
+
 /// The collector looks at the evidence when it starts, and the check of a copy
 /// says the same.
 #[test]
@@ -362,8 +445,7 @@ fn evidence_is_checked_against_the_records() {
     let held = || check_evidence(&folder.store(), &evidence_folder(&folder)).unwrap();
     let at_start = || {
         let collector = try_start(&folder, patient()).unwrap();
-        let held = collector.running.held.as_ref().unwrap();
-        let held: Held = held.as_ref().unwrap().clone();
+        let held = checked(&collector).0;
         collector.stop();
         held
     };
@@ -402,7 +484,8 @@ fn evidence_is_checked_against_the_records() {
 
     fs::remove_dir(evidence_folder(&folder)).unwrap();
     let collector = try_start(&folder, patient()).unwrap();
-    assert!(collector.running.held.as_ref().unwrap().is_err());
+    let found = collector.running.compared.as_ref().unwrap().wait();
+    assert!(matches!(found, Compared::Failed(_)), "{found:?}");
     let answer = collector.launcher(USER).1;
     assert_eq!(answer, KEPT);
     collector.stop();

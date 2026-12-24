@@ -84,7 +84,7 @@ An installation writes `{"format": 1, "audit_bytes": 4294967296, "launches": 64}
 | 1 million records of 4 KiB (measured, the store alone) | 24 s | 0.7 GB |
 | 1 million of the smallest, each a session of its own (worked out from 400,000: 2.4 s and 0.6 GB) | 6 s | 1.5 GB |
 
-The files were in memory for this. A disk adds the time to read them. **This is for the records alone, as before ZCAG-80.** Since then the collector also reads every file of evidence before it takes connections, and keeps the reference of each intent in memory. That hasn't been measured with 93,000 launches. The check of the evidence is to move off the start, so that nobody waits for it.
+The files were in memory for this. A disk adds the time to read them. **This is for the records alone, as before ZCAG-80.** Since then the collector also lists the files of evidence before it takes connections, and reads them afterwards, so nobody waits for that. It also keeps what each intent says of its command. Measured with 93,000 launches, each with one intent of a short command and its evidence and no other record: 3.2 s until connections are taken, 0.5 s more until the files are read, and 0.43 GB of memory at the peak.
 
 **An ordinary launch is charged with 44 KiB:** eight records (32 KiB), its evidence, the later record that the evidence expired, and its file in the helper's folder, with 4 KiB each. A long command line costs more. So the store's limit covers everything that a launch leaves on the disk.
 
@@ -150,18 +150,27 @@ A refused request keeps its connection for 100 ms, as today.
 
 ### The count
 
-- The collector counts for each member and kind of request, in the file `/var/lib/zcage/usage/usage`. It is replaced as a whole at most every 10 seconds, and when the collector stops.
+- The collector counts for each member and kind of request, in the file `/var/lib/zcage/usage/usage`. It is replaced as a whole at most every 10 seconds after a change, every 10 minutes while only time passes for an allowance or a count, and when the collector stops.
 - **A crash loses the counts of 10 seconds at most.** With 16 connections that wait 100 ms each, that is up to 1,600 requests for one member. So a count always means "at least".
-- **Once a day, a count that isn't zero becomes a record,** `requests.counted`: the member, the kinds, the numbers and the time that it covers. It is a new type, so the version of the audit format stays. It costs each member 4 KiB a day at most, from the collector's own 64 MiB. If these are ever used up, the count stays in the file alone.
+- **Once a day, a count that isn't zero becomes a record,** and a day is one that the computer was on, added up over restarts. The record is `requests.counted`: the member, the kinds, the numbers and the time that it covers. It is a new type, so the version of the audit format stays. It costs each member 4 KiB a day at most, from the collector's own 64 MiB. If these are ever used up, the count stays in the file alone.
 - The helper tells the collector its counts of unknown stops once a minute. If the collector is away, these are lost. The stops themselves don't wait for it.
 
 ### Restarts and the clock
 
 - **The allowance is measured with the clock that nobody can set** and that goes on during sleep (`CLOCK_BOOTTIME`), as for grants. So a jump of the date changes nothing.
 - The file also holds the allowances, with the boot ID and the last record that they include. After a restart of the collector it adds the records that came later. **So a crash gives nobody a new allowance.**
-- **After a restart of the machine, the time it was off doesn't count,** because only the date could tell how long that was. A limit can last longer because of that, and never shorter.
+- **After a restart of the machine, the time it was off doesn't count,** because only the date could tell how long that was. A limit can last longer because of that, and never shorter. The time it was on counts. After a crash, up to 10 minutes of it can be lost.
 - If the file is missing or damaged, every allowance starts empty, and the log says so. The next launch then waits a minute or a few.
 - The part of the store is worked out from the records themselves at each start. For the records that name no user, the file has the member. If it is lost, they count as the collector's own.
+
+**Built and not used yet:** the collector's [`allowance.rs`](../../crates/zcage-audit-collector/src/allowance.rs) and [`usage.rs`](../../crates/zcage-audit-collector/src/usage.rs) have the two allowances, the file, the counts and `requests.counted`, for a caller of `start_limited`. **The program calls `start`, which has no allowances, so nothing is limited yet.** For that it needs the size of the store and the number of members (ZCAG-84), the boot ID, and the folder `usage` with a first file in it: **the collector's unit must be allowed to write that folder, and the installer's list must have it.** Without the first file every allowance would start empty.
+
+What is built differs from the above in this:
+
+- A launch over the limit is refused at its first record. The question before the policy comes with `Room`.
+- The collector's own 64 MiB are not counted, so `requests.counted` is always written.
+- The start and end of a helper's session are charged to nobody, and wait their turn in one line for all members, until `Room` names the member.
+- Not built: the member's part of the store and `store_part_full`, the helper's counts of unknown stops, and what `check` shows.
 
 ## 5. The writer takes turns
 
@@ -171,6 +180,8 @@ One record at a time is written and synced, for everybody. So the order decides 
 2. Then each member in turn, one record or question each, no matter how often somebody asks.
 
 **So a member waits for one record of each other member at most,** and for the ends of launches, of which there can be 64. An intent takes three syncs, for its evidence, the folder and the record, and everything else one. On the measured disk, with 8 members, that is about a second. The helper waits up to 10 seconds. A disk that needs more than 100 ms for each sync could reach that with 64 launches ending at once. Their records then wait in the launch files, and nothing is lost.
+
+**Built:** [`turns.rs`](../../crates/zcage-audit-collector/src/turns.rs), which the collector's program uses already. A record or question that has waited 10 seconds for its turn is refused as `busy`, and **then it was not kept**. A launcher that gets that for its first record starts nothing, and the helper sends its own again. What has arrived completely keeps its place, also if its sender hangs up, and its connection counts until then. Half a message takes no place.
 
 ## 6. Places and memory
 

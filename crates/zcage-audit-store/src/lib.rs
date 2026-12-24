@@ -20,11 +20,18 @@ mod scan;
 mod store;
 
 pub use check::{Conflict, Intent, Report, Session, check};
-pub use evidence::{Held, Named, Referred, check_evidence, compare, count, referred};
+pub use evidence::{
+    Held, Named, Referred, check_evidence, compare, compare_listed, count, names, referred,
+};
 pub use format::{MAX_RECORD, RECORD_SCHEMA};
 pub use scan::{Interrupted, Short};
 #[cfg(unix)]
 pub use store::{Appended, Store};
+
+/// The ID of the store in `dir`, read without opening it.
+pub fn identity(dir: &std::path::Path) -> Result<[u8; 16], Error> {
+    scan::identity(dir)
+}
 
 use std::{fmt, io};
 
