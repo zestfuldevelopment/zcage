@@ -77,7 +77,8 @@ deny.stream-through-link    input_refused, for a file sent through a link, and n
 deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
 deny.intent-not-decided     audit_unavailable, when the collector has no decision for the intent
-deny.sink-away              with the collector stopped, the launcher records nothing and the helper says audit_unavailable. Nothing is made or left
+deny.sink-away              with the collector stopped, the launcher records nothing and the helper says audit_unavailable before it asks for the input. Nothing is made or left
+deny.sink-lost-before-intent  the collector stops while the input is awaited: audit_unavailable, the copies are removed and only records are left
 deny.version-unknown        the helper says its own version, reads nothing more and ends
 deny.no-greeting            half a greeting: the helper ends by itself, although the other side stays connected
 

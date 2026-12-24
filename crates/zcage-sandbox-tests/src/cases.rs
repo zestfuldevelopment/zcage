@@ -22,7 +22,7 @@ use zcage_helper::order::CAPS;
 use zcage_helper::spec::WORKLOAD;
 use zcage_launcher::helper::End;
 use zcage_launcher::inputs::Why;
-use zcage_protocol::message::{Ending, Launch, Left, Reason, Reply, VERSION, write_greeting};
+use zcage_protocol::message::{Ask, Ending, Launch, Left, Reason, Reply, VERSION, write_greeting};
 use zcage_protocol::stream::{Name, Sender, Target};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
 use zcage_sandbox_tests::running::{facts, has_environment, judge as judge_running};
@@ -425,8 +425,8 @@ impl All {
 
     fn writer_limits(&mut self) -> Outcome<String> {
         let folder = self.folder("writer")?;
-        let helper = self.machine.helper(&[])?;
         let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let helper = self.machine.helper(&[])?;
         let input = helper.ask(order)?;
         // It has had no input yet.
         let seen = host("writer");
@@ -641,8 +641,8 @@ impl All {
     /// Sends `stream` as the input and wants it refused.
     fn stream_refused(&mut self, stream: &[u8], reason: Reason) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let helper = self.machine.helper(&[])?;
         let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let helper = self.machine.helper(&[])?;
         let mut input = helper.ask(order)?;
         // The writer may refuse it before it has read all of it.
         let _ = input.write_all(stream);
@@ -689,8 +689,10 @@ impl All {
         let gone = self.launcher_gone(&whole);
         self.case("deny.launcher-gone", gone);
 
-        let seen = self.sink_away(&whole);
+        let seen = self.sink_away();
         self.case("deny.sink-away", seen);
+        let seen = self.sink_lost_before_intent(&whole);
+        self.case("deny.sink-lost-before-intent", seen);
 
         let other = (VERSION + 1).to_be_bytes();
         let seen = self.not_greeted(
@@ -753,8 +755,8 @@ impl All {
 
     fn launcher_gone(&mut self, stream: &[u8]) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let helper = self.machine.helper(&[])?;
         let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let helper = self.machine.helper(&[])?;
         let mut input = helper.ask(order)?;
         at("the input", input.write_all(stream))?;
         drop(input);
@@ -771,31 +773,60 @@ impl All {
     }
 
     /// The collector is away: the launcher cannot record, and a helper that is
-    /// asked all the same starts nothing.
-    fn sink_away(&mut self, stream: &[u8]) -> Outcome<String> {
+    /// asked all the same refuses before it makes anything.
+    fn sink_away(&mut self) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
         let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
         let another = authorize(&store(&folder, true)?, &["source"])
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         self.machine.collector("stop")?;
-        let helper = self.machine.helper(&[]);
-        let seen =
-            helper.and_then(|helper| self.without_collector(helper, order, &another, stream));
+        let seen = self.without_collector(order, &another);
         // Started again whatever was seen, for the cases that follow.
         self.machine.collector("start")?;
         seen
     }
 
-    fn without_collector(
-        &mut self,
-        helper: Helper,
-        order: Launch,
-        another: &LaunchOrder,
-        stream: &[u8],
-    ) -> Outcome<String> {
+    fn without_collector(&mut self, order: Launch, another: &LaunchOrder) -> Outcome<String> {
         let recorded = launchers().and_then(|mut ours| ours.ordered(another));
         want(recorded.is_err(), "the launcher recorded it")?;
-        let mut input = helper.ask(order)?;
+        let helper = self.machine.helper(&[])?;
+        helper.greet()?;
+        helper.say(&Ask::Launch(Box::new(order)))?;
+        // The very first answer, so the input was not asked for and nothing copied.
+        let (reply, _) = helper.hear()?;
+        let (log, status, records) = helper.finish()?;
+        self.after(&records, status)?;
+        want(
+            reply == Reply::Refused(Reason::AuditUnavailable, Left::NOTHING),
+            format!("{reply:?}"),
+        )?;
+        want(records.is_empty(), "records arrived")?;
+        nothing_started(&log, &records)?;
+        Ok("audit_unavailable, and nothing is left".to_owned())
+    }
+
+    /// The collector goes away after the helper has looked for it and before the
+    /// intent: the copies are removed again, and only records are left.
+    fn sink_lost_before_intent(&mut self, stream: &[u8]) -> Outcome<String> {
+        let folder = self.machine.base.join("denied");
+        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let helper = self.machine.helper(&[])?;
+        // The input is asked for, and nothing is said to the collector yet.
+        let input = helper.ask(order)?;
+        let seen = self
+            .machine
+            .collector("stop")
+            .and_then(|()| self.input_without_collector(helper, input, stream));
+        self.machine.collector("start")?;
+        seen
+    }
+
+    fn input_without_collector(
+        &mut self,
+        helper: Helper,
+        mut input: File,
+        stream: &[u8],
+    ) -> Outcome<String> {
         at("the input", input.write_all(stream))?;
         drop(input);
         let (reply, _) = helper.hear()?;
@@ -803,16 +834,13 @@ impl All {
         let left = self.machine.left()?;
         self.left.extend(left);
         want(
-            reply == Reply::Refused(Reason::AuditUnavailable, Left::NOTHING),
+            reply == Reply::Refused(Reason::AuditUnavailable, Left::RECORDS),
             format!("{reply:?}"),
         )?;
-        want(
-            status == Some(0),
-            format!("the helper ended with {status:?}"),
-        )?;
+        want(status != Some(0), "the helper ended well")?;
         want(records.is_empty(), "records arrived")?;
         nothing_started(&log, &records)?;
-        Ok("audit_unavailable, and nothing is left".to_owned())
+        Ok("audit_unavailable, and only records are left".to_owned())
     }
 
     /// The collector goes away while the task runs.
@@ -891,8 +919,8 @@ impl All {
             )
         });
         let refused = self.traced("refused", |all, folder, look| {
-            let helper = all.machine.helper(&[])?;
             let (order, _) = all.machine.order(&Asked::new(folder, &["/probe"]))?;
+            let helper = all.machine.helper(&[])?;
             let mut input = helper.ask(order)?;
             look();
             // One good file, and then no end.
@@ -1077,17 +1105,16 @@ impl All {
     }
 
     /// The store's own check of a copy: nothing is missing or in conflict, and one
-    /// intent has no outcome, that of `fail.sink-lost`.
+    /// intent has no outcome, that of `fail.sink-lost`. The collector is stopped
+    /// for the copy, because records of a session without its end count as not
+    /// covered.
     fn check_store(&self) -> Outcome<String> {
         let copy = self.machine.out.join("store");
         at("the copy", fs::create_dir(&copy))?;
-        let mut paths = self.machine.segments()?;
-        paths.push(format!("{STORE}/format"));
-        for path in paths {
-            let bytes = self.machine.root_bytes(["cat", &path])?;
-            let name = Path::new(&path).file_name().ok_or("a name")?;
-            at("the copy", fs::write(copy.join(name), bytes))?;
-        }
+        self.machine.collector("stop")?;
+        let copied = self.copy_store(&copy);
+        self.machine.collector("start")?;
+        copied?;
         let report = check(&copy).map_err(|e| format!("the store: {e:?}"))?;
         let whole = report.conflicts.is_empty()
             && report.missing.is_empty()
@@ -1100,6 +1127,17 @@ impl All {
             format!("{report:?}"),
         )?;
         Ok("the store has no gap or conflict, and one open intent".to_owned())
+    }
+
+    fn copy_store(&self, to: &Path) -> Outcome<()> {
+        let mut paths = self.machine.segments()?;
+        paths.push(format!("{STORE}/format"));
+        for path in paths {
+            let bytes = self.machine.root_bytes(["cat", &path])?;
+            let name = Path::new(&path).file_name().ok_or("a name")?;
+            at("the copy", fs::write(to.join(name), bytes))?;
+        }
+        Ok(())
     }
 }
 

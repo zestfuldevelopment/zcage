@@ -38,8 +38,9 @@ const GROUPS: &str = "/sys/fs/cgroup/zcage";
 const MEMORY: &str = "/dev/shm";
 /// The collector's store, which only its own account can open.
 pub const STORE: &str = "/var/lib/zcage/audit";
-/// Every command to systemd about the collector names this one unit in full.
+/// Every command to systemd about the collector names its units in full.
 const COLLECTOR: &str = "zcage-audit.service";
+const SOCKETS: [&str; 2] = ["zcage-audit-helper.socket", "zcage-audit-launcher.socket"];
 /// The length of a segment's header, before its first record.
 const SEGMENT_HEADER: u64 = 92;
 const PATIENCE: Duration = Duration::from_secs(90);
@@ -224,9 +225,14 @@ impl Machine {
         Ok(records)
     }
 
-    /// `start` or `stop` of the collector.
+    /// `start` or `stop` of the collector. Starting it starts its sockets. They
+    /// are named when it is stopped, so that they are gone when this returns.
     pub fn collector(&self, word: &str) -> Outcome<()> {
-        self.root(["systemctl", word, COLLECTOR]).map(drop)
+        let mut words = vec!["systemctl", word, COLLECTOR];
+        if word == "stop" {
+            words.extend(SOCKETS);
+        }
+        self.root(words).map(drop)
     }
 
     /// Runs one command as root and gives its exit status and what it said.
@@ -784,4 +790,28 @@ pub fn hosted() -> [String; 2] {
         let value = std::env::var(name).unwrap_or_default();
         format!("{name}={value}")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zcage_audit_store::Store;
+
+    #[test]
+    fn frames_reads_what_the_store_writes() {
+        let dir = std::env::temp_dir().join(format!("zc-frames-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        Store::init(&dir).unwrap();
+        let (mut store, _) = Store::open(&dir).unwrap();
+        let fixture = include_str!("../../../fixtures/audit/accept/helper-intent.json");
+        let mut record: Value = serde_json::from_str(fixture).unwrap();
+        record["ingestion"]["log_position"] = store.next_position().into();
+        store.append(0, &record).unwrap();
+
+        let segment = fs::read(dir.join("segment-0000000000000001")).unwrap();
+        let rest = &segment[SEGMENT_HEADER as usize..];
+        assert_eq!(frames(rest).unwrap(), [record]);
+        assert!(frames(&rest[..rest.len() - 1]).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

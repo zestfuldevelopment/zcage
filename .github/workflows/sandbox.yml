@@ -97,7 +97,8 @@ jobs:
       - name: Unit tests
         run: |
           cargo test --locked -p zcage-helper --features test-only
-          cargo test --locked -p zcage-protocol -p zcage-launcher -p zcage-sandbox-tests
+          cargo test --locked -p zcage-protocol -p zcage-launcher
+          cargo test --locked -p zcage-sandbox-tests --features test-only
 
       - name: Get gVisor and check its digest
         run: |
