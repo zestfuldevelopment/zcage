@@ -4,9 +4,12 @@
 
 use serde_json::Value;
 use std::fs;
+use std::io::{self, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Report, Store, check};
@@ -15,7 +18,7 @@ use zcage_helper::launch_state::{Opened, UnitGroup};
 use zcage_protocol::message::audit::{
     Answer, Connection, Correlation, Decision, Event, Said, Verdict,
 };
-use zcage_protocol::message::{Holder, Label, Rights};
+use zcage_protocol::message::{Holder, Label, Rights, read_greeting, write_greeting};
 
 pub const USER: u32 = 1001;
 pub const REQUEST: u128 = 0x100;
@@ -153,4 +156,30 @@ impl Drop for Ground {
 
 pub fn now() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap()
+}
+
+/// A collector that greets, takes one message from each connection and does with
+/// it what `answer` says. It gives what it took.
+pub fn made_up(
+    ground: &Ground,
+    answer: impl Fn(&mut UnixStream) -> io::Result<()> + Send + 'static,
+) -> Receiver<Vec<u8>> {
+    let path = ground.helper();
+    let _ = fs::remove_file(&path);
+    let listener = UnixListener::bind(path).unwrap();
+    let (taken, messages) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            read_greeting(&mut stream).unwrap();
+            write_greeting(&mut stream).unwrap();
+            let mut length = [0; 4];
+            stream.read_exact(&mut length).unwrap();
+            let mut body = vec![0; u32::from_be_bytes(length) as usize];
+            stream.read_exact(&mut body).unwrap();
+            let _ = taken.send([length.to_vec(), body].concat());
+            let _ = answer(&mut stream);
+        }
+    });
+    messages
 }

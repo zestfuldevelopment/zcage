@@ -7,16 +7,16 @@
 
 mod collector;
 
-use collector::{DECISION, Ground, PATIENT, REQUEST, USER, now};
+use collector::{DECISION, Ground, PATIENT, REQUEST, USER, made_up, now};
 
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, connect, listen, socket};
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use zcage_helper::delivery::{Collector, NotSaid};
@@ -25,7 +25,7 @@ use zcage_helper::launch_state::Entry;
 use zcage_protocol::message::audit::{
     Answer, Correlation, Event, Launched, Outcome, Why, encode_answer,
 };
-use zcage_protocol::message::{Command, Label, read_greeting, write_greeting};
+use zcage_protocol::message::{Command, Label};
 
 const EPOCH: u128 = 0x900;
 const INTENT: u128 = 0x102;
@@ -230,32 +230,6 @@ fn a_message_whose_id_is_taken_arrived_and_is_disputed() {
     assert_eq!(waiting(&second), 0);
     running.stop().unwrap();
     assert_eq!(ground.report().conflicts.len(), 1);
-}
-
-/// A collector that greets, takes one message from each connection and does with
-/// it what `answer` says. It gives what it took.
-fn made_up(
-    ground: &Ground,
-    answer: impl Fn(&mut UnixStream) -> io::Result<()> + Send + 'static,
-) -> Receiver<Vec<u8>> {
-    let path = ground.helper();
-    let _ = fs::remove_file(&path);
-    let listener = UnixListener::bind(path).unwrap();
-    let (taken, messages) = mpsc::channel();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            read_greeting(&mut stream).unwrap();
-            write_greeting(&mut stream).unwrap();
-            let mut length = [0; 4];
-            stream.read_exact(&mut length).unwrap();
-            let mut body = vec![0; u32::from_be_bytes(length) as usize];
-            stream.read_exact(&mut body).unwrap();
-            let _ = taken.send([length.to_vec(), body].concat());
-            let _ = answer(&mut stream);
-        }
-    });
-    messages
 }
 
 #[test]

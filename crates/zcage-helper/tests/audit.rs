@@ -5,18 +5,20 @@
 mod collector;
 mod common;
 
-use collector::{Ground, PATIENT, USER, now};
+use collector::{Ground, PATIENT, USER, made_up, now};
 use common::order;
 use serde_json::{Value, json};
 use std::fs;
+use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use zcage_helper::audit::{Audit, SOCKET};
 use zcage_helper::delivery::{Collector, NotSaid};
 use zcage_helper::launch_file::{Folder, Name, Taken};
 use zcage_protocol::message::Launch;
-use zcage_protocol::message::audit::Outcome;
+use zcage_protocol::message::audit::{Answer, Outcome, encode_answer};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
 
@@ -275,6 +277,36 @@ fn a_collector_stopped_and_started_again_leaves_no_gap_and_one_open_intent() {
     assert!(report.missing_segments.is_empty(), "{report:?}");
     assert!(report.short_segments.is_empty(), "{report:?}");
     assert!(report.uncovered.is_empty(), "{report:?}");
+}
+
+/// The collector may well have kept the intent, and have said so too late. A
+/// resend then gets through, in the same launch and whenever that is, and still
+/// nothing may start.
+#[test]
+fn an_intent_that_arrives_on_a_resend_starts_nothing() {
+    let launch = Launching::new();
+    // Every answer comes but that to the intent, which is the second message.
+    let answered = AtomicUsize::new(0);
+    let messages = made_up(&launch.ground, move |stream| {
+        if answered.fetch_add(1, Ordering::Relaxed) == 1 {
+            return Err(io::ErrorKind::ConnectionReset.into());
+        }
+        stream.write_all(&encode_answer(Answer::Kept))
+    });
+    let mut audit = launch.audit(PATIENT);
+    let said = audit.intend();
+    assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
+    assert!(audit.starting(now()).is_err());
+
+    audit.end(Outcome::NotStarted).unwrap();
+
+    assert!(audit.file().state().to_do().send.is_empty());
+    assert!(audit.starting(now()).is_err());
+    assert!(audit.started(now(), PATIENT).is_err());
+    let sent: Vec<_> = messages.try_iter().collect();
+    // The session, the intent twice, byte for byte, then the outcome and the end.
+    assert_eq!(sent.len(), 5);
+    assert_eq!(sent[1], sent[2]);
 }
 
 #[test]
