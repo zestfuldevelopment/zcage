@@ -80,7 +80,7 @@ A copy is not a snapshot of one instant. A change that leaves every file's own f
 
 **Hard links, for users.** One file can have several names, in different folders. If a file in the chosen folder also has a name somewhere else, zcage refuses the whole folder and names that file, because it may be one that nobody chose. The system tells only how many names a file has, not where they are, so zcage refuses harmless ones too. Some package managers, build caches and local Git clones make such files. A plain copy of the folder, made with `cp -r`, has none and is accepted.
 
-**Published limit:** this relies on the file system's own count of names. If a file system always reports one name, as some network file systems and those run by an ordinary program may, zcage can't see the name outside and copies the file.
+**Published limit:** this relies on the file system's own count of names. If a file system reports fewer names than there are, as some network file systems and those run by an ordinary program may, zcage can't see the name outside and copies the file.
 
 ### 2. The helper
 
