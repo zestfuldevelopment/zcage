@@ -82,6 +82,9 @@ jobs:
             echo "image: $ImageOS $ImageVersion"
             echo "kernel: $(uname -srm)"
             echo "cpu: $(lscpu | sed -n 's/^Model name: *//p' | head -1), $(nproc) processors"
+            # What reduces side channels between tasks (GAP-11). Only read.
+            grep -Hs . /sys/devices/system/cpu/smt/control /sys/kernel/mm/ksm/run \
+              /sys/devices/system/cpu/vulnerabilities/* || true
           } | tee "$EVIDENCE/run.txt"
 
       - name: Build
@@ -99,7 +102,8 @@ jobs:
       - name: Unit tests
         run: |
           cargo test --locked -p zcage-helper --features test-only
-          cargo test --locked -p zcage-protocol -p zcage-launcher -p zcage-sandbox-tests
+          cargo test --locked -p zcage-protocol -p zcage-launcher
+          cargo test --locked -p zcage-sandbox-tests --features test-only
 
       - name: Get gVisor and check its digest
         run: |
@@ -121,7 +125,7 @@ jobs:
           readelf --program-headers own/image/probe > headers.txt
           if grep -q INTERP headers.txt; then echo 'the probe needs libraries'; exit 1; fi
           (cd own && sha256sum zcage-copy-writer image/probe) > own.sums
-          (cd "$GITHUB_WORKSPACE/target/debug" && sha256sum zcage-helper zcage-sandbox-tests zcage-seal-test) \
+          (cd "$GITHUB_WORKSPACE/target/debug" && sha256sum zcage-helper zcage-sandbox-tests zcage-seal-test zcage-helper-for-tests) \
             | cat own.sums - | tee -a "$EVIDENCE/run.txt"
 
       # Real tools for the cases of the list of system calls (SEC-ISO-003). Every
@@ -154,6 +158,10 @@ jobs:
           sudo install -m 0755 target/debug/zcage-helper target/debug/zcage-seal-test /opt/zcage/
           sudo chmod -R u=rwX,go=rX /opt/zcage
           sudo find /opt/zcage/gvisor /opt/zcage/own -type f -exec chmod 0755 {} +
+          # The tests' own helper, which can take another filter of system calls. It is
+          # never in the installed helper's folder (SEC-NET-001).
+          sudo install -d -m 0755 /opt/zcage-tests
+          sudo install -m 0755 target/debug/zcage-helper-for-tests /opt/zcage-tests/
           # The same for the image with the tools, in the tests' own folder. The
           # cases put it in the place of the other one for as long as they need it.
           if [ -d "$WORK/tools" ]; then

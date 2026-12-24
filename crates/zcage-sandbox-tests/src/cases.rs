@@ -67,6 +67,7 @@ pub fn run_all() -> Outcome<bool> {
         [plain, checker, out] => (plain, checker, out),
         _ => return Err("it takes three arguments".to_owned()),
     };
+    crate::peers::with_a_marked_variable()?;
     let listed = parse(LIST)?;
     let mut all = new(out)?;
     all.statuses()?;
@@ -75,6 +76,9 @@ pub fn run_all() -> Outcome<bool> {
     all.inputs()?;
     all.several()?;
     all.stores()?;
+    all.network()?;
+    all.peers()?;
+    all.markers()?;
     all.host_side()?;
     all.denied()?;
     all.changed_files()?;

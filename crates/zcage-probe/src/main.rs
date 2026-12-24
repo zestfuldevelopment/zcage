@@ -17,6 +17,11 @@
 //! | `mounts` | Lists every mount with its type and options |
 //! | `devices` | Lists what is in /dev, and opens none of it |
 //! | `handles` | Lists its own open handles with their kinds |
+//! | `mark=WORD` | Leaves WORD in a file and two Unix sockets, which stay |
+//! | `search=DROW:DIR` | Looks for WORD, given backwards, in all of DIR, or of / without DIR |
+//! | `reach=SSERDDA` | Tries a Unix socket, given backwards: a path, or `@` and a name |
+//! | `send=WORD;KIND=ADDRESS;...` | Sends WORD to each: `tcp`, `udp`, `dns-tcp` or `dns-udp` |
+//! | `loopback` | Listens on its own loopback and reaches itself |
 //! | `forks=N` | Starts up to N processes that stay, then ends them |
 //! | `fill=DIR:N` | Writes a file of up to N bytes in DIR, then removes it |
 //! | `fifo=DIR` | Tries to make a named pipe in DIR |
@@ -38,7 +43,13 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
+mod marks;
+#[cfg(target_os = "linux")]
+mod network;
+
+#[cfg(target_os = "linux")]
 mod linux {
+    use crate::{marks, network};
     use rustix::fs::{CWD, Mode, major, minor, mkfifoat};
     use std::ffi::OsStr;
     use std::fs::{self, File, OpenOptions};
@@ -75,6 +86,11 @@ mod linux {
                 "mounts" => mounts(),
                 "devices" => devices(),
                 "handles" => handles(),
+                "mark" => marks::mark(value),
+                "search" => marks::search(value),
+                "reach" => marks::reach(value),
+                "send" => network::send(value),
+                "loopback" => network::loopback(),
                 "forks" => value.parse().ok().and_then(forks),
                 "fill" => fill(value),
                 "fifo" => fifo(Path::new(value)),
@@ -98,7 +114,7 @@ mod linux {
     }
 
     /// `ok`, or the error's number and its name.
-    fn how<T>(result: io::Result<T>) -> String {
+    pub fn how<T>(result: io::Result<T>) -> String {
         match result {
             Ok(_) => "ok".to_owned(),
             Err(e) => format!("refused: {e}"),
@@ -106,11 +122,11 @@ mod linux {
     }
 
     /// Bytes on one line, whatever they are.
-    fn shown(bytes: &[u8]) -> String {
+    pub fn shown(bytes: &[u8]) -> String {
         bytes.escape_ascii().to_string()
     }
 
-    fn path(path: &Path) -> String {
+    pub fn path(path: &Path) -> String {
         shown(path.as_os_str().as_bytes())
     }
 
