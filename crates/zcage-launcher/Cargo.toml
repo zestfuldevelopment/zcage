@@ -11,8 +11,12 @@ publish = false
 zcage-authorize = { path = "../zcage-authorize" }
 zcage-policy = { path = "../zcage-policy" }
 zcage-protocol = { path = "../zcage-protocol" }
-rustix = { version = "1.1", features = ["event", "fs", "net", "time"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "rand", "time"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zcage-authorize = { path = "../zcage-authorize", features = ["fixtures"] }
 rustix = { version = "1.1", features = ["process"] }
+# A real collector to send to.
+zcage-audit-collector = { path = "../zcage-audit-collector" }
+zcage-audit-store = { path = "../zcage-audit-store" }
+serde_json = "1"

@@ -45,6 +45,12 @@ pub struct Store {
 }
 
 impl Store {
+    /// The name of the profile that a launch from this store is for, for its
+    /// record.
+    pub fn profile(&self) -> &str {
+        &self.profile.name
+    }
+
     /// A store made up by a test. `policy` is the exact bytes of the document.
     #[cfg(feature = "fixtures")]
     pub fn fixture(policy: Vec<u8>, profile: Profile, resources: Vec<Resource>) -> Store {
