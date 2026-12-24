@@ -634,7 +634,7 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
                     Socket::Helper => held.get_or_insert_with(|| Asking::new(shared)).connection,
                     Socket::Launcher => 0,
                 };
-                let answer = room(shared, socket, user, caller, session, connection);
+                let answer = room(shared, socket, caller, session, connection);
                 let given = answer == Answer::Granted;
                 pause = (!given).then_some(shared.limits.refused);
                 (encode_answer(answer), given)
@@ -715,19 +715,9 @@ impl Drop for Asking<'_> {
 
 /// Sets room aside for a launch of `caller`'s, which the helper asks before it
 /// makes anything of it (SEC-RES-004). Without allowances there is no limit.
-fn room(
-    shared: &Shared,
-    socket: Socket,
-    sender: u32,
-    caller: u32,
-    session: u128,
-    connection: u64,
-) -> Answer {
+fn room(shared: &Shared, socket: Socket, caller: u32, session: u128, connection: u64) -> Answer {
     if socket != Socket::Helper {
         return Answer::Refused(Why::WrongSocket);
-    }
-    if sender != 0 {
-        return Answer::Refused(Why::NotRoot);
     }
     let mut turn = match shared.writer(Who::Member(Some(caller))) {
         Ok(turn) => turn,
