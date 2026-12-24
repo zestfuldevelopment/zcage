@@ -27,9 +27,22 @@ user whose order it is, for this request, under this policy, that has not
 expired by the collector's clock. Otherwise it answers `NotDecided`, and
 nothing may start.
 
-It holds those grants in memory only. After a restart it refuses an intent for
-an earlier decision, until the launcher sends that decision again. An event ID
-that two records of one user have is no grant.
+An event ID that the store has two records of one user under is no grant, also
+after a restart.
+
+It holds the grants in memory only, **at most 1024 for one user and 16384 in
+all**. One goes only when:
+
+- the collector stops;
+- room is needed and it has expired;
+- room is needed, no expired one is left, and it is the oldest of the sender's
+  own, whose share is full, or else the oldest of whoever holds the most.
+
+A user who fills their share loses their own oldest grants and nobody else's.
+Every decision is still stored and answered `Kept`. An intent that names a
+forgotten one gets `NotDecided`, and so does one for an earlier decision after a
+restart, until the launcher sends that decision again. Sending a stored intent
+again is checked like the first time, so it can be refused though it is stored.
 
 This stops mistakes and shows a skipped decision. It is no boundary against a
 program that runs as the owner, which can send a decision that never happened.

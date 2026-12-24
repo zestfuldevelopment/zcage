@@ -120,10 +120,15 @@ fn another_record_under_the_same_id_is_kept() {
     let third = launcher(1, 1, 1, STARTED).at(3);
     let done = store.append(OWNER + 1, &third).unwrap();
     assert_eq!(done, Appended::Stored(3));
+    let id = first["event_id"].as_str().unwrap();
+    assert!(store.disputed(OWNER, id));
+    assert!(!store.disputed(OWNER + 1, id));
     drop(store);
     let report = check(&dir.0).unwrap();
     assert_eq!(report.conflicts.len(), 1);
     assert_eq!(report.conflicts[0].sender, OWNER);
+    // It stands after the store is opened again.
+    assert!(open(&dir).disputed(OWNER, id));
 }
 
 #[test]

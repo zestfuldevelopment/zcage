@@ -531,7 +531,7 @@ fn id(raw: u128) -> String {
     format!("{raw:032x}")
 }
 
-fn uuid(raw: u128) -> String {
+pub(crate) fn uuid(raw: u128) -> String {
     let hex = id(raw);
     let part = |from: usize, to: usize| &hex[from..to];
     [

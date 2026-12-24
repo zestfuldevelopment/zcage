@@ -6,7 +6,7 @@
 //! be one that its socket takes.
 
 use crate::grants::Grants;
-use crate::records::{Own, Received, Socket, admit, record};
+use crate::records::{Own, Received, Socket, admit, record, uuid};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -334,7 +334,8 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         Err(why) => return Answer::Refused(why),
     };
     // After the socket was checked, so the message is the helper's.
-    if !writer.grants.allow(&said.event, now_ms) {
+    let disputed = |user, decision| writer.store.disputed(user, &uuid(decision));
+    if !writer.grants.allow(&said.event, now_ms, disputed) {
         return Answer::Refused(Why::NotDecided);
     }
     match writer.store.append(sender, &record) {
@@ -342,10 +343,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
             writer.grants.kept(sender, said, now_ms);
             Answer::Kept
         }
-        Ok(Appended::Conflicting(_)) => {
-            writer.grants.disputed(sender, said.event_id);
-            Answer::Conflicting
-        }
+        Ok(Appended::Conflicting(_)) => Answer::Conflicting,
         Err(_) => Answer::Refused(Why::NotKept),
     }
 }

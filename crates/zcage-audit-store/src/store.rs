@@ -153,6 +153,13 @@ impl Store {
     ///
     /// Its `ingestion.log_position` must be [`next_position`](Store::next_position),
     /// unless the same sender sent it before. Two records are the same when they
+    /// Whether the store has two records of `sender` under this event ID, so
+    /// that neither can be taken for what happened.
+    pub fn disputed(&self, sender: u32, event_id: &str) -> bool {
+        let key = (sender, event_id.to_owned());
+        self.held.get(&key).is_some_and(|all| all.len() > 1)
+    }
+
     /// differ in `ingestion` only.
     pub fn append(&mut self, sender: u32, record: &Value) -> Result<Appended, Error> {
         if self.stopped {

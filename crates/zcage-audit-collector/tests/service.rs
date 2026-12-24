@@ -642,8 +642,20 @@ fn a_decision_under_a_disputed_id_allows_nothing() {
     assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
     assert_eq!(decide(&mut mine, USER, 2, other), Answer::Conflicting);
     assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), REFUSED);
-    // Sending the first again does not settle it.
+    // Sending either again does not settle it, also after a restart.
+    let other = Decision {
+        grant_id: 0x999,
+        ..grant()
+    };
     assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
+    assert_eq!(decide(&mut mine, USER, 2, other), KEPT);
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), REFUSED);
+    drop((mine, helper));
+    collector.stop();
+    let collector = try_start(&folder, patient()).unwrap();
+    let (mut mine, _) = collector.launcher(USER);
+    assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
+    let mut helper = collector.helper();
     assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), REFUSED);
     collector.stop();
 }
