@@ -115,7 +115,7 @@ jobs:
           readelf --program-headers own/image/probe > headers.txt
           if grep -q INTERP headers.txt; then echo 'the probe needs libraries'; exit 1; fi
           (cd own && sha256sum zcage-copy-writer image/probe) > own.sums
-          (cd "$GITHUB_WORKSPACE/target/debug" && sha256sum zcage-helper zcage-sandbox-tests) \
+          (cd "$GITHUB_WORKSPACE/target/debug" && sha256sum zcage-helper zcage-sandbox-tests zcage-seal-test) \
             | cat own.sums - | tee -a "$EVIDENCE/run.txt"
 
       # From here on some commands run as root.
@@ -130,7 +130,7 @@ jobs:
           sudo install -d -m 0755 /opt/zcage
           sudo cp -r --no-preserve=all "$WORK/gvisor" "$WORK/own" /opt/zcage/
           sudo install -m 0644 "$WORK/own.sums" /opt/zcage/own.sums
-          sudo install -m 0755 target/debug/zcage-helper /opt/zcage/zcage-helper
+          sudo install -m 0755 target/debug/zcage-helper target/debug/zcage-seal-test /opt/zcage/
           sudo chmod -R u=rwX,go=rX /opt/zcage
           sudo find /opt/zcage/gvisor /opt/zcage/own -type f -exec chmod 0755 {} +
 

@@ -69,18 +69,24 @@ Root never creates, opens or lists a task file, as SEC-ISO-005 and the condition
 | --- | --- |
 | Folder | Copied. Entry count and depth are capped |
 | Symbolic link | Copied as a link, never followed. It resolves inside the sandbox only |
-| Hard link | Each name is copied as its own file and counted each time |
+| Hard link | Refused if the file also has a name outside the folder. If all its names are inside, each is copied as its own file and counted each time |
 | Socket, pipe or device | The launch is refused and the entry is named. Nothing is left out silently |
-| Mount point inside the tree | Refused |
+| Mount point inside the tree | Refused, [bind mounts too](https://man7.org/linux/man-pages/man2/openat2.2.html) (`RESOLVE_NO_XDEV`) |
 | Unreadable to the caller | Refused |
 | Too large | Refused before the helper is asked, and again by the helper. The preview's cap is set by the profile and limited by the helper's configuration |
 | Changes while copied | The launcher compares size, times and inode before and after each file, and refuses on a difference |
 
 A copy is not a snapshot of one instant. A change that leaves every file's own facts alone, such as a rename between two reads, can give a mix. Records say `not_observed` for the snapshot until ZB-M2 defines a digest rule.
 
+**Hard links, for users.** One file can have several names, in different folders. If a file in the chosen folder also has a name somewhere else, zcage refuses the whole folder and names that file, because it may be one that nobody chose. The system tells only how many names a file has, not where they are, so zcage refuses harmless ones too. Some package managers, build caches and local Git clones make such files. A plain copy of the folder, made with `cp -r`, has none and is accepted.
+
+**Published limit:** this relies on the file system's own count of names. If a file system always reports one name, as some network file systems and those run by an ordinary program may, zcage can't see the name outside and copies the file.
+
 ### 2. The helper
 
 **Recommendation: a socket-activated systemd service, one root instance for each launch.** It is not a setuid program or a `sudo` rule, because both inherit state from the caller: environment, descriptors, limits and terminal.
+
+[The installed helper](zb-m1-helper.md) is the full design, with its threats. It lists where it differs from this section. The text here changes with the part that builds each difference.
 
 - **Authentication.** The kernel gives the caller's user ID on the socket. Only members of a `zcage` group may connect. The list is root-owned.
 - **Messages.** A closed set: `check` (facts that only root can see), `launch`, `list` and `cancel`. An unknown message or member ends the connection.
@@ -184,7 +190,7 @@ The test-only mode is a build feature that no release has, and it refuses to run
 **More limits of S1:**
 
 - If the helper itself dies halfway, its mounts, control groups and processes stay. On GitHub's machines the job's time limit ends them and the machine is thrown away. P5 closes this.
-- If the helper dies while a task runs, the launcher does not report that until the task has closed its output, which may be never. It waits for the output, and the sandbox still holds the other end. It never reports a success. P5 closes this.
+- If the helper dies while a task runs, the launcher says within a few seconds that the result is unknown, and that some output may be missing. It never reports a success. But nothing ends the task then, until P5's units do.
 - It does not remember request IDs, so it would accept the same order twice until the grant expires. P5 closes this.
 - Digests are checked before the first use, in a folder that only root can change. A change by root between the check and the use is not noticed. P6 decides whether to close this.
 - A refusal before the intent record is reported to the launcher and not recorded.
@@ -203,7 +209,7 @@ One pull request each, except S1, which is two. S0 and S1 are the first slice.
 | --- | --- | --- | --- |
 | **P1.** Say what may be added to the policy and request formats without a new version | None | No matrix case | Documents only. Existing refusals of unknown members stay |
 | **P2.** Exit status that survives a short task. The helper opens a connection to the sandbox before the start and [asks on it](../decisions/0001-linux-backend.md#observation-coverage). If that fails its tests: an idle first process with `runsc exec`, with every GV setting rechecked. A second container under `--no-root-container` is out, because its file server could not be checked before the start (GV22) | S1 | No matrix case by itself. P8 depends on it | A task that ends at once, with a helper that asks 10 seconds late on purpose, and 1,000 times on both CPUs, with no unknown status. A killed Sentry gives unknown, never success. So does every answer that is not whole and valid. For the fallback also: a workload that kills or imitates the first process gains no false success. If neither way keeps the status, the piece stops and goes back to the squad lead. SEC-PLAT-006 is not weakened |
-| **P3.** Copies in full: links, hard links, special files, mounts, caps, changing inputs | S1 | SEC-PLAT-004, SEC-FS-001 | Each row of the table above. A link out of scope, another alias, a path swapped between check and open. A hostile stream with `..`, an absolute name, or a link followed by a child. A held writable handle makes the remount fail. Writes to scratch succeed up to its size and fail past it |
+| **P3.** Copies in full: links, hard links, special files, mounts, caps, changing inputs | S1 | SEC-PLAT-004, SEC-FS-001 | Each row of the table above. A link out of scope, another alias (a hard link to a file outside), a path swapped between check and open, and the granted folder swapped before the copy. A hostile stream with `..`, an absolute name, or a link followed by a child. A held writable handle makes the remount fail. Writes to scratch succeed up to its size and fail past it |
 | **P4.** Audit collector, store and completeness check | S1 | SEC-AUD-002, SEC-AUD-004, SEC-AUD-005, SEC-AUD-008, SEC-CFG-002 | The owner and the workload cannot alter the store. A duplicate is one event. A gap, a removed closing record and a removed tail are reported. An unknown format is left unchanged and nothing starts. Sink loss before and after dispatch. Conflicting fixture metadata leaves the trusted fields unchanged and reported intent labelled. A producer stopped without a clean close leaves its session incomplete. Another user's read is refused and recorded. An intent with no allowing decision, or one from another user or for another request, is refused. **Published limits:** the identities that can still alter the store (root, and groups or capabilities equal to it), and that a cut at the end of a collector session, and an older copy of the whole store, leave no trace |
 | **P5.** Installed helper: socket, caller checks, units, ID ranges, crash and boot cleanup, which also has to find the mounts of GV21. **Separate security review** | S1, P4 | SEC-ISO-005, SEC-AUTH-002, SEC-FS-002, SEC-AUD-005 | An unlisted user and the workload are refused. An unknown message, a path, an extra member. Non-root cannot write binaries or configuration. Kill the launcher, the helper and the collector. When the helper is killed, the launcher reports the loss within a limited time. Simulated restart. Trace of opens. Trace of every process and every change of rights, from the helper's first action to the end of teardown. Two sessions with the same name are told apart. A request ID used before is refused. A list and a stop after the program that started zcage is gone, with the launcher still running. A stop by another user and for an ID without a record answers unknown and stops nothing. A repeated stop changes nothing |
 | **P6.** Preflight, backend selector, reviewed artifact list, preview root image | P5 | SEC-PLAT-002, SEC-PLAT-003, SEC-ISO-001, SEC-GOV-005 | A dependency whose digest differs from its pin fails the build. A kernel that refuses `noswap` is refused by that name. The helper's `check` operation tries the mount in a mount namespace of its own. Without the helper, `noswap` is "not checked" and the profile is `unknown`, never `available`. Passing is no claim that an untested system is supported. For `runsc` and the image on both CPUs: altered, unlisted publisher, withdrawn, below minimum, replaced after verification, wrong CPU. A missing controller or backend refuses with its name and starts nothing |

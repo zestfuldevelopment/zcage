@@ -135,14 +135,14 @@ fn nothing_is_written_through_a_link() {
         file(s, "x", false, b"x");
         s.leave().unwrap();
     });
-    assert_eq!(write(&into, &["9", "9"], &through), FAILED);
+    assert_eq!(write(&into, &["9", "9"], &through), REFUSED);
     let over = stream(|s| {
         s.link(name("m"), Target::new(b"../other/y").unwrap())
             .unwrap();
         file(s, "m", false, b"x");
     });
     fs::remove_file(into.join("l")).unwrap();
-    assert_eq!(write(&into, &["9", "9"], &over), FAILED);
+    assert_eq!(write(&into, &["9", "9"], &over), REFUSED);
     assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
 }
 

@@ -1,0 +1,66 @@
+//! SEC-RES-002, SEC-ISO-005: no limit is shorter than what can happen inside it,
+//! and a socket is given up at its deadline.
+
+use std::time::Duration;
+use zcage_protocol::time::*;
+
+#[test]
+fn each_limit_is_longer_than_everything_inside_it() {
+    let table: &[(&str, Duration, &[Duration])] = &[
+        // The sandbox and the writer are ended, one after the other.
+        ("CLEAN", CLEAN, &[EMPTY, DELETE, EMPTY]),
+        ("TO_GREETING", TO_GREETING, &[GREETING]),
+        ("TO_INPUT", TO_INPUT, &[MESSAGE, OTHER, CLEAN]),
+        (
+            "TO_READY",
+            TO_READY,
+            // The writer's group is ended before the copies are sealed.
+            &[COPY, EMPTY, CREATE, READY, QUESTION, OTHER, CLEAN],
+        ),
+        // One of the first two: it ends by itself, or is ended at its limit.
+        ("AFTER_TASK", AFTER_TASK, &[GONE, EMPTY, OTHER, CLEAN]),
+    ];
+    for (name, outer, inside) in table {
+        let sum: Duration = inside.iter().sum();
+        assert!(*outer > sum, "{name} is {outer:?}, and inside is {sum:?}");
+    }
+}
+
+#[cfg(unix)]
+mod sockets {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+    use std::thread::{sleep, spawn};
+    use std::time::Instant;
+
+    const SHORT: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn a_slow_sender_does_not_move_the_deadline() {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let sender = spawn(move || {
+            while theirs.write_all(b"x").is_ok() {
+                sleep(SHORT / 10);
+            }
+        });
+        let since = Instant::now();
+        let mut whole = [0; 1000];
+        let read = Until::new(&ours, since + SHORT).read_exact(&mut whole);
+        assert!(read.is_err());
+        assert!(since.elapsed() < SHORT * 5, "{:?}", since.elapsed());
+        drop(ours);
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn a_side_that_takes_nothing_is_given_up() {
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        let since = Instant::now();
+        let sent = Until::new(&ours, since + SHORT).write_all(&vec![0; 8 << 20]);
+        assert!(sent.is_err());
+        assert!(since.elapsed() < SHORT * 5, "{:?}", since.elapsed());
+        // Afterwards nothing is even tried.
+        assert!(Until::new(&ours, since).read(&mut [0]).is_err());
+    }
+}

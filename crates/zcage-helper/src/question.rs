@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
+use zcage_protocol::time::left;
 
 /// `ContMgrWait` in `runsc/boot/sentryapi/controller.go`.
 const METHOD: &str = "containerManager.Wait";
@@ -128,18 +129,18 @@ impl Question {
     /// One question and its answer. `None` if there is no whole answer in time.
     fn ask(&mut self, deadline: Instant) -> io::Result<Option<Value>> {
         let question = json!({ "method": METHOD, "arg": self.id }).to_string();
-        let Some(left) = left(deadline) else {
+        let Some(time) = left(deadline) else {
             return Ok(None);
         };
-        self.stream.set_write_timeout(Some(left))?;
+        self.stream.set_write_timeout(Some(time))?;
         self.stream.write_all(question.as_bytes())?;
         let mut said = Vec::new();
         let mut part = [0; 4096];
         loop {
-            let Some(left) = self::left(deadline) else {
+            let Some(time) = left(deadline) else {
                 return Ok(None);
             };
-            self.stream.set_read_timeout(Some(left))?;
+            self.stream.set_read_timeout(Some(time))?;
             // Handles that come with it are never taken, so the kernel drops them.
             let read = match self.stream.read(&mut part) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -161,13 +162,6 @@ impl Question {
     }
 }
 
-/// The time until `deadline`, or `None` after it. A time-out of zero would mean
-/// none at all.
-fn left(deadline: Instant) -> Option<Duration> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    (!left.is_zero()).then_some(left)
-}
-
 /// The beginning of an answer, for the log.
 fn short(answer: &Value) -> String {
     let text = answer.to_string();
@@ -179,6 +173,7 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
     use std::thread::{JoinHandle, sleep, spawn};
+    use std::time::Duration;
 
     const REFUSED: &str =
         r#"{"success":false,"err":"container \"abc\" not started","result":null}"#;

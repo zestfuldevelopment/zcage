@@ -5,12 +5,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use zcage_protocol::time::EMPTY;
 
 /// Where the control groups are mounted.
 pub const ROOT: &str = "/sys/fs/cgroup";
 /// `runsc` needs `io`, although no I/O limit is set yet.
 const CONTROLLERS: &str = "+cpu +memory +pids +io";
-const EMPTY_WITHIN: Duration = Duration::from_secs(10);
 
 /// One control group that this helper made, or that `runsc` made for it.
 #[derive(Debug)]
@@ -76,7 +76,7 @@ impl Group {
         if !self.exists() {
             return Ok(());
         }
-        let deadline = Instant::now() + EMPTY_WITHIN;
+        let deadline = Instant::now() + EMPTY;
         // Again and again: the kernel passes over a process whose first thread is
         // already being ended (`__cgroup_kill`). From its source, that is also so
         // while a process starts itself again from another thread, and lives on.

@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -18,10 +18,10 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_authorize::{Profile, Resource, Store, authorize};
-use zcage_launcher::helper::{End, Output, launch, receive};
+use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
-use zcage_protocol::message::{Ask, Launch, Limits, Reply, write_ask};
+use zcage_protocol::message::{Ask, Launch, Left, Limits, Reply, write_ask};
 use zcage_sandbox_tests::running::{Process, is_zombie};
 use zcage_sandbox_tests::trace::{Controls, Task, Trace};
 
@@ -30,7 +30,7 @@ pub type Outcome<T> = Result<T, String>;
 pub const INSTALLED: &str = "/opt/zcage";
 const HELPER: &str = "/opt/zcage/zcage-helper";
 /// Only root can change this folder, as the helper asks.
-const MEETING: &str = "/run/zcage-tests";
+pub const MEETING: &str = "/run/zcage-tests";
 const GROUPS: &str = "/sys/fs/cgroup/zcage";
 /// The trace covers files in memory, so the originals are there as well.
 const MEMORY: &str = "/dev/shm";
@@ -158,10 +158,7 @@ impl Machine {
         self.count += 1;
         let socket = format!("{MEETING}/{}", self.count);
         let log = self.out.join(format!("helper-{}.txt", self.count));
-        let hosted = std::env::var("RUNNER_ENVIRONMENT").unwrap_or_default();
-        let hosted = format!("RUNNER_ENVIRONMENT={hosted}");
-        let actions = std::env::var("GITHUB_ACTIONS").unwrap_or_default();
-        let actions = format!("GITHUB_ACTIONS={actions}");
+        let [hosted, actions] = hosted();
         let mut words = before.to_vec();
         words.extend(["env", "-i", &hosted, &actions, HELPER, &socket]);
         words.extend(&self.trial);
@@ -194,11 +191,16 @@ impl Machine {
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
         let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
-        let mut order = message(&order, fresh_id()?, command, asked.limits)
+        let mut asks = message(&order, fresh_id()?, command, asked.limits)
             .map_err(|why| format!("not asked: {why:?}"))?;
-        (asked.change)(&mut order);
-        let folder = at("the folder", File::open(asked.folder))?;
-        Ok((order, folder))
+        (asked.change)(&mut asks);
+        (asked.meanwhile)()?;
+        // The handle that was checked, and never the path again.
+        let [input] = order.inputs() else {
+            return Err("not one input".to_owned());
+        };
+        let folder = at("the folder", input.directory().try_clone_to_owned())?;
+        Ok((asks, folder.into()))
     }
 
     /// One whole launch. `look` is called while the sandbox exists and nothing in
@@ -215,8 +217,9 @@ impl Machine {
         look: impl FnOnce(),
         running: impl FnOnce() + Send,
     ) -> Outcome<Ran> {
-        let helper = self.helper(asked.before)?;
+        // First, because the helper waits only a short time for a greeting.
         let (order, folder) = self.order(asked)?;
+        let helper = self.helper(asked.before)?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let output = Output {
             stdout: Watched {
@@ -226,11 +229,22 @@ impl Machine {
             stderr: &mut stderr,
         };
         let stream = at("the socket", helper.stream.try_clone())?;
-        let end = launch(stream, order, folder.as_fd(), output, || {
+        let Told {
+            end,
+            left,
+            output_whole,
+        } = launch(stream, WAITS, order, folder.as_fd(), output, || {
             look();
             Ok(())
         });
         let (log, status, records) = helper.finish()?;
+        want(output_whole, "the output was not read to its end")?;
+        // `All::after` looks for itself.
+        let nothing = left == Some(Left::NOTHING);
+        want(
+            nothing,
+            format!("{end:?}, and it was told {left:?} is left"),
+        )?;
         let ran = Ran {
             end,
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -356,6 +370,8 @@ pub struct Asked<'a> {
     /// Goes in front of the helper's own command.
     pub before: &'a [&'a str],
     pub change: fn(&mut Launch),
+    /// Done after the folder was authorized and before anything in it is read.
+    pub meanwhile: &'a dyn Fn() -> Outcome<()>,
 }
 
 impl<'a> Asked<'a> {
@@ -366,6 +382,7 @@ impl<'a> Asked<'a> {
             limits: LIMITS,
             before: &[],
             change: |_| (),
+            meanwhile: &|| Ok(()),
         }
     }
 }
@@ -418,10 +435,22 @@ impl Helper {
         at("the socket", write_ask(&mut &self.stream, ask))
     }
 
+    pub fn greet(&self) -> Outcome<()> {
+        greet(&self.stream, Instant::now() + PATIENCE).map_err(|end| format!("{end:?}"))
+    }
+
+    pub fn hear(&self) -> Outcome<(Reply, Vec<OwnedFd>)> {
+        at(
+            "the reply",
+            receive(&self.stream, Instant::now() + PATIENCE),
+        )
+    }
+
     /// Asks for `order` and returns where its input goes.
     pub fn ask(&self, order: Launch) -> Outcome<File> {
+        self.greet()?;
         self.say(&Ask::Launch(Box::new(order)))?;
-        let (reply, mut handles) = at("the reply", receive(&self.stream))?;
+        let (reply, mut handles) = self.hear()?;
         want(reply == Reply::SendInput, format!("{reply:?}"))?;
         want(handles.len() == 1, "not one handle")?;
         Ok(File::from(handles.remove(0)))
@@ -633,6 +662,14 @@ pub fn task(folder: &Path, copies: Option<(u32, u32)>) -> Outcome<Task> {
         }
     }
     Ok(task)
+}
+
+/// What says to a program that this is a GitHub-hosted machine, for `env -i`.
+pub fn hosted() -> [String; 2] {
+    ["RUNNER_ENVIRONMENT", "GITHUB_ACTIONS"].map(|name| {
+        let value = std::env::var(name).unwrap_or_default();
+        format!("{name}={value}")
+    })
 }
 
 pub fn fresh_id() -> Outcome<u128> {
