@@ -998,6 +998,45 @@ fn an_intent_without_room_is_not_the_65th_and_is_given_up() {
     collector.stop();
 }
 
+/// SEC-RES-004: there is room again when an open launch ends, so a `busy` is no
+/// refusal by a limit and is counted for nobody.
+#[test]
+fn what_is_refused_as_busy_is_counted_for_nobody() {
+    let folder = installed();
+    let collector = Start::new(2).on(&folder);
+    assert_eq!(rooms_left(&collector, USER, 100), (ROOMS, BUSY));
+    collector.stop();
+    let file = on_file(&folder);
+    let members = file["members"].as_array().unwrap();
+    assert!(!members.is_empty());
+    for member in members {
+        assert_eq!(member["counted"]["launches"], 0, "{member}");
+    }
+}
+
+/// SEC-RES-004: a change that could not be written is in the next writing of the
+/// file of usage, also if nothing changes after it.
+#[test]
+fn a_change_that_could_not_be_written_is_written_later() {
+    let folder = installed();
+    let start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let file = usage(&folder).join("usage");
+    let in_the_way = usage(&folder).join("usage.new");
+    let collector = start.on(&folder);
+    fs::create_dir(&in_the_way).unwrap();
+    let before = fs::read(&file).unwrap();
+    send(&collector, USER, 1, 5);
+    // Many times over, each of which fails.
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(fs::read(&file).unwrap(), before);
+    fs::remove_dir(&in_the_way).unwrap();
+    until(|| fs::read(&file).unwrap() != before);
+    collector.stop();
+}
+
 /// An intent whose evidence is `bytes` long before it is encrypted.
 fn evidence_of(user: u32, decision: u128, bytes: usize) -> Event {
     let mut event = intended(user, decision);
