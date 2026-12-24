@@ -1,0 +1,193 @@
+== dash
+src/a.json
+src/a.py
+src/f1.txt
+src/f2.txt
+src/f3.txt
+src/l
+3
+line 1
+-- 0
+== bash
+6
+1c1
+< line 1
+---
+> line 2
+hi
+t
+-- 0
+== look
+a.json
+a.py
+f1.txt
+f2.txt
+f3.txt
+l
+line 1
+TODO fix
+2 src/f1.txt
+16 regular file
+/tmp/work/src/f1.txt
+/tmp/work/src/f1.txt
+16	src/f1.txt
+./src/f1.txt
+./src/f2.txt
+./src/f3.txt
+/tmp/work
+b
+a
+-- 0
+== change-text
+line 1
+TODO fix
+line 1
+TODO fix
+l
+T
+LINE 1
+TODO FIX
+0000000   l   i   n   e       1  \n   T   O   D   O       f   i   x  \n
+0000020
+TODO fix
+line 1
+     1	line 1
+     2	TODO fix
+line 1
+comm: file 1 is not in sorted order
+TODO fix
+	line 2
+comm: file 2 is not in sorted order
+	TODO fix
+comm: input is not in sorted order
+line 1 2
+TODO fix fix
+line 1	line 2
+TODO fix	TODO fix
+TODO fix
+line 2
+705ae5d755e243f257aff75d7347f6acc4c0212f850d91fe8dad84845686003b  src/f1.txt
+d1eecda93820dbbebf22658f122fcfae  src/f1.txt
+-- 0
+== small
+1970-01-01
+1000
+Linux
+TZ=UTC0
+1
+2
+3
+2
+line
+line 1 TODO fix
+src/f1.txt src/f2.txt differ: byte 6, line 1
+line 1
+TODO fix
+0
+124
+-- 0
+== write
+row 1
+TODO fix
+a
+17 600
+10 644
+2
+-- 0
+== pack
+src/
+src/a.json
+src/a.py
+src/f1.txt
+src/f2.txt
+src/f3.txt
+src/l
+0
+-- 0
+== text
+src/f1.txt:2:TODO fix
+src/f2.txt:2:TODO fix
+src/f3.txt:2:TODO fix
+TODO fix
+1
+fix
+line 1
+--- a
++++ b
+@@ -1,2 +1,2 @@
+-line 1
++line 2
+ TODO fix
+TODO fix
+line 1
+TODO fix
+-- 0
+== jq
+[1,2]
+-- 0
+== rg
+src/f1.txt:TODO fix
+src/f2.txt:TODO fix
+src/f3.txt:TODO fix
+src/a.json
+src/a.py
+src/f1.txt
+src/f2.txt
+src/f3.txt
+TODO fix
+-- 0
+== git
+one
+27e560cb5005b37e405b9658c5e14c61223157bc
+ M src/f1.txt
+diff --git a/src/f1.txt b/src/f1.txt
+index 7769e8d..87f7a02 100644
+--- a/src/f1.txt
++++ b/src/f1.txt
+@@ -1,2 +1,3 @@
+ line 1
+ TODO fix
++more
+^27e560c 1) line 2
+^27e560c 2) TODO fix
+src/f1.txt:TODO fix
+src/f2.txt:TODO fix
+src/f3.txt:TODO fix
+src/a.json
+src/a.py
+src/f1.txt
+src/f2.txt
+src/f3.txt
+src/l
+040000 tree 51f6f9bff1bdf20ba87159ea27011f4fa9afc7e4	src
+7
+1
+ M src/f1.txt
+-- 0
+== python
+6 6
+b'line 2\nTODO fix\n'
+CompletedProcess(args='echo $((1 + 1)); exit 3', returncode=3, stdout=b'2\n', stderr=b'')
+0
+[(1,)]
+b'line'
+ca978112 [1]
+-- 0
+== python-file
+{"a": 1}
+-- 0
+== python-processes
+fork [1, 4, 9]
+spawn [1, 4, 9]
+forkserver [1, 4, 9]
+-- 0
+== node
+6 16
+12
+line 2
+TODO fix
+
+1
+7
+16
+-- 0

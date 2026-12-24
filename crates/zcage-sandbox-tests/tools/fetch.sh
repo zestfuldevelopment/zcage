@@ -42,4 +42,24 @@ while read -r _ name _; do
     esac
 done < "$from/list"
 ln -s mawk "$image/usr/bin/awk"
+
+# The helper checks each file of a root image by its digest and refuses a link. So a
+# copy takes the place of each link, and what no tool here needs goes: documents,
+# settings, and the 139 more names of git.
+rm -r "$image/bin" "$image/lib" "$image/usr/share" "$image/usr/sbin" "$image/etc" "$image/var"
+find "$image/usr/lib/git-core" -type l -delete
+find "$image" -xtype l ! -path "$image/lib64" -delete
+find "$image/usr" -type l | while read -r link; do
+    cp -L "$link" "$image/copy"
+    mv -f "$image/copy" "$link"
+done
+# Programs name these two by a fixed path: the shell, and what loads the libraries.
+mkdir "$image/bin" "$image/lib"
+cp "$image/usr/bin/sh" "$image/bin/sh"
+case $cpu in
+arm64) cp "$image/usr/lib/ld-linux-aarch64.so.1" "$image/lib/" ;;
+amd64) rm "$image/lib64"; mkdir "$image/lib64"; cp "$image/usr/lib64/ld-linux-x86-64.so.2" "$image/lib64/" ;;
+esac
+[ -z "$(find "$image" -type l)" ] || fail 'a link is left in the image'
 mkdir "$image/proc" "$image/dev" "$image/sys" "$image/tmp" "$image/in"
+echo "image: $(find "$image" -type f | wc -l) files, $(du -sm "$image" | cut -f1) MB"

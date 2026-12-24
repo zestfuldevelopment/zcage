@@ -62,6 +62,7 @@ The older forms that no tool used stay on the list for programs with another C l
 
 - **`clone3` is left out and gets `ENOSYS`.** Its flags are in memory, where a filter cannot look. The C library then uses `clone`, as it does under Docker's list.
 - **This closes a gap.** Today's short list refuses `unshare`, but not `clone` with `CLONE_NEWUSER`. By its source, gVisor lets a task make a user namespace that way. It would stay inside the sandbox. We have not tried it there.
+- **`0x80` in the mask** is `CLONE_NEWTIME` for `unshare` and `clone3`. In `clone` this bit belongs to the signal at the child's end, and no signal has such a number. Refusing it costs nothing.
 - **Measured values:** `clone` without a namespace, `socket` with `AF_UNIX`, `prctl` with `PR_SET_NAME`, and `ioctl` with `TCGETS`, `TIOCGWINSZ`, `TIOCGPGRP`, `FIONBIO` and `FIOCLEX`. `ioctl` with `FICLONE` was measured too and is refused: `cp` then copies in the ordinary way.
 - **`socket` allows only what the tools used.** Without IPv4, IPv6 and netlink a task cannot reach most of gVisor's network code. A program that serves something on its own loopback does not work.
 - **The order of the rules matters.** For each of these four calls, the rule that allows comes first, and one without a condition that refuses comes after it. This works because `runsc` takes the first rule that matches ([`syscallActions` and `buildProgram`](https://github.com/google/gvisor/blob/release-20261222.0/runsc/specutils/seccomp/seccomp.go)). In the other order the call would always be refused. Other runtimes may read the rules differently, so this holds for the pinned `runsc` only.
@@ -121,7 +122,7 @@ zcage does not record a refused call, so an owner does not learn of an attempt.
 
 1. The list says for each name which CPUs have it, and the helper sends only the names of its own CPU.
 2. A file with gVisor's names and numbers for the pinned version lies in the tests. A test fails if an allowed name is not in it for that CPU, or if gVisor has no support for it there. The names that are refused with `EPERM` have to be in it too. The file names its version, and a test compares that with the pinned `runsc`.
-3. In the sandbox tests, `runsc`'s log may have no line about a name that it ignored.
+3. The warning can't be read: `runsc` [drops its log](https://github.com/google/gvisor/blob/release-20261222.0/runsc/cli/cli.go) unless it gets a flag for debugging, and the helper gives it none (GV14). So the case `run.calls-every` makes each call that gVisor knows once, inside the sandbox, and compares the answer with the list. A skipped name would answer differently.
 4. A new `runsc` needs a new file, and its difference shows in the review.
 
 A call that a later Linux or gVisor adds is not on the list, so it gets `ENOSYS`.
@@ -138,15 +139,14 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 
 **Without root:** for each call that gVisor knows, a test asks the finished specification what the task would get, in the way that `runsc` reads it, and compares that with the list. Each rule and each name taken out, a default of "allow", a missing list and a swapped order of the rules for one call fail it. The tables of this page and the measured calls are compared with the list too.
 
-**In the sandbox, on both CPUs, in the first process and in its child:**
+**In the sandbox, on both CPUs.** The cases are in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt):
 
-- `/proc/self/status` says `Seccomp: 2`, `NoNewPrivs: 1` and no capability. The values are kept with the run.
-- An allowed call works.
-- These fail with their own error: `mknodat` for a pipe and `clone` with `CLONE_NEWUSER` (`EPERM`), `memfd_create` (`ENOSYS`), `socket` with `AF_INET`, `AF_INET6` and `AF_NETLINK` (`EAFNOSUPPORT`), an `ioctl` and a `prctl` that are not allowed. gVisor would answer most of them otherwise, so the case shows the filter and not a missing call.
-- With the upper 32 bits set, an allowed `ioctl` still works and a refused `socket` family stays refused.
-- Each tool named above gives its normal result.
-- One launch with a real tool and its libraries has a trace of opens, like the [other traces](../decisions/0001-linux-backend.md#what-is-shown-so-far) (SEC-ISO-005).
-- Once, with the old short list: whether `clone` with `CLONE_NEWUSER` really worked. The result goes into this page.
+- **`run.calls-settings`:** `/proc/self/status` of the first process and of its child says `Seccomp: 2`, `NoNewPrivs: 1`, user 1000, no group and no capability. The values are kept with the run.
+- **`run.calls-named`,** in the same two processes: calls on the list work. These fail with their own error: `mknodat` for a pipe and `clone` with each namespace (`EPERM`), `memfd_create` and `clone3` (`ENOSYS`), `socket` for IPv4, IPv6, netlink and packets (`EAFNOSUPPORT`), `ioctl` with `FIOASYNC` (`ENOTTY`) and `prctl` with `PR_SET_DUMPABLE` (`EINVAL`). gVisor would answer most of them otherwise, so the case shows the filter and not a missing call. With the upper 32 bits of the argument set, every answer stays the same.
+- **`run.calls-every`:** each call that gVisor knows is made once, with arguments that can do nothing. An allowed one may fail in its own way, but not with `ENOSYS`.
+- **`run.tools`:** each tool named above prints exactly its normal output.
+- **`trace.tool`:** a launch of Python with its libraries has a trace of opens, like the [other traces](../decisions/0001-linux-backend.md#what-is-shown-so-far) (SEC-ISO-005).
+- **`host.while-running`:** from outside, each process of the sandbox has a network with loopback only.
 
 ### The image with the tools
 

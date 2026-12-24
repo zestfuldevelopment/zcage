@@ -20,6 +20,8 @@ mod inputs;
 mod machine;
 #[cfg(target_os = "linux")]
 mod statuses;
+#[cfg(target_os = "linux")]
+mod tools;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

@@ -28,13 +28,20 @@ status.many                 20 of 20 tasks that end at once with different statu
 run.reads-copies            every input file arrives with its content, and nothing else is in /in
 run.copy-write-refused      no copy can be changed, opened up, renamed or removed, and none added
 run.root-write-refused      nothing can be made in /
-run.no-network              loopback is the only interface, and TCP and UDP to the outside are refused
+run.no-network              loopback is the only interface. **The call filter** refuses TCP and UDP before the network is asked, with EAFNOSUPPORT. Not enough for SEC-NET-001
 run.fork-limit              processes are refused at the limit
 run.environment-exact       PATH and HOME are the whole environment, and the arguments are the order's
 run.tmp-size                all of /tmp can be written but for part of a page, and nothing past its size
 run.system-call-refused     a named pipe in /tmp is refused, so the call filter is in force
 run.exit-status             the probe's own status is reported
 run.original-unchanged      the user's folder is as before: names, content, modes and times
+
+# The list of system calls, with an image that holds real tools (SEC-ISO-003). The
+# list itself is in src/calls.rs and is reviewed like this file.
+run.calls-settings          the first process and its child: user 1000, no group, no right in any set, no way to gain one, and a filter
+run.calls-named             the same two: calls on the list work. Others fail with the error of the list, which gVisor alone would not give for most. The upper half of an argument changes nothing
+run.calls-every             each call that gVisor knows, asked once: let in or refused as on the list. So `runsc` skipped no name
+run.tools                   each tool of the design prints exactly its normal output, in tools-expected.txt
 
 # What a task gets of the user's folder, and what is refused (SEC-PLAT-004,
 # SEC-FS-001). The user's files are the same after each launch. Where the launcher
@@ -54,7 +61,7 @@ host.copies-bounded         the most links with the longest targets fit the moun
 host.streams-apart          no message of runsc is in the workload's output
 host.writer-limits          the writer is in its control group with its limits before it gets input
 host.identities             each process has the user and rights that were planned
-host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace and call filter
+host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace, call filter and a network with loopback only
 host.groups-empty           no process of the launch has a supplementary group
 host.records-valid          the audit check accepts every record, in order, for each ending
 
@@ -93,6 +100,7 @@ trace.unreadable-file       the same, when the launcher stops at a file that onl
 trace.folder-replaced       the same, when another folder takes the granted one's place. Both folders count
 trace.launcher-gone         the same, when the launcher goes away before the start
 trace.time-limit            the same, when the time limit ends the task
+trace.tool                  the same, for Python with its libraries, from the image with the tools
 
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc
