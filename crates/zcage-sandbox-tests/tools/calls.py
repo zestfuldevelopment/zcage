@@ -81,11 +81,18 @@ def once(name, number):
     reader, writer = os.pipe()
     child = os.fork()
     if child == 0:
+        # A group of its own, so that what it starts ends with it.
+        os.setpgid(0, 0)
         arguments = [(1 << 64) - 1] * 6
         if name == "futex":
             # Wake one. An operation that does not exist is answered with ENOSYS.
             arguments = [ctypes.pointer(ctypes.c_int(0)), 1, 1, 0, 0, 0]
         os.write(writer, f"{ask(number, *arguments)[0]}\n".encode())
+        if name == "vfork":
+            # This is the new process, on the stack of the other one, which goes on
+            # only when this one ends. It would find its stack changed. So this one
+            # stays until both are killed.
+            signal.pause()
         os._exit(0)
     os.close(writer)
     if select.select([reader], [], [], 3)[0]:
@@ -94,7 +101,7 @@ def once(name, number):
         answer = "waits"
     os.close(reader)
     try:
-        os.kill(child, signal.SIGKILL)
+        os.killpg(child, signal.SIGKILL)
     except ProcessLookupError:
         pass
     os.waitpid(child, 0)

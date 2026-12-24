@@ -23,7 +23,7 @@ Every call on our list is also on both runtimes' lists, and gVisor has it, some 
 
 **The measurement:** `strace -f` on ARM64 with Ubuntu 24.04, without root, on made-up files: dash 0.5.12, bash 5.2, coreutils 9.4, grep, sed, awk, diff, find, tar, gzip, jq 1.7, perl 5.38, ripgrep 14.1, git 2.43, Python 3.12 and Node 26.14. They used 114 calls. With the tools of the test image it was the same, and `mremap` in some runs. Then the same commands ran with this list as a filter of the Linux kernel. All gave the same results, apart from times, disk use and the order of parallel output.
 
-**What that does not show:** gVisor was not involved, and the list as a filter ran on ARM64 only. The sandbox cases have to show both.
+**What that does not show:** gVisor was not involved, and the list as a filter ran on ARM64 only. The [sandbox cases](#tests) show both.
 
 ## The list
 
@@ -61,7 +61,7 @@ The older forms that no tool used stay on the list for programs with another C l
 | `prctl` | Name, parent-death signal, and reading the state: `PR_SET_NAME`, `PR_GET_NAME`, `PR_SET_PDEATHSIG`, `PR_GET_PDEATHSIG`, `PR_GET_DUMPABLE`, `PR_GET_SECCOMP`, `PR_CAPBSET_READ`, `PR_GET_NO_NEW_PRIVS`. Also `PR_SET_NO_NEW_PRIVS`, which is on already | `EINVAL` |
 
 - **`clone3` is left out and gets `ENOSYS`.** Its flags are in memory, where a filter cannot look. The C library then uses `clone`, as it does under Docker's list.
-- **This closes a gap.** Today's short list refuses `unshare`, but not `clone` with `CLONE_NEWUSER`. By its source, gVisor lets a task make a user namespace that way. It would stay inside the sandbox. We have not tried it there.
+- **This closes a gap. With the short list before this one, a task really could make a user namespace,** with `clone` and `CLONE_NEWUSER`: seen on both CPUs in [run 51505470630](https://github.com/zestfuldevelopment/zcage/actions/runs/51505470630), which had that list once more. The list refused only `unshare`. Such a namespace is gVisor's own and stays inside the sandbox. In it a task has rights that it otherwise never gets, and so reaches more of gVisor's code.
 - **`0x80` in the mask** is `CLONE_NEWTIME` for `unshare` and `clone3`. In `clone` this bit belongs to the signal at the child's end, and no signal has such a number. Refusing it costs nothing.
 - **Measured values:** `clone` without a namespace, `socket` with `AF_UNIX`, `prctl` with `PR_SET_NAME`, and `ioctl` with `TCGETS`, `TIOCGWINSZ`, `TIOCGPGRP`, `FIONBIO` and `FIOCLEX`. `ioctl` with `FICLONE` was measured too and is refused: `cp` then copies in the ordinary way.
 - **`socket` allows only what the tools used.** Without IPv4, IPv6 and netlink a task cannot reach most of gVisor's network code. A program that serves something on its own loopback does not work.
@@ -161,6 +161,5 @@ The ordinary user downloads them, checks each digest and unpacks them, all with 
 
 - **Python's process pools don't work** (`multiprocessing.Pool` and its locks), and the list is not the reason. They need a file in `/dev/shm`. gVisor makes that folder for its root only, and zcage mounts nothing there: `Permission denied`, seen in [run 51504389468](https://github.com/zestfuldevelopment/zcage/actions/runs/51504389468). A second place that a task can write to is a decision about the mounts. Python's processes with pipes work.
 - The list was measured with a few commands. Another tool, or another option of the same tool, may need a call that is not on it. It then fails with an error that names no reason.
-- On x86-64 the list was compared with what the tools used, and has not run as a filter yet.
 - The filter sees numbers and arguments, not paths. What a path may reach is the mounts' matter.
 - The helper's and `runsc`'s own calls on the host are not part of this.
