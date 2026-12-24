@@ -327,7 +327,8 @@ impl Machine {
     pub fn order(asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
         // As the launcher does: nothing is decided for a launch that there is no
         // room to record.
-        launchers()?.room()?;
+        let room = launchers().and_then(|ours| ours.room());
+        room.map_err(|why| format!("no room: {why:?}"))?;
         // As the launcher does: the decision is with the collector before the
         // helper is asked for anything.
         Machine::order_after(asked, |order| {

@@ -485,8 +485,10 @@ fn recorded(ran: &Ran, stored: &[Value], digest: &str) -> Outcome<()> {
     let named = of_the_task.map(|r| &r["why"]["policy_revision"]);
     let named: Vec<&Value> = named.filter(|v| v["status"] == "present").collect();
     let same = named.iter().all(|v| v["value"] == json!(wanted));
+    // Every decision has one: without it the helper's records would be enough.
+    let each = |d: &&Value| d["why"]["policy_revision"]["value"] == json!(wanted);
     want(
-        !decided.is_empty() && named.len() >= 2 && same,
+        !decided.is_empty() && decided.iter().all(each) && named.len() >= 2 && same,
         format!("{} decisions, {named:?}, not {wanted}", decided.len()),
     )
 }
