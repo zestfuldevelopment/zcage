@@ -1,0 +1,53 @@
+name: measure-calls
+
+# One measurement for ZCAG-79 (SEC-ISO-003): which system calls the tools of the
+# tests make with Ubuntu's security updates, on both CPUs. No root, no sandbox, nothing is installed. It is on a branch
+# of its own and not part of any pull request.
+on:
+  push:
+    branches: [zcag-79-measure]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cpu: amd64 }
+          - { os: ubuntu-24.04-arm, cpu: arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Clone
+        run: |
+          git init --quiet .
+          git -c credential.helper= fetch --quiet --depth 1 \
+            "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Fetch the tools
+        run: |
+          test "$(id -u)" != 0
+          time crates/zcage-sandbox-tests/tools/fetch.sh ${{ matrix.cpu }} "$RUNNER_TEMP/downloads" "$RUNNER_TEMP/image"
+      - name: Measure
+        run: |
+          M="$RUNNER_TEMP/measured"
+          crates/zcage-sandbox-tests/tools/measure.sh "$M" "$RUNNER_TEMP/image" | tee "$RUNNER_TEMP/ends.txt"
+          mv "$RUNNER_TEMP/ends.txt" "$M/ends.txt"
+          { echo "commit $GITHUB_SHA"; uname -srm; . /etc/os-release; echo "$PRETTY_NAME"; } | tee "$M/run.txt"
+          tail -n 2 "$M"/tr/*.err
+          cat "$M/calls.txt" "$M/arguments.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: measured-calls-${{ matrix.cpu }}
+          path: |
+            ${{ runner.temp }}/measured/*.txt
+            ${{ runner.temp }}/measured/tr
+          if-no-files-found: error
+          retention-days: 90
