@@ -122,26 +122,52 @@ struct Task {
     trial: Trial,
 }
 
+/// When a task starts, and when it has to be over.
+pub struct Timing {
+    /// When it is about to be started, by the clock. This is what the records say.
+    pub started: Duration,
+    /// The same moment by the steady clock, from which its run is counted.
+    pub begin: Instant,
+    /// When it has to be over, by the steady clock.
+    pub deadline: Instant,
+}
+
+impl Timing {
+    /// Now, by the clock: the start, and what the steady clock has counted since. So
+    /// setting the clock in between changes nothing.
+    pub fn ended(&self) -> Duration {
+        self.started + self.begin.elapsed()
+    }
+}
+
 /// The last check before the start (SEC-AUTH-004): the order is checked again, and
-/// the launch's file notes that the workload is about to be started. Gives the time
-/// of that note and when the task has to be over.
+/// the launch's file notes that the workload is about to be started.
 ///
-/// **The task's time is counted from before the check.** The note waits for the disk,
-/// and however long that takes, the task ends before its grant does. If nothing is
-/// left of its time by then, this is an error, and nothing may be started.
-pub fn last_check<D: Disk>(
-    order: &Launch,
-    audit: &mut Audit<'_, D>,
-) -> Result<(Duration, Instant), Reason> {
+/// All times are read before the note, in this order. First the deadline, before
+/// the check, so that it is not after the grant's expiry. Then `begin`, and right
+/// after it `started`, so that an end that is counted from them is not before the
+/// real one, unless the computer slept in between.
+///
+/// The note waits for the disk, and that comes out of the task's own time. If none
+/// is left after it, this is an error, and nothing may be started. **So neither the
+/// check nor the note can make a task outlast its grant. What the helper writes
+/// after the start still can:** a published limit, under "Time limits" in
+/// `docs/design/zb-m1-helper.md`.
+pub fn last_check<D: Disk>(order: &Launch, audit: &mut Audit<'_, D>) -> Result<Timing, Reason> {
     let deadline = Instant::now() + Duration::from_millis(order.limits.wall_ms.into());
     order::check(order, now_ms()?)?;
+    let begin = Instant::now();
     let started = now().map_err(host("the time"))?;
     audit.starting(started).map_err(unrecorded)?;
     if Instant::now() >= deadline {
         note("no time is left", "the note of the start took all of it");
         return Err(Reason::HostFailure);
     }
-    Ok((started, deadline))
+    Ok(Timing {
+        started,
+        begin,
+        deadline,
+    })
 }
 
 /// A record that the launch cannot do without.
@@ -667,9 +693,12 @@ impl Task {
             Err(Unread::Closed | Unread::Broken) => return Err(Reason::LauncherGone),
             Ok(Ask::Launch(_)) | Err(_) => return Err(Reason::InvalidOrder),
         }
-        let (started, deadline) = last_check(launch, audit)?;
-        // What the task ran is counted from here, and not from where its time was.
-        let begin = Instant::now();
+        let timing = last_check(launch, audit)?;
+        let Timing {
+            started,
+            begin,
+            deadline,
+        } = timing;
         // From here on the workload may have run, so nothing is "refused". The
         // question is asked even if the start failed, because it may have ended.
         let start = step(self.runsc().start(&self.id), deadline, "runsc start");
@@ -686,8 +715,7 @@ impl Task {
             Some(question) => question.status(deadline),
             None => self.wait(deadline),
         };
-        // By the steady clock, so that setting the other one changes nothing.
-        let ended = started + begin.elapsed();
+        let ended = timing.ended();
         note("answer", format!("{answer:?} after {:?}", begin.elapsed()));
         if self.trial.keep_open {
             std::mem::forget(question.take());
@@ -708,7 +736,7 @@ impl Task {
                 }
                 return Ok(Outcome::TimeLimit {
                     started,
-                    ended: started + begin.elapsed(),
+                    ended: timing.ended(),
                     cancellation: cancellation.ok(),
                 });
             }

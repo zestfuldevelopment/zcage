@@ -101,6 +101,8 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
+**One of these waits can reach a grant (a known limit).** While a task runs, the helper waits for the disk up to three times: twice after the start, and once before it ends the task at its time limit. Nothing looks at the deadline meanwhile. **So on a slow disk a task can run past its time limit, and past its grant's expiry, by as long as these take.** A review tried the helper's calls without a sandbox, with 1.5 s for each sync: 3.2 s after the expiry. ZCAG-96 fixes it, before anybody can use zcage. Until then SEC-AUTH-004 isn't fully met here. What is written before the start can't do this: it comes out of the task's own time. **The task's time is also counted on a clock that stops while the computer sleeps,** so a sleep during a task adds to it, and the recorded end is early by as much.
+
 **The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether all of the output was read and taken. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
 
 **Planned with the units.** These are in the table and its test since P5-2a, except the launcher's. They change with the part that uses the units.
