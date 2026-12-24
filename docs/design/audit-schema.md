@@ -177,7 +177,7 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 
 ## Reads of the store
 
-`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. No writer makes one yet.
+`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. So far the collector writes one for each `result` that it refuses. A user's own result and a `check` of the user's own sessions are not protected evidence, and are not recorded.
 
 | Field | What it holds |
 | --- | --- |
