@@ -2,7 +2,7 @@
 //! one for each piece of evidence, each encrypted and bound to its record. The
 //! formats and the reasons for them are in
 //! [the design](../../../docs/design/zb-m1-evidence.md).
-//!
+
 use crate::random;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};

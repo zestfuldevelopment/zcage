@@ -2,7 +2,7 @@
 
 **Design for [SEC-AUD-001](../requirements.md#sec-aud-001) · ZB-M0 · Version `zcage.audit/v1`**
 
-This defines what one stored audit record must contain and which records a reader must refuse. There is no audit writer yet: collection, storage and admission are SEC-AUD-002 to SEC-AUD-006 at ZB-M1.
+This defines what one stored audit record must contain and which records a reader must refuse. Collection, storage and admission are SEC-AUD-002 to SEC-AUD-006 at ZB-M1, and their rows in the [verification matrix](../verification-matrix.md) are Pending. The [collector's page](../../crates/zcage-audit-collector/README.md) says what of it is unfinished.
 
 | File | Purpose |
 | --- | --- |
@@ -138,7 +138,7 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 
 `authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and the record gives the reason for what the core was given. If the loader rejects the document and the host supplies no accepted policy, the reason is `policy_unavailable`, with no policy revision. If the core receives a policy that holds an unknown right, the reason is `policy_invalid`, with that policy's revision.
 
-These records are still `zcage.audit/v1`, a draft version. It changes in place, and no store outside a throwaway machine holds it. It becomes `zcage.audit/v1` with the last schema change in ZB-M1.
+Version `zcage.audit/v1` is fixed. A new event type may be added to it. A change to an existing type needs a new version.
 
 | Contract field | In the record |
 | --- | --- |
