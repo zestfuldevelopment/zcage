@@ -1,0 +1,15 @@
+[package]
+name = "zcage-image"
+version = "0.0.0"
+description = "Makes the reviewed root image from the listed downloads, without root. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zcage-artifacts = { path = "../zcage-artifacts" }
+# The same check as before each launch.
+zcage-helper = { path = "../zcage-helper" }
+zcage-protocol = { path = "../zcage-protocol" }
+sha2 = "0.11"

@@ -8,7 +8,7 @@ use common::folder;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use zcage_artifacts::{Artifact, Cpu, List, Publisher, State};
+use zcage_artifacts::{Archive, Artifact, Cpu, File, List, Publisher, State};
 use zcage_helper::release::{check, check_artifact, only_root_can_replace};
 use zcage_protocol::message::Reason;
 
@@ -132,7 +132,7 @@ const fn made_up(
     version: &'static str,
     cpu: Cpu,
     state: State,
-    files: &'static [(&'static str, &'static str)],
+    archives: &'static [Archive],
 ) -> Artifact {
     Artifact {
         name: "gvisor",
@@ -140,7 +140,17 @@ const fn made_up(
         cpu,
         publisher: "nobody",
         state,
-        archive: ("https://example.org/archive", ABC),
+        archives,
+        folders: &["empty"],
+    }
+}
+
+const fn of(files: &'static [File]) -> Archive {
+    Archive {
+        name: "archive",
+        version: "1",
+        from: "https://example.org/archive",
+        sha256: ABC,
         files,
     }
 }
@@ -158,20 +168,34 @@ const MADE_UP: List = List {
             "release-1",
             Cpu::HERE,
             State::Listed,
-            &[("runsc", Y), ("gvisor-bin/sentry", NOTHING)],
+            &[of(&[
+                ("runsc", Y, "x"),
+                ("gvisor-bin/sentry", NOTHING, "x"),
+            ])],
         ),
-        made_up("release-3", Cpu::HERE, State::Listed, &FILES),
+        made_up(
+            "release-3",
+            Cpu::HERE,
+            State::Listed,
+            &[of(&[
+                ("runsc", ABC, "x"),
+                ("gvisor-bin/sentry", NOTHING, "x"),
+            ])],
+        ),
         made_up(
             "release-3",
             OTHER_CPU,
             State::Listed,
-            &[("runsc", Z), ("gvisor-bin/sentry", NOTHING)],
+            &[of(&[
+                ("runsc", Z, "x"),
+                ("gvisor-bin/sentry", NOTHING, "x"),
+            ])],
         ),
         made_up(
             "release-4",
             Cpu::HERE,
             State::Withdrawn { why: "made up" },
-            &[("runsc", X)],
+            &[of(&[("runsc", X, "x")])],
         ),
     ],
 };
@@ -179,6 +203,12 @@ const MADE_UP: List = List {
 #[test]
 fn a_file_of_another_listed_version_is_refused_by_that_name() {
     assert_eq!(MADE_UP.contradiction(), None);
+    let release = |name: &str| {
+        let folder = release(name);
+        fs::create_dir(folder.join("empty")).unwrap();
+        mode(&folder.join("empty"), 0o755);
+        folder
+    };
     let checked = |folder: &Path| {
         let owner = fs::metadata(folder).unwrap().uid();
         check_artifact(folder, owner, &MADE_UP, "gvisor")
@@ -205,6 +235,14 @@ fn a_file_of_another_listed_version_is_refused_by_that_name() {
     // A listed file in the place of another.
     let folder = release("listed-swapped");
     fs::write(folder.join("gvisor-bin/sentry"), "abc").unwrap();
+    assert_eq!(checked(&folder), Err(Reason::ReleaseChanged));
+    // Folders count too, also the empty ones.
+    let folder = release("listed-folder");
+    fs::remove_dir(folder.join("empty")).unwrap();
+    assert_eq!(checked(&folder), Err(Reason::ReleaseMissing));
+    let folder = release("listed-more-folders");
+    fs::create_dir(folder.join("gvisor-bin/more")).unwrap();
+    mode(&folder.join("gvisor-bin/more"), 0o755);
     assert_eq!(checked(&folder), Err(Reason::ReleaseChanged));
     let folder = release("listed-unknown-name");
     let owner = fs::metadata(&folder).unwrap().uid();

@@ -531,6 +531,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-image"
+version = "0.0.0"
+dependencies = [
+ "sha2",
+ "zcage-artifacts",
+ "zcage-helper",
+ "zcage-protocol",
+]
+
+[[package]]
 name = "zcage-launcher"
 version = "0.0.0"
 dependencies = [
