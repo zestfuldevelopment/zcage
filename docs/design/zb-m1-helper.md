@@ -231,7 +231,7 @@ If a process survives, or the group cannot be looked at, the outcome is `unresol
 - A collector that did not answer once is not asked again for the other launches. Their records wait.
 - At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds.
 - A new launch settles 4 of others at most, and begins with none after 10 seconds. So one that cannot be ended costs each new launch 10 seconds, and all together 30 at most. **It reports to the watchdog before each of them.** It does this while it still sees the whole machine, and before anything of its own launch exists. If a file has another version, or the folder cannot be read, the launch is refused with `host_failure`.
-- The boot unit also makes `/run/zcage/ids`, `stop` and `work`. If it fails, no member gets a socket. It does not fail because of one launch that cannot be ended: that one is named, and keeps its slot.
+- The boot unit also makes `/run/zcage/ids`, `stop`, `work` and `helper`. If it fails, no member gets a socket. It does not fail because of one launch that cannot be ended: that one is named, and keeps its slot.
 
 ### It cannot touch what is not ours
 

@@ -233,7 +233,7 @@ What isn't there can't be started. This is from reading, so the first run with f
 | `/etc/systemd/system/zcage.slice`, `zcage-audit.service`, `zcage-audit-helper.socket`, `zcage-audit-launcher.socket`, `zcage-recover.service`, `zcage-sockets.service`, `zcage-helper@.socket`, `zcage-helper@.service` | [Units](../../packaging/units) | root, 0644 |
 | `/etc/systemd/system/multi-user.target.wants/zcage-audit.service`, `zcage-sockets.service` | Links to these two units, so that the boot starts them | |
 | `/run/zcage`, `/run/zcage/audit` | Folders | root, 0755 |
-| `/run/zcage/helper` | Folder with [one socket for each member](zb-m1-helper.md#who-may-ask), such as `1000.sock`. Which ones there are depends on the group, so they are not on the list | root, 0755. Each socket is the member's, 0600 |
+| `/run/zcage/helper` | Folder with [one socket for each member](zb-m1-helper.md#who-may-ask), such as `1000.sock`. Which ones there are depends on the group, so they are not on the list. `zcage-recover.service` makes the folder, so it is there without members too | root, 0755. Each socket is the member's, 0600 |
 | `/run/zcage/audit/launcher.sock` | Socket for members | `root:zcage`, 0660, and an access list with members only |
 | `/run/zcage/audit/helper.sock` | Socket for the helper | root, 0600 |
 | `/run/zcage/ids`, `stop`, `work` | Slots, marks of a stop, and where each launch mounts its own files. `zcage-recover.service` makes them, so they are there before the first launch and stay | root, 0700 |

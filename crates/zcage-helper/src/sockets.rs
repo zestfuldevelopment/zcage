@@ -122,7 +122,7 @@ pub fn follow(
 /// Everybody who has something under the name of a socket.
 fn existing(folder: &Path) -> io::Result<Vec<u32>> {
     let entries = match fs::read_dir(folder) {
-        // systemd makes the folder with the first socket.
+        // The recovery makes the folder, and otherwise systemd does with the first socket.
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         entries => entries?,
     };

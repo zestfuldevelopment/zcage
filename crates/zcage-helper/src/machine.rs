@@ -73,10 +73,20 @@ const STOPS: &str = "stop";
 /// Each launch mounts its files over this one.
 const WORK: &str = "work";
 
+/// Where [`crate::sockets`] has the members' sockets. systemd would make it only with the
+/// first of them, and an installation without members needs it too.
+const SOCKETS: &str = "helper";
+
 /// Makes the folders that a restart has taken away. One that is there stays as it is.
 pub fn make_folders(running: &Path) -> io::Result<()> {
-    for name in [SLOTS, STOPS, WORK] {
-        match DirBuilder::new().mode(0o700).create(running.join(name)) {
+    // A member has to get through to their own socket.
+    for (name, mode) in [
+        (SLOTS, 0o700),
+        (STOPS, 0o700),
+        (WORK, 0o700),
+        (SOCKETS, 0o755),
+    ] {
+        match DirBuilder::new().mode(mode).create(running.join(name)) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             other => other?,
         }
@@ -916,12 +926,17 @@ mod tests {
     }
 
     #[test]
-    fn the_folders_are_made_for_root_only() {
+    fn only_the_folder_of_sockets_is_open_to_others() {
         let made = Made::new("folders");
         fs::remove_dir(made.at.join("stop")).unwrap();
         make_folders(&made.at).unwrap();
         let mode = |name: &str| fs::metadata(made.at.join(name)).unwrap().mode() & 0o777;
         assert_eq!([SLOTS, STOPS, WORK].map(mode), [0o700; 3]);
+        assert_eq!(mode(SOCKETS), 0o755);
+        assert_eq!(
+            Path::new("/run/zcage").join(SOCKETS),
+            Path::new(crate::sockets::FOLDER)
+        );
         assert!(make_folders(&made.at.join("nothing")).is_err());
     }
 }
