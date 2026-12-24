@@ -639,3 +639,29 @@ fn a_decision_is_not_the_helpers_to_send() {
     assert!(matches!(said, Err(NotSaid::File(_))), "{said:?}");
     assert_eq!(waiting(&file), 0);
 }
+
+/// SEC-PLAT-002: the look before a launch, which leaves no record.
+#[test]
+fn a_look_at_the_collector_only_greets() {
+    let ground = Ground::new();
+    let helper = ground.helper();
+    let there = |within| {
+        let socket = &helper;
+        Collector { socket, within }.is_there()
+    };
+    assert!(!there(SHORT), "nobody has made the socket");
+    // The collector's own records of a start and an end, where nobody looks.
+    ground.collector().stop().unwrap();
+    let own = ground.report().records;
+    let running = ground.collector();
+    assert!(there(PATIENT) && there(PATIENT));
+    running.stop().unwrap();
+    assert_eq!(ground.report().records, 2 * own);
+
+    // Somebody listens there and never greets.
+    let _ = fs::remove_file(&helper);
+    let _silent = UnixListener::bind(&helper).unwrap();
+    let since = Instant::now();
+    assert!(!there(SHORT));
+    assert!(since.elapsed() < SHORT * 5, "{:?}", since.elapsed());
+}

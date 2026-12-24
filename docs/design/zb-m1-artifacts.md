@@ -51,7 +51,7 @@ If one of the last two fails, it is named and everything in the next table is "n
 | gVisor, zcage's own files and the image | [Below](#3-the-list-of-files) | See there |
 | A tested system | The kernel series, CPU and page size are on the list below | `not_evaluated` |
 | The collector | It accepts a connection. No record is written | `audit_unavailable` |
-| A free slot | It counts them and takes none | `no_identity` |
+| A free slot, and room in the [user's part](zb-m1-users.md#6-places-and-memory) | It counts and takes none | `no_identity`, `too_many_launches`, `no_memory_left` or `busy` |
 
 - **`check` starts no program, not even `runsc`,** and asks for no input. The mount and the group end with its unit. So it can't say that gVisor will start. The result says "not started", and the first launch shows it.
 - The order in which a launch refuses does not change. Only the refusal gets a list. That changes the message, so its version goes up.
@@ -74,10 +74,13 @@ If one of the last two fails, it is named and everything in the next table is "n
 
 [`judge`](../../crates/zcage-helper/src/preflight.rs) holds all rules of the second table except the image, which comes with P6-4. It only compares facts and touches nothing. So each rule is tested with made-up machines, without root.
 
-- **A launch uses it today** for gVisor's files, zcage's own files and the tested system. If one of them does not hold, the launch is refused before anything is made.
+- **A launch uses it today** for gVisor's files, zcage's own files, the tested system, the namespaces and the system call filters. If one of them does not hold, the launch is refused before anything is made.
 - **All other facts are still "not checked".** So no answer can be `available` yet. **A normal build therefore refuses every launch,** also if somebody adds a system to the list too early. Only the build for the sandbox tests goes on when something was not checked, because nothing could start there otherwise. A test in each of the two builds shows it. In the test build, each of today's checks is still where it was, such as `noswap` at the mount and the limits at the control groups, and ends the launch there.
 - **The refusal** is a new message, `NotReady`, in version 6. It has one byte for each condition: it holds, it was not checked, or the reason why it fails. So nothing can be left out, and no text of the machine gets into it. The three controllers and the two ID ranges are conditions of their own. A launch is refused with the first reason in the message's order.
-- **Not built:** the facts about control groups, `noswap`, namespaces, filters, IDs, slots and the collector, the question `check`, and its cases in the sandbox. They come after ZCAG-70 and ZCAG-71. Then the exception for the test build goes away.
+- **The record of such a refusal** is `prerequisite_unmet` and names everything in `unmet`. Each thing has a word of its own: `not_evaluated`, `cpu_controller` or `gvisor_release_changed`, and `noswap_not_checked` for what nobody could look at. `detail` has the first reason. Any other refusal by the helper stays `order_refused`, with the reason in `detail`.
+- **The question `check`** is a message since version 8. It holds the profile's name and nothing else, and its answer has the same byte for each condition. The running helper doesn't answer it yet.
+- **[`facts.rs`](../../crates/zcage-helper/src/facts.rs) looks at the real machine.** It also has the control groups, the ID ranges and the collector, which nothing uses yet, because they need the helper's own unit and the account of the tasks. What can't be read is "not checked". The control groups were tried without root in a unit of an ordinary user, also with each controller missing.
+- **Not built:** `noswap` by a real mount, the free slots, the use of all facts by the helper in its unit, and the cases in the sandbox. They come after ZCAG-70 and ZCAG-71. Then the exception for the test build goes away.
 
 **Published limit.** A kernel series says more than we test. Distributions change their kernels, so another `7.0` can behave differently from the one in our runs.
 

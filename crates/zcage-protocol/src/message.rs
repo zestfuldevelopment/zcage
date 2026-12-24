@@ -363,6 +363,12 @@ reasons! {
     Namespaces = 28 "namespaces",
     /// The kernel has no filters for system calls.
     CallFilter = 29 "call_filter",
+    /// This user has as many launches as one may have.
+    TooManyLaunches = 30 "too_many_launches",
+    /// This user's launches have all the memory that they may have.
+    NoMemoryLeft = 31 "no_memory_left",
+    /// Others are in the way. It can be tried again.
+    Busy = 32 "busy",
 }
 
 /// Why no message was read.

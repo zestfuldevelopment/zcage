@@ -110,6 +110,14 @@ impl Collector<'_> {
         Ok(())
     }
 
+    /// Whether the collector takes a connection now and greets. It is told nothing, so
+    /// it records nothing.
+    pub fn is_there(&self) -> bool {
+        let deadline = Instant::now() + self.within;
+        connect(self.socket, deadline)
+            .is_ok_and(|stream| Connection::open(Until::new(&stream, deadline)).is_ok())
+    }
+
     /// One message on one connection.
     fn tell(&self, bytes: &[u8], deadline: Instant) -> Result<Answer, NotSaid> {
         let said = match read(&mut &bytes[..]) {

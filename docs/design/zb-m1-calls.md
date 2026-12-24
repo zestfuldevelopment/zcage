@@ -49,6 +49,13 @@ The files are protected by the read-only mounts, not by this list. The writing c
 
 **Measured again with Ubuntu's security updates, on both CPUs, and no call was missing** (ZCAG-79): [run 51538765009](https://github.com/zestfuldevelopment/zcage/actions/runs/51538765009) at `63d7021`, on 24 December 2026, with the same commands and without root. Both machines had the kernel `7.0.0-1020-azure`. The one of the first measurement had `7.0.0-1018-aws`. The tools used 123 calls on x86-64 and 113 on ARM64. Compared with the first measurement, `sched_getparam` and `sched_getscheduler` are new on x86-64, and `mremap` and `restart_syscall` on ARM64. All four were on this list already. [`measured-calls.txt`](../../crates/zcage-sandbox-tests/tools/measured-calls.txt) has the count of each, because GitHub keeps a run's files for 90 days only.
 
+**In the sandbox, the updated tools have passed on both x86-64 kernels.** All 105 cases passed on both CPUs in each of these runs of 24 December 2026:
+
+| Run | x86-64 | ARM64 |
+| --- | --- | --- |
+| [51541319572](https://github.com/zestfuldevelopment/zcage/actions/runs/51541319572), the pull request of ZCAG-79 | `7.0.0-1020-azure`, Azure | `7.0.0-1020-azure`, Azure |
+| [51544468502](https://github.com/zestfuldevelopment/zcage/actions/runs/51544468502), main at `b049732` | `7.0.0-1018-aws`, Amazon EC2 | `7.0.0-1020-azure`, Azure |
+
 The older forms that no tool used stay on the list for programs with another C library. They can do nothing that the newer forms on the list can't.
 
 **The sandbox can still show a missing call,** because a program may take another way in gVisor. Such a call gets a reason and goes through the review, like any later one. It is not added just to make the run pass. It shows as a failed case, because the tool fails or gives another result.

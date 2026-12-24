@@ -33,8 +33,8 @@ conditions! {
     OwnFiles "own_files" [ReleaseMissing ReleaseChanged],
     /// The kernel series, CPU, page size, gVisor and profile were tested together.
     TestedSystem "tested_system" [NotEvaluated],
-    /// User IDs that no other task has.
-    Slot "slot" [NoIdentity],
+    /// User IDs that no other task has, and room for one more launch.
+    Slot "slot" [NoIdentity TooManyLaunches NoMemoryLeft Busy],
     UserIds "user_ids" [NoIdentity],
     GroupIds "group_ids" [NoIdentity],
     Collector "collector" [AuditUnavailable],
@@ -46,6 +46,24 @@ conditions! {
     Noswap "noswap" [Noswap],
     Namespaces "namespaces" [Namespaces],
     CallFilter "call_filter" [CallFilter],
+}
+
+impl Condition {
+    /// The one word for this condition failing for `why`, where only one word fits, such
+    /// as in an audit record. No two failures share one: the reason alone if nothing else
+    /// has it, such as `not_evaluated`. Otherwise it is the condition, such as
+    /// `cpu_controller`, with the reason if there are several, such as
+    /// `gvisor_release_changed`.
+    pub fn lacks(self, why: Reason) -> String {
+        let has = |c: &&Condition| c.reasons().contains(&why);
+        if Condition::ALL.iter().filter(has).count() == 1 {
+            why.name().to_owned()
+        } else if let [_] = self.reasons() {
+            self.name().to_owned()
+        } else {
+            format!("{}_{}", self.name(), why.name())
+        }
+    }
 }
 
 /// What is known of one condition.
@@ -117,6 +135,15 @@ impl Found {
     pub fn not_checked(&self) -> impl Iterator<Item = Condition> {
         let open = self.each().filter(|(_, s)| *s == State::NotChecked);
         open.map(|(condition, _)| condition)
+    }
+
+    /// One word for everything that keeps a launch from starting: first what fails, as in
+    /// [`Condition::lacks`], and then what was not checked, such as `noswap_not_checked`.
+    pub fn unmet(&self) -> Vec<String> {
+        let failed = self.failed().map(|(condition, why)| condition.lacks(why));
+        let open = self.not_checked();
+        let open = open.map(|condition| format!("{}_not_checked", condition.name()));
+        failed.chain(open).collect()
     }
 
     fn each(&self) -> impl Iterator<Item = (Condition, State)> {

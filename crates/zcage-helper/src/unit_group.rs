@@ -124,6 +124,6 @@ fn user_of(instance: &str) -> Option<u32> {
 }
 
 /// Only as systemd writes it, so without a sign or a zero in front.
-fn number<T: FromStr + ToString>(text: &str) -> Option<T> {
+pub(crate) fn number<T: FromStr + ToString>(text: &str) -> Option<T> {
     text.parse().ok().filter(|n: &T| n.to_string() == text)
 }
