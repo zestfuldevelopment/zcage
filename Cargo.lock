@@ -489,6 +489,7 @@ version = "0.0.0"
 dependencies = [
  "rustix",
  "serde_json",
+ "zcage-audit-store",
  "zcage-authorize",
  "zcage-helper",
  "zcage-launcher",

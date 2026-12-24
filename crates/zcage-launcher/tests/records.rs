@@ -20,7 +20,7 @@ use zcage_authorize::{
     Asked, LaunchOrder, Profile, Refusal, Resource, SomeLimits, Store, authorize, authorize_as,
 };
 use zcage_launcher::order;
-use zcage_launcher::records::{NotRecorded, Records, Stopped};
+use zcage_launcher::records::{NotRecorded, Records, SOCKET, Stopped};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
     Answer, Connection, Event, Launched, Said, Why, encode_answer,
@@ -667,6 +667,17 @@ fn nothing_is_said_before_there_is_something_to_say() {
     records.close().unwrap();
     let stopped = records.stopped(Stopped::Order, None);
     assert!(matches!(stopped, Err(NotRecorded::Unfit(_))), "{stopped:?}");
+}
+
+#[test]
+fn the_socket_is_the_one_that_the_unit_makes() {
+    let unit = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packaging/units/zcage-audit-launcher.socket"
+    );
+    let unit = fs::read_to_string(unit).unwrap();
+    let listens = format!("ListenStream={SOCKET}");
+    assert!(unit.lines().any(|line| line == listens), "{unit}");
 }
 
 /// When it was made, as the owner's store says it.

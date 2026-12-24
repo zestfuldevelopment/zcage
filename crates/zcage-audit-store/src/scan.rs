@@ -37,6 +37,8 @@ pub(crate) struct Last {
     pub cut: bool,
 }
 
+pub(crate) type Visit<'a> = dyn FnMut(u32, &[u8]) + 'a;
+
 pub(crate) struct Scanned {
     #[cfg_attr(not(unix), allow(dead_code))]
     pub store: [u8; 16],
@@ -95,6 +97,12 @@ fn segments(dir: &Path) -> Result<Vec<u64>, Error> {
 }
 
 pub(crate) fn scan(dir: &Path) -> Result<Scanned, Error> {
+    scan_with(dir, &mut |_, _| {})
+}
+
+/// As [`scan`], and hands each record to `visit`, with its sender, in the order
+/// of the log.
+pub(crate) fn scan_with(dir: &Path, visit: &mut Visit) -> Result<Scanned, Error> {
     let store = identity(dir)?;
     let numbers = segments(dir)?;
     let mut scanned = Scanned {
@@ -130,7 +138,7 @@ pub(crate) fn scan(dir: &Path) -> Result<Scanned, Error> {
             .as_ref()
             .map(|(next, _)| next)
             .filter(|next| next.number == number + 1);
-        scanned.records_of(&header, &data, next)?;
+        scanned.records_of(&header, &data, next, visit)?;
     }
     Ok(scanned)
 }
@@ -153,7 +161,13 @@ fn segment(dir: &Path, number: u64, store: &[u8; 16]) -> Result<(Header, Vec<u8>
 impl Scanned {
     /// Takes the records of one segment. `next` is the header of the segment
     /// after it, and the last segment has none.
-    fn records_of(&mut self, h: &Header, data: &[u8], next: Option<&Header>) -> Result<(), Error> {
+    fn records_of(
+        &mut self,
+        h: &Header,
+        data: &[u8],
+        next: Option<&Header>,
+        visit: &mut Visit,
+    ) -> Result<(), Error> {
         let name = format::segment_name(h.number);
         let unreadable =
             |at: usize, what: &str| Error::Unreadable(format!("{name} at byte {at}: {what}"));
@@ -185,6 +199,7 @@ impl Scanned {
                         Bad::Version => Error::Unknown(format!("{name}: another record version")),
                         Bad::Not(what) => unreadable(at, what),
                     })?;
+                    visit(sender, record);
                     self.records.push((sender, facts));
                     at += size;
                 }

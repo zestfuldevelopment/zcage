@@ -7,10 +7,14 @@ use zcage_protocol::time::*;
 /// What a helper does from the order to its request for the input.
 const INPUT: &[Duration] = &[MESSAGE, OTHER];
 /// From there until everything is ready. The writer's group is ended before the copies
-/// are sealed.
-const PREPARE: &[Duration] = &[COPY, EMPTY, CREATE, READY, QUESTION, OTHER];
+/// are sealed. And three waits for the collector: for the start of the session, the
+/// intent, and the last words if it is refused after them.
+const PREPARE: &[Duration] = &[
+    COPY, EMPTY, CREATE, READY, QUESTION, OTHER, RECORD, RECORD, RECORD,
+];
 /// After the task. One of the first two: it ends by itself, or is ended at its limit.
-const FINISH: &[Duration] = &[GONE, EMPTY, OTHER];
+/// With the word of the start and the last words.
+const FINISH: &[Duration] = &[NOTE, GONE, EMPTY, OTHER, RECORD];
 /// Any of these can end in the cleanup. If the helper hangs at the end of that, systemd
 /// kills it and settles the launch, and only then the connection ends.
 const LOST: &[Duration] = &[CLEAN, WATCHDOG, STOP];

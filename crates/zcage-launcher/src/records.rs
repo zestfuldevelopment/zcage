@@ -29,6 +29,8 @@ use zcage_protocol::time::{Until, left};
 
 /// How long it waits before it asks a busy or broken collector again.
 const PAUSE: Duration = Duration::from_millis(50);
+/// The collector's socket for the launcher, as its unit makes it.
+pub const SOCKET: &str = "/run/zcage/audit/launcher.sock";
 
 /// Why the collector may not have a record. Nothing may start after it.
 #[derive(Debug)]

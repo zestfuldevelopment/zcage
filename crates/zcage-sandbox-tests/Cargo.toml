@@ -13,6 +13,7 @@ publish = false
 test-only = [
     "dep:rustix",
     "dep:serde_json",
+    "dep:zcage-audit-store",
     "dep:zcage-authorize",
     "dep:zcage-helper",
     "dep:zcage-launcher",
@@ -31,6 +32,8 @@ name = "zcage-seal-test"
 required-features = ["test-only"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# To check a copy of the collector's store.
+zcage-audit-store = { path = "../zcage-audit-store", optional = true }
 zcage-authorize = { path = "../zcage-authorize", optional = true }
 zcage-helper = { path = "../zcage-helper", optional = true }
 zcage-launcher = { path = "../zcage-launcher", optional = true }

@@ -2,10 +2,10 @@
 //! `fixtures/audit/accept`, and the audit check holds the fixtures against the
 //! schema.
 //!
-//! The `helper-*.json` fixtures are what the helper writes today, so for those
-//! only `ingestion`, the collector's own, differs.
+//! The `helper-*.json` fixtures are what the helper wrote itself before it sent
+//! messages here, so for those only `ingestion`, the collector's own, differs.
 //!
-//! After a change on purpose, write the collector's fixtures again with
+//! After a change on purpose, write the fixtures again with
 //! `WRITE_FIXTURES=1 cargo test -p zcage-audit-collector --test records`.
 
 use serde_json::{Value, json};
@@ -143,6 +143,8 @@ fn refused(refusal: Refusal) -> Event {
 
 /// Events of a launch whose two decisions name different parents, by the name
 /// of their fixtures.
+const REQUEST: u128 = 0x100;
+
 fn two_roots() -> Vec<(&'static str, Said)> {
     let launch = Launched {
         parent: None,
@@ -372,6 +374,10 @@ fn others() -> Vec<(&'static str, Value)> {
         ),
         ("collector-epoch-closed", run(0x122, 2, 41, 51).closed()),
         (
+            "collector-read-refused",
+            run(0x123, 3, 42, 52).read_refused(1001, REQUEST),
+        ),
+        (
             "launcher-epoch-started",
             launcher(0x130, 1, Event::SessionStarted),
         ),
@@ -427,12 +433,20 @@ fn the_records_are_those_of_the_checked_fixtures() {
     let host = label("host-fixture");
     for (name, sent) in all() {
         let mut built = record(&sent, &from(0, &host)).unwrap();
-        // The helper writes no record of a workload's start yet.
+        // It never wrote one of a workload's start, so this one is the collector's.
         if name == "started" {
             check_own_fixture("helper-started", &built);
             continue;
         }
         let mut expected = fixture(name);
+        if std::env::var_os("WRITE_FIXTURES").is_some() {
+            // Each keeps the `ingestion` that it has.
+            let mut written = built.clone();
+            written["ingestion"] = expected["ingestion"].clone();
+            let path = format!("{FIXTURES}/helper-{name}.json");
+            fs::write(path, format!("{written:#}\n")).unwrap();
+            expected = written;
+        }
         let ingestion = json!({
             "collector_id": "zcage-collector",
             "ingested_at": "2026-01-01T00:00:30.250000000Z",
@@ -519,6 +533,7 @@ fn an_answer_arrives_as_it_was_given() {
         Why::NotKept,
         Why::Stopping,
         Why::NotDecided,
+        Why::NoResult,
     ];
     let mut answers = vec![Answer::Kept, Answer::Conflicting];
     answers.extend(refusals.map(Answer::Refused));
@@ -529,7 +544,7 @@ fn an_answer_arrives_as_it_was_given() {
         assert!(seen.insert(bytes), "{answer:?}");
     }
     // A refusal with no reason, an unknown one, and an unknown kind.
-    for body in [&[3][..], &[3, 0], &[3, 10], &[4], &[1, 0]] {
+    for body in [&[3][..], &[3, 0], &[3, 11], &[4], &[1, 0]] {
         let mut bytes = vec![0, 0, 0, body.len() as u8];
         bytes.extend(body);
         assert!(read_answer(&mut &bytes[..]).is_err(), "{body:?}");

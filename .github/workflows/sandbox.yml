@@ -7,6 +7,9 @@ name: sandbox
 # and its limits are in docs/decisions/0001-linux-backend.md: GitHub's own
 # machines only, no secrets, pinned gVisor, harmless programs, made-up files.
 #
+# It also makes the system account `zcage-audit` and the group `zcage`, installs
+# the units of the audit collector and runs it under that account.
+#
 # A run on a pull request is a test. Only a run on main counts as evidence.
 on:
   pull_request:
@@ -89,6 +92,7 @@ jobs:
           rustup toolchain install
           cargo build --locked -p zcage-helper --features test-only
           cargo build --locked -p zcage-sandbox-tests --features test-only
+          cargo build --locked -p zcage-audit-collector
           cargo build --locked --manifest-path schemas/audit/check/Cargo.toml
           # The probe is the whole root image, so it has no libraries.
           RUSTFLAGS='-C target-feature=+crt-static' cargo build --locked \
@@ -99,7 +103,8 @@ jobs:
       - name: Unit tests
         run: |
           cargo test --locked -p zcage-helper --features test-only
-          cargo test --locked -p zcage-protocol -p zcage-launcher -p zcage-sandbox-tests
+          cargo test --locked -p zcage-protocol -p zcage-launcher
+          cargo test --locked -p zcage-sandbox-tests --features test-only
 
       - name: Get gVisor and check its digest
         run: |
@@ -121,7 +126,8 @@ jobs:
           readelf --program-headers own/image/probe > headers.txt
           if grep -q INTERP headers.txt; then echo 'the probe needs libraries'; exit 1; fi
           (cd own && sha256sum zcage-copy-writer image/probe) > own.sums
-          (cd "$GITHUB_WORKSPACE/target/debug" && sha256sum zcage-helper zcage-sandbox-tests zcage-seal-test) \
+          (cd "$GITHUB_WORKSPACE/target/debug" \
+              && sha256sum zcage-helper zcage-sandbox-tests zcage-seal-test zcage-audit-collector) \
             | cat own.sums - | tee -a "$EVIDENCE/run.txt"
 
       # Real tools for the cases of the list of system calls (SEC-ISO-003). Every
@@ -163,15 +169,82 @@ jobs:
             sudo find /opt/zcage-tools/own -type f -exec chmod 0755 {} +
           fi
 
+      # The accounts and units are made here and nowhere else, so that no script
+      # can make them on a computer of somebody's.
+      - name: Install the audit collector and start it
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          touch "$RUNNER_TEMP/before-account"
+          sudo groupadd --system zcage
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin zcage-audit
+          sudo usermod -aG zcage "$USER"
+          sudo install -m 0755 target/debug/zcage-audit-collector /opt/zcage/
+          sudo install -d -m 0755 /var/lib/zcage
+          sudo install -d -o zcage-audit -g zcage-audit -m 0700 /var/lib/zcage/audit
+          sudo install -d -o root -g root -m 0700 /var/lib/zcage/launches
+          sudo -u zcage-audit /opt/zcage/zcage-audit-collector init /var/lib/zcage/audit
+          sudo install -m 0644 packaging/units/zcage-audit.service \
+            packaging/units/zcage-audit-helper.socket \
+            packaging/units/zcage-audit-launcher.socket /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl start zcage-audit.service
+
+      # Before any case: the collector has no right that it should not have, and
+      # its sockets and folders belong to whom they should.
+      - name: Check how the collector runs
+        run: |
+          pid=$(systemctl show -p MainPID --value zcage-audit.service)
+          # `start` returns before systemd has run the program. By its name it
+          # has, and has given up what it had to.
+          for _ in $(seq 100); do
+            grep -q 'zcage-audit-col' "/proc/$pid/comm" && break
+            sleep 0.1
+          done
+          grep -q 'zcage-audit-col' "/proc/$pid/comm"
+          grep -E '^(Name|Uid|Gid|Groups|CapPrm|CapEff|CapBnd|CapAmb|NoNewPrivs):' "/proc/$pid/status" \
+            | tee "$EVIDENCE/collector-process.txt"
+          is() { grep -qxE "$1" "$EVIDENCE/collector-process.txt"; }
+          user=$(id -u zcage-audit)
+          is "Uid:[[:space:]]+$user[[:space:]]+$user[[:space:]]+$user[[:space:]]+$user"
+          for capabilities in CapPrm CapEff CapBnd CapAmb; do
+            is "$capabilities:[[:space:]]+0{16}"
+          done
+          is 'NoNewPrivs:[[:space:]]+1'
+          owned() {
+            seen=$(sudo stat -c '%U %G %a' "$1")
+            echo "$1: $seen" | tee -a "$EVIDENCE/collector-process.txt"
+            test "$seen" = "$2"
+          }
+          owned /run/zcage/audit/helper.sock 'root root 600'
+          owned /run/zcage/audit/launcher.sock 'root zcage 660'
+          owned /var/lib/zcage/audit 'zcage-audit zcage-audit 700'
+          owned /var/lib/zcage/launches 'root root 700'
+
+      # Which logs on the machine take note when an account is made and units
+      # start. As the ordinary user: names only, no contents, and a folder that
+      # the user cannot enter is named by `find` as denied. Its failure does not
+      # fail the run.
+      - name: List the names of the logs that changed
+        continue-on-error: true
+        run: |
+          {
+            echo "rsyslog: $(systemctl is-active rsyslog)"
+            ls -ld /var/log/journal /run/log/journal || true
+            echo 'changed since just before the account was made:'
+            find /var/log /run/systemd ! -type d -newer "$RUNNER_TEMP/before-account" || true
+          } > "$EVIDENCE/log-names.txt" 2>&1
+          cat "$EVIDENCE/log-names.txt"
+
       # As the ordinary user, who starts each root command with sudo. The list of
       # those commands is part of the evidence. A case that is listed and did not
       # run fails the job, and so does one that ran and is not listed.
       - name: Run the cases
         if: ${{ !inputs.short_tasks }}
         run: |
-          timeout --kill-after=30 1200 target/debug/zcage-sandbox-tests \
+          # `sg` gives the ordinary user the group that it was just added to.
+          sg zcage -c 'timeout --kill-after=30 1200 target/debug/zcage-sandbox-tests \
             "$WORK/plain/debug" schemas/audit/check/target/debug/zcage-audit-check \
-            "$EVIDENCE/cases"
+            "$EVIDENCE/cases"'
 
       # The same rules. One status that is lost or wrong fails the job.
       - name: Count lost exit statuses of short tasks
@@ -179,14 +252,31 @@ jobs:
         env:
           SHORT_TASKS: ${{ inputs.short_tasks }}
         run: |
-          timeout --kill-after=30 6000 target/debug/zcage-sandbox-tests \
-            short-tasks "$SHORT_TASKS" "$EVIDENCE/cases"
+          sg zcage -c 'timeout --kill-after=30 6000 target/debug/zcage-sandbox-tests \
+            short-tasks "$SHORT_TASKS" "$EVIDENCE/cases"'
 
       # They name files of other programs on the machine. The lines about the
       # task's files and about the two controls are kept, in trace-*.txt.
       - name: Leave out the raw traces
         if: always()
         run: rm -f "$RUNNER_TEMP"/evidence/cases/raw-trace-*.txt
+
+      # Also after a failure. The log is saved before the units are removed.
+      - name: Stop the audit collector
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -e /etc/systemd/system/zcage-audit.service || exit 0
+          # Stopped and removed even if the log cannot be saved.
+          failed=0
+          sudo journalctl -u zcage-audit.service --no-pager \
+            > "$RUNNER_TEMP/evidence/collector-journal.txt" || failed=1
+          sudo systemctl stop zcage-audit.service || failed=1
+          sudo rm /etc/systemd/system/zcage-audit.service \
+            /etc/systemd/system/zcage-audit-helper.socket \
+            /etc/systemd/system/zcage-audit-launcher.socket || failed=1
+          sudo systemctl daemon-reload || failed=1
+          exit "$failed"
 
       - name: Keep the evidence
         if: always()
