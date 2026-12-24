@@ -24,7 +24,9 @@ use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zcage_artifacts::{Archive, Artifact, Cpu, List, State};
 use zcage_install::entries::{ACCOUNTS, ENTRIES, NUMBER, THERE_BEFORE};
-use zcage_install::record::{BEGUN, Doing, INSTALLED, Kind as Id, PLACE, Record, WANTS, accounts};
+use zcage_install::record::{
+    BEGUN, Doing, INSTALLED, Kind as Id, PLACE, Record, Thing, WANTS, accounts,
+};
 use zcage_install::steps::{Installer, Left, Sources, Stop, sums};
 use zcage_install::system::System;
 use zcage_install::{Kept, Kind, all, tree};
@@ -133,8 +135,8 @@ struct Machine {
     /// The step at which the process ends, counted from 0.
     end_at: Option<usize>,
     step: Cell<usize>,
-    /// The length of the record when it was synced.
-    synced: RefCell<BTreeMap<u64, u64>>,
+    /// The length of each file when it was synced, by its [`key`].
+    synced: RefCell<BTreeMap<String, u64>>,
 }
 
 impl Machine {
@@ -217,6 +219,8 @@ impl Machine {
                     format!("to {:?}", fs::read_link(&path).unwrap())
                 } else if kind.is_socket() {
                     "socket".to_owned()
+                } else if kind.is_fifo() {
+                    "pipe".to_owned()
                 } else {
                     format!("{:?}", fs::read_to_string(&path).unwrap())
                 };
@@ -260,17 +264,32 @@ impl Machine {
 /// them the lock of a command. So none is started while a command works in this process.
 static STARTING: RwLock<()> = RwLock::new(());
 
+/// Whatever a command refuses, it has changed nothing.
 struct Commands<'a>(Installer<'a, Machine>);
 
 impl Commands<'_> {
+    fn asked<T>(&self, command: impl FnOnce() -> Result<T, Stop>) -> Result<T, Stop> {
+        let machine = self.0.system;
+        let before = machine.picture();
+        // What an earlier process left is as it is.
+        if let Ok(begun) = File::open(machine.at(BEGUN)) {
+            machine.sync(&begun).unwrap();
+        }
+        let seen = command();
+        if let Err(Stop::Refused(why)) = &seen {
+            assert_eq!(machine.picture(), before, "refused: {why:?}");
+        }
+        seen
+    }
+
     fn install(&self, from: &Sources) -> Result<(), Stop> {
         let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
-        self.0.install(from)
+        self.asked(|| self.0.install(from))
     }
 
     fn uninstall(&self, data: bool, launches: bool) -> Result<Left, Stop> {
         let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
-        self.0.uninstall(data, launches)
+        self.asked(|| self.0.uninstall(data, launches))
     }
 
     fn check(&self) -> Result<Vec<String>, String> {
@@ -392,12 +411,8 @@ impl System for Machine {
     fn before(&self) {
         // Whatever was written down is synced before the next step.
         if let Ok(facts) = fs::symlink_metadata(self.at(BEGUN)) {
-            let synced = self.synced.borrow().get(&facts.ino()).copied();
-            let own = synced.is_some() || self.step.get() > 0;
-            assert!(
-                !own || synced.is_none_or(|length| length == facts.len()),
-                "not synced"
-            );
+            let synced = self.synced.borrow().get(&key(&facts)).copied();
+            assert_eq!(synced, Some(facts.len()), "not synced");
         }
         if self.end_at == Some(self.step.get()) {
             // Nothing is cleaned up.
@@ -408,7 +423,7 @@ impl System for Machine {
 
     fn sync(&self, file: &File) -> io::Result<()> {
         let facts = file.metadata()?;
-        self.synced.borrow_mut().insert(facts.ino(), facts.len());
+        self.synced.borrow_mut().insert(key(&facts), facts.len());
         Ok(())
     }
 
@@ -478,12 +493,17 @@ fn child() {
 
 /// Whether the command was killed. Any other end but the wanted one fails the test.
 fn killed(at: &Path, fetched: &Fetched, command: &str, step: usize) -> bool {
+    let child = Command::new(std::env::current_exe().unwrap());
+    killed_as(child, at, fetched, command, step)
+}
+
+/// The same for a `child` that is started in some other way.
+fn killed_as(mut child: Command, at: &Path, fetched: &Fetched, command: &str, step: usize) -> bool {
     let what = [
         at.to_str().unwrap(),
         fetched.folder.to_str().unwrap(),
         command,
     ];
-    let mut child = Command::new(std::env::current_exe().unwrap());
     child
         .args(["child", "--exact", "--nocapture"])
         .env(CHILD, format!("{}|{step}", what.join("|")))
@@ -1463,6 +1483,9 @@ fn removing_a_folder_never_leaves_its_mount() {
     assert!(tree::enter(&root, c"opt").is_ok());
     assert!(tree::enter(&root, c"link").is_err());
     assert!(tree::enter(&root, c"..").is_err());
+    fs::write(machine.at("/opt/x"), "x").unwrap();
+    assert!(tree::remove(&machine.at("/link"), c"x", &|| {}).is_err());
+    assert!(machine.at("/opt/x").exists());
     tree::remove(&machine.root, c"link", &|| {}).unwrap();
     tree::remove(&machine.root, c"link", &|| {}).unwrap();
     assert!(machine.at("/opt").is_dir());
@@ -1702,5 +1725,320 @@ fn a_place_of_somebody_else_is_not_read() {
         let seen = installer.uninstall(true, true);
         assert!(matches!(seen, Err(Stop::Refused(_))), "{owner:?} {mode:o}");
         assert_eq!(machine.picture(), now);
+    }
+}
+
+/// Steps that no command has. So it isn't killed.
+const NEVER: usize = usize::MAX;
+
+/// An installation that was killed right before its end. All is there and has started.
+fn nearly_installed(name: &str, fetched: &Fetched) -> (Machine, PathBuf) {
+    let (machine, _) = Machine::new(name);
+    let commands = machine.installer(&fetched.list);
+    commands.install(&fetched.sources()).unwrap();
+    // The last one is after the end, and the one before it is the end.
+    let end = machine.step.get() - 2;
+    let (machine, at) = Machine::new(name);
+    assert!(killed(&at, fetched, "install", end));
+    assert!(machine.at(BEGUN).exists() && machine.has("active"));
+    (machine, at)
+}
+
+/// What somebody can put in the place of one of our folders.
+const INSTEAD: [&str; 4] = ["a link", "a link to nothing", "a file", "a pipe"];
+
+/// `there` is where the link goes.
+fn put_instead(what: &str, at: &Path, there: &Path) {
+    match what {
+        "a link" => symlink(there, at).unwrap(),
+        "a link to nothing" => symlink("/nowhere", at).unwrap(),
+        "a file" => fs::write(at, "a stranger's").unwrap(),
+        _ => mknodat(CWD, at, FileType::Fifo, Mode::from_raw_mode(0o644), 0).unwrap(),
+    }
+}
+
+/// The random name is no secret, so it can be behind a link too. And nothing waits for
+/// somebody who writes to a pipe.
+#[test]
+fn what_took_the_place_of_a_folder_is_named_and_the_rest_goes() {
+    let fetched = fetched("instead");
+    let (clean, _) = Machine::new("instead");
+    let before = clean.picture();
+    let launches = "/var/lib/zcage/launches";
+    let folders = [
+        "/etc/zcage",
+        "/opt/zcage",
+        launches,
+        "/var/lib/zcage/audit",
+        WANTS,
+    ];
+    for (path, what) in folders.iter().flat_map(|f| INSTEAD.map(|what| (*f, what))) {
+        let (machine, at) = nearly_installed("instead", &fetched);
+        let record = Record::parse(&fs::read(machine.at(BEGUN)).unwrap()).unwrap();
+        let away = at.join("away");
+        fs::rename(machine.at(path), &away).unwrap();
+        fs::create_dir(away.join(format!(".zcage-{}", record.random))).unwrap();
+        fs::write(away.join(format!(".zcage-{}/x", record.random)), "x").unwrap();
+        put_instead(what, &machine.at(path), &away);
+        let count = || fs::read_dir(&away).unwrap().count();
+        let (there, now) = (count(), machine.picture()[path].clone());
+
+        let left = machine.installer(&fetched.list).uninstall(false, false);
+        let left = left.unwrap_or_else(|stop| panic!("{path} {what}: {stop:?}"));
+        let named = format!("{path} is something else");
+        assert!(left.other.contains(&named), "{path} {what}: {left:?}");
+        assert_eq!(count(), there, "{path} {what}");
+        assert!(away.join(format!(".zcage-{}/x", record.random)).exists());
+        no_unit_runs(&machine);
+        let mut after = machine.picture();
+        assert_eq!(after.get(path), Some(&now), "{path} {what}");
+        assert!(!machine.at(BEGUN).exists());
+        if path == "/opt/zcage" {
+            // `sums` was in it, so no unit can be compared, and each is named.
+            let units = ENTRIES.iter().filter(|l| matches!(l.1, Kind::Unit { .. }));
+            for (unit, ..) in units {
+                assert!(left.other.iter().any(|l| l.starts_with(unit)), "{left:?}");
+            }
+        }
+        if [launches, "/opt/zcage"].contains(&path) {
+            // A launch may have been recorded, or a unit may still write. So all data stays.
+            assert!(!left.data.is_empty() && after.contains_key("/var/lib/zcage/audit/store"));
+            continue;
+        }
+        after.retain(|other, _| !before.contains_key(other) && !path.starts_with(other.as_str()));
+        assert_eq!(after, BTreeMap::new(), "{path} {what}");
+    }
+}
+
+/// Then no launch can have been recorded yet, and the folder was never made.
+#[test]
+fn what_came_before_a_folder_was_made_is_named_and_the_rest_goes() {
+    let fetched = fetched("before");
+    let (clean, _) = Machine::new("before");
+    let before = clean.picture();
+    for path in [WANTS, "/var/lib/zcage/launches", "/etc/zcage"] {
+        let last = |machine: &Machine| {
+            let record = Record::parse(&fs::read(machine.at(BEGUN)).ok()?).ok()?;
+            Some(record.made.last()?.to_owned())
+        };
+        let killed_at = |step| {
+            let (machine, at) = Machine::new("before");
+            assert!(killed(&at, &fetched, "install", step));
+            (last(&machine) == Some(Thing::Path(path))).then_some((machine, at))
+        };
+        let step = (0..).find(|step| killed_at(*step).is_some()).unwrap();
+        for what in INSTEAD {
+            let (machine, at) = killed_at(step).unwrap();
+            assert!(!machine.at(path).exists());
+            let away = at.join("away");
+            fs::create_dir(&away).unwrap();
+            fs::write(away.join("x"), "x").unwrap();
+            put_instead(what, &machine.at(path), &away);
+            let left = machine.installer(&fetched.list).uninstall(false, false);
+            let left = left.unwrap_or_else(|stop| panic!("{path} {what}: {stop:?}"));
+            assert_eq!(left.other[0], format!("{path} is something else"));
+            assert_eq!(left.data, Vec::<String>::new());
+            assert!(away.join("x").exists());
+            let mut after = machine.picture();
+            assert!(after.remove(path).is_some());
+            after.remove(PLACE);
+            assert_eq!(after, before, "{path} {what}");
+        }
+    }
+}
+
+#[test]
+fn a_changed_wants_folder_stays() {
+    let fetched = fetched("wants-mode");
+    for (owner, mode) in [((0, 0), 0o775), ((7, 0), 0o755)] {
+        let (machine, _) = Machine::new("wants-mode");
+        let installer = machine.installer(&fetched.list);
+        installer.install(&fetched.sources()).unwrap();
+        machine.dress(WANTS, owner, mode);
+        let left = installer.uninstall(true, false).unwrap();
+        assert!(
+            left.other.len() == 1 && left.other[0].starts_with(WANTS),
+            "{left:?}"
+        );
+        assert!(machine.at(WANTS).is_dir());
+    }
+}
+
+/// After it has changed something, a command never says that it refuses.
+#[test]
+fn what_stays_after_a_killed_installation_is_named() {
+    let fetched = fetched("stays");
+    for data in [false, true] {
+        let (machine, _) = nearly_installed("stays", &fetched);
+        let installer = machine.installer(&fetched.list);
+        fs::write(machine.at("/var/lib/zcage/mine"), "a stranger's").unwrap();
+        machine.dress("/var/lib/zcage/audit", (7, 7), 0o700);
+        let left = installer.uninstall(data, false).unwrap();
+        assert_eq!(
+            left.other,
+            [
+                "/var/lib/zcage/audit has another owner".to_owned(),
+                format!("{PLACE} is not empty"),
+            ]
+        );
+        assert!(!machine.at(BEGUN).exists() && !machine.at("/opt/zcage").exists());
+        // Only now nothing says any more what was installed. A half-written record stays.
+        fs::write(machine.at("/var/lib/zcage/.begun"), "half").unwrap();
+        for data in [false, true] {
+            let seen = installer.uninstall(data, false);
+            assert!(matches!(seen, Err(Stop::Refused(_))), "{seen:?}");
+        }
+    }
+}
+
+/// Beside kept data there are two records, and the second can be unusable.
+#[test]
+fn an_unusable_record_of_kept_data_is_named_after_a_killed_installation() {
+    let fetched = fetched("unusable");
+    for (data, content) in [(false, "x"), (true, "x"), (true, "")] {
+        let (machine, at) = Machine::new("unusable");
+        let installer = machine.installer(&fetched.list);
+        installer.install(&fetched.sources()).unwrap();
+        use_it(&machine);
+        installer.uninstall(false, false).unwrap();
+        assert!(killed(&at, &fetched, "install", 60));
+        fs::write(machine.at(INSTALLED), content).unwrap();
+        let left = installer.uninstall(data, false).unwrap();
+        assert!(
+            left.other.len() == 1 && left.other[0].starts_with(INSTALLED),
+            "{left:?}"
+        );
+        assert!(left.data.contains(&"/var/lib/zcage/evidence".to_owned()));
+        assert!(machine.at("/var/lib/zcage/evidence/1").exists());
+        assert!(!machine.at("/opt/zcage").exists());
+        assert!(matches!(
+            installer.uninstall(data, false),
+            Err(Stop::Refused(_))
+        ));
+    }
+}
+
+/// The name for a record that is being written, with something else than a file.
+#[test]
+fn a_folder_in_place_of_the_next_record_is_refused() {
+    let fetched = fetched("next");
+    let (machine, _) = Machine::new("next");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    let next = "/var/lib/zcage/.begun";
+    let refused = |seen: Result<(), Stop>| match seen {
+        Err(Stop::Refused(why)) => assert!(why[0].starts_with(next), "{why:?}"),
+        seen => panic!("{seen:?}"),
+    };
+    machine.make_folder(next, (0, 0), 0o755);
+    refused(installer.uninstall(true, false).map(drop));
+    fs::remove_dir(machine.at(next)).unwrap();
+    installer.uninstall(false, false).unwrap();
+    machine.make_folder(next, (0, 0), 0o755);
+    refused(installer.uninstall(false, false).map(drop));
+    refused(installer.install(&fetched.sources()));
+}
+
+/// An installation beside kept data looks at `/var/lib/zcage` before it changes anything.
+#[test]
+fn an_installation_needs_its_own_place() {
+    let fetched = fetched("own-place");
+    let (machine, at) = Machine::new("own-place");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    use_it(&machine);
+    installer.uninstall(false, false).unwrap();
+    let refused = |about: &str| {
+        let seen = installer.install(&fetched.sources());
+        let Err(Stop::Refused(why)) = seen else {
+            panic!("{about}: {seen:?}");
+        };
+        // And not that another command is working.
+        let right = ["is not ours", "has another mode"].map(|odd| format!("{PLACE} {odd}"));
+        assert!(right.contains(&why[0]), "{about}: {why:?}");
+    };
+    for (owner, mode) in [
+        ((7, 0), 0o755),
+        ((0, 7), 0o755),
+        ((0, 0), 0o775),
+        ((0, 0), 0o750),
+        ((0, 0), 0o700),
+    ] {
+        machine.dress(PLACE, owner, mode);
+        refused(&format!("{owner:?} {mode:o}"));
+    }
+    machine.dress(PLACE, (0, 0), 0o755);
+    let away = at.join("away");
+    fs::rename(machine.at(PLACE), &away).unwrap();
+    for what in INSTEAD {
+        put_instead(what, &machine.at(PLACE), &away);
+        refused(what);
+        let seen = installer.uninstall(true, true);
+        assert!(matches!(seen, Err(Stop::Refused(_))), "{what}: {seen:?}");
+        fs::remove_file(machine.at(PLACE)).unwrap();
+    }
+    fs::rename(&away, machine.at(PLACE)).unwrap();
+    installer.install(&fetched.sources()).unwrap();
+}
+
+/// Root's `umask` can be anything, and what is made has the listed modes.
+#[test]
+fn the_umask_changes_nothing() {
+    let fetched = fetched("umask");
+    let (machine, _) = Machine::new("umask");
+    let before = machine.picture();
+    machine
+        .installer(&fetched.list)
+        .install(&fetched.sources())
+        .unwrap();
+    // The made-up collector writes this one, and not the installation.
+    let made = |machine: &Machine| {
+        let mut picture = without_record(machine.picture());
+        assert!(picture.remove("/var/lib/zcage/audit/store").is_some());
+        picture
+    };
+    let whole = made(&machine);
+    for umask in ["000", "027", "077"] {
+        let under = |at: &Path, step| {
+            let mut child = Command::new("/bin/sh");
+            child.args(["-c", "umask $0 && exec \"$@\"", umask]);
+            child.arg(std::env::current_exe().unwrap());
+            killed_as(child, at, &fetched, "install", step)
+        };
+        let (machine, at) = Machine::new("umask");
+        assert!(!under(&at, NEVER));
+        assert_eq!(made(&machine), whole, "{umask}");
+        // The first steps are those before the folder has its mode.
+        for step in 0..8 {
+            let (machine, at) = Machine::new("umask");
+            assert!(under(&at, step));
+            let left = machine.installer(&fetched.list).uninstall(false, false);
+            assert_eq!(left.unwrap(), Left::default(), "{umask} {step}");
+            assert_eq!(machine.picture(), before, "{umask} {step}");
+        }
+    }
+}
+
+/// Somebody can be quick, and an unfinished installation has no other sign of it.
+#[test]
+fn a_setting_that_was_changed_before_the_end_stays() {
+    let fetched = fetched("setting");
+    for setting in ["/etc/zcage/limits.json", "/etc/zcage/audit.json"] {
+        for data in [false, true] {
+            let (machine, _) = nearly_installed("setting", &fetched);
+            let text = format!("{} ", fs::read_to_string(machine.at(setting)).unwrap());
+            fs::write(machine.at(setting), &text).unwrap();
+            let left = machine.installer(&fetched.list).uninstall(data, false);
+            assert_eq!(
+                left.unwrap().other,
+                [
+                    format!("{setting} has another content"),
+                    "/etc/zcage is not empty".to_owned(),
+                ]
+            );
+            assert_eq!(fs::read_to_string(machine.at(setting)).unwrap(), text);
+            assert!(!machine.at(PLACE).exists());
+            assert_eq!(fs::read_dir(machine.at("/etc/zcage")).unwrap().count(), 1);
+        }
     }
 }
