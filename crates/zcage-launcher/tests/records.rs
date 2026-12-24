@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -67,6 +68,11 @@ impl Ground {
     /// One whose member has an allowance of 100 KiB for launches, and a clock
     /// that stands.
     fn limited_collector(&self) -> Running {
+        self.limited_at(Box::new(|| Duration::from_secs(1000)))
+    }
+
+    /// The same, with the clock that the test gives.
+    fn limited_at(&self, clock: Box<dyn Fn() -> Duration + Send + Sync>) -> Running {
         let folder = self.0.join("usage");
         fs::create_dir(&folder).unwrap();
         init(&folder, &self.0.join("s")).unwrap();
@@ -75,7 +81,7 @@ impl Ground {
             audit_bytes: (64 << 20) + (800 << 10),
             members: 1,
             boot: 1,
-            clock: Box::new(|| Duration::from_secs(1000)),
+            clock,
             every: Duration::from_secs(3600),
         }))
     }
@@ -843,6 +849,53 @@ fn a_session_over_its_limit_still_ends() {
     let file = fs::read(ground.0.join("usage/usage")).unwrap();
     let file: Value = serde_json::from_slice(&file).unwrap();
     assert_eq!(file["members"][0]["counted"]["launches"], 1, "{file}");
+}
+
+/// SEC-RES-004, SEC-AUD-004: the same when the member's part of the store is full,
+/// in the middle of a session. No time helps, and the end was paid with the start.
+#[test]
+fn a_session_whose_part_fills_up_still_ends() {
+    let ground = Ground::new();
+    let days = Arc::new(AtomicUsize::new(0));
+    let passed = days.clone();
+    let running = ground.limited_at(Box::new(move || {
+        let days = passed.load(Ordering::SeqCst) as u64;
+        Duration::from_secs(1000 + days * 86_400)
+    }));
+    let order = ground.order();
+    // A session each day until one is refused for space, not for the day.
+    let mut sessions = 0;
+    let kept = loop {
+        let mut records = ground.records();
+        let mut kept = 0;
+        let said = loop {
+            match records.ordered(&order) {
+                Ok(_) => kept += 1,
+                Err(why) => break why,
+            }
+            assert!(kept < 100, "no limit");
+        };
+        records.close().unwrap();
+        sessions += 1;
+        match said {
+            NotRecorded::StorePartFull => break kept,
+            NotRecorded::OverLimit(_) => days.fetch_add(1, Ordering::SeqCst),
+            why => panic!("{why:?}"),
+        };
+        assert!(sessions < 40, "never full");
+    };
+    // The session that the part filled up in had started.
+    assert!(kept > 0, "{sessions}");
+    let stream = UnixStream::connect(ground.launcher()).unwrap();
+    let checked = Connection::open(&stream).unwrap().check().unwrap().unwrap();
+    assert_eq!(
+        (checked.sessions, checked.incomplete),
+        (sessions, 0),
+        "{checked:?}"
+    );
+    running.stop().unwrap();
+    let stored = ground.stored();
+    assert_eq!(told(&stored).last().map(|kind| &kind[..]), Some(CLOSED));
 }
 
 /// What the collector was sent: the number of each record, and whether it is the
