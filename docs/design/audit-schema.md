@@ -109,6 +109,7 @@ A refused launch does not always produce an `authorization.decision`. The policy
 
 - A `granted` record does not show that a launch happened. A later decision for the same input, even a denial, can replace it. A grant followed by another decision is not a gap.
 - `launch.intent` names the decision it acted on for each input in `authorization_event_ids`. The list is not empty and names no decision twice.
+- **Each decision can have a parent of its own**, because a root authority covers one resource. A record of a launch (the intent and what follows it) names a parent, in `who.parent`, only if every decision the launch acts on names that one. If they differ, `who.parent` and `why.delegation_chain` are both absent with `not_applicable`. **Here that does not mean that no authority was needed. It means that the decisions name different ones: see each of them**, through the intent's `authorization_event_ids`. An intent without a parent therefore names two decisions at least. Later events of the launch say what their intent says.
 - A decision does not say that it was replaced. If a grant is the last record of its request, a reader cannot tell a lost record from a launch that never went ahead, and must treat it as a gap.
 
 `launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. The last three come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, and names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1.
@@ -268,7 +269,7 @@ The schema judges one record at a time. A valid record can still be false. These
 | `event_id` is stable across retries. The same ID with different content is a conflict, and both are kept | SEC-AUD-004 |
 | Sequences have no gaps, and links name records that exist and belong to the same request | SEC-AUD-004 |
 | Each intent has one final outcome | SEC-AUD-005 |
-| Each decision an intent names is a committed grant for the same request, from the same user, to the workload and sandbox it names, under the same policy revision, and not expired. No two are for one input | SEC-AUD-002 |
+| Each decision an intent names is a committed grant for the same request, from the same user, to the workload and sandbox it names, under the same policy revision, and not expired. No two are for one input. The intent names the parent they share, or none if they differ | SEC-AUD-002 |
 | The decision matches what the core returned, including anything that depends on the parent or the policy | SEC-AUD-003 |
 | `policy_rules` lists every matching rule | SEC-AUD-002 |
 | `unmet` lists every missing item | SEC-PLAT-002 |

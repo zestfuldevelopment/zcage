@@ -50,7 +50,7 @@ fn launch() -> Launched {
     Launched {
         request_id: 0x100,
         caller: 1001,
-        parent: 0x301,
+        parent: Some(0x301),
         workload: 0x203,
         sandbox: 0x204,
         gvisor: label("release-20261222.0"),
@@ -139,6 +139,40 @@ fn decided(decision: Decision) -> Event {
 
 fn refused(refusal: Refusal) -> Event {
     Event::Refusal(Box::new(refusal))
+}
+
+/// Events of a launch whose two decisions name different parents, by the name
+/// of their fixtures.
+fn two_roots() -> Vec<(&'static str, Said)> {
+    let launch = Launched {
+        parent: None,
+        ..launch()
+    };
+    let Event::Intent {
+        profile, command, ..
+    } = intent(vec![DECIDED])
+    else {
+        unreachable!()
+    };
+    let intent = Event::Intent {
+        launch: launch.clone(),
+        profile,
+        decisions: vec![DECIDED, 0x106],
+        command,
+    };
+    let exited = Event::Outcome {
+        launch,
+        intent: INTENT,
+        outcome: Outcome::Exited {
+            started: at(3),
+            ended: at(5),
+            code: 7,
+        },
+    };
+    vec![
+        ("intent-two-roots", said(INTENT, 3, 2, intent)),
+        ("exited-two-roots", said(0x104, 5, 24, exited)),
+    ]
 }
 
 /// The launcher's messages about launches, by the name of their fixtures. Each
@@ -306,7 +340,7 @@ fn fixture(name: &str) -> Value {
 
 #[test]
 fn a_message_arrives_as_it_was_sent() {
-    for (name, sent) in all().into_iter().chain(launchers()) {
+    for (name, sent) in all().into_iter().chain(launchers()).chain(two_roots()) {
         let bytes = encode(&sent).unwrap();
         let mut rest = &bytes[..];
         assert_eq!(read(&mut rest).unwrap(), sent, "{name}");
@@ -366,6 +400,9 @@ fn the_collectors_and_the_launchers_records_are_checked_fixtures() {
     let host = label("host-fixture");
     for (name, sent) in launchers() {
         check_own_fixture(name, &record(&sent, &from(1001, &host)).unwrap());
+    }
+    for (name, sent) in two_roots() {
+        check_own_fixture(name, &record(&sent, &from(0, &host)).unwrap());
     }
 }
 
@@ -608,7 +645,7 @@ fn a_message_that_no_record_could_hold_is_not_sent() {
 /// The other side is not trusted to have used `encode`.
 #[test]
 fn a_damaged_message_is_refused_or_means_what_it_says() {
-    for (name, sent) in all().into_iter().chain(launchers()) {
+    for (name, sent) in all().into_iter().chain(launchers()).chain(two_roots()) {
         let bytes = encode(&sent).unwrap();
         for cut in 0..bytes.len() {
             assert!(read(&mut &bytes[..cut]).is_err(), "{name} cut at {cut}");
@@ -799,6 +836,16 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
         intent(vec![DECIDED, DECIDED]),
         intent(vec![DECIDED, 1]),
         intent((1000..1065).collect()),
+        // One decision has one parent.
+        Event::Intent {
+            launch: Launched {
+                parent: None,
+                ..launch()
+            },
+            profile: label("explorer"),
+            decisions: vec![DECIDED],
+            command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        },
     ];
     for event in wrong {
         let sent = said(1, 2, 0, event);
