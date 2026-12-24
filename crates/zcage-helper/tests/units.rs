@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::process::Command;
 use zcage_helper::{caller, connection, order, unit_group, units};
 use zcage_protocol::time;
 
@@ -14,8 +17,12 @@ const SLICE: &[(&str, &str, &str)] = &[("Unit", "Description", "Everything of zc
 const SOCKET: &[(&str, &str, &str)] = &[
     ("Unit", "Description", "Where zcage asks for a sandbox"),
     // Nothing starts before what a restart interrupted is settled.
-    ("Unit", "Requires", "zcage-recover.service"),
-    ("Unit", "After", "zcage-recover.service"),
+    ("Unit", "Requires", "zcage-recover.service sysinit.target"),
+    ("Unit", "After", "zcage-recover.service sysinit.target"),
+    // With the default ones, the boot has a cycle.
+    ("Unit", "DefaultDependencies", "no"),
+    ("Unit", "Conflicts", "shutdown.target"),
+    ("Unit", "Before", "shutdown.target"),
     ("Socket", "ListenStream", "/run/zcage/helper.sock"),
     // The kernel refuses everybody else.
     ("Socket", "SocketUser", "root"),
@@ -24,7 +31,7 @@ const SOCKET: &[(&str, &str, &str)] = &[
     ("Socket", "Accept", "yes"),
     ("Socket", "MaxConnections", "64"),
     ("Socket", "TriggerLimitIntervalSec", "0"),
-    ("Install", "WantedBy", "sockets.target"),
+    ("Install", "WantedBy", "multi-user.target"),
 ];
 const SERVICE: &[(&str, &str, &str)] = &[
     ("Unit", "Description", "One launch of zcage"),
@@ -32,12 +39,8 @@ const SERVICE: &[(&str, &str, &str)] = &[
     ("Unit", "CollectMode", "inactive-or-failed"),
     ("Service", "Type", "notify"),
     ("Service", "NotifyAccess", "main"),
-    ("Service", "ExecStart", "/opt/zcage/own/zcage-helper"),
-    (
-        "Service",
-        "ExecStopPost",
-        "/opt/zcage/own/zcage-helper settle",
-    ),
+    ("Service", "ExecStart", "/opt/zcage/zcage-helper"),
+    ("Service", "ExecStopPost", "/opt/zcage/zcage-helper settle"),
     ("Service", "Slice", "zcage.slice"),
     ("Service", "StandardInput", "socket"),
     ("Service", "StandardOutput", "journal"),
@@ -98,6 +101,8 @@ fn the_files_are_what_the_code_makes() {
     let mut files: Vec<String> = fs::read_dir(&folder)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        // The collector's have a test of their own.
+        .filter(|name| !name.starts_with("zcage-audit"))
         .collect();
     files.sort();
     let mut made = units::all().map(|(name, _)| name);
@@ -125,4 +130,86 @@ fn the_units_and_the_programs_mean_the_same() {
     let of = |file: &str| file.split(['.', '@']).next().unwrap().to_owned();
     assert_eq!(of(socket.0), of(service.0));
     assert_eq!(time::TASK.as_millis(), order::CAPS.wall_ms.into());
+    #[cfg(feature = "test-only")]
+    {
+        let installed = zcage_helper::task::INSTALLED;
+        assert_eq!(units::PROGRAM, format!("{installed}/zcage-helper"));
+    }
+}
+
+/// Stands in for the unit that does not exist yet, as the design describes it.
+const RECOVER: &str = "\
+[Unit]
+After=zcage-audit.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+";
+
+/// What `systemd-analyze` says about a start of these units. It reads files only, and
+/// starts nothing. `None` where the program is missing.
+fn verified(name: &str, socket: impl Fn(String) -> String) -> Option<String> {
+    let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&at);
+    fs::create_dir_all(&at).unwrap();
+    fs::write(at.join("zcage-recover.service"), RECOVER).unwrap();
+    let mut files = vec![at.join("zcage-recover.service")];
+    let packaged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/units");
+    for entry in fs::read_dir(packaged).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let mut text = fs::read_to_string(entry.path()).unwrap();
+        if name == "zcage-helper.socket" {
+            text = socket(text);
+        }
+        // As if it were installed.
+        for (key, wants) in read(&text) {
+            if key == ("Install".to_owned(), "WantedBy".to_owned()) {
+                let wants = at.join(format!("{wants}.wants"));
+                fs::create_dir_all(&wants).unwrap();
+                symlink(at.join(&name), wants.join(&name)).unwrap();
+            }
+        }
+        fs::write(at.join(&name), text).unwrap();
+        files.push(at.join(name.replace("@.", "@1.")));
+    }
+    let run = Command::new("systemd-analyze")
+        .args(["verify", "--man=no", "--generators=no"])
+        .args(files)
+        // A boot starts these, and only with them is there a cycle to see.
+        .args(["basic.target", "multi-user.target"])
+        // Ours first, then this computer's.
+        .env("SYSTEMD_UNIT_PATH", format!("{}:", at.display()))
+        .env("LC_ALL", "C")
+        .output();
+    match run {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        run => Some(String::from_utf8(run.unwrap().stderr).unwrap()),
+    }
+}
+
+/// A cycle would make systemd leave something out at boot, and that can be every socket
+/// of the computer.
+#[test]
+fn the_units_wait_for_nothing_that_waits_for_them() {
+    let Some(said) = verified("units", |socket| socket) else {
+        // Not `eprintln!`, which nobody sees when a test passes.
+        let _ = writeln!(
+            io::stderr(),
+            "NOT RUN: the order of the units, because systemd-analyze is missing"
+        );
+        return;
+    };
+    assert!(!said.contains("cycle"), "{said}");
+    // The same question finds the cycle that a socket has by default, whoever wants it.
+    for wants in ["sockets.target", "multi-user.target"] {
+        let by_default = |socket: String| {
+            let line = "DefaultDependencies=no\n";
+            assert!(socket.contains(line) && socket.contains("=multi-user.target\n"));
+            socket.replace(line, "").replace("multi-user.target", wants)
+        };
+        let said = verified("units-by-default", by_default).unwrap();
+        assert!(said.contains("cycle"), "{wants}: {said}");
+    }
 }

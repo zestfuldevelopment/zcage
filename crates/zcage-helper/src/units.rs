@@ -12,7 +12,7 @@ use crate::connection::SOCKET;
 use zcage_protocol::time::{RUN, STOP, WATCHDOG};
 
 /// The installed helper.
-pub const PROGRAM: &str = "/opt/zcage/own/zcage-helper";
+pub const PROGRAM: &str = "/opt/zcage/zcage-helper";
 /// How many launches there can be at once.
 const CONNECTIONS: u32 = 64;
 
@@ -38,9 +38,14 @@ fn socket() -> String {
         "\
 [Unit]
 Description=Where zcage asks for a sandbox
+# By default, a socket comes before `sockets.target` and each service after it. This one
+# comes after a service, so at boot each would wait for the other.
+DefaultDependencies=no
 # What a restart interrupted is settled first.
-Requires=zcage-recover.service
-After=zcage-recover.service
+Requires=zcage-recover.service sysinit.target
+After=zcage-recover.service sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Socket]
 ListenStream={SOCKET}
@@ -53,7 +58,7 @@ MaxConnections={CONNECTIONS}
 TriggerLimitIntervalSec=0
 
 [Install]
-WantedBy=sockets.target
+WantedBy=multi-user.target
 "
     )
 }

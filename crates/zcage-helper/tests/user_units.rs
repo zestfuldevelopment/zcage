@@ -214,17 +214,23 @@ mod linux {
             "-.slice",
         ]);
         let changes = [
-            ("Requires=zcage-recover.service\n", String::new()),
-            ("After=zcage-recover.service\n", String::new()),
+            (
+                "Requires=zcage-recover.service sysinit.target\n",
+                String::new(),
+            ),
+            (
+                "After=zcage-recover.service sysinit.target\n",
+                String::new(),
+            ),
             ("SocketUser=root\n", String::new()),
             ("SocketGroup=zcage\n", String::new()),
             ("=/run/zcage/helper.sock\n", format!("={at}/s\n")),
             (
-                "ExecStart=/opt/zcage/own/zcage-helper\n",
+                "ExecStart=/opt/zcage/zcage-helper\n",
                 format!("ExecStart={me} helper {at} {top}/zcage.slice\n"),
             ),
             (
-                "ExecStopPost=/opt/zcage/own/zcage-helper settle\n",
+                "ExecStopPost=/opt/zcage/zcage-helper settle\n",
                 format!("ExecStopPost={me} settle {at}\n"),
             ),
             (
