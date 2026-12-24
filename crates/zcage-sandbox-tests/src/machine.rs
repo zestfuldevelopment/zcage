@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_authorize::{Others, Profile, Resource, Store, authorize};
+use zcage_authorize::{Others, Profile, Resource, Store, authorize, authorize_as};
 use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
@@ -67,6 +67,8 @@ pub struct Machine {
 
 /// What one launch left behind.
 pub struct Ran {
+    /// What the helper was asked for.
+    pub order: Launch,
     pub end: End,
     pub stdout: String,
     pub stderr: String,
@@ -188,9 +190,9 @@ impl Machine {
     /// `several` says, changed by `change` afterwards. The core decided everything that
     /// `change` leaves. With it come the folder of each input and the resources that
     /// must not lie in it.
-    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
+    pub fn order(asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
         let order = match asked.several {
-            Some((store, inputs)) => authorize(store, inputs),
+            Some((store, wanted)) => authorize_as(store, &wanted).0,
             None => authorize(&store(asked.folder, true, asked.limits)?, &["source"]),
         };
         let order = order.map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
@@ -225,7 +227,7 @@ impl Machine {
         running: impl FnOnce() + Send,
     ) -> Outcome<Ran> {
         // First, because the helper waits only a short time for a greeting.
-        let (order, folders) = self.order(asked)?;
+        let (order, folders) = Machine::order(asked)?;
         let folders: Vec<_> = folders.iter().map(|(f, o)| (f.as_fd(), o)).collect();
         let helper = self.helper(asked.before)?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -237,6 +239,7 @@ impl Machine {
             stderr: &mut stderr,
         };
         let stream = at("the socket", helper.stream.try_clone())?;
+        let sent = order.clone();
         let Told {
             end,
             left,
@@ -254,6 +257,7 @@ impl Machine {
             format!("{end:?}, and it was told {left:?} is left"),
         )?;
         let ran = Ran {
+            order: sent,
             end,
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
@@ -377,8 +381,8 @@ pub struct Asked<'a> {
     pub limits: Limits,
     /// Goes in front of the helper's own command.
     pub before: &'a [&'a str],
-    /// Asks this store for these inputs, and not for `folder`.
-    pub several: Option<(&'a Store, &'a [&'a str])>,
+    /// Asks this store for this, and not for `folder`.
+    pub several: Option<(&'a Store, zcage_authorize::Asked<'a>)>,
     pub change: fn(&mut Launch),
     /// Done after the folder was authorized and before anything in it is read.
     pub meanwhile: &'a dyn Fn() -> Outcome<()>,
