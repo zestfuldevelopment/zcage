@@ -10,9 +10,9 @@ use std::cell::RefMut;
 use std::ffi::OsStr;
 use std::time::Duration;
 
-const PLACE_OF: [&str; 2] = ["/var/lib/zcage/store", "/var/lib/zcage/old"];
-const FORMAT: &str = "/var/lib/zcage/store/audit/format";
-const RECORDS: &str = "/var/lib/zcage/store/audit/store";
+pub const PLACE_OF: [&str; 2] = ["/var/lib/zcage/store", "/var/lib/zcage/old"];
+pub const FORMAT: &str = "/var/lib/zcage/store/audit/format";
+pub const RECORDS: &str = "/var/lib/zcage/store/audit/store";
 /// The segment that is kept ready.
 const READY: &str = "/var/lib/zcage/store/audit/ready";
 const USAGE: &str = "/var/lib/zcage/usage/usage";
@@ -20,7 +20,7 @@ const OF_COLLECTOR: &str = "zcage-audit.service";
 const OF_HELPER: &str = "zcage-helper.socket";
 const SPACE: &str = "300 0 129";
 
-fn format(id: char) -> String {
+pub fn format(id: char) -> String {
     let id = String::from(id).repeat(32);
     format!("zcage audit store 1\nrecords 1\nstore {id}\n")
 }
@@ -224,6 +224,7 @@ impl Machine {
             "space" => self.space(&words[1..]),
             "next" => self.next(&words[1..], ids),
             "close" => self.close(&words[1..]),
+            "about" => self.about(&words[1..]),
             word => panic!("{word}"),
         };
         let (said, code) = said.inspect_err(|_| {
@@ -338,6 +339,21 @@ impl Machine {
         Ok((format!("{id} {read} {kept}\n"), 0))
     }
 
+    /// It asks for no lock, because the collector may work with the store.
+    fn about(&self, words: &[&str]) -> io::Result<(String, i32)> {
+        let [records, evidence] = words else {
+            panic!("{words:?}");
+        };
+        let (records, evidence) = (Path::new(records), Path::new(evidence));
+        assert_eq!(records.parent(), evidence.parent());
+        let text = fs::read_to_string(records.join("store")).unwrap_or_default();
+        if !records.join("format").exists() || text.contains("damaged") {
+            return Ok((String::new(), 3));
+        }
+        let (many, left) = (text.lines().count(), fs::read_dir(evidence)?.count());
+        Ok((format!("{many} 2026-12-01 2026-12-24 {left}\n"), 0))
+    }
+
     fn close(&self, words: &[&str]) -> io::Result<(String, i32)> {
         let [old] = words else { panic!("{words:?}") };
         let old = Path::new(old);
@@ -418,7 +434,7 @@ impl Commands<'_> {
     }
 }
 
-fn all_run(machine: &Machine) {
+pub fn all_run(machine: &Machine) {
     for line in ENTRIES {
         if line.1 == (Kind::Unit { standing: true }) {
             let unit = line.0.rsplit('/').next().unwrap();
@@ -428,7 +444,7 @@ fn all_run(machine: &Machine) {
     }
 }
 
-fn nothing_half_made(machine: &Machine) {
+pub fn nothing_half_made(machine: &Machine) {
     assert!(!machine.at(BEGUN).exists());
     let there = machine.picture().into_keys();
     let half: Vec<String> = there
@@ -438,7 +454,7 @@ fn nothing_half_made(machine: &Machine) {
 }
 
 /// An installation that was used, with a whole store.
-fn used(name: &str, fetched: &Fetched) -> (Machine, PathBuf) {
+pub fn used(name: &str, fetched: &Fetched) -> (Machine, PathBuf) {
     let (machine, at) = Machine::new(name);
     machine
         .installer(&fetched.list)
@@ -530,7 +546,7 @@ fn is_done(machine: &Machine, about: &str) {
     );
 }
 
-fn why(seen: Result<NewStore, Stop>) -> String {
+pub fn why(seen: Result<NewStore, Stop>) -> String {
     match seen {
         Err(Stop::Refused(why)) => format!("refused: {}", why.join(". ")),
         Err(Stop::Failed(why, _)) => format!("failed: {why}"),
@@ -782,7 +798,7 @@ fn after_a_failed_sync_there_is_one_whole_store() {
 
 /// The machine after a kill, and the folder in `old` that this command would use. With
 /// `swapped` the new store is in use.
-fn stopped(name: &str, fetched: &Fetched, swapped: bool) -> (Machine, PathBuf, String) {
+pub fn stopped(name: &str, fetched: &Fetched, swapped: bool) -> (Machine, PathBuf, String) {
     for step in 5.. {
         let (machine, at) = used(name, fetched);
         assert!(killed(&at, fetched, "new-store", step));

@@ -2,7 +2,7 @@
 
 **Design for [SEC-AUD-005](../requirements.md#sec-aud-005) and [SEC-RES-004](../requirements.md#sec-res-004) · ZCAG-84 · Proposed, 24 December 2026**
 
-**Built so far:** the folders `store` and `old`, and the steps of `new-store` in the installer. They are tested without root, and the collector's part is made up there. **The program doesn't offer the command yet,** because the collector can't do its part. It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
+**Built so far:** the folders `store` and `old`, and the steps of the three commands in the installer. They are tested without root, and the collector's part is made up there. **The program doesn't offer the commands yet,** because the collector can't do its part. It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
 
 "Tried" marks what was tried on one Linux computer, "read" what was found in our own code or units.
 
@@ -27,15 +27,16 @@ Both are the default until the project owner says otherwise.
 
 **In the installer's program, `zcage-install`.** It is root's, and it already has what this needs: the lock, the record of what it is doing, the clean-up after a kill, the way to open folders without following a link, and the list of units. The collector can't do it: it may not stop units, and its unit can't write above its own folders.
 
-**What is inside a store is still written by the collector's program,** started by the installer as `zcage-audit`, as for `init`. Root never writes into a store. It gets three new words:
+**What is inside a store is still written by the collector's program,** started by the installer as `zcage-audit`, as for `init`. Root never writes into a store. It gets four new words:
 
 | Word | What it does |
 | --- | --- |
 | `space` | Says how much is free, how much the old store could give back, and how much a new one needs. It reads only sizes and changes nothing |
 | `next` | Locks the old store, reads its end, makes the new store with its first records and an empty folder of evidence, prints the new store's ID, and keeps the lock until it is told to end |
 | `close` | Writes the old store's last records, once it is in its final place, and gives back the space that the store doesn't use |
+| `about` | Says how many records a store has, from which days, and how many pieces of evidence are left. It only reads and takes no lock, so it works with the store in use too |
 
-**The installer trusts no answer that isn't exactly the agreed one.** Another number of words, a signal or no answer in time counts as a failure. So does anything after the line of `space`, or any word of `close`. What `next` says after its line is read only after the swap, and ignored: by then the new store is in place. `space` has 10 seconds, the others 10 minutes. Then the installer ends the process **and waits until it is gone** before it moves or removes anything. The process also gets the installer's lock, so if the installer itself is killed, no other command begins before both have ended. The collector's program never unlocks it and gives it to nobody, because an unlock would hold for the installer too.
+**The installer trusts no answer that isn't exactly the agreed one.** Another number of words, a signal or no answer in time counts as a failure. So does anything after the line of `space` or `about`, or any word of `close`. What `next` says after its line is read only after the swap, and ignored: by then the new store is in place. `space` has 10 seconds, the others 10 minutes. Then the installer ends the process **and waits until it is gone** before it moves or removes anything. The process also gets the installer's lock, so if the installer itself is killed, no other command begins before both have ended. The collector's program never unlocks it and gives it to nobody, because an unlock would hold for the installer too.
 
 **A store that can't be read doesn't stop it.** The installer needs nothing from inside the old store. `next` then only makes the new one.
 
@@ -212,15 +213,19 @@ It looks **twice**: in step 1, so nobody waits for the launches only to hear thi
 - If not even `begun` fits, the command refuses before it stops anything.
 - **Published limit:** the size in `limits.json` holds for the store in use. Old ones come on top, each with up to that size and its evidence. So do the helper's small files, 4 KiB for each launch ever made, also after a store is removed.
 
-## 8. Removing an old store for good
+## 8. Listing stores, and removing an old one for good
 
-`zcage-install remove-store <name>` says how many records and pieces of evidence will be gone, and from which days. Then it does it. It takes only a name from `old`, never the store in use, and needs no stop of zcage.
+`zcage-install stores` shows the store in use and then the old ones by their names, each with its size on the disk, its records, their first and last day, and the pieces of evidence that are left. The installer finds the size itself. The rest comes from the collector's program. If that can't read a store, the line says why and still has the size. The command takes no lock, so it also works while `new-store` waits for launches. A new store that isn't in use yet isn't shown. Without an installation it refuses, because the collector's program is missing then.
+
+`zcage-install remove-store <name>` says how many records and pieces of evidence will be gone, and from which days. Then it does it. It takes only a name from `old`, never the store in use, and needs no stop of zcage. A store that can't be read goes as well, and then it says the size and why nobody knows the rest.
 
 1. `begun` gets the kind `remove-store` and the name.
 2. The folder is renamed to `.zcage-<number>`. From here on it counts as removed.
 3. It is deleted without following a link and without entering another mount. Then `begun` goes.
 
-After a kill, the same command goes on. `uninstall` finishes it too, `install` and `new-store` refuse and name it.
+After a kill, the same command goes on. `install`, `new-store` and the removal of another store refuse and name it. `uninstall` deletes what was already renamed. **A store that still has its name stays then,** like all kept data: nothing of it is gone yet, and nobody asked `uninstall` for it.
+
+If the renaming fails, the store is still there as before, and the command says so. If both names are there, somebody has put a folder back in the meantime. Then the command stops and removes nothing.
 
 - **The keys stay,** because the store in use needs them. If the old evidence had a key of its own, it stays as well.
 - An administrator can copy an old store elsewhere first and check the copy there. A copy without the keys shows no command line.
@@ -248,7 +253,7 @@ After a kill, the same command goes on. `uninstall` finishes it too, `install` a
 
 ## 10. Tests
 
-**Without root,** in made-up folders and with a made-up system, as for the installer's steps. Those for `new-store` are built. What needs the collector's real program comes with it: the check of two stores, damaged and full stores of its own making, and what `space` counts.
+**Without root,** in made-up folders and with a made-up system, as for the installer's steps. They are built. What needs the collector's real program comes with it: the check of two stores, damaged and full stores of its own making, and what `space` counts.
 
 - **A kill at each step,** and also at each single change to the disk. After each: `store` is one whole store with its own evidence, the old one is whole and has every byte, and `new-store` and `uninstall` both get to their end from there.
 - A failed sync at each step.
@@ -281,8 +286,8 @@ After a kill, the same command goes on. `uninstall` finishes it too, `install` a
 | Part | Content | Needs |
 | --- | --- | --- |
 | a | `store` and `old` in the list, the unit and the tests, without a command. A pull request of its own | The steps of the installer on main |
-| b | The collector's `next` and `close`, `store.began`, the check of two stores | Version 1 of the schema, and the segments that are allocated whole |
-| c | The commands' steps with a made-up system and a made-up collector. `new-store` is built, `stores` and `remove-store` are not | a |
+| b | The collector's `space`, `next`, `close` and `about`, `store.began`, the check of two stores | Version 1 of the schema, and the segments that are allocated whole |
+| c | The commands' steps with a made-up system and a made-up collector. Built | a |
 | d | The commands with real units, and the messages. Only then does the program offer them | b, c, the installer's part for real machines, the helper's `recover` in a unit |
 | e | Evidence that expires in old stores | The answer on how long it is kept, and expiry itself |
 

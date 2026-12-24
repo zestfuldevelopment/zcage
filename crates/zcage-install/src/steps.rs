@@ -7,8 +7,10 @@
 
 use crate::entries::{ENTRIES, FROM_OTHERS, NUMBER, THERE_BEFORE};
 mod new_store;
+mod old_stores;
 
 pub use new_store::NewStore;
+pub use old_stores::{Inside, Removed, Stored};
 
 use crate::record::{
     self, BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, PROGRAMS, Record, TASKS, Thing, WANTS,
@@ -194,6 +196,17 @@ fn same_list(record: &Record) -> Result<(), Stop> {
     }
 }
 
+/// What finishes this command, for another one that can't begin before.
+fn go_on_with(begun: &Record) -> String {
+    match (begun.doing, &begun.old) {
+        (Doing::NewStore, _) => "a new store was not finished. Run new-store again".to_owned(),
+        (Doing::RemoveStore, Some(old)) => {
+            format!("an old store was not removed to its end. Run remove-store {old} again")
+        }
+        _ => "an earlier command did not finish. Run uninstall first".to_owned(),
+    }
+}
+
 fn may_go_on(running: &[String], end: bool) -> Result<(), Stop> {
     if running.is_empty() || end {
         return Ok(());
@@ -232,6 +245,7 @@ impl<S: System> Installer<'_, S> {
             kept: old.map_or(Vec::new(), |old| self.kept(&old)),
             made: Vec::new(),
             new: None,
+            old: None,
         };
         if !there {
             self.system.before();
@@ -295,11 +309,15 @@ impl<S: System> Installer<'_, S> {
             // This command can replace or remove it.
             let older = self.older(&record).or_else(refused)?;
             changed = true;
-            if record.doing == Doing::NewStore {
+            if matches!(record.doing, Doing::NewStore | Doing::RemoveStore) {
                 self.look(&[older.as_ref()])?;
                 // Nothing of the installation was changed. Of the two stores only one that
                 // is new and not in use goes, and then this is an ordinary uninstall.
-                self.no_new_store(&record).map_err(stuck)?;
+                match record.doing {
+                    Doing::NewStore => self.no_new_store(&record),
+                    _ => self.no_removed_store(&record),
+                }
+                .map_err(stuck)?;
                 self.system.before();
                 self.take_record(BEGUN).map_err(stuck)?;
             } else {
@@ -571,8 +589,8 @@ impl<S: System> Installer<'_, S> {
             .map_err(|odd| format!("{path} {odd}"))?;
         let text = self.text(path).map_err(why(path))?;
         let record = Record::parse(&text).map_err(|odd| format!("{path}: {odd}"))?;
-        // These two end without a record.
-        if path == INSTALLED && matches!(record.doing, Doing::Remove | Doing::NewStore) {
+        // Only these two end with one.
+        if path == INSTALLED && !matches!(record.doing, Doing::Install | Doing::Uninstall) {
             return Err(format!("{path} says something else than ours"));
         }
         Ok(Some(record))
@@ -581,13 +599,13 @@ impl<S: System> Installer<'_, S> {
     /// The record of what was there before the command that `begun` is about. Whatever else
     /// has its name isn't ours, and this command would replace or remove it.
     fn older(&self, begun: &Record) -> Done<Option<Record>> {
-        let new_store = begun.doing == Doing::NewStore;
+        let new_store = matches!(begun.doing, Doing::NewStore | Doing::RemoveStore);
         let older = self.record(INSTALLED).and_then(|older| match &older {
             // An installation begins only without one, or beside kept data.
             Some(old) if begun.doing == Doing::Install && old.doing != Doing::Uninstall => {
                 Err(format!("{INSTALLED} doesn't belong to {BEGUN}"))
             }
-            // A new store begins only in a whole installation.
+            // A new store begins, and an old one goes, only in a whole installation.
             Some(Record { doing, .. }) if new_store && *doing != Doing::Install => {
                 Err(format!("{INSTALLED} doesn't belong to {BEGUN}"))
             }
@@ -601,9 +619,10 @@ impl<S: System> Installer<'_, S> {
             true => "Put the record of the kept data back, or move this away if it is lost",
             false => "Move it away",
         };
-        let next = match new_store {
-            true => "new-store or uninstall",
-            false => "uninstall",
+        let next = match begun.doing {
+            Doing::NewStore => "new-store or uninstall",
+            Doing::RemoveStore => "remove-store or uninstall",
+            _ => "uninstall",
         };
         older.map_err(|odd| format!("{odd}. {then}, and then run {next}"))
     }
@@ -645,10 +664,9 @@ impl<S: System> Installer<'_, S> {
         }
         if self.facts(BEGUN)?.is_some() {
             let begun = self.record(BEGUN).ok().flatten();
-            let new_store = begun.is_some_and(|begun| begun.doing == Doing::NewStore);
-            problems.push(match new_store {
-                true => "a new store was not finished. Run new-store again".to_owned(),
-                false => "an earlier command did not finish. Run uninstall first".to_owned(),
+            problems.push(match &begun {
+                Some(begun) => go_on_with(begun),
+                None => "an earlier command did not finish. Run uninstall first".to_owned(),
             });
             return Ok((problems, None));
         }
@@ -1110,7 +1128,7 @@ impl<S: System> Installer<'_, S> {
         let goes = |thing: &Thing| match (record.doing, thing) {
             (Doing::Install, thing) => record.made.contains(thing),
             (Doing::Remove, _) => true,
-            (Doing::NewStore, _) => false,
+            (Doing::NewStore | Doing::RemoveStore, _) => false,
             (Doing::Uninstall, Thing::Path(path)) => {
                 line_of(path).is_none_or(|line| line.4 == Kept::No)
             }

@@ -12,12 +12,12 @@ use std::ffi::OsStr;
 use std::os::fd::AsFd;
 use std::time::Duration;
 
-const STORE: &str = "/var/lib/zcage/store";
+pub(super) const STORE: &str = "/var/lib/zcage/store";
 const RECORDS: &str = "/var/lib/zcage/store/audit";
 const EVIDENCE: &str = "/var/lib/zcage/store/evidence";
-const OLD: &str = "/var/lib/zcage/old";
+pub(super) const OLD: &str = "/var/lib/zcage/old";
 const USAGE: &str = "/var/lib/zcage/usage";
-const COLLECTOR: &str = "zcage-audit:zcage-audit";
+pub(super) const COLLECTOR: &str = "zcage-audit:zcage-audit";
 /// What each connection to the helper runs in.
 const ONE_LAUNCH: &str = "zcage-helper@.service";
 
@@ -27,7 +27,7 @@ const PAUSE: Duration = Duration::from_secs(1);
 /// For looking at names and sizes.
 const LOOK: Duration = Duration::from_secs(10);
 /// For reading a store and writing a few records.
-const WORK: Duration = Duration::from_secs(600);
+pub(super) const WORK: Duration = Duration::from_secs(600);
 /// More than any answer of the collector's program has.
 const LINE: usize = 200;
 /// More than the three lines of a store's `format` file.
@@ -71,28 +71,7 @@ impl<S: System> Installer<'_, S> {
     ///
     /// [`Stop::Failed`] means that the old store is in use as before.
     pub fn new_store(&self, end: bool, broken: bool) -> Result<NewStore, Stop> {
-        let there = self.place_is_there();
-        if !there.or_else(|why| self.no_place(why, put_back))? {
-            return refused("zcage is not installed");
-        }
-        let lock = self.lock().or_else(refused)?;
-        self.next_is_ours().or_else(refused)?;
-        let begun = self.record(BEGUN).map_err(no_record).or_else(refused)?;
-        let installed = match &begun {
-            Some(begun) if begun.doing != Doing::NewStore => {
-                return refused("an earlier command did not finish. Run uninstall first");
-            }
-            Some(begun) => {
-                same_list(begun)?;
-                self.older(begun).or_else(refused)?
-            }
-            None => self.record(INSTALLED).map_err(no_record).or_else(refused)?,
-        };
-        let Some(installed) = installed.filter(|record| record.doing == Doing::Install) else {
-            return refused("zcage is not installed");
-        };
-        same_list(&installed)?;
-        self.look(&[Some(&installed)])?;
+        let (lock, begun, installed) = self.opened(Doing::NewStore)?;
         let ids = self.ids(&installed, COLLECTOR);
         let ids = ids.map_or_else(|| refused("the collector has no known number"), Ok)?;
 
@@ -111,17 +90,7 @@ impl<S: System> Installer<'_, S> {
             // Nobody should wait for launches only to hear this.
             self.space(&lock, ids).or_else(refused)?;
         }
-        let mut random = [0; 16];
-        getrandom(&mut random, GetRandomFlags::empty()).or_else(|e| refused(e.to_string()))?;
-        let mut record = Record {
-            doing: Doing::NewStore,
-            list: NUMBER,
-            random: random.iter().map(|b| format!("{b:02x}")).collect(),
-            sums: installed.sums,
-            kept: Vec::new(),
-            made: Vec::new(),
-            new: None,
-        };
+        let mut record = self.new_record(Doing::NewStore, &installed)?;
         // What a killed one left goes before its record does.
         let cleared = begun.as_ref().map_or(Ok(()), |old| self.no_new_store(old));
         let made = cleared.and_then(|()| self.begin(&record));
@@ -132,6 +101,47 @@ impl<S: System> Installer<'_, S> {
             Err(why) if self.is_swapped(&record) => Err(self.unfinished(&record, &why)),
             Err(why) => Err(self.go_back(why)),
         }
+    }
+
+    /// What both commands about a store need: a whole installation of this list, and
+    /// `begun` only if it is of the same kind. The lock is held until the file is closed.
+    pub(super) fn opened(&self, doing: Doing) -> Result<(File, Option<Record>, Record), Stop> {
+        let there = self.place_is_there();
+        if !there.or_else(|why| self.no_place(why, put_back))? {
+            return refused("zcage is not installed");
+        }
+        let lock = self.lock().or_else(refused)?;
+        self.next_is_ours().or_else(refused)?;
+        let begun = self.record(BEGUN).map_err(no_record).or_else(refused)?;
+        let installed = match &begun {
+            Some(begun) if begun.doing != doing => return refused(go_on_with(begun)),
+            Some(begun) => {
+                same_list(begun)?;
+                self.older(begun).or_else(refused)?
+            }
+            None => self.record(INSTALLED).map_err(no_record).or_else(refused)?,
+        };
+        let Some(installed) = installed.filter(|record| record.doing == Doing::Install) else {
+            return refused("zcage is not installed");
+        };
+        same_list(&installed)?;
+        self.look(&[Some(&installed)])?;
+        Ok((lock, begun, installed))
+    }
+
+    pub(super) fn new_record(&self, doing: Doing, installed: &Record) -> Result<Record, Stop> {
+        let mut random = [0; 16];
+        getrandom(&mut random, GetRandomFlags::empty()).or_else(|e| refused(e.to_string()))?;
+        Ok(Record {
+            doing,
+            list: NUMBER,
+            random: random.iter().map(|b| format!("{b:02x}")).collect(),
+            sums: installed.sums.clone(),
+            kept: Vec::new(),
+            made: Vec::new(),
+            new: None,
+            old: None,
+        })
     }
 
     /// Everything from the first change to the swap. Until then the old store is in use.
@@ -329,7 +339,7 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// Whether the new store of this record is the one in use.
-    fn is_swapped(&self, record: &Record) -> bool {
+    pub(super) fn is_swapped(&self, record: &Record) -> bool {
         record.new.is_some() && self.id(STORE) == record.new
     }
 
@@ -343,7 +353,7 @@ impl<S: System> Installer<'_, S> {
         hex(id, 32).then(|| id.to_owned())
     }
 
-    fn is_right(&self, path: &str, kind: Kind, ids: (u32, u32), mode: u32) -> Done {
+    pub(super) fn is_right(&self, path: &str, kind: Kind, ids: (u32, u32), mode: u32) -> Done {
         let facts = self.facts(path)?.ok_or(format!("{path} is missing"))?;
         let fits = self.fits(path, &facts, kind, ids, mode);
         fits.map_err(|odd| format!("{path} {odd}"))
@@ -395,7 +405,7 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// Renames, or swaps, without following a link and without replacing anything.
-    fn exchange(&self, one: &str, other: &str, how: RenameFlags) -> Done {
+    pub(super) fn exchange(&self, one: &str, other: &str, how: RenameFlags) -> Done {
         let done = self.folder(above(one)).and_then(|from| {
             let to = self.folder(above(other))?;
             renameat_with(&from, name(one), &to, name(other), how)?;
@@ -409,7 +419,7 @@ impl<S: System> Installer<'_, S> {
         self.finish(&self.at(path), ids, mode).map_err(why(path))
     }
 
-    fn sync_folder(&self, path: &str) -> Done {
+    pub(super) fn sync_folder(&self, path: &str) -> Done {
         let folder = self.folder(path);
         folder
             .and_then(|folder| self.system.sync(&folder))
@@ -547,7 +557,7 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// The whole answer of the collector's program, or the number that it returned.
-    fn said(
+    pub(super) fn said(
         &self,
         words: &[&OsStr],
         ids: (u32, u32),
@@ -621,6 +631,6 @@ fn one_line(line: &[u8]) -> Done<String> {
         .ok_or("the collector's answer is no line of text".to_owned())
 }
 
-fn odd_answer(line: &str) -> String {
+pub(super) fn odd_answer(line: &str) -> String {
     format!("the collector's answer {line:?} is not understood")
 }
