@@ -8,7 +8,8 @@
 //! what may have happened, and never less.
 
 use std::time::Duration;
-use zcage_protocol::message::Label;
+use zcage_protocol::message::own::{Fate, Stage};
+use zcage_protocol::message::{Ending, Label, Left, audit};
 
 /// Which launch this is, and what it takes on the machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +117,15 @@ pub struct ToDo<'a> {
     pub cut_down: bool,
 }
 
+/// What a user is told about their launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stand {
+    /// Not over, and when its workload was started.
+    There(Stage, Option<Duration>),
+    /// Nothing of it is left but perhaps records that were not delivered.
+    Over(Fate, Left),
+}
+
 /// An intent whose last word is not written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Missing {
@@ -191,6 +201,61 @@ impl State {
     /// Whether an intent waits for its last word.
     fn is_open(&self) -> bool {
         self.has(Kind::Intent) && !self.has(Kind::Outcome)
+    }
+
+    /// The first message of this kind, as the collector reads it.
+    pub fn said(&self, kind: Kind) -> Option<audit::Said> {
+        let message = self.messages.iter().find(|m| m.kind == kind)?;
+        audit::read(&mut &message.bytes[..]).ok()
+    }
+
+    /// How far the launch is. **It is over only when it was found to be gone,** and not
+    /// when its helper has died.
+    pub fn stand(&self) -> Stand {
+        if self.settled {
+            let kept = self.has(Kind::SessionClosed) || self.messages.is_empty();
+            let left = if kept && self.delivered == self.messages.len() {
+                Left::NOTHING
+            } else {
+                Left::RECORDS
+            };
+            return Stand::Over(self.fate(), left);
+        }
+        let cancelled = self.messages.iter().any(|m| m.kind.is_cancellation());
+        let stopped = self.has(Kind::Outcome) || self.has(Kind::SessionClosed);
+        let stage = if stopped || self.refused {
+            Stage::Ending
+        } else if self.has(Kind::Unresolved) {
+            Stage::Unresolved
+        } else if cancelled {
+            Stage::Ending
+        } else if self.starting.is_some() {
+            Stage::Running
+        } else {
+            Stage::Preparing
+        };
+        Stand::There(stage, self.starting)
+    }
+
+    /// From the outcome as the collector gets it. If it cannot be read here, how the
+    /// workload ended is unknown.
+    pub(crate) fn fate(&self) -> Fate {
+        if self.starting.is_none() {
+            return Fate::NotStarted;
+        }
+        let said = self.said(Kind::Outcome).map(|said| said.event);
+        let Some(audit::Event::Outcome { outcome, .. }) = said else {
+            return Fate::Ran(Ending::Unknown);
+        };
+        match outcome {
+            audit::Outcome::NotStarted => Fate::NotStarted,
+            audit::Outcome::Exited { code, .. } => Fate::Ran(Ending::Exited(code)),
+            audit::Outcome::Signalled { signal, .. } => Fate::Ran(Ending::Signalled(signal)),
+            audit::Outcome::TimeLimit { .. } => Fate::Ran(Ending::TimeLimit),
+            audit::Outcome::Unknown { .. } | audit::Outcome::Unresolved { .. } => {
+                Fate::Ran(Ending::Unknown)
+            }
+        }
     }
 
     /// Takes the next entry. After an error nothing has changed.

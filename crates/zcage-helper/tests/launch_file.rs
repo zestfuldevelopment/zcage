@@ -10,10 +10,11 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::time::Duration;
 use zcage_helper::launch_file::{
-    Content, Disk, Fault, Folder, LaunchFile, Name, Place, Stopped, Taken, VERSION, read,
+    Content, Disk, Fault, Folder, LaunchFile, Name, NotBegun, Place, Stopped, Taken, VERSION, read,
 };
 use zcage_helper::launch_state::{Entry, Kind, Message, Opened, State, UnitGroup};
-use zcage_protocol::message::{Label, MESSAGE_MAX};
+use zcage_protocol::message::own::Fate;
+use zcage_protocol::message::{Ending, Label, MESSAGE_MAX};
 
 fn opened(request_id: u128) -> Opened {
     Opened {
@@ -41,6 +42,18 @@ fn says(sequence: u64, kind: Kind) -> Entry {
         event_id: sequence.into(),
         bytes: b"some bytes".to_vec(),
     })
+}
+
+/// `Folder::of` knows a launch that is over by its length alone.
+#[test]
+fn no_open_launch_is_as_short_as_one_that_is_over() {
+    let (at, folder) = folder("shortest");
+    let mut shortest = opened(7);
+    shortest.session = Label::new("s").unwrap();
+    shortest.group.unit = String::new();
+    drop(folder.begin(shortest).unwrap());
+    assert!(fs::metadata(at.join(NAME.text())).unwrap().len() > 50);
+    fs::remove_dir_all(at).unwrap();
 }
 
 /// A launch from its first message to its last.
@@ -207,7 +220,7 @@ fn a_launch_goes_from_one_holder_to_the_next() {
     assert_eq!(mode.mode() & 0o777, 0o600);
     // A second launch of this user with the ID, and `settle` while the helper lives.
     let again = folder.begin(opened(7)).unwrap_err();
-    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    assert!(matches!(again, NotBegun::Used));
     assert!(matches!(folder.take(NAME), Taken::Running));
     let (first, second) = (&rest()[..3], &rest()[3..]);
     for entry in first {
@@ -230,15 +243,15 @@ fn a_launch_goes_from_one_holder_to_the_next() {
     let file = open(folder.take(NAME));
     assert!(file.state().to_do().cut_down);
     file.cut_down().unwrap();
-    assert_eq!(fs::metadata(&path).unwrap().len(), 16);
+    assert_eq!(fs::metadata(&path).unwrap().len(), 50);
     assert!(matches!(folder.take(NAME), Taken::Over));
     // The name stays used.
     let again = folder.begin(opened(7)).unwrap_err();
-    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    assert!(matches!(again, NotBegun::Used));
 
     // A death between the new header and the cut.
     let over = fs::read(&path).unwrap();
-    fs::write(&path, [&over[..], &good[16..]].concat()).unwrap();
+    fs::write(&path, [&over[..], &good[50..]].concat()).unwrap();
     assert_eq!(folder.choose().unwrap().work, [NAME]);
     assert!(matches!(folder.take(NAME), Taken::Over));
     assert_eq!(fs::read(&path).unwrap(), over);
@@ -525,7 +538,10 @@ fn a_step_is_only_announced_once_it_is_on_disk() {
     assert_eq!(*disk.log.borrow(), ["put", "sync", "cut", "sync"]);
     assert_eq!(
         read(&disk.bytes.borrow(), NAME),
-        Ok(Content::Over { whole: false })
+        Ok(Content::Over {
+            fate: Fate::Ran(Ending::Unknown),
+            whole: false
+        })
     );
 }
 

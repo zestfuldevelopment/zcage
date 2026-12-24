@@ -2,7 +2,7 @@
 
 Design for part P5 of the [ZB-M1 plan](zb-m1-plan.md): the helper as a system service, its cleanup, its installer and its threats (SEC-ISO-005, SEC-FS-002, SEC-AUTH-002, SEC-AUD-005, SEC-PLAT-007).
 
-**Only two parts are built: P5-1, and P5-3a without its use.** Everything else here is a plan. These words say how far each fact is known:
+**P5-1 is built and in use. The [table of parts](#order-of-work) says which others are built, and nothing uses those yet.** Everything else here is a plan. These words say how far each fact is known:
 
 - **Seen:** tried with harmless user units on systemd 255.4, without root. Not tried with the real helper, with gVisor or as a system unit.
 - **Read:** found in the source of systemd v255, gVisor `release-20261222.0` or Linux 6.8.
@@ -26,7 +26,7 @@ The installer starts these in this order, and later the boot does. A connection 
 | `zcage-audit.service` | The collector. `Restart=no`, and `Sockets=` with both of its sockets |
 | Two socket units of the collector, one for the helper and one for the launcher | Each has `BindsTo=zcage-audit.service`, so it ends whenever the collector does |
 | `zcage-recover.service` | Runs after the collector and before the socket. It settles what a restart interrupted and delivers records that were not acknowledged |
-| `zcage-helper.socket` | `/run/zcage/helper.sock`, `root:zcage`, mode 0660, `Accept=yes`, `MaxConnections=64`, `TriggerLimitIntervalSec=0` |
+| `zcage-helper.socket` | `/run/zcage/helper.sock`, `root:zcage`, mode 0660, `Accept=yes`, `MaxConnections=64`, `TriggerLimitIntervalSec=0`, `DefaultDependencies=no`, wanted by `multi-user.target` |
 | `zcage-helper@.service` | One for each connection |
 
 **No launch starts the collector.** A helper that cannot reach it refuses. A collector that has stopped for good, for example after a failed sync, must not come back because somebody connects.
@@ -37,9 +37,13 @@ The installer starts these in this order, and later the boot does. A connection 
 
 **`zcage-recover.service` runs at every start of the collector.** The collector's unit wants it, and it is a `oneshot` without `RemainAfterExit=yes`. With that setting it would count as running, and a second start would do nothing. Seen: it ran again when the collector was started again. The socket requires it, so it also runs at each start of the socket, and the socket did not start after it had failed (both seen). Running it twice changes nothing.
 
+**The socket has no default dependencies.** By default a socket comes before `sockets.target`, and a service after it. Our socket comes after a service, so each would wait for the other, and systemd would leave something out at boot, perhaps every socket of the computer. `systemd-analyze verify` found this cycle, and finds none in the units as they are now. A test asks it both. So the socket names what it still needs itself: `sysinit.target` before it, and its end at a shutdown.
+
 `TriggerLimitIntervalSec=0`: by default, 200 starts in 2 seconds make the socket fail for good (read). One member could then stop zcage for everybody.
 
 ### Settings of an instance
+
+**Built without root in P5-2a, and not installed anywhere:** [`units.rs`](../../crates/zcage-helper/src/units.rs) makes the unit files of the slice, the socket and the instance, and [`packaging/units`](../../packaging/units) holds them. A test compares each setting with a second list. systemd only logs a setting that is in the wrong section and passes over it (seen with `CollectMode=`, which belongs to `[Unit]`), so the test compares sections too.
 
 | Setting | Why |
 | --- | --- |
@@ -49,9 +53,10 @@ The installer starts these in this order, and later the boot does. A connection 
 | `ExecStopPost=` the helper with the one word `settle` | Runs after a kill of the helper, a time-out, a missed watchdog and a stop of the unit or the slice (seen for each) |
 | `Delegate=cpu memory pids io`, `OOMPolicy=continue`, `Slice=zcage.slice` | Own groups below the unit, with only the controllers that we use. `runsc` needs `io`, although no I/O limit is set yet. P5-2 checks whether that is still so. `Delegate=yes` would turn on all that systemd supports. A task that reaches its memory limit must not end its helper |
 | `CollectMode=inactive-or-failed` | No failed units pile up |
-| `StandardInput=socket`, output to the journal | The connection is the only handle that comes from outside |
+| `NotifyAccess=main` | No program that the helper starts can report in its place |
+| `StandardInput=socket`, output to the journal | The connection is the only handle that comes from outside. systemd gives it no name this way (seen). So the helper checks the address of the socket that it came in on. That path is fixed in the program, and only a test build can name another. It refuses if anything else than the standard three handles is open |
 
-The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper moves itself to `helper/` first, because a group that holds processes cannot hand out limits.
+The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper moves itself to `helper/` first, because a group that holds processes cannot hand out limits. [`unit_group.rs`](../../crates/zcage-helper/src/unit_group.rs) makes these paths. It refuses if the helper is not directly in an instance of its own unit in `zcage.slice`, or if systemd made that instance for another user than the one who connected. systemd writes the user at the end of the instance's name. The rest of the name is longer from v258 on (read in v252 and v255 to v263). The helper takes exactly these forms, so a systemd that names them in another way starts nothing.
 
 **What systemd does at a stop** (read and seen). It sends SIGKILL to the main process and then to each process of the group and of the groups below. It looks again until it finds no new process, and it never sends it twice to one that survives. So `settle` has to repeat it. The group was empty when the stop command began, but with a harmless process and not with gVisor under load. The stop command runs in `<unit>/.control`, so `settle` ends the four named groups and never the whole unit, or it would end itself. If the stop command is killed too, systemd still ended the rest and removed the groups. Stopping the socket does not stop running launches. Stopping the slice does.
 
@@ -67,6 +72,8 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | `zcage-audit`, `zcage-tasks` and every ID of the reserved range | Refused by number, whatever the group says |
 | The workload | Has no path to the socket, no network and no host sockets |
 
+**Built in P5-2a, not used yet:** [`caller.rs`](../../crates/zcage-helper/src/caller.rs) decides this from `/etc/passwd` and `/etc/group`. Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
+
 **Members without a new login.** A session gets its groups at login. A user who was just added would have to log out and in once. The plan is a POSIX access list on both sockets that names each member. The kernel checks it at each connection, also for old sessions. The group stays the list of members. The access list disappears whenever a socket is made again (seen), so a command of the socket's unit sets it at each start. Until then the socket is only stricter. It uses the system call and not the `setfacl` program, which may not be installed. P5-2 tries it first: a member without a new login gets in, and a stranger does not. If that fails, each new member has to log in again.
 
 **Limits for connections.** The greeting has 5 seconds, so idle connections do not fill the 64 places for long. One user gets at most 16 at a time (`busy`). The unit's name contains the user ID, so counting needs no other state. Four such users can still take all 64 places. After that systemd closes a connection without a word (seen), and the launcher says that no helper answered.
@@ -77,7 +84,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 **Built in P5-1.** The helper's last answer says what its cleanup left: nothing, or processes, control groups, mounts, files, user IDs, and records that were not kept. If the helper said nothing, the launcher says that this is not known, and never that nothing is left.
 
-Later operations are `list`, `stop <ID>` and `ended <ID>`. They carry no path and no name. `check` comes with P6.
+**Built in P5-5a, and the running helper does not answer them yet:** the questions `list`, `stop <ID>` and `ended <ID>`, in [`own.rs`](../../crates/zcage-protocol/src/message/own.rs). They come in place of a launch, as the first message after the greeting. An ID is all that they can hold: no path, no name and no user. With them the messages have version 2. `check` comes with P6.
 
 ## Time limits
 
@@ -96,7 +103,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 
 **The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether all of the output was read and taken. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
 
-**Planned with the units.** The numbers are proposals. The test decides.
+**Planned with the units.** These are in the table and its test since P5-2a, except the launcher's. They change with the part that uses the units.
 
 | Limit | Planned | Has to be larger than |
 | --- | --- | --- |
@@ -104,8 +111,13 @@ Reading digests, writing records to disk and making folders have no limit of the
 | `TimeoutStopSec` | 60 | `settle` with its delivery: ending the groups 10, delivery 10, small steps 30 |
 | `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 16 minutes together, so 15 minutes would be too few |
 | The launcher's limits | Larger than today by watchdog and stop | A helper that hangs at the last moment, the watchdog, the kill and `settle` |
+| Looking for an answer about one's launches | 5 | Nothing. After it, a list says that it is not whole |
+| A caller that waits for such an answer | 20 | Message 10, looking for the answer 5 |
+| Between two looks for a stop | 1 | Nothing |
 
 **Every wait inside a step reports to the watchdog,** because steps may take 60 seconds and the watchdog ends the helper after 30. It reports only while it really checks something, such as whether a child has ended. A thread that reports by itself would hide a hanging helper.
+
+**Built in P5-2a, not used yet:** [`watchdog.rs`](../../crates/zcage-helper/src/watchdog.rs). Only its one waiting loop can report, after it has looked at what it waits for, and it cannot be given to another thread. The helper does not start if the unit has another limit than the table.
 
 ## User IDs
 
@@ -138,7 +150,7 @@ The file gets its name after its lock and its first entry. So nobody finds one t
 5. `refused`: the collector will never take this intent
 6. `settled`: nothing of the launch is left on the machine
 
-**`settled` and "all delivered" are two facts.** A launch can be settled while its records still wait for the collector. The file is cut down to a few bytes only when both are true. Its first bytes then say that the launch is over.
+**`settled` and "all delivered" are two facts.** A launch can be settled while its records still wait for the collector. The file is cut down to 50 bytes only when both are true. They say that the launch is over and how it ended, with a sum over the file's name and that. So `ended` can still answer long after the collector has the records.
 
 **An intent can be refused for good.** The collector takes one only for a grant that it has kept since its last start. Otherwise it answers `NotDecided`, and nothing was written. Then nothing ran, so nothing is missing. `refused` drops the intent and all that was written after it, which was never sent. The end of the session takes the number that is free again. After `NotKept` or no answer, nothing is known, and the same message is sent again with the same number.
 
@@ -148,13 +160,25 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 
 ### `settle`
 
+**Built without root in P5-3b (a), and not used yet:** [`settle.rs`](../../crates/zcage-helper/src/settle.rs) has all rules of `settle` and `recover`. What touches the machine is behind an interface: the boot ID, the control group, the slot and the collector. So far only a test fills it. In that test the helper dies after each entry of its file, and then `settle` dies at each of its own steps.
+
 1. Take the lock and read the file. An unknown version: change nothing, say so and fail.
 2. **Compare the boot ID and the inode number of the unit's group.** The counter in a unit's name starts again after a restart, so another launch can have the same name. If either differs, the old group is gone, and nothing is killed.
 3. End `sandbox`, `writer`, `setup` and `helper` of that unit through a handle on the group that was compared. Repeat until each is empty, for at most 10 seconds.
-4. Write the outcome, send it and note `delivered`. If the collector is away, go on.
-5. Remove the slot if it names this launch. Write `settled`.
+4. Write the outcome into the file.
+5. Remove the slot if it names this launch. Write `settled`. Take away the mark of a stop.
+6. Write the end of the session. Send what waits, for at most 10 seconds, and note `delivered`. If the collector is away, the records wait in the file.
+7. If nothing waits, cut the file down.
 
-If a process survives, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
+**The outcome comes from the file alone.** A record of it names the policy, the rules, the workload and the sandbox. The intent's message has all of these, and it is in the file before it is sent. So `settle` needs neither the caller nor the policy nor the collector, and says exactly what the intent said.
+
+**Sending comes last,** so that a collector that does not answer holds up neither the end of the processes nor the slot.
+
+**There is no mount to remove.** Each launch has a mount namespace of its own, which ends with its last process.
+
+The unit's stop command knows no request ID. It finds the launch by the unit's name, the boot ID and the inode number of the group, among the files of the user in the unit's name. If one of these files cannot be read, it does not say that there is no launch.
+
+If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
 
 ### `recover`
 
@@ -162,7 +186,10 @@ If a process survives, the outcome is `unresolved`, and that is said once. The p
 - The first look reads only the start of each file and takes no lock. A lock that is held only for a look could make a `settle` give up.
 - It skips a file whose lock is held, because that launch is running or being settled.
 - A damaged file is named and keeps its slot. So is one that the system does not let it read, with the system's error and not as damage. The others go on.
-- A file of an unknown version stops everything. No file is changed, and no launch is accepted.
+- A file of an unknown version stops everything. No file is changed, and no launch is accepted. If one appears while others are being settled, it stops there and says what it had done before.
+- The next launch begins after its own name in the order of the names and goes round. Otherwise four launches that cannot be settled would always take the four places.
+- A collector that did not answer once is not asked again for the other launches. Their records wait.
+- At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds. How long the next launch may spend on others is decided when the helper uses it.
 
 ### It cannot touch what is not ours
 
@@ -247,17 +274,40 @@ The trial switches move to a program of the test crate that is never installed. 
 
 A launch's file is made with "must not exist" and stays after the launch. So the same user cannot use a request ID twice, also after a restart (`request_id_used`). The user is part of the name, so nobody learns whether another user has used an ID.
 
+**Built without root in P5-5a, and not used by the running helper yet:** [`answers.rs`](../../crates/zcage-helper/src/answers.rs) answers, and [`stops.rs`](../../crates/zcage-helper/src/stops.rs) makes and finds the mark of a stop.
+
 | Asked | Answer |
 | --- | --- |
-| `list` | The asker's own running launches, with request ID, start and state |
-| `stop` | A mark in `/run/zcage/stop`. The helper looks once a second, stops the task and records who asked. The answer says only that it was accepted |
-| `stop` again | Accepted, changes nothing |
-| `ended` | Running, or ended and what was left |
+| `list` | The asker's own launches that are not over: request ID, start and state. It also says whether the list is whole |
+| `stop` | Accepted. It leaves a mark, and says nothing about the end |
+| `stop` again, or while the launch is being ended | Accepted, changes nothing |
+| `stop` after the end | The same as `ended` |
+| `ended` | The state, or how it ended and whether records still wait for the collector |
 | Another user's ID, or one that never was | `unknown`, the same bytes |
+| One's own file that is damaged, of another version or not readable | Not answered. The launch may still be running. The helper's log has the reason |
 
-**The helper looks for the mark once more right before the start,** so that a stop that was accepted earlier is not lost for a second. A stop that arrives between that look and the start still works: the helper finds it a second later.
+The states are `preparing`, `running`, `ending` and `unresolved`. **A launch is over only when its file says `settled`,** and never because its helper has died.
 
-Any instance answers from the launch files. So this works when the program that started zcage is gone, and without the collector.
+**The user comes from the kernel and is part of the file's name.** So another user's ID leads to a file that does not exist, just as an ID that never was. No file of another user is opened. A file that is there is never `unknown`, and only its own user can learn that it cannot be read.
+
+**Open for P5-5b: what a user can do about a launch that is "not answered".** `stop` leaves no mark for it, so an administrator has to stop its unit. The program that shows the answer has to say that the launch may still be running.
+
+Any instance answers from the launch files. So this works when the program that started zcage is gone, and without the collector. It takes no lock, because a `settle` that found the lock held would give up. The helper may write at the same moment, so a file is read until two readings are the same.
+
+**The mark of a stop** is an empty file in `/run/zcage/stop` with the launch's name, so it also says who asked. The launch's own helper looks for it once a second, stops the task and records it. It looks once more right before the start, so that a stop that was accepted earlier is not lost for a second. Then the workload never starts, and the launcher hears `stopped`. If it cannot look, nothing starts. A stop that arrives between that look and the start still works: the helper finds it a second later.
+
+**No mark stays.** `settle` takes it away after it has written `settled`. Whoever leaves one looks at the launch again afterwards, and takes it away if that is over by then. So one of the two always sees the other.
+
+**Limits:** a list has 64 launches at most and reads 256 files at most. A list that reaches one of these limits, or the 5 seconds, says that it is not whole. So does one that found a file that is damaged, of another version or not readable, because that launch may still run. Files of launches that are over cost no reading, but their names and lengths are looked at. **Their length alone says that they are over,** because no open launch's file is so short. If something else had cut one to just that length, a list would leave it out, but `ended` and `stop` are not answered for it, and `recover` names it. Reading the start of each file was tried: the first list with 100,000 of them took 1.8 seconds, and with 300,000 it ran past the 5 seconds. They are never deleted. Measured once on one computer, with a release build and the names already in memory:
+
+| Finished launches | A list for their user | A list for another user |
+| --- | --- | --- |
+| 1,000 | 0.7 ms | 0.4 ms |
+| 10,000 | 10 ms | 4 ms |
+| 100,000 | 0.15 s | 0.04 s |
+| 300,000 | 0.5 s | 0.12 s |
+
+So it would take millions of them to reach the 5 seconds. The limit on how many a user can have belongs to P10.
 
 ## Threats
 
@@ -301,11 +351,14 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | Part | What | New as root, on disposable machines only |
 | --- | --- | --- |
 | **P5-1** | Version, what was left, time limits. **Built** | Nothing |
-| P5-2 | The helper in a unit: socket, access list, slice, groups below the unit, mount namespace, who may ask, watchdog | Units, group, test users |
+| P5-2a | The connection, who may ask, the watchdog, the paths of the groups, and the text of the units. **Built, not used yet** | Nothing |
+| P5-2b | The helper in a unit: its use of P5-2a, access list, mount namespace | Units, group, test users |
 | P5-3a | The launch's file, its lock, and what is still to do after a death. **Built, not used yet** | Nothing |
-| P5-3b | ID range, `settle`, `recover` | `zcage-tasks` with its range |
+| P5-3b (a) | The rules of `settle` and `recover`. **Built, not used yet** | Nothing |
+| P5-3b (b) | ID range and slots, `settle` in the unit, `zcage-recover.service` | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
-| P5-5 | Used IDs, two sessions, `list`, `stop`, `ended` | Nothing new |
+| P5-5a | Used IDs, `list`, `stop` and `ended`: messages, answers and the mark. **Built, not used yet** | Nothing |
+| P5-5b | Their use in the helper and in `settle`, two sessions | Nothing new |
 | P5-6 | List, installer, uninstall | All of it, by the installer |
 | P5-7 | Fewer rights, whole trace | A wider trace, runs with one right less |
 | P5-8 | The guard and the test-only mode leave, after the security review | Nothing |
@@ -329,6 +382,8 @@ The plan's text changes with the part that each of these belongs to.
 - `useradd` with a set count of IDs.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
+- The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it, with a stand-in for `zcage-recover.service`.
+- The unit files as system units. With a user's systemd they were tried with a stand-in for the helper that starts one `sleep`: a clean end, a kill, a helper that hangs, and two connections at once. For that, the owner of the socket, `zcage-recover.service` and `sysinit.target` were taken out, and the watchdog's time was 2 seconds.
 - The numbers in the table of planned limits.
 
 **A limit of every such file:** after a failed sync, `settle` may read an entry from memory that never reached the disk. If the machine then dies too, the file can be damaged, or another last word can follow under the same number. Nothing can rule that out.
