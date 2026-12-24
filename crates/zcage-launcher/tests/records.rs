@@ -22,10 +22,10 @@ use zcage_authorize::{
     authorize_as,
 };
 use zcage_launcher::order;
-use zcage_launcher::records::{NotRecorded, Records, Stopped};
+use zcage_launcher::records::{NotRecorded, Records, SOCKET, Stopped};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
-    Answer, Connection, Event, Launched, Redacted, Said, Why, encode_answer,
+    Answer, Connection, Event, Launched, Redacted, Said, Why, encode_answer, encode_room_question,
 };
 use zcage_protocol::message::needs::{Condition, Found, State};
 use zcage_protocol::message::{Command, Label, Reason as Helper, read_greeting, write_greeting};
@@ -755,10 +755,71 @@ fn a_busy_collector_is_asked_again_and_one_that_did_not_keep_is_not() {
         );
         assert_eq!(messages.try_iter().count(), 1, "{why:?}");
     }
+    // SEC-RES-004: asking again at once would only be counted again.
+    let ground = Ground::new();
+    let messages = made_up(&ground, |_| Some(Answer::Refused(Why::OverLimit(70))));
+    let said = ground.records().ordered(&ground.order());
+    assert!(matches!(said, Err(NotRecorded::OverLimit(70))), "{said:?}");
+    assert_eq!(messages.try_iter().count(), 1);
+    let ground = Ground::new();
+    let messages = made_up(&ground, |_| Some(Answer::Refused(Why::StorePartFull)));
+    let said = ground.records().ordered(&ground.order());
+    assert!(matches!(said, Err(NotRecorded::StorePartFull)), "{said:?}");
+    assert_eq!(messages.try_iter().count(), 1);
     let ground = Ground::new();
     let _messages = made_up(&ground, |_| Some(Answer::Conflicting));
     let said = ground.records().ordered(&ground.order());
     assert!(matches!(said, Err(NotRecorded::Disputed)), "{said:?}");
+}
+
+/// SEC-RES-004: asked before the policy, and nothing is recorded.
+#[test]
+fn whether_there_is_room_is_asked_without_a_record() {
+    let ground = Ground::new();
+    let messages = made_up(&ground, |_| Some(Answer::Granted));
+    ground.records().room().unwrap();
+    let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+    assert_eq!(taken, [encode_room_question()]);
+    for (why, expected) in [
+        (Why::OverLimit(70), "Err(OverLimit(70))"),
+        (Why::StorePartFull, "Err(StorePartFull)"),
+    ] {
+        let ground = Ground::new();
+        let _messages = made_up(&ground, move |_| Some(Answer::Refused(why)));
+        let said = ground.records().room();
+        assert_eq!(format!("{said:?}"), expected);
+    }
+    // No yes, so it is not taken for one.
+    let ground = Ground::new();
+    let _messages = made_up(&ground, |_| Some(Answer::Kept));
+    let said = ground.records().room();
+    assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
+}
+
+/// SEC-RES-004: others in the way are not a no. The question is asked again,
+/// within the call's deadline.
+#[test]
+fn a_busy_collector_is_asked_again_about_room() {
+    let ground = Ground::new();
+    let asked = AtomicUsize::new(0);
+    let messages = made_up(&ground, move |_| {
+        Some(match asked.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => Answer::Refused(Why::Busy),
+            _ => Answer::Granted,
+        })
+    });
+    ground.records().room().unwrap();
+    assert_eq!(messages.try_iter().count(), 3);
+
+    let ground = Ground::new();
+    let _messages = made_up(&ground, |_| Some(Answer::Refused(Why::Busy)));
+    let short = Duration::from_millis(400);
+    let records = Records::new(ground.launcher(), short).unwrap();
+    let since = Instant::now();
+    let said = records.room();
+    assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
+    let took = since.elapsed();
+    assert!(took >= short && took < short * 3, "{took:?}");
 }
 
 #[test]
@@ -783,6 +844,17 @@ fn nothing_is_said_before_there_is_something_to_say() {
     records.close().unwrap();
     let stopped = records.stopped(Stopped::Order, None, None);
     assert!(matches!(stopped, Err(NotRecorded::Unfit(_))), "{stopped:?}");
+}
+
+#[test]
+fn the_socket_is_the_one_that_the_unit_makes() {
+    let unit = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packaging/units/zcage-audit-launcher.socket"
+    );
+    let unit = fs::read_to_string(unit).unwrap();
+    let listens = format!("ListenStream={SOCKET}");
+    assert!(unit.lines().any(|line| line == listens), "{unit}");
 }
 
 /// When it was made, as the owner's store says it.

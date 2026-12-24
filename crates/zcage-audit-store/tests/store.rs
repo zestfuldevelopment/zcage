@@ -203,7 +203,8 @@ fn a_file_left_half_made_holds_nothing() {
     let (mut store, report) = Store::open(&dir.0).unwrap();
     assert!(report.interrupted.is_empty() && report.records == 0);
     keep(&mut store, &session(1, 1));
-    assert!(!dir.join("new-file").exists());
+    // What was left is not in the segment that waits now.
+    assert!(!files(&dir.0).contains_key("new-file"));
 }
 
 #[test]

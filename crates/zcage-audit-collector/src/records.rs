@@ -418,6 +418,29 @@ impl Own {
         self.envelope().around("audit.read", "standalone", body)
     }
 
+    /// How many requests of `user`'s were refused since `since` because an
+    /// allowance had no room, and have no records of their own (SEC-RES-004).
+    pub fn counted(
+        &self,
+        user: u32,
+        since: Duration,
+        launches: u64,
+        results: u64,
+        reads: u64,
+    ) -> Value {
+        let body = json!({
+            "requester": seen(json!({ "kind": "service", "id": format!("uid-{user}") })),
+            "since": seen(utc(since)),
+            "counts": seen(json!({
+                "launches": launches,
+                "results": results,
+                "reads": reads,
+            })),
+        });
+        self.envelope()
+            .around("requests.counted", "standalone", body)
+    }
+
     pub fn closed(&self) -> Value {
         let (kind, phase, body) = closed();
         self.envelope().around(kind, phase, body)
@@ -569,6 +592,8 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::TimeLimit { .. } => seen("wall_ms"),
         Outcome::Exited { .. } | Outcome::Signalled { .. } => unused(),
         Outcome::Unknown { .. } | Outcome::Unresolved { .. } => lost(),
+        // The limit that ended it.
+        Outcome::AuditQuota { .. } => seen("audit_quota"),
     };
     let (result, status, cause, cancellation) = match outcome {
         Outcome::NotStarted(_) => ("not_started", unused(), seen("setup_failed"), unused()),
@@ -595,6 +620,7 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::Unresolved { cancellation, .. } => {
             ("unresolved", lost(), lost(), link(cancellation))
         }
+        Outcome::AuditQuota { .. } => ("terminated", lost(), seen("resource_limit_kill"), unused()),
     };
     let (started_at, ended_at, elapsed_us) = match outcome {
         Outcome::NotStarted(_) => (unused(), unused(), unused()),
@@ -602,7 +628,8 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::Exited { started, ended, .. }
         | Outcome::Signalled { started, ended, .. }
         | Outcome::TimeLimit { started, ended, .. }
-        | Outcome::Unknown { started, ended } => {
+        | Outcome::Unknown { started, ended }
+        | Outcome::AuditQuota { started, ended } => {
             // The clock may have been set back in between.
             let elapsed = ended.checked_sub(started).map(|e| e.as_micros());
             let elapsed = elapsed.and_then(|e| u64::try_from(e).ok());
@@ -707,4 +734,22 @@ pub(crate) fn utc(since_1970: Duration) -> String {
     let (hour, minute, second) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
     let nanos = since_1970.subsec_nanos();
     format!("{year:04}-{month:02}-{date:02}T{hour:02}:{minute:02}:{second:02}.{nanos:09}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_utc() {
+        for (seconds, want) in [
+            (0, "1970-01-01T00:00:00.000000007Z"),
+            (951_782_399, "2000-02-28T23:59:59.000000007Z"),
+            (951_782_400, "2000-02-29T00:00:00.000000007Z"),
+            (1_767_225_599, "2025-12-31T23:59:59.000000007Z"),
+            (4_107_542_400, "2100-03-01T00:00:00.000000007Z"),
+        ] {
+            assert_eq!(utc(Duration::new(seconds, 7)), want);
+        }
+    }
 }

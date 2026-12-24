@@ -11,6 +11,8 @@ use zcage_protocol::message::audit::{
 };
 use zcage_protocol::message::{Reason as HelperSaid, Unread};
 
+#[path = "allowance.rs"]
+mod allowance;
 #[path = "command.rs"]
 mod command;
 #[path = "compare.rs"]

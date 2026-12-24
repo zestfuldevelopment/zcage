@@ -30,6 +30,8 @@ use zcage_protocol::time::{Until, left};
 
 /// How long it waits before it asks a busy or broken collector again.
 const PAUSE: Duration = Duration::from_millis(50);
+/// The collector's socket for the launcher, as its unit makes it.
+pub const SOCKET: &str = "/run/zcage/audit/launcher.sock";
 
 /// Why the collector may not have a record. Nothing may start after it.
 #[derive(Debug)]
@@ -41,6 +43,12 @@ pub enum NotRecorded {
     NotKept(io::Error),
     /// The store holds another record under this ID, and this one too.
     Disputed,
+    /// The member's allowance has no room for it (SEC-RES-004), and has again
+    /// after at least this many seconds. Nothing of it was written.
+    OverLimit(u32),
+    /// The member's part of the audit store, or the whole store, has no more.
+    /// Waiting does not help. Nothing of it was written.
+    StorePartFull,
     /// No record can hold what there is to say.
     Unfit(&'static str),
 }
@@ -104,6 +112,29 @@ impl Records {
             request: None,
             decided: Vec::new(),
         })
+    }
+
+    /// Asks whether there is room for a launch, before the policy is asked, so
+    /// that nothing is read or decided for one that could not be recorded. A yes
+    /// promises nothing: the helper asks for the room itself. Nothing is
+    /// recorded. A busy collector is asked again until the deadline.
+    pub fn room(&self) -> Result<(), NotRecorded> {
+        let deadline = Instant::now() + self.within;
+        loop {
+            match (self.ask_room(deadline)?, left(deadline)) {
+                (Ok(()), _) => return Ok(()),
+                (Err(Why::Busy), Some(left)) => sleep(left.min(PAUSE)),
+                (Err(why), _) => return Err(refused_for_good(why)),
+            }
+        }
+    }
+
+    fn ask_room(&self, deadline: Instant) -> Result<Result<(), Why>, NotRecorded> {
+        let not_kept = |e| NotRecorded::NotKept(e);
+        let stream = connect(&self.socket, deadline).map_err(not_kept)?;
+        let unread = |why| not_kept(io::Error::other(format!("{why:?}")));
+        let mut connection = Connection::open(Until::new(&stream, deadline)).map_err(unread)?;
+        connection.room_for_launch().map_err(not_kept)
     }
 
     /// Records each decision of an order, and gives their event IDs, in the order
@@ -389,14 +420,29 @@ impl Records {
                 Answer::Refused(Why::Busy) => {
                     return Err(Failed::Now(io::Error::other("the collector is busy")));
                 }
-                Answer::Refused(Why::Root) => return Err(Failed::For(NotRecorded::Root)),
-                Answer::Refused(why) => {
-                    let why = format!("the collector refused: {why:?}");
+                // Asking again at once would only be refused, or counted, again.
+                Answer::Refused(why) => return Err(Failed::For(refused_for_good(why))),
+                // Of a message that asks for room, and this is none.
+                Answer::Granted => {
+                    let why = "the collector answered something else";
                     return Err(not_kept(io::Error::other(why)));
                 }
             }
         }
         Ok(())
+    }
+}
+
+/// What a refusal means for which another try would not do.
+fn refused_for_good(why: Why) -> NotRecorded {
+    match why {
+        Why::Root => NotRecorded::Root,
+        Why::OverLimit(seconds) => NotRecorded::OverLimit(seconds),
+        Why::StorePartFull => NotRecorded::StorePartFull,
+        why => {
+            let why = format!("the collector refused: {why:?}");
+            NotRecorded::NotKept(io::Error::other(why))
+        }
     }
 }
 

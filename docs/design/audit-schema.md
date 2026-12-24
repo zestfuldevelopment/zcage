@@ -85,11 +85,12 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
 | `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
+| `requests.counted` | standalone | Requester, since, counts | |
 | `evidence.expired` | standalone | Evidence, referring event, retention days | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
-See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last four types are not workload events.
+See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last five types are not workload events.
 
 The contract's dimensions map to the record as follows.
 
@@ -186,6 +187,10 @@ Only `file_tree` has rights in vocabulary 1, so any right requested on another k
 **The reasons are not a closed list.** A later name needs no new version and stands only beside `denied`: a reader that doesn't know it relies on `decision`. zcage writes only the names of the decision contract. The rows above hold for those names, and what is said of vocabulary 1 holds for records that name it.
 
 The checker enforces the last four rows and the per-kind part of `right_unknown`, because they compare fields. A schema-only validator does not.
+
+## Counted requests
+
+A request that is refused because its user's [allowance](zb-m1-users.md#4-the-allowance) has no room gets no record of its own. The collector counts it, and once a day writes `requests.counted` for each user with a count. `requester` is the user, protected. `since` is when the first of them was refused. `counts` has `launches`, `results` and `reads`, each of which means at least that many: a crash can lose the counts of its last seconds.
 
 ## Reads of the store
 

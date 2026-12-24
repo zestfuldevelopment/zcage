@@ -10,6 +10,7 @@ use crate::machine::{
     Asked, Instead, LIMITS, Machine, Outcome, Ran, at, field, fresh_id, groups, processes_in, want,
 };
 use crate::stores::{as_ordered, ran_well};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::os::linux::net::SocketAddrExt;
@@ -21,7 +22,7 @@ use std::sync::{Condvar, Mutex};
 use std::thread::scope;
 use std::time::{Duration, Instant};
 use zcage_launcher::helper::End;
-use zcage_protocol::message::{Ending, Limits};
+use zcage_protocol::message::{Ending, Launch, Limits};
 use zcage_sandbox_tests::running::{Process, only_loopback};
 
 /// This program's own variable with a marker. Its value begins with the marker of the
@@ -288,6 +289,40 @@ fn apart(one: &Side, other: &Side, host: &[String]) -> Outcome<String> {
     ))
 }
 
+/// The records of the helper's session that names a decision of `order`, and all others.
+/// Both launches write into one store at the same time.
+fn split(records: &[Value], order: &Launch) -> (Vec<Value>, Vec<Value>) {
+    let ours: Vec<String> = order.granted.iter().map(|g| uuid(g.event_id)).collect();
+    let names = |record: &&Value| {
+        let named = record["body"]["authorization_event_ids"]["value"].as_array();
+        let mut named = named.into_iter().flatten().filter_map(Value::as_str);
+        named.any(|id| ours.iter().any(|own| own == id))
+    };
+    let sessions: BTreeSet<&str> = records
+        .iter()
+        .filter(names)
+        .filter_map(|r| r["producer"]["epoch"].as_str())
+        .collect();
+    let of_ours = |r: &Value| {
+        let session = r["producer"]["epoch"].as_str();
+        session.is_some_and(|session| sessions.contains(session))
+    };
+    records.iter().cloned().partition(of_ours)
+}
+
+/// As the records write an ID.
+fn uuid(id: u128) -> String {
+    let hex = format!("{id:032x}");
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    parts.join("-")
+}
+
 /// One of two launches at the same time.
 struct Job<'a> {
     folder: &'a Path,
@@ -339,12 +374,21 @@ impl All {
             let second = second.map(|r| (r, Instant::now()));
             (first.join(), second)
         });
-        let first = first.map_err(|_| "a launch failed")?;
+        let (mut first, mut second) = (first.map_err(|_| "a launch failed")?, second);
+        let mut foreign = Vec::new();
         // Both, before either error is told.
-        for ran in [&first, &second].into_iter().flatten() {
+        for ran in [&mut first, &mut second].into_iter().flatten() {
+            let (own, others) = split(&ran.0.records, &ran.0.order);
+            ran.0.records = own;
+            foreign.push(others);
             self.after(&ran.0.records, ran.0.helper)?;
         }
-        Ok([first?, second?])
+        let (first, second) = (first?, second?);
+        for (others, peer) in foreign.iter().zip([&second, &first]) {
+            let strange = split(others, &peer.0.order).1;
+            want(strange.is_empty(), format!("of neither: {strange:?}"))?;
+        }
+        Ok([first, second])
     }
 
     pub fn peers(&mut self) -> Outcome<()> {
@@ -669,6 +713,7 @@ fn both_sides(machine: &Machine) -> Outcome<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const ALL: &str = "mark00";
 
@@ -789,6 +834,53 @@ mod tests {
                 (process(SENTRY, n * 100 + 1, 1), own(2)),
                 (process(SENTRY, n * 100 + 2, 7), own(2)),
             ],
+        }
+    }
+
+    /// The sessions of two launches, mixed as in the store.
+    #[test]
+    fn each_launch_gets_the_records_of_its_own_session_only() {
+        let folder = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let folder = folder.join(format!("zcage-split-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let (mut order, _) = Machine::order_unrecorded(&Asked::new(&folder, &["/probe"])).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        // The form is the fixture's own.
+        let fixture = include_str!("../../../fixtures/audit/accept/helper-intent.json");
+        let intent: Value = serde_json::from_str(fixture).unwrap();
+        let record = |phase: &str, session: &str, decision: Option<u128>| {
+            let mut record = intent.clone();
+            record["phase"] = phase.into();
+            record["producer"]["epoch"] = session.into();
+            match decision {
+                Some(id) => {
+                    record["body"]["authorization_event_ids"]["value"] = json!([uuid(id)]);
+                }
+                None => record["body"] = json!({}),
+            }
+            record
+        };
+        assert_eq!(
+            intent["body"]["authorization_event_ids"]["value"][0],
+            uuid(0x101)
+        );
+        let all = [
+            record("standalone", "a", None),
+            record("standalone", "b", None),
+            record("intent", "b", Some(0x202)),
+            record("intent", "a", Some(0x101)),
+            record("outcome", "b", None),
+            record("outcome", "a", None),
+        ];
+        let of = |n: &[usize]| n.iter().map(|&n| all[n].clone()).collect::<Vec<_>>();
+        for (id, own, others) in [
+            (0x101, &[0, 3, 5][..], &[1, 2, 4][..]),
+            (0x202, &[1, 2, 4], &[0, 3, 5]),
+            // A launch that nobody recorded has none.
+            (0x303, &[], &[0, 1, 2, 3, 4, 5]),
+        ] {
+            order.granted[0].event_id = id;
+            assert_eq!(split(&all, &order), (of(own), of(others)), "{id:x}");
         }
     }
 

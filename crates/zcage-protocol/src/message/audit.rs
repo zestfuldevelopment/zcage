@@ -34,6 +34,9 @@ const INTENT: u8 = 8;
 const ASK_RESULT: u8 = 9;
 const ASK_CHECK: u8 = 10;
 const ASK_READ: u8 = 11;
+const ROOM: u8 = 12;
+const ASK_ROOM: u8 = 13;
+const RECOVERED: u8 = 14;
 
 /// The most decisions that one intent names, one for each input.
 pub const DECISIONS_MAX: usize = 64;
@@ -44,6 +47,7 @@ const REFUSED: u8 = 3;
 const STANDING: u8 = 4;
 const CHECKED: u8 = 5;
 const SHOWN: u8 = 6;
+const GRANTED: u8 = 7;
 
 /// The most sessions that the reply to a check lists.
 pub const LISTED_MAX: usize = 64;
@@ -148,6 +152,9 @@ pub enum Outcome {
         /// The record of the time limit, if there is one.
         cancellation: Option<u128>,
     },
+    /// A record of it was refused over the audit quota of one launch, and it
+    /// was ended (SEC-RES-004).
+    AuditQuota { started: Duration, ended: Duration },
 }
 
 impl Said {
@@ -197,7 +204,10 @@ impl Said {
                     Outcome::NotStarted(_) => ([None, None], None),
                     Outcome::Exited { started, ended, .. }
                     | Outcome::Signalled { started, ended, .. }
-                    | Outcome::Unknown { started, ended } => ([Some(started), Some(ended)], None),
+                    | Outcome::Unknown { started, ended }
+                    | Outcome::AuditQuota { started, ended } => {
+                        ([Some(started), Some(ended)], None)
+                    }
                     Outcome::TimeLimit {
                         started,
                         ended,
@@ -299,7 +309,7 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
 pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
     match read_sent(from)? {
         Sent::Record(said) => Ok(*said),
-        Sent::Result(_) | Sent::Check | Sent::Read(_) => Err(Unread::Invalid),
+        _ => Err(Unread::Invalid),
     }
 }
 
@@ -310,6 +320,15 @@ pub fn read_sent(from: &mut impl Read) -> Result<Sent, Unread> {
         Some(&ASK_RESULT) => return decode(&body, |_, f| f.id().map(Sent::Result)),
         Some(&ASK_CHECK) => return decode(&body, |_, _| Some(Sent::Check)),
         Some(&ASK_READ) => return decode(&body, |_, f| f.id().map(Sent::Read)),
+        Some(&ASK_ROOM) => return decode(&body, |_, _| Some(Sent::AskRoom)),
+        Some(&RECOVERED) => return decode(&body, |_, _| Some(Sent::Recovered)),
+        Some(&ROOM) => {
+            return decode(&body, |_, f| {
+                let user = u32::from_be_bytes([f.byte()?, f.byte()?, f.byte()?, f.byte()?]);
+                let session = f.id()?;
+                Some(Sent::Room { user, session })
+            });
+        }
         _ => {}
     }
     let said = decode(&body, |kind, f| {
@@ -368,6 +387,8 @@ pub enum Answer {
     /// The record is not acknowledged. Nothing of it was written, except after
     /// [`Why::NotKept`], when nothing is known.
     Refused(Why),
+    /// Of a message that asks for room: there is some.
+    Granted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -380,7 +401,8 @@ pub enum Why {
     WrongSocket,
     /// Not a message.
     Invalid,
-    /// Too many connections are open.
+    /// Too many connections are open, the turn didn't come in time, or there is
+    /// space in the store only once an open launch has ended (SEC-RES-004).
     Busy,
     /// The store is missing, of an unknown format or unreadable.
     StoreUnknown,
@@ -406,10 +428,22 @@ pub enum Why {
     /// intent was written, as after [`Why::NotDecided`]. It is never said of an
     /// intent that is stored.
     EvidenceUnavailable,
+    /// The member's allowance has no room for this now (SEC-RES-004). It has
+    /// room again after at least this many seconds. Nothing of the message was
+    /// written, as after [`Why::NotDecided`]. Also said of an intent that finds
+    /// no room for its launch, so that the helper gives it up.
+    OverLimit(u32),
+    /// The records leave no space in the member's part of the audit store, or in
+    /// the whole store (SEC-RES-004). Waiting does not help. Nothing of the message was
+    /// written.
+    StorePartFull,
+    /// The launch has had as much recorded as one may (SEC-RES-004). Nothing of
+    /// the message was written. What ends the launch is still taken.
+    AuditQuota,
 }
 
 /// In the order of their codes, from 1.
-const WHY: [Why; 11] = [
+const WHY: [Why; 14] = [
     Why::NotRoot,
     Why::Root,
     Why::WrongSocket,
@@ -421,6 +455,9 @@ const WHY: [Why; 11] = [
     Why::NotDecided,
     Why::NoResult,
     Why::EvidenceUnavailable,
+    Why::OverLimit(0),
+    Why::StorePartFull,
+    Why::AuditQuota,
 ];
 
 /// How far the store shows one of the asker's own launches to have got. It says
@@ -552,6 +589,17 @@ pub enum Sent {
     Check,
     /// What was the command of the request with this ID?
     Read(u128),
+    /// The helper: set room aside for a launch of `user`'s, whose records its
+    /// session `session` will hold.
+    Room {
+        user: u32,
+        session: u128,
+    },
+    /// The launcher: is there room for a launch? A yes promises nothing.
+    AskRoom,
+    /// The helper: it has written the ends that it can of the launches from
+    /// before this start of the computer.
+    Recovered,
 }
 
 /// What a read of one's own command gives (SEC-AUD-006).
@@ -590,6 +638,24 @@ pub fn encode_read(request_id: u128) -> Vec<u8> {
     let mut message = vec![0, 0, 0, 17, ASK_READ];
     message.extend(request_id.to_be_bytes());
     message
+}
+
+/// The helper's message that asks for room, its length included.
+pub fn encode_room(user: u32, session: u128) -> Vec<u8> {
+    let mut body = user.to_be_bytes().to_vec();
+    body.extend(session.to_be_bytes());
+    framed(ROOM, &body)
+}
+
+/// The helper's message that its recovery after a start of the computer is
+/// done, its length included.
+pub fn encode_recovered() -> Vec<u8> {
+    framed(RECOVERED, &[])
+}
+
+/// The launcher's question whether there is room, its length included.
+pub fn encode_room_question() -> Vec<u8> {
+    framed(ASK_ROOM, &[])
 }
 
 /// The whole reply to the question of a read, its length included. A command
@@ -693,7 +759,16 @@ pub fn encode_checked(reply: Result<&Checked, Why>) -> Vec<u8> {
 }
 
 fn why(f: &mut Fields) -> Option<Why> {
-    WHY.get(usize::from(f.byte()?).checked_sub(1)?).copied()
+    let why = WHY.get(usize::from(f.byte()?).checked_sub(1)?).copied()?;
+    Some(match why {
+        Why::OverLimit(_) => Why::OverLimit(u32::from_be_bytes([
+            f.byte()?,
+            f.byte()?,
+            f.byte()?,
+            f.byte()?,
+        ])),
+        why => why,
+    })
 }
 
 fn flag(f: &mut Fields) -> Option<bool> {
@@ -750,15 +825,21 @@ pub fn read_checked(from: &mut impl Read) -> Result<Result<Checked, Why>, Unread
 
 /// The whole answer, its length included.
 pub fn encode_answer(answer: Answer) -> Vec<u8> {
-    let body: &[u8] = match answer {
-        Answer::Kept => &[KEPT],
-        Answer::Conflicting => &[CONFLICTING],
+    let body = match answer {
+        Answer::Kept => vec![KEPT],
+        Answer::Conflicting => vec![CONFLICTING],
+        Answer::Granted => vec![GRANTED],
         Answer::Refused(why) => {
-            let at = WHY.iter().position(|w| *w == why);
-            &[REFUSED, at.map_or(0, |at| at as u8 + 1)]
+            let same = |w: &Why| std::mem::discriminant(w) == std::mem::discriminant(&why);
+            let at = WHY.iter().position(same);
+            let mut body = vec![REFUSED, at.map_or(0, |at| at as u8 + 1)];
+            if let Why::OverLimit(seconds) = why {
+                body.extend(seconds.to_be_bytes());
+            }
+            body
         }
     };
-    // At most two bytes.
+    // At most six bytes.
     let mut message = vec![0, 0, 0, body.len() as u8];
     message.extend(body);
     message
@@ -769,10 +850,8 @@ pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
     decode(&body, |kind, f| match kind {
         KEPT => Some(Answer::Kept),
         CONFLICTING => Some(Answer::Conflicting),
-        REFUSED => {
-            let at = usize::from(f.byte()?).checked_sub(1)?;
-            WHY.get(at).copied().map(Answer::Refused)
-        }
+        GRANTED => Some(Answer::Granted),
+        REFUSED => why(f).map(Answer::Refused),
         _ => None,
     })
 }
@@ -785,6 +864,11 @@ pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
 pub struct Connection<S>(Option<S>);
 
 impl<S: Read + Write> Connection<S> {
+    /// The stream, unless the connection was given up.
+    pub fn stream(&mut self) -> Option<&mut S> {
+        self.0.as_mut()
+    }
+
     /// Greets the collector, which has to speak the same version. Set the
     /// stream's time limits first.
     pub fn open(mut stream: S) -> Result<Self, Unread> {
@@ -810,6 +894,48 @@ impl<S: Read + Write> Connection<S> {
         // `Kept` then belongs to something else.
         let refusal = |answer: &Answer| matches!(answer, Answer::Refused(_));
         self.exchange(&bytes, |stream| read_answer(stream), refusal)
+    }
+
+    /// Asks for room for a launch of `user`'s, whose records the helper's
+    /// session `session` will hold. The room is this connection's until that
+    /// session starts, so keep it open until then. `Ok(Ok(()))` means there is.
+    /// A refusal ends the connection, as for [`ask`](Self::ask).
+    pub fn room(&mut self, user: u32, session: u128) -> io::Result<Result<(), Why>> {
+        let reply = self.granted(encode_room(user, session))?;
+        self.ended_by(&reply);
+        Ok(reply)
+    }
+
+    /// Asks whether there is room for a launch, before the policy is asked. A
+    /// yes promises nothing: [`room`](Self::room) decides. A refusal ends the
+    /// connection, as for [`ask`](Self::ask).
+    pub fn room_for_launch(&mut self) -> io::Result<Result<(), Why>> {
+        let reply = self.granted(encode_room_question())?;
+        self.ended_by(&reply);
+        Ok(reply)
+    }
+
+    /// Says that the helper has written the ends that it can of the launches
+    /// from before this start of the computer, so that their room can be
+    /// given back. Say it only after that. A refusal ends the connection.
+    pub fn recovered(&mut self) -> io::Result<Result<(), Why>> {
+        let reply = self.granted(encode_recovered())?;
+        self.ended_by(&reply);
+        Ok(reply)
+    }
+
+    fn granted(&mut self, message: Vec<u8>) -> io::Result<Result<(), Why>> {
+        let no = |answer: &Answer| matches!(answer, Answer::Refused(_));
+        match self.exchange(&message, |stream| read_answer(stream), no)? {
+            Answer::Granted => Ok(Ok(())),
+            Answer::Refused(why) => Ok(Err(why)),
+            other => {
+                self.0 = None;
+                Err(io::Error::other(format!(
+                    "an answer to something else: {other:?}"
+                )))
+            }
+        }
     }
 
     /// Asks how one of the sender's own requests ended. As [`tell`](Self::tell),
@@ -957,6 +1083,11 @@ impl Out {
                 self.0.push(signal);
                 self.0.push(u8::from(core_dumped));
             }
+            Outcome::AuditQuota { started, ended } => {
+                self.0.push(6);
+                self.time(started);
+                self.time(ended);
+            }
         }
     }
 }
@@ -1025,6 +1156,10 @@ impl Fields<'_> {
                     1 => true,
                     _ => return None,
                 },
+            },
+            6 => Outcome::AuditQuota {
+                started: self.time()?,
+                ended: self.time()?,
             },
             _ => return None,
         })

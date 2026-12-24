@@ -43,6 +43,7 @@ required-features = ["test-only"]
 zcage = { path = "../zcage", optional = true }
 # A real collector for the launcher's own records.
 zcage-audit-collector = { path = "../zcage-audit-collector", optional = true }
+# Also to check a copy of the collector's store.
 zcage-audit-store = { path = "../zcage-audit-store", optional = true }
 zcage-authorize = { path = "../zcage-authorize", optional = true }
 zcage-helper = { path = "../zcage-helper", optional = true }

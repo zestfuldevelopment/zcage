@@ -56,6 +56,7 @@ fn answers() -> Vec<Answer> {
         Fate::Ran(Ending::Signalled(64)),
         Fate::Ran(Ending::TimeLimit),
         Fate::Ran(Ending::Unknown),
+        Fate::Ran(Ending::AuditQuota),
     ] {
         all.push(Answer::Over(fate, Left::NOTHING));
         all.push(Answer::Over(fate, Left::RECORDS));
