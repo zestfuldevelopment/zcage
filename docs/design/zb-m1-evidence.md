@@ -165,6 +165,8 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 - **Root** is refused on this socket, so it cannot read through the collector. Root can read the key and the files, and we publish that.
 - `zcage audit read` shows the arguments through `zcage-display`, so they cannot act on the terminal ([SEC-OUT-002](../requirements.md#sec-out-002)). `--json` gives them as data.
 
+**What is wiped from memory, and what is not.** The collector wipes the text that it encrypts, the text that it decrypts for a read or to compare an intent that is sent again, the arguments that it takes for an answer, and the answer itself. **It does not wipe** the message that brought a command and what was read from it, the values that the encrypted text is built from, or what its JSON parser used on the way. `zcage` wipes nothing: it shows the command and ends.
+
 **Left out.** Reading by event ID, which a user does not know. A list or a dump of all of one's evidence. A tool that decrypts a copy for an administrator.
 
 ## 6. Retention
@@ -190,7 +192,7 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 
 An expiry record for evidence younger than the time that it states is reported too. Lost or damaged evidence is reported beside the sessions. It does not make a session incomplete, so `result` is as before.
 
-**The setting.** One for the computer, `/etc/zcage/audit.json`, which only root can write: `{"format": 1, "evidence_days": 30}`, with 1 to 3650 days. Without the file it is 30 days. A file that cannot be read or understood, or that names another format, stops new evidence, all expiry and all reading of evidence, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). The collector reads it for each new evidence, round and read, so a change needs no restart. It applies by age to all evidence, so a shorter time removes older evidence in the next round. **It is not the user's to set:** a program running as the user could shorten it and erase what it ran.
+**The setting.** One for the computer, `/etc/zcage/audit.json`, which only root can write: `{"format": 1, "evidence_days": 30}`, with 1 to 3650 days. Without the file it is 30 days. The file is read as [every setting of the computer](zb-m1-users.md) is: it and its folder belong to root, nobody else can write to either, and it is a regular file of at most 4096 bytes. A file that cannot be read or understood, or that names another format, stops new evidence, all expiry and all reading of evidence, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). The collector reads it for each new evidence, round and read, so a change needs no restart. It applies by age to all evidence, so a shorter time removes older evidence in the next round. **It is not the user's to set:** a program running as the user could shorten it and erase what it ran.
 
 **Published limits.** Deleting a file does not scrub the disk. A backup made earlier still holds it. Root can set the clock, and a clock that is wrong at the collector's start decides what is expired. Only the content expires: the records stay, so the store still grows and still takes longer to open ([store](../../crates/zcage-audit-store/README.md#opening-takes-longer-as-the-store-grows)).
 

@@ -30,6 +30,7 @@ mod program {
     use zcage_audit_collector::evidence::{Evidence, Files, Keys, unused};
     use zcage_audit_collector::launchers::Launchers;
     use zcage_audit_collector::service::{Limits, start};
+    use zcage_audit_collector::setting;
     use zcage_audit_store::Store;
     use zcage_protocol::members::Caller;
     use zcage_protocol::message::Label;
@@ -49,7 +50,7 @@ mod program {
             }
             [store, evidence, keys, helper, launcher] => serve(
                 store.as_ref(),
-                Evidence::at(evidence.as_ref(), keys.as_ref()),
+                Evidence::at(evidence.as_ref(), keys.as_ref(), Path::new(setting::PATH)),
                 helper.as_ref(),
                 launcher.as_ref(),
             ),

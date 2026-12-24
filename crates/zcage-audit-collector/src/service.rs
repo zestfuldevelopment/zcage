@@ -10,13 +10,14 @@
 //! be one that its socket takes.
 
 use crate::answers::Answers;
+use crate::commands::{Commands, Intent, evidence_text, number};
 use crate::evidence::{Bound, Evidence};
 use crate::grants::Grants;
 use crate::random;
 use crate::records::{self, Own, Received, Socket, admit, record, uuid};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::Value;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::num::NonZeroU64;
@@ -28,11 +29,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_store::{Appended, Error, Held, Report, Store};
 use zcage_protocol::message::audit::{
-    Answer, Checked, Event, Found, Said, Sent, Why, encode_answer, encode_checked, encode_reply,
-    read_sent,
+    Answer, Argument, Checked, Content, Event, Found, Said, Sent, Why, encode_answer,
+    encode_checked, encode_reply, encode_shown, read_sent,
 };
 use zcage_protocol::message::{Label, Unread, read_greeting, write_greeting};
 use zcage_protocol::time::{self, Until};
+use zeroize::{Zeroize, Zeroizing};
 
 /// What one side can make the collector hold, and for how long.
 #[derive(Clone, Copy, Debug)]
@@ -118,33 +120,6 @@ struct Writer {
     grants: Grants,
     answers: Answers,
     commands: Commands,
-}
-
-/// What the stored intents name as their commands, by the sender and the
-/// intent's event ID, each with the user that the launch was for. More than one
-/// if two records have that ID.
-#[derive(Default)]
-struct Commands(HashMap<(u32, u128), Vec<(u32, Value)>>);
-
-impl Commands {
-    /// `record`, from `sender`, is stored, and was not before.
-    fn note(&mut self, sender: u32, record: &Value) {
-        if record["event_type"] != "launch.intent" {
-            return;
-        }
-        let number = |text: &str| u128::from_str_radix(&text.replace('-', ""), 16).ok();
-        let event_id = record["event_id"].as_str().and_then(number);
-        let user = record["who"]["caller"]["value"]["id"]
-            .as_str()
-            .and_then(|id| id.strip_prefix("uid-")?.parse().ok());
-        if let (Some(event_id), Some(user)) = (event_id, user) {
-            let member = record["body"]["command"].clone();
-            self.0
-                .entry((sender, event_id))
-                .or_default()
-                .push((user, member));
-        }
-    }
 }
 
 /// Opens the store, writes the start of the collector's session and takes
@@ -420,10 +395,24 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
                 let checked = checked.as_ref().map_err(|&why| why);
                 (encode_checked(checked), checked.is_ok())
             }
+            Ok(Sent::Read(request)) => {
+                let shown = read(shared, socket, user, request);
+                // Each read ends its connection, and one that was recorded or
+                // tried holds it first.
+                let cost = matches!(shown, Ok(_) | Err(Why::NoResult | Why::NotKept));
+                pause = cost.then_some(shared.limits.refused);
+                let reply = encode_shown(shown.as_ref().map_err(|&why| why));
+                if let Ok(content) = shown {
+                    wipe(content);
+                }
+                (reply, false)
+            }
             // What follows cannot be told apart from it.
             Err(Unread::Invalid) => (encode_answer(Answer::Refused(Why::Invalid)), false),
             Err(_) => return,
         };
+        // It may hold a command.
+        let answer = Zeroizing::new(answer);
         // The writer is free while the reply waits for its reader.
         let mut stream = stream;
         let written = stream.write_all(&answer).is_ok();
@@ -486,16 +475,14 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
             intent: said.event_id,
             user: launch.caller,
         };
-        let content = records::evidence(command).to_string();
-        let earlier = commands.0.get(&(sender, said.event_id));
+        let content = evidence_text(command);
+        let earlier = commands.of_intent(sender, said.event_id);
         let is_stored = |member: &Value| {
             let mut with = record.clone();
             with["body"]["command"] = member.clone();
             store.holds(sender, &with)
         };
-        let before =
-            earlier.and_then(|all| as_before(&shared.evidence, all, of, &content, is_stored));
-        let member = match before {
+        let member = match as_before(&shared.evidence, &earlier, of, &content, is_stored) {
             Some(member) => member,
             None => {
                 // Nothing is written for an intent that would be refused.
@@ -505,19 +492,16 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
                 if !allows(grants, store) {
                     return Answer::Refused(Why::NotDecided);
                 }
-                let written =
-                    shared
-                        .evidence
-                        .keep(of.store, of.intent, of.user, content.as_bytes());
+                let written = shared.evidence.keep(of.store, of.intent, of.user, &content);
                 match written {
                     Ok(w) => records::reference(of.store, w.evidence, &w.digest, w.size, command),
                     Err(e) => {
                         eprintln!("the evidence of an intent was not written: {e}");
                         // `EvidenceUnavailable` says that nothing of the intent
                         // is stored, which is not so if one has this ID.
-                        return Answer::Refused(match earlier {
-                            Some(_) => Why::NotKept,
-                            None => Why::EvidenceUnavailable,
+                        return Answer::Refused(match earlier.is_empty() {
+                            false => Why::NotKept,
+                            true => Why::EvidenceUnavailable,
                         });
                     }
                 }
@@ -557,33 +541,34 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
 /// ID.
 fn as_before(
     evidence: &Evidence,
-    stored: &[(u32, Value)],
+    stored: &[&Intent],
     of: Bound,
-    content: &str,
+    content: &[u8],
     is_stored: impl Fn(&Value) -> bool,
 ) -> Option<Value> {
     let (mut same, mut unread) = (None, None);
-    for (user, member) in stored {
+    for intent in stored {
         // Another user's launch is another intent.
-        if *user != of.user {
+        if intent.user != of.user {
             continue;
         }
+        let member = &intent.command;
         let object = member["value"]["object"].as_str();
-        let id = object.and_then(|hex| u128::from_str_radix(hex, 16).ok());
+        let id = object.and_then(number);
         let held = id.and_then(|id| {
             let bound = Bound { evidence: id, ..of };
-            evidence.read(&bound).ok()
+            evidence.read(&bound).ok().map(Zeroizing::new)
         });
         let opened = held.is_some();
-        if held.is_some_and(|held| held != content.as_bytes()) {
+        if held.is_some_and(|held| held.as_slice() != content) {
             continue;
         }
-        if is_stored(member) {
-            return Some(member.clone());
+        if is_stored(&intent.command) {
+            return Some(intent.command.clone());
         }
         match opened {
-            true => same = same.or(Some(member)),
-            false => unread = Some(member),
+            true => same = same.or(Some(&intent.command)),
+            false => unread = Some(&intent.command),
         }
     }
     same.or(unread).cloned()
@@ -624,6 +609,46 @@ fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<F
             let stopped = writer.store.stopped();
             shared.stopped.store(stopped, Ordering::SeqCst);
             Err(Why::NotKept)
+        }
+    }
+}
+
+/// Gives a user the command of one of their own requests. The record of the
+/// read is on disk before anything is given (SEC-AUD-004), and a request that is
+/// another's takes the same steps as an ID that nobody has used.
+fn read(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Content, Why> {
+    let mut writer = shared.writer();
+    let writer = asked(shared, socket, &mut writer)?;
+    let (content, what) = match writer.answers.result(user, request) {
+        None => (None, records::Shown::Denied),
+        Some(_) => {
+            let store = u128::from_be_bytes(writer.store.id());
+            let clock = SystemTime::now().duration_since(UNIX_EPOCH).ok();
+            let commands = &writer.commands;
+            let (content, what) = commands.read(&shared.evidence, store, user, request, clock);
+            (Some(content), what)
+        }
+    };
+    match writer.own(|own| own.read(user, request, what)) {
+        Ok(()) => content.ok_or(Why::NoResult),
+        Err(_) => {
+            let stopped = writer.store.stopped();
+            shared.stopped.store(stopped, Ordering::SeqCst);
+            if let Some(content) = content {
+                wipe(content);
+            }
+            Err(Why::NotKept)
+        }
+    }
+}
+
+/// Overwrites the text of a command that was read.
+fn wipe(content: Content) {
+    if let Content::Given(arguments) = content {
+        for argument in arguments {
+            if let Argument::Given(mut text) = argument {
+                text.zeroize();
+            }
         }
     }
 }
@@ -705,7 +730,7 @@ mod tests {
             writer: Mutex::new(None),
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(true),
-            evidence: Evidence::at(Path::new("none"), Path::new("none")),
+            evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
         };

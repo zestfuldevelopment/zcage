@@ -10,6 +10,8 @@
 #[cfg(unix)]
 mod answers;
 #[cfg(unix)]
+mod commands;
+#[cfg(unix)]
 pub mod evidence;
 #[cfg(unix)]
 mod grants;
@@ -19,3 +21,5 @@ mod random;
 pub mod records;
 #[cfg(unix)]
 pub mod service;
+#[cfg(unix)]
+pub mod setting;

@@ -1,5 +1,6 @@
-//! The arguments of `zcage settings`.
+//! The arguments of `zcage`.
 
+use crate::audit;
 use std::ffi::OsString;
 use zcage_authorize::{Messages, SomeLimits};
 
@@ -13,6 +14,11 @@ started, and nothing is recorded.
   --profile <name>          the profile. Only the one that the owner chose is allowed
   --limit <name>=<number>   a lower limit, such as wall_ms=60000
   --messages <text|json>    how zcage writes this
+
+Usage: zcage audit read <request ID> [--json]
+
+Shows the command that was recorded for a launch of your own. The collector
+records each such read.
 ";
 
 /// What the caller wants.
@@ -24,8 +30,14 @@ pub struct Wanted {
     pub messages: Option<Messages>,
 }
 
+#[derive(Debug)]
+pub(crate) enum Command {
+    Settings(Wanted),
+    AuditRead(audit::Wanted),
+}
+
 /// `None` if the caller asks for help.
-pub fn read(arguments: &[OsString]) -> Result<Option<Wanted>, String> {
+pub(crate) fn read(arguments: &[OsString]) -> Result<Option<Command>, String> {
     let mut words = Vec::new();
     for argument in arguments {
         let word = argument.to_str();
@@ -37,6 +49,7 @@ pub fn read(arguments: &[OsString]) -> Result<Option<Wanted>, String> {
     let mut words = words.into_iter();
     match words.next() {
         Some("settings") => {}
+        Some("audit") => return audit_read(words).map(|w| Some(Command::AuditRead(w))),
         Some(other) => return Err(format!("there is no command {other:?}")),
         None => return Err("no command".to_owned()),
     }
@@ -67,7 +80,31 @@ pub fn read(arguments: &[OsString]) -> Result<Option<Wanted>, String> {
             return Err(format!("{option} {value:?} is there twice"));
         }
     }
-    Ok(Some(wanted))
+    Ok(Some(Command::Settings(wanted)))
+}
+
+/// What follows `audit`.
+fn audit_read<'a>(mut words: impl Iterator<Item = &'a str>) -> Result<audit::Wanted, String> {
+    match words.next() {
+        Some("read") => {}
+        Some(other) => return Err(format!("there is no command \"audit {other}\"")),
+        None => return Err("audit what? There is only \"audit read\"".to_owned()),
+    }
+    let (mut request, mut json) = (None, false);
+    for word in words {
+        match word {
+            "--json" if !json => json = true,
+            "--json" => return Err("--json is there twice".to_owned()),
+            _ if word.starts_with('-') => return Err(format!("there is no option {word:?}")),
+            _ if request.is_some() => return Err("only one request ID is taken".to_owned()),
+            _ => {
+                let id = audit::request_id(word);
+                request = Some(id.ok_or_else(|| format!("this is no request ID: {word:?}"))?);
+            }
+        }
+    }
+    let request = request.ok_or_else(|| "audit read needs a request ID".to_owned())?;
+    Ok(audit::Wanted { request, json })
 }
 
 /// Sets one limit, and says whether it was set before.
