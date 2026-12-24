@@ -416,6 +416,8 @@ dependencies = [
  "rustix",
  "serde_json",
  "sha2",
+ "zcage-audit-collector",
+ "zcage-audit-store",
  "zcage-protocol",
 ]
 
