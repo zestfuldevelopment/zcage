@@ -160,6 +160,8 @@ Record results separately for each applicable requirement, release revision, OS 
 | Limits | The reviewer did not re-read vendor sources that had not changed. No configuration is evaluated. The condition that `runsc` never opens task files as root is not yet met and still blocks [SEC-ISO-005](requirements.md#sec-iso-005). [SEC-PLAT-007](requirements.md#sec-plat-007) was added after this review, which does not cover it |
 | Reviewer and date | cage-review, 23 December 2026, [verdict on pull request 36](https://github.com/zestfuldevelopment/zcage/pull/36#issuecomment-8005344535), which builds on the [full review](https://github.com/zestfuldevelopment/zcage/pull/35#issuecomment-8003104341) on pull request 35 |
 
+Since that review, [the test-only helper has met the condition on `runsc`](decisions/0001-linux-backend.md#what-is-shown-so-far) within named limits. The installed helper has not, no configuration is evaluated, and SEC-ISO-005 stays Pending.
+
 Repeat this review when the backend decision or a boundary changes. Of three earlier reviews, [the first](https://github.com/zestfuldevelopment/zcage/pull/1#issuecomment-7966234339) covered the threat model at `7cd059d`, before the backend was chosen. [The second](https://github.com/zestfuldevelopment/zcage/pull/13#issuecomment-7969749003) covered both documents, merged as `ef3967c`, before the trial. [The third](https://github.com/zestfuldevelopment/zcage/pull/35#issuecomment-8004170248) covered both, merged as `4f627c2`, after the trial.
 
 ### ZB-M0 runs

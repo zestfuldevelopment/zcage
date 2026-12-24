@@ -1,0 +1,14 @@
+event: push
+commit: 1c55ae11ba710b0d2fbc19552ef936303836a459
+head of the pull request: none
+workflow sha256: d14d4275935d833215a8eb5066c8244a4e581881820ff4add438cb50ff25c348
+image: ubuntu24 20261129.29.1
+kernel: Linux 7.0.0-1018-aws x86_64
+cpu: Intel(R) Xeon(R) 6975P-C, 4 processors
+runsc sha256: 8673cdabf4d07dbbef61799ee1c75d6320f048edfcaee8188e83bb865af54f48
+d2ffd5a1bce44fa7e77c6558ebfe746dc8bb59e9d6892f3ed482cd9c5ed21c40  zcage-copy-writer
+9687233e124159b4b76141d2ad9a91b5b2bbd786c483e9b7901dd766d07a999b  image/probe
+7dc74927fba95dd5f4e48d93d2e0924ffef9fbf05a6779503e8d51d15a0bf9d3  zcage-helper
+98737f1b59bd9a7994db25e86d9d84d8ece71e5ed722452937a603ba27d44fbc  zcage-sandbox-tests
+a4d25b687f8cb8c2380cc6ac602838485c1ad867fd6bc30ff0d5d39f578fe57e  zcage-seal-test
+bpftrace: bpftrace v0.20.2
