@@ -12,7 +12,7 @@ const HOUR: u64 = 3600;
 /// The two clocks, in seconds, how often a round read them, and which start of
 /// the computer it is.
 #[derive(Debug)]
-struct Hands(Mutex<(u64, u64, u64)>, u128);
+pub(crate) struct Hands(Mutex<(u64, u64, u64)>, u128);
 
 impl Clocks for Hands {
     fn read(&self) -> (Duration, Duration) {
@@ -34,14 +34,14 @@ impl Clocks for Hands {
 impl Hands {
     /// `days` from now, by when all that a test records is older than `days`
     /// and not yet a day older.
-    fn after(days: u64) -> &'static Hands {
+    pub(crate) fn after(days: u64) -> &'static Hands {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let day = now.as_secs() + 1000 + days * DAY;
         Hands::at(1, day)
     }
 
     /// Start `boot` of the computer, when the time of day is `day`.
-    fn at(boot: u128, day: u64) -> &'static Hands {
+    pub(crate) fn at(boot: u128, day: u64) -> &'static Hands {
         Box::leak(Box::new(Hands(Mutex::new((day, 500, 0)), boot)))
     }
 
@@ -53,7 +53,7 @@ impl Hands {
     }
 
     /// Both clocks go on, and a round that saw it has ended.
-    fn pass(&self, seconds: u64) {
+    pub(crate) fn pass(&self, seconds: u64) {
         self.set(seconds.cast_signed(), seconds);
     }
 

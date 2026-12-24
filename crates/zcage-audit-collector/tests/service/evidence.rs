@@ -12,7 +12,7 @@ use zcage_audit_collector::records;
 use zcage_audit_store::{Held, check_evidence};
 
 #[path = "expiry.rs"]
-mod expiry;
+pub(super) mod expiry;
 
 const COMMAND: &[&str] = &["/made-up-program", "made-up-argument"];
 const ANOTHER: &[&str] = &["/made-up-program", "another-argument"];
