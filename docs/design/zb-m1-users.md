@@ -300,7 +300,7 @@ The limits inside one task and those of the helper's unit have their own page. S
 - A made-up clock jumps past the deadline: the kill is written at once. No test shows the real timer through a sleep.
 - Told that the launch is over, the thread writes nothing. If it can't start, nothing starts.
 
-**On GitHub.** The helper for tests gets one more change: the sync after the start takes 20 seconds, less than the watchdog. A task with 5 seconds that never ends must be gone by 7, its record must say the time limit and that time, and the helper must show locked memory. It only slows our own write.
+**On GitHub.** The helper for tests gets one more change: the sync after the start takes 20 seconds, less than the watchdog. A task with 5 seconds that never ends must be gone by 7, its record must say the time limit and that time, and the helper must show locked memory. It only slows our own write. In the same case the helper still unmounts its view after the thread has ended the task: the thread holds files of that mount until it is gone.
 
 ## 9. The worst case
 

@@ -87,7 +87,11 @@ fn kept(cell: &AtomicU64) -> Option<Duration> {
 }
 
 /// Ends the sandbox's group at the deadline, unless it is dropped before. Dropping it
-/// waits until the thread is gone, so drop it before the group is removed.
+/// waits until the thread is gone.
+///
+/// **Drop it before [`View::leave`](crate::own_view::View::leave) and before the group is
+/// removed.** It holds two files of the control groups' mount, so that mount would be busy
+/// and stay.
 pub struct Ender {
     told: Arc<Told>,
     wake: OwnedFd,
