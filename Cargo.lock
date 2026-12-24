@@ -354,6 +354,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-authorize"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "sha2",
+ "zcage-authorize",
+ "zcage-policy",
+ "zcage-policy-loader",
+]
+
+[[package]]
 name = "zcage-display"
 version = "0.0.0"
 

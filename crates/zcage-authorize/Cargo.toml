@@ -1,0 +1,29 @@
+[package]
+name = "zcage-authorize"
+version = "0.0.0"
+description = "The only road from a request to a launch order. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# Lets a test choose the policy and the directories. Never on in a release build.
+[features]
+fixtures = []
+
+[dependencies]
+zcage-policy = { path = "../zcage-policy" }
+zcage-policy-loader = { path = "../zcage-policy-loader" }
+
+# Safe bindings for two Linux calls that the standard library lacks: openat2,
+# to open a resource without following any link, and getrandom, for IDs.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs", "rand"] }
+
+# Never shipped. The crate names itself to turn `fixtures` on for its own tests.
+# The seal tests need the real trait to show that a launch order does not
+# implement it.
+[dev-dependencies]
+zcage-authorize = { path = ".", features = ["fixtures"] }
+serde = "1"
+sha2 = "0.11"
