@@ -22,6 +22,7 @@ test-only = [
     "dep:zcage-policy",
     "dep:zcage-protocol",
     "zcage-authorize/fixtures",
+    "zcage-helper/other-calls",
 ]
 
 [[bin]]
@@ -31,6 +32,11 @@ required-features = ["test-only"]
 # Runs as root, on a GitHub-hosted machine only.
 [[bin]]
 name = "zcage-seal-test"
+required-features = ["test-only"]
+
+# The same. It is the helper with one of two changes, and is never installed with it.
+[[bin]]
+name = "zcage-helper-for-tests"
 required-features = ["test-only"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
