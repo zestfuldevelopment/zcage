@@ -55,7 +55,9 @@ pub(crate) fn resources(bytes: &[u8]) -> Result<Vec<Resource>, Fault> {
         let at_directory = format!("{at}/directory");
         let directory = text(directory, &at_directory)?;
         // Two paths are compared part by part, so none may lead back up.
-        if !directory.starts_with('/') || directory.split('/').any(|p| p == "." || p == "..") {
+        // No path in Linux can have a NUL.
+        let bad = |part: &str| part == "." || part == ".." || part.contains('\0');
+        if !directory.starts_with('/') || directory.split('/').any(bad) {
             return Err(wrong(
                 &at_directory,
                 "is not an absolute path without `.` and `..`",

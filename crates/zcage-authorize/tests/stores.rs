@@ -525,6 +525,13 @@ fn a_store_with_a_fault_is_refused_whole() {
             "/resources/0/directory",
             no_path,
         ),
+        some(
+            r,
+            r#""directory":"/"#,
+            r#""directory":"/\u0000"#,
+            "/resources/0/directory",
+            no_path,
+        ),
     ];
     for (file, from, to, place, what) in cases {
         let good = match file {
@@ -623,6 +630,67 @@ fn a_resource_that_touches_a_folder_of_zcage_is_refused() {
         );
         assert_eq!(unresolved(&w.load().unwrap()), None, "{place}");
     }
+}
+
+/// What counts is where the folder really is. The user may not be allowed into it.
+#[test]
+fn a_folder_that_holds_an_installed_one_behind_a_link_is_refused() {
+    for mode in [0o755, 0] {
+        let w = World::new(&format!("linked-{mode}"));
+        for folder in ["opt", "srv/deep/zcage/bin", "srv/other", "var/moved/zcage"] {
+            fs::create_dir_all(w.0.join(folder)).unwrap();
+        }
+        // One is a link itself, and one lies in a linked folder.
+        symlink(w.0.join("srv/deep/zcage"), w.0.join("opt/zcage")).unwrap();
+        symlink("moved", w.0.join("var/lib")).unwrap();
+        let mut found = Vec::new();
+        for place in [
+            "srv",
+            "srv/deep",
+            "srv/deep/zcage",
+            "srv/deep/zcage/bin",
+            "opt",
+        ] {
+            w.put(
+                "resources.json",
+                w.resources(&[("source", place)]).as_bytes(),
+            );
+            w.mode("srv/deep/zcage", mode);
+            found.push((place, unresolved(&w.load().unwrap())));
+            w.mode("srv/deep/zcage", 0o755);
+        }
+        // With mode 0 the user cannot get to `bin` either.
+        let of_zcage = |place| (place, Some(Unresolved::OfZcage));
+        let mut expected = [
+            "srv",
+            "srv/deep",
+            "srv/deep/zcage",
+            "srv/deep/zcage/bin",
+            "opt",
+        ]
+        .map(of_zcage);
+        if mode == 0 {
+            expected[2].1 = Some(Unresolved::Unavailable);
+            expected[3].1 = Some(Unresolved::Unavailable);
+        }
+        assert_eq!(found, expected, "{mode:o}");
+        for (place, why) in [
+            ("var/moved", Some(Unresolved::OfZcage)),
+            ("var/moved/zcage", Some(Unresolved::OfZcage)),
+            ("srv/other", None),
+        ] {
+            w.put(
+                "resources.json",
+                w.resources(&[("source", place)]).as_bytes(),
+            );
+            assert_eq!(unresolved(&w.load().unwrap()), why, "{place}");
+        }
+    }
+    // Nobody can say where this one will be.
+    let w = World::new("dangling");
+    fs::create_dir(w.0.join("opt")).unwrap();
+    symlink("/not/there", w.0.join("opt/zcage")).unwrap();
+    assert_eq!(w.refused(), ("/opt/zcage".into(), Fault::Missing));
 }
 
 /// Otherwise an input would contain zcage as soon as somebody installs it.
