@@ -12,7 +12,7 @@ use crate::delivery::{Collector, NotSaid};
 use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
-use crate::launch_file::{Folder, LaunchFile};
+use crate::launch_file::{Disk, Folder, LaunchFile};
 use crate::launch_state::{Opened, UnitGroup};
 use crate::preflight::{Facts, judge, may_go_on};
 use crate::question::{Answer, Question, Status};
@@ -120,6 +120,28 @@ struct Task {
     mounted: bool,
     created: bool,
     trial: Trial,
+}
+
+/// The last check before the start (SEC-AUTH-004): the order is checked again, and
+/// the launch's file notes that the workload is about to be started. Gives the time
+/// of that note and when the task has to be over.
+///
+/// **The task's time is counted from before the check.** The note waits for the disk,
+/// and however long that takes, the task ends before its grant does. If nothing is
+/// left of its time by then, this is an error, and nothing may be started.
+pub fn last_check<D: Disk>(
+    order: &Launch,
+    audit: &mut Audit<'_, D>,
+) -> Result<(Duration, Instant), Reason> {
+    let deadline = Instant::now() + Duration::from_millis(order.limits.wall_ms.into());
+    order::check(order, now_ms()?)?;
+    let started = now().map_err(host("the time"))?;
+    audit.starting(started).map_err(unrecorded)?;
+    if Instant::now() >= deadline {
+        note("no time is left", "the note of the start took all of it");
+        return Err(Reason::HostFailure);
+    }
+    Ok((started, deadline))
 }
 
 /// A record that the launch cannot do without.
@@ -645,12 +667,9 @@ impl Task {
             Err(Unread::Closed | Unread::Broken) => return Err(Reason::LauncherGone),
             Ok(Ask::Launch(_)) | Err(_) => return Err(Reason::InvalidOrder),
         }
-        order::check(launch, now_ms()?)?;
-
-        let started = now().map_err(host("the time"))?;
-        audit.starting(started).map_err(unrecorded)?;
+        let (started, deadline) = last_check(launch, audit)?;
+        // What the task ran is counted from here, and not from where its time was.
         let begin = Instant::now();
-        let deadline = begin + Duration::from_millis(launch.limits.wall_ms.into());
         // From here on the workload may have run, so nothing is "refused". The
         // question is asked even if the start failed, because it may have ended.
         let start = step(self.runsc().start(&self.id), deadline, "runsc start");
