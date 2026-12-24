@@ -14,6 +14,7 @@ zcage-audit-collector <store folder> <evidence folder> <key folder>
                       <helper's socket> <launcher's socket>
 zcage-audit-collector init <store folder> <evidence folder> <key folder>
 zcage-audit-collector new-key <key folder>
+zcage-audit-collector count <store folder> <evidence folder> <key folder>
 ```
 
 It runs on Linux, as the user that owns the store, and refuses to run as root.
@@ -29,6 +30,25 @@ A later limit on the program's system calls has to allow `pidfd_open` and
 installation does that, so a deleted store does not come back empty. It refuses
 if any of the three holds something, so it makes no key over a store that is
 there. `new-key` writes a new key for later evidence and keeps the old ones.
+
+**`count` prints two numbers for an uninstall**, which says with them what it
+keeps or removes, so that root need not read the store. `12 3` is 12 records and
+3 pieces of evidence.
+
+- **Records** are every whole record in the store, the collector's own too: its
+  starts and ends, and its records of reads and refusals. So an installation on
+  which nothing was launched need not show `0`.
+- **Pieces** are the files whose name is a piece's ID, also one that no record
+  names. A half-written `<ID>.new` is not counted.
+- **It only reads.** It opens no key and no piece, and after a kill it needs no
+  repair first. A record that was cut off at the end is not counted.
+- **No number** if the store is not understood, if either folder cannot be
+  read, or if something else lies in the evidence folder. One line on standard
+  error says why, without content of a record. A store that reads but has lost
+  records gives the number of those that are there: `check` is what reports loss.
+- **No number while the collector runs.** `count` shares the lock that a
+  collector holds alone, and does not wait for it. A collector that starts while
+  `count` runs cannot open its store, so an uninstall closes the sockets first.
 
 ## Evidence
 
