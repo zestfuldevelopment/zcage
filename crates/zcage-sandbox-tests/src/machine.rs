@@ -796,9 +796,14 @@ pub fn units() -> Vec<PathBuf> {
     let all = fs::read_dir(GROUPS).into_iter().flatten().flatten();
     let is_one = |path: &PathBuf| {
         let name = path.file_name().and_then(OsStr::to_str);
-        name.is_some_and(|name| name.starts_with(INSTANCE))
+        name.is_some_and(is_launch)
     };
     all.map(|entry| entry.path()).filter(is_one).collect()
+}
+
+/// Whether a group is a launch's. A member's socket has one too, and it stays.
+fn is_launch(group: &str) -> bool {
+    group.starts_with(INSTANCE) && group.ends_with(".service")
 }
 
 pub struct Tracing {
@@ -1020,6 +1025,14 @@ pub fn fresh_id() -> Outcome<u128> {
 mod tests {
     use super::*;
     use zcage_audit_store::Store;
+
+    #[test]
+    fn a_members_socket_is_no_launch() {
+        assert!(is_launch("zcage-helper@1001-7-1001.service"));
+        for other in ["zcage-helper@1001.socket", "zcage-audit.service", "sandbox"] {
+            assert!(!is_launch(other), "{other}");
+        }
+    }
 
     #[test]
     fn frames_reads_what_the_store_writes() {

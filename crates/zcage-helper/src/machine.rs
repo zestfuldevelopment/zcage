@@ -480,10 +480,12 @@ mod tests {
                 while !over.load(Ordering::Relaxed) {
                     for (at, count) in groups.iter().zip(&mut each) {
                         if was_killed(at) {
-                            fs::write(at.join("cgroup.kill"), "").unwrap();
                             *count += 1;
                             kills.fetch_add(1, Ordering::Relaxed);
                             on_kill(at, *count);
+                            // Last, or a slow machine sees the processes of before and
+                            // kills once more.
+                            fs::write(at.join("cgroup.kill"), "").unwrap();
                         }
                     }
                     sleep(Duration::from_millis(1));
