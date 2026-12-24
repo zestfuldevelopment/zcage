@@ -1,12 +1,15 @@
-//! What a user can ask about their own launches (SEC-PLAT-007), and the answers.
+//! What a user can ask about their own launches (SEC-PLAT-007) and about the machine
+//! (SEC-PLAT-002), and the answers.
 //!
-//! A question holds an ID at most. **There is no place for a user, a path or a name.**
+//! A question about launches holds an ID at most. **There is no place for a user, a path or a name.**
 //! Whose launches are meant comes from the kernel, which says who connected.
 //!
 //! A question takes the place of a launch, as the first message after the greeting. The
 //! helper answers it and closes.
 
-use super::{Ending, Fields, LAUNCH, Launch, Left, Out, Unread, decode, launch, read_message};
+use super::needs::Found;
+use super::{Ending, Fields, LAUNCH, Label, Launch, Left, Out, Unread};
+use super::{decode, launch, read_message};
 use std::io::{self, Read, Write};
 
 /// The most launches in one answer. One user has fewer at a time.
@@ -22,6 +25,8 @@ const THERE: u8 = 12;
 const OVER: u8 = 13;
 const UNKNOWN: u8 = 14;
 const NOT_ANSWERED: u8 = 15;
+const CHECK: u8 = 16;
+const CHECKED: u8 = 17;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Question {
@@ -38,6 +43,9 @@ pub enum Question {
 pub enum Opening {
     Launch(Box<Launch>),
     Question(Question),
+    /// Does this machine have all that a launch with this profile needs? **Nothing is
+    /// started for the answer,** so it is no promise that a sandbox will start.
+    Check(Label),
 }
 
 /// Where a launch is that is not over.
@@ -92,6 +100,8 @@ pub enum Answer {
     /// The helper could not find out. **The launch may still be running,** and whoever
     /// shows this answer has to say so.
     NotAnswered,
+    /// Every condition of a launch, as it was a moment ago. A launch looks again.
+    Checked(Found),
 }
 
 /// Reads the first message after the greeting.
@@ -102,6 +112,7 @@ pub fn read_opening(from: &mut impl Read) -> Result<Opening, Unread> {
             LIST => Question::List,
             STOP => Question::Stop(f.id()?),
             ENDED => Question::Ended(f.id()?),
+            CHECK => return Some(Opening::Check(f.label()?)),
             _ => return None,
         };
         Some(Opening::Question(question))
@@ -121,6 +132,13 @@ pub fn write_question(to: &mut impl Write, question: Question) -> io::Result<()>
             out.id(id);
         }
     }
+    to.write_all(&out.framed()?)
+}
+
+/// Asks what [`Opening::Check`] says.
+pub fn write_check(to: &mut impl Write, profile: &Label) -> io::Result<()> {
+    let mut out = Out(vec![CHECK]);
+    out.text(profile.as_str())?;
     to.write_all(&out.framed()?)
 }
 
@@ -149,6 +167,10 @@ pub fn encode_answer(answer: &Answer) -> io::Result<Vec<u8>> {
         }
         Answer::Unknown => out.0.push(UNKNOWN),
         Answer::NotAnswered => out.0.push(NOT_ANSWERED),
+        Answer::Checked(found) => {
+            out.0.push(CHECKED);
+            out.0.extend(found.to_bytes());
+        }
     }
     out.framed()
 }
@@ -168,6 +190,7 @@ pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
             ),
             UNKNOWN => Answer::Unknown,
             NOT_ANSWERED => Answer::NotAnswered,
+            CHECKED => Answer::Checked(Found::from_bytes(f.array()?)?),
             _ => return None,
         })
     })
