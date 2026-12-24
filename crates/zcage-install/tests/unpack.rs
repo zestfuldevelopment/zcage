@@ -17,7 +17,6 @@ use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zcage_artifacts::{Archive, Artifact, Cpu, LIST, List, State};
 use zcage_image::tar::Refused;
@@ -536,33 +535,47 @@ fn a_package_has_three_known_parts() {
 }
 
 /// SEC-GOV-005: `ruzstd` was approved for the installer only.
+///
+/// `Cargo.lock` has the packages for every system, also those that were never downloaded
+/// here. `cargo tree` would need all of them.
 #[test]
 fn nothing_else_has_the_reader_for_zstandard() {
-    let output = Command::new(env!("CARGO"))
-        .args([
-            "tree",
-            "--offline",
-            "--locked",
-            "--workspace",
-            "--target",
-            "all",
-        ])
-        .args(["--edges", "normal,build,dev", "--invert", "ruzstd"])
-        .args(["--prefix", "none", "--format", "{p} {f}"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let tree = String::from_utf8(output.stdout).unwrap();
-    let mut lines = tree.lines().filter(|l| !l.is_empty());
-    // Its version, and only the part that brings no other package.
-    assert_eq!(lines.next(), Some("ruzstd v0.9.1 std"));
-    let others: Vec<&str> = lines.map(|l| l.split(' ').next().unwrap()).collect();
-    assert_eq!(others, ["zcage-install"]);
+    let own = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lock = fs::read_to_string(own.join("../../Cargo.lock")).unwrap();
+    let packages: Vec<Vec<&str>> = lock
+        .split("[[package]]")
+        .map(|package| package.lines().map(str::trim).collect())
+        .collect();
+    let has = |package: &[&str], line: &str| package.contains(&line);
+
+    // One version, and it brings no other package.
+    let its: Vec<_> = packages
+        .iter()
+        .filter(|p| has(p, "name = \"ruzstd\""))
+        .collect();
+    let [only] = its[..] else {
+        panic!("{its:?}");
+    };
+    assert!(has(only, "version = \"0.9.1\""), "{only:?}");
+    assert!(!has(only, "dependencies = ["), "{only:?}");
+
+    // A second version would have its number behind the name here.
+    let users: Vec<&str> = packages
+        .iter()
+        .filter(|p| p.iter().any(|line| line.starts_with("\"ruzstd")))
+        .map(|p| p[1])
+        .collect();
+    assert_eq!(users, ["name = \"zcage-install\""]);
+
+    // Nobody else asks for a part of it, so this is all that is switched on.
+    let manifest = fs::read_to_string(own.join("Cargo.toml")).unwrap();
+    let asked: Vec<&str> = manifest
+        .lines()
+        .filter(|line| line.starts_with("ruzstd"))
+        .collect();
+    let wanted =
+        "ruzstd = { version = \"=0.9.1\", default-features = false, features = [\"std\"] }";
+    assert_eq!(asked, [wanted]);
 }
 
 #[test]
