@@ -312,6 +312,9 @@ fn the_facts_of_this_machine_are_never_enough_for_available() {
     };
     let found = judge(&fine, &[here]);
     assert_eq!(found.state(C::TestedSystem), State::Holds);
-    assert_eq!(found.answer(), Answer::Unknown);
-    assert_eq!(found.not_checked().count(), C::ALL.len() - 3);
+    assert_ne!(found.answer(), Answer::Available);
+    assert_eq!(found.state(C::CallFilter), State::Holds);
+    // A machine may allow no namespaces of some kind. Then it says so.
+    assert_ne!(found.state(C::Namespaces), State::NotChecked);
+    assert_eq!(found.not_checked().count(), C::ALL.len() - 5);
 }

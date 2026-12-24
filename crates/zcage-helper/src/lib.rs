@@ -23,6 +23,7 @@ pub mod connection;
 pub mod copies;
 pub mod delivery;
 pub mod evaluated;
+pub mod facts;
 pub mod group;
 pub mod guard;
 pub mod identity;

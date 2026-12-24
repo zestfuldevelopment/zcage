@@ -6,6 +6,7 @@
 //! nobody has is "not checked" and never counts as fine.**
 
 use crate::evaluated::System;
+use crate::facts;
 use crate::release;
 use std::fs;
 use std::io;
@@ -167,6 +168,8 @@ impl Facts {
         Facts {
             gvisor: Some(gvisor_files(&installed.join("gvisor"))),
             own_files: Some(own_files(installed)),
+            namespaces: facts::namespaces(Path::new("/proc")),
+            call_filter: facts::call_filter(Path::new("/proc")),
             ..Facts::of_system(profile)
         }
     }
