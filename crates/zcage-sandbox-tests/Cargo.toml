@@ -34,6 +34,11 @@ required-features = ["test-only"]
 name = "zcage-seal-test"
 required-features = ["test-only"]
 
+# Runs as a test user, on a GitHub-hosted machine only.
+[[bin]]
+name = "zcage-caller-test"
+required-features = ["test-only"]
+
 # The same. It is the helper with one of two changes, and is never installed with it.
 [[bin]]
 name = "zcage-helper-for-tests"
@@ -43,6 +48,7 @@ required-features = ["test-only"]
 zcage = { path = "../zcage", optional = true }
 # A real collector for the launcher's own records.
 zcage-audit-collector = { path = "../zcage-audit-collector", optional = true }
+# Also to check a copy of the collector's store.
 zcage-audit-store = { path = "../zcage-audit-store", optional = true }
 zcage-authorize = { path = "../zcage-authorize", optional = true }
 zcage-helper = { path = "../zcage-helper", optional = true }

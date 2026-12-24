@@ -134,7 +134,7 @@ A file that is not on the list, a link where a file belongs, or anything that ot
 
 **What "publisher" means here.** gVisor's release has no signature: its tag is unsigned, and GitHub holds no attestation for its files (looked up on 24 December 2026). So nothing on the machine can prove who made it. The entry says where the reviewer got it, and the digest makes sure that it is the same file. Ubuntu signs its package lists. The reviewer checks that signature when the list is made, and the helper doesn't.
 
-**Published limit.** The list is as old as the installed zcage. A version that is withdrawn later is known only to the next release. In an emergency an administrator stops `zcage-helper.socket`, which stops new launches.
+**Published limit.** The list is as old as the installed zcage. A version that is withdrawn later is known only to the next release. In an emergency an administrator stops `zcage-sockets.service`, which stops new launches.
 
 *Left out:* fetching the list from the network, because the helper has none and it would make launches depend on a service. A list in `/etc/zcage`: root could widen it, and a second place would have to be reviewed.
 
@@ -230,10 +230,11 @@ What isn't there can't be started. This is from reading, so the first run with f
 | `/usr/local/bin/zcage` | Link to `/opt/zcage/zcage` | |
 | `/etc/zcage` | Folder | root, 0755 |
 | `/etc/zcage/limits.json`, `audit.json` | The highest limits that an order may have (the [plan's](zb-m1-plan.md) ceilings), and [how long protected evidence is kept](zb-m1-evidence.md). Both are installed with their normal values | root, 0644 |
-| `/etc/systemd/system/zcage.slice`, `zcage-audit.service`, `zcage-audit-helper.socket`, `zcage-audit-launcher.socket`, `zcage-helper.socket`, `zcage-helper@.service` | [Units](../../packaging/units) | root, 0644 |
-| `/etc/systemd/system/multi-user.target.wants/zcage-audit.service`, `zcage-helper.socket` | Links to these two units, so that the boot starts them | |
+| `/etc/systemd/system/zcage.slice`, `zcage-audit.service`, `zcage-audit-helper.socket`, `zcage-audit-launcher.socket`, `zcage-recover.service`, `zcage-sockets.service`, `zcage-helper@.socket`, `zcage-helper@.service` | [Units](../../packaging/units) | root, 0644 |
+| `/etc/systemd/system/multi-user.target.wants/zcage-audit.service`, `zcage-sockets.service` | Links to these two units, so that the boot starts them | |
 | `/run/zcage`, `/run/zcage/audit` | Folders | root, 0755 |
-| `/run/zcage/helper.sock`, `audit/launcher.sock` | Sockets for members | `root:zcage`, 0660, and an access list with members only |
+| `/run/zcage/helper` | Folder with [one socket for each member](zb-m1-helper.md#who-may-ask), such as `1000.sock`. Which ones there are depends on the group, so they are not on the list. `zcage-recover.service` makes the folder, so it is there without members too | root, 0755. Each socket is the member's, 0600 |
+| `/run/zcage/audit/launcher.sock` | Socket for members | `root:zcage`, 0660, and an access list with members only |
 | `/run/zcage/audit/helper.sock` | Socket for the helper | root, 0600 |
 | `/run/zcage/ids`, `stop`, `work` | Slots, marks of a stop, and where each launch mounts its own files. `zcage-recover.service` makes them, so they are there before the first launch and stay | root, 0700 |
 | `/var/lib/zcage` | Folder | root, 0755 |
@@ -247,9 +248,7 @@ What isn't there can't be started. This is from reading, so the first run with f
 | Account and group `zcage-tasks` | Owns 3,072 user IDs and 3,072 group IDs in `/etc/subuid` and `/etc/subgid`. No login |
 | Group `zcage` | Who may use zcage. Empty after the installation |
 
-`zcage-recover.service` doesn't exist yet. It joins the table and the list with its part (ZCAG-71).
-
-**Standing units** are the slice, the collector, its two sockets and the helper's socket. `install` starts them, and nothing starts them later except the boot and an administrator. `zcage-recover.service` runs once during `install` and then with each start of the collector. No unit, timer or log file exists that isn't on the list. Logs go to the journal.
+**Standing units** are the slice, the collector, its two sockets, `zcage-recover.service` and `zcage-sockets.service`. `install` starts them, and nothing starts them later except the boot and an administrator. `zcage-recover.service` runs once during `install` and then with each start of the collector. No unit, timer or log file exists that isn't on the list. Logs go to the journal.
 
 **Slots are links that name no file,** only a launch. So they can't be on the list. They are gone when the launch's command has ended, unless a process survived.
 

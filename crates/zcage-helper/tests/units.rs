@@ -9,29 +9,67 @@ use std::io::{self, Write};
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
-use zcage_helper::{caller, connection, order, unit_group, units};
+use zcage_helper::{order, sockets, unit_group, units};
 use zcage_protocol::time;
 
 /// Section and setting, with the reason in the design.
 const SLICE: &[(&str, &str, &str)] = &[("Unit", "Description", "Everything of zcage")];
+/// No `RemainAfterExit`, or a second start would do nothing. No `Requires` or `Wants`, or it
+/// would start the collector.
+const RECOVERY: &[(&str, &str, &str)] = &[
+    (
+        "Unit",
+        "Description",
+        "Settles the launches of zcage that were interrupted",
+    ),
+    ("Unit", "After", "zcage-audit.service"),
+    ("Service", "Type", "oneshot"),
+    ("Service", "ExecStart", "/opt/zcage/zcage-helper recover"),
+    ("Service", "Slice", "zcage.slice"),
+    ("Service", "TimeoutStartSec", "180"),
+];
+const SOCKETS: &[(&str, &str, &str)] = &[
+    ("Unit", "Description", "A socket for each member of zcage"),
+    // Nobody can connect before what a restart interrupted is settled.
+    ("Unit", "Requires", "zcage-recover.service"),
+    ("Unit", "After", "zcage-recover.service"),
+    ("Service", "Type", "oneshot"),
+    // Otherwise its stop would do nothing, and the sockets would stay.
+    ("Service", "RemainAfterExit", "yes"),
+    ("Service", "ExecStart", "/opt/zcage/zcage-helper sockets"),
+    ("Service", "ExecReload", "/opt/zcage/zcage-helper sockets"),
+    ("Service", "Slice", "zcage.slice"),
+    // By default a unit of this type has no limit.
+    ("Service", "TimeoutStartSec", "60"),
+    ("Install", "WantedBy", "multi-user.target"),
+];
 const SOCKET: &[(&str, &str, &str)] = &[
-    ("Unit", "Description", "Where zcage asks for a sandbox"),
-    // Nothing starts before what a restart interrupted is settled.
-    ("Unit", "Requires", "zcage-recover.service sysinit.target"),
+    (
+        "Unit",
+        "Description",
+        "Where member %i asks zcage for a sandbox",
+    ),
+    // A stop of all sockets is one of that unit.
+    ("Unit", "PartOf", "zcage-sockets.service"),
+    ("Unit", "Requires", "sysinit.target"),
     ("Unit", "After", "zcage-recover.service sysinit.target"),
     // With the default ones, the boot has a cycle.
     ("Unit", "DefaultDependencies", "no"),
     ("Unit", "Conflicts", "shutdown.target"),
     ("Unit", "Before", "shutdown.target"),
-    ("Socket", "ListenStream", "/run/zcage/helper.sock"),
-    // The kernel refuses everybody else.
-    ("Socket", "SocketUser", "root"),
-    ("Socket", "SocketGroup", "zcage"),
-    ("Socket", "SocketMode", "0660"),
+    ("Socket", "ListenStream", "/run/zcage/helper/%i.sock"),
+    // The kernel refuses everybody but the member and root.
+    ("Socket", "Slice", "zcage.slice"),
+    ("Socket", "SocketUser", "%i"),
+    ("Socket", "SocketGroup", "root"),
+    ("Socket", "SocketMode", "0600"),
     ("Socket", "Accept", "yes"),
-    ("Socket", "MaxConnections", "64"),
+    ("Socket", "RemoveOnStop", "yes"),
+    ("Socket", "MaxConnections", "24"),
     ("Socket", "TriggerLimitIntervalSec", "0"),
-    ("Install", "WantedBy", "multi-user.target"),
+    // Ten starts a second.
+    ("Socket", "PollLimitIntervalSec", "2"),
+    ("Socket", "PollLimitBurst", "20"),
 ];
 const SERVICE: &[(&str, &str, &str)] = &[
     ("Unit", "Description", "One launch of zcage"),
@@ -42,6 +80,7 @@ const SERVICE: &[(&str, &str, &str)] = &[
     ("Service", "ExecStart", "/opt/zcage/zcage-helper"),
     ("Service", "ExecStopPost", "/opt/zcage/zcage-helper settle"),
     ("Service", "Slice", "zcage.slice"),
+    ("Service", "PrivateMounts", "yes"),
     ("Service", "StandardInput", "socket"),
     ("Service", "StandardOutput", "journal"),
     ("Service", "StandardError", "journal"),
@@ -51,7 +90,8 @@ const SERVICE: &[(&str, &str, &str)] = &[
     ("Service", "TimeoutStopSec", "60"),
     ("Service", "KillSignal", "SIGKILL"),
     ("Service", "KillMode", "control-group"),
-    ("Service", "Delegate", "cpu memory pids io"),
+    // `runsc` ends without one of them, so none can go alone. More is not needed.
+    ("Service", "Delegate", "cpu cpuset io memory pids"),
     ("Service", "OOMPolicy", "continue"),
 ];
 
@@ -80,7 +120,9 @@ fn read(text: &str) -> Settings {
 fn each_setting_is_as_the_design_says() {
     let wanted = [
         ("zcage.slice", SLICE),
-        ("zcage-helper.socket", SOCKET),
+        ("zcage-recover.service", RECOVERY),
+        ("zcage-sockets.service", SOCKETS),
+        ("zcage-helper@.socket", SOCKET),
         ("zcage-helper@.service", SERVICE),
     ];
     let made = units::all();
@@ -120,16 +162,34 @@ fn the_files_are_what_the_code_makes() {
 /// The programs look for the same names, and the longest task is what an order may ask.
 #[test]
 fn the_units_and_the_programs_mean_the_same() {
-    let [slice, socket, service] = units::all().map(|(name, text)| (name, read(&text)));
+    let [slice, recover, all, socket, service] =
+        units::all().map(|(name, text)| (name, read(&text)));
     let get = |all: &Settings, name: &str| all[&("Socket".to_owned(), name.to_owned())].clone();
-    assert_eq!(get(&socket.1, "ListenStream"), connection::SOCKET);
-    assert_eq!(get(&socket.1, "SocketGroup"), caller::GROUP);
+    let of_member = |text: String| text.replace("%i", "1000");
+    let listens = of_member(get(&socket.1, "ListenStream"));
+    assert_eq!(Path::new(&listens), sockets::of(1000));
+    assert_eq!(socket.0.replace("@.", "@1000."), sockets::unit(1000));
+    // Each socket belongs to the unit that stops them all.
+    let part = &socket.1[&("Unit".to_owned(), "PartOf".to_owned())];
+    assert_eq!(part, all.0);
+    let limit = &all.1[&("Service".to_owned(), "TimeoutStartSec".to_owned())];
+    assert_eq!(*limit, time::SOCKETS.as_secs().to_string());
     assert_eq!(unit_group::SLICE, format!("/{}", slice.0));
     assert_eq!(format!("{}.service", unit_group::INSTANCE), service.0);
     // systemd starts the service with the socket's own name.
     let of = |file: &str| file.split(['.', '@']).next().unwrap().to_owned();
     assert_eq!(of(socket.0), of(service.0));
     assert_eq!(time::TASK.as_millis(), order::CAPS.wall_ms.into());
+    // The longest stop, as the design publishes it. No other setting may give one of
+    // the five stages another time.
+    let stop = &service.1[&("Service".to_owned(), "TimeoutStopSec".to_owned())];
+    let stop: u64 = stop.parse().unwrap();
+    assert_eq!(time::STOPPED.as_secs(), 5 * stop);
+    assert_eq!(time::STOPPED.as_secs(), 300);
+    let limit = &recover.1[&("Service".to_owned(), "TimeoutStartSec".to_owned())];
+    assert_eq!(*limit, time::RECOVERED.as_secs().to_string());
+    let changes = |name: &str| name.starts_with("Timeout") && name != "TimeoutStopSec";
+    assert!(!service.1.keys().any(|(_, name)| changes(name)));
     #[cfg(feature = "test-only")]
     {
         let installed = zcage_helper::task::INSTALLED;
@@ -137,38 +197,28 @@ fn the_units_and_the_programs_mean_the_same() {
     }
 }
 
-/// Stands in for the unit that does not exist yet, as the design describes it.
-const RECOVER: &str = "\
-[Unit]
-After=zcage-audit.service
-
-[Service]
-Type=oneshot
-ExecStart=/bin/true
-";
-
 /// What `systemd-analyze` says about a start of these units. It reads files only, and
 /// starts nothing. `None` where the program is missing.
 fn verified(name: &str, socket: impl Fn(String) -> String) -> Option<String> {
     let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&at);
     fs::create_dir_all(&at).unwrap();
-    fs::write(at.join("zcage-recover.service"), RECOVER).unwrap();
-    let mut files = vec![at.join("zcage-recover.service")];
+    let mut files = Vec::new();
     let packaged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/units");
     for entry in fs::read_dir(packaged).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().into_string().unwrap();
         let mut text = fs::read_to_string(entry.path()).unwrap();
-        if name == "zcage-helper.socket" {
+        if name == "zcage-helper@.socket" {
             text = socket(text);
         }
-        // As if it were installed.
+        // As if it were installed, with one member.
         for (key, wants) in read(&text) {
             if key == ("Install".to_owned(), "WantedBy".to_owned()) {
                 let wants = at.join(format!("{wants}.wants"));
                 fs::create_dir_all(&wants).unwrap();
-                symlink(at.join(&name), wants.join(&name)).unwrap();
+                let instance = name.replace("@.", "@1.");
+                symlink(at.join(&name), wants.join(instance)).unwrap();
             }
         }
         fs::write(at.join(&name), text).unwrap();
@@ -206,8 +256,8 @@ fn the_units_wait_for_nothing_that_waits_for_them() {
     for wants in ["sockets.target", "multi-user.target"] {
         let by_default = |socket: String| {
             let line = "DefaultDependencies=no\n";
-            assert!(socket.contains(line) && socket.contains("=multi-user.target\n"));
-            socket.replace(line, "").replace("multi-user.target", wants)
+            assert!(socket.contains(line));
+            socket.replace(line, "") + &format!("\n[Install]\nWantedBy={wants}\n")
         };
         let said = verified("units-by-default", by_default).unwrap();
         assert!(said.contains("cycle"), "{wants}: {said}");

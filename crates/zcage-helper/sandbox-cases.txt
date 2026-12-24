@@ -63,7 +63,8 @@ host.writer-limits          the writer is in its control group with its limits b
 host.identities             each process has the user and rights that were planned
 host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace, call filter and a network with loopback only
 host.groups-empty           no process of the launch has a supplementary group
-host.records-valid          the audit check accepts every record, in order, for each ending
+host.records-valid          the audit check accepts every record in the collector's store, in order, for each ending. The store's own check finds no gap or conflict
+host.store-closed-to-owner  the user who starts the tasks cannot read or change the store, list the launch files, or connect to the helper's socket
 
 # What starts nothing (SEC-POL-001, SEC-GOV-005, SEC-ISO-002)
 deny.policy                 a policy without the right gives no order
@@ -83,12 +84,16 @@ deny.stream-other-input     input_refused, for a folder that is not the input th
 deny.stream-through-link    input_refused, for a file sent through a link, and nothing is written behind the link
 deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
+deny.intent-not-decided     audit_unavailable, when the collector has no decision for the intent
+deny.sink-away              with the collector stopped, the launcher records nothing and the helper says audit_unavailable before it asks for the input. Nothing is made or left
+deny.sink-lost-before-intent  the collector stops while the input is awaited: audit_unavailable, the copies are removed and only records are left
 deny.version-unknown        the helper says its own version, reads nothing more and ends
 deny.no-greeting            half a greeting: the helper ends by itself, although the other side stays connected
 
 # What fails after it began (SEC-RES-002)
 fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
+fail.sink-lost              the collector is stopped while the task runs: its exit status arrives, and the launcher is told that records are left. At the next start of the collector its outcome arrives, with that status
 
 # More than one input, asked for from the owner's four files in a made-up home
 # (SEC-CFG-001, SEC-AUTH-005, SEC-AUD-002)
@@ -145,6 +150,26 @@ trace.launcher-gone         the same, when the launcher goes away before the sta
 trace.time-limit            the same, when the time limit ends the task
 trace.several-inputs        the same, for three inputs. The files of all of them count
 trace.tool                  the same, for Python with its libraries, from the image with the tools
+
+# Other users at the sockets, and at the owner's files (SEC-AUTH-002, SEC-CFG-002). One
+# of the two test users is a member of the group.
+user.sockets-shown          exactly the two members have a socket at the helper, which is theirs with mode 0600. The collector's belongs to root with mode 0660. Its access list names exactly the members, its mask is rw, and others have nothing
+user.member-before-new-login  a member whose session does not have the group yet connects to their own socket and to the collector's, and both programs greet
+user.stranger-refused       the kernel refuses a user outside the group, the Sentries' user and two reserved ones at all three sockets, and a member at the other member's. No helper starts
+user.removed-member-refused  until the sockets follow the group, the kernel still lets them in at their own socket and at the collector's, also with an old session that has the group. The helper and the collector close every new connection without a word and without a record
+user.sockets-follow-the-group  after one step, the removed member has no socket and is not on the collector's list, and the other member's stays. After a second one, they have both again
+user.root-refused           the same for root
+user.stores-of-another      neither test user can write, replace or remove one of the owner's four files, or add one. No byte changes
+
+# The unit of each launch (SEC-ISO-005, SEC-RES-002)
+unit.own-mounts             the machine's mounts are the same before, during and after a launch, and no process has the helper's afterwards. Above the unit, only cpu, cpuset, io, memory and pids are turned on besides what was on before, and nothing new stays on
+unit.recovery-runs          `zcage-recover.service` ended well at each start of the collector and once with the sockets, and ran at no launch or change of the group
+unit.gone-in-time           after every clean end of a helper, systemd removes the unit and its groups within 10 seconds
+
+# A helper that is killed while its task runs (SEC-RES-002, SEC-AUD-005). A process that
+# survives the first kill is not tested yet.
+settle.helper-killed        the launcher is told that the launch is lost. The unit's stop command ends the rest, gives the slot back and records that the task was ended and how is not known
+settle.by-the-next-launch   the same with a stop command that does nothing: only the slot is left. The next launch settles it before its own, with the same record, and then runs
 
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc
