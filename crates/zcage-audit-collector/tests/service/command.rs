@@ -288,6 +288,10 @@ fn a_read_ends_its_connection_after_a_pause() {
     };
     let collector = try_start(&folder, limits).unwrap();
     launch(&collector);
+    // So does the one who asks.
+    let mut mine = collector.asker(USER);
+    assert_eq!(mine.read(REQUEST).unwrap(), Ok(given()));
+    assert!(!mine.is_open());
     for request in [REQUEST, UNUSED] {
         collector.user.store(USER, Ordering::SeqCst);
         let mut stream = greeted(&collector.launcher);

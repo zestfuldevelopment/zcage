@@ -211,6 +211,12 @@ fn a_command_that_was_read_arrives_as_it_is_or_not_at_all() {
         changed(3, ARGUMENTS_MAX as u8 + 1),
         changed(3, 3),
         changed(3, 5),
+        [
+            &body[..2],
+            &[0, ARGUMENTS_MAX as u8 + 1],
+            &[1; ARGUMENTS_MAX + 1],
+        ]
+        .concat(),
         [&body[..], &[0]].concat(),
         body[..body.len() - 1].to_vec(),
         [&expired[..], &[0]].concat(),

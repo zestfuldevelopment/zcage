@@ -30,9 +30,6 @@ pub fn evidence_days(path: &Path) -> Option<u32> {
         .custom_flags(OFlags::NONBLOCK.bits().cast_signed())
         .open(path)
         .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
     let mut text = Vec::new();
     file.take(MOST + 1).read_to_end(&mut text).ok()?;
     if text.len() as u64 > MOST {
@@ -64,10 +61,9 @@ mod tests {
         };
         assert_eq!(read(r#"{"format": 1, "evidence_days": 1}"#), Some(1));
         assert_eq!(read(r#"{"evidence_days": 3650, "format": 1}"#), Some(3650));
-        let long = format!(
-            r#"{{"format": 1, "evidence_days": 30{}}}"#,
-            " ".repeat(5000)
-        );
+        // Its first bytes alone would be a setting.
+        let good = r#"{"format": 1, "evidence_days": 30}"#;
+        let long = format!("{good}{}", " ".repeat(5000));
         for wrong in [
             "",
             "30",
@@ -88,7 +84,6 @@ mod tests {
             assert_eq!(read(wrong), None, "{wrong}");
         }
         // There, and not to be read: no default takes its place.
-        let good = r#"{"format": 1, "evidence_days": 30}"#;
         fs::write(&path, good).unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o0)).unwrap();
         assert_eq!(evidence_days(&path), None);
