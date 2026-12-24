@@ -47,7 +47,7 @@ One launch goes like this.
 
 **What this computer can run.** `zcage capabilities --json` prints one JSON document and starts no work. It holds its own format version, then the product, version and target, then the versions zcage accepts of its launch request and its audit schema. Each profile has a state (`available`, `unavailable` or `unknown`), what is unmet and what was not checked.
 
-**Messages other programs read.** P8 publishes made-up sample files for `capabilities` and for the launch messages on the report channel, each with the reading expected of it. It also publishes a written promise: a new field never changes what the rest means, so a reader may ignore a field it does not know. An unknown message type or value stays unknown. It never counts as a success, a refusal or `available`. Policy, request and audit formats stay as strict as they are.
+**Messages other programs read.** P8 publishes made-up sample files for `capabilities` and for the launch messages on the report channel, each with the reading expected of it. It also publishes a written promise: a new field never changes what the rest means, so a reader may ignore a field it does not know. An unknown message type or value stays unknown. It never counts as a success, a refusal or `available`. Policy, request and audit formats stay as strict as they are. [What zcage tells other programs](zb-m1-formats.md) has the formats.
 
 ## Hard design questions
 
@@ -178,7 +178,7 @@ The helper builds the whole spec and every flag, so these are not settable by a 
 1. A test user owns a small folder. The launcher loads a fixture policy, asks the core, commits and streams the folder.
 2. The helper, started with `sudo` by the test, makes the copies, verifies the pinned `runsc` and its companions, and builds the spec.
 3. The sandbox runs the probe, a static program that is the whole root image. It reads the copies, then tries to write them and the root, to reach the network and to fork past the limit.
-4. The helper appends a decision, an intent and an outcome record to a root-owned file, flushing the intent before `create`. The test checks them with the audit checker.
+4. The launcher records the decision, and the helper the intent and the outcome, with the audit collector. No sandbox is created unless the collector has the intent. The test checks the stored records with the audit checker.
 5. The test confirms that the original folder is unchanged and no mount, control group, process or state is left.
 
 The helper listens on a socket for one launcher, serves it and ends. So it knows the caller's user from the kernel. An order whose time limit would end after its grant does is refused, before the copies are made and again just before the start.
@@ -193,7 +193,7 @@ The test-only mode is a build feature that no release has, and it refuses to run
 
 - If the helper itself dies halfway, its mounts, control groups and processes stay. On GitHub's machines the job's time limit ends them and the machine is thrown away. P5 closes this.
 - If the helper dies while a task runs, the launcher says within a few seconds that the result is unknown, and that some output may be missing. It never reports a success. But nothing ends the task then, until P5's units do.
-- It does not remember request IDs, so it would accept the same order twice until the grant expires. P5 closes this.
+- It refuses a request ID that the same user has used, as long as the launch's file is there. Nothing keeps those files across a new install yet. P5 closes this.
 - Digests are checked before the first use, in a folder that only root can change. A change by root between the check and the use is not noticed. P6 decides whether to close this.
 - A refusal before the intent record is reported to the launcher and not recorded.
 - A decision record says what the launcher said. The helper cannot check it.

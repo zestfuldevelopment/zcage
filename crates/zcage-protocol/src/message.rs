@@ -369,6 +369,9 @@ reasons! {
     NoMemoryLeft = 31 "no_memory_left",
     /// Others are in the way. It can be tried again.
     Busy = 32 "busy",
+    /// The file with the limits is missing or cannot be used. Only an administrator can
+    /// change that, and the helper's log says what is wrong.
+    SettingsUnusable = 33 "settings_unusable",
 }
 
 /// Why no message was read.

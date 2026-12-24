@@ -58,6 +58,10 @@ An unknown right is not a refusal. The decoder flags it in the set that named it
 
 A known right that is not defined for the resource's kind, such as `read` on a credential, is passed on as asked. The core denies that too.
 
+## What may be added
+
+**Nothing, without a new version.** The decoder refuses a member that it doesn't know, because it could narrow the request. A new right needs a new version too: here a name that isn't known denies the whole request. Only the refusal codes may grow: a reader of them that doesn't know one treats the request as refused.
+
 ## Refusals
 
 The decoder accepts the whole text or none of it. It reports the first fault it finds, in this order:

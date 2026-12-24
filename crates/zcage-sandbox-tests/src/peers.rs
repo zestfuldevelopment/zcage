@@ -7,9 +7,11 @@
 use crate::cases::{All, outcome};
 use crate::inputs::of_step;
 use crate::machine::{
-    Asked, Instead, LIMITS, Machine, Outcome, Ran, at, field, fresh_id, groups, processes_in, want,
+    Asked, Instead, LIMITS, Machine, Outcome, Ran, at, copies_of, field, fresh_id, processes_in,
+    units, want,
 };
 use crate::stores::{as_ordered, ran_well};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::os::linux::net::SocketAddrExt;
@@ -21,7 +23,7 @@ use std::sync::{Condvar, Mutex};
 use std::thread::scope;
 use std::time::{Duration, Instant};
 use zcage_launcher::helper::End;
-use zcage_protocol::message::{Ending, Limits};
+use zcage_protocol::message::{Ending, Launch, Limits};
 use zcage_sandbox_tests::running::{Process, only_loopback};
 
 /// This program's own variable with a marker. Its value begins with the marker of the
@@ -172,20 +174,18 @@ const NAMESPACES: [&str; 7] = ["cgroup", "ipc", "mnt", "net", "pid", "user", "ut
 #[derive(Clone)]
 struct Side {
     group: PathBuf,
-    /// The lines of its mounts.
-    mounts: Vec<String>,
+    /// The filesystems of its copies, by their devices. Both are at the same path, each in
+    /// its own helper's mounts.
+    copies: Vec<String>,
     /// Each process, with its namespaces in the order of `NAMESPACES`.
     processes: Vec<(Process, Vec<String>)>,
 }
 
 /// Reads one side. The namespaces of another user's process can be read by root only.
 fn side(machine: &Machine, group: &Path) -> Outcome<Side> {
-    let id = group
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("a group")?;
-    let mounts = at("the mounts", fs::read_to_string("/proc/self/mountinfo"))?;
-    let mounts = mounts.lines().filter(|l| l.contains(id)).map(str::to_owned);
+    let device = |mount: &String| mount.split(' ').nth(2).map(str::to_owned);
+    let copies: Option<Vec<String>> = copies_of(machine, group)?.iter().map(device).collect();
+    let copies = copies.ok_or("a mount without a device")?;
     let mut why = String::new();
     // Systrap may end a process for a thread at any time.
     'again: for _ in 0..10 {
@@ -208,7 +208,7 @@ fn side(machine: &Machine, group: &Path) -> Outcome<Side> {
         }
         return Ok(Side {
             group: group.to_owned(),
-            mounts: mounts.collect(),
+            copies,
             processes,
         });
     }
@@ -266,7 +266,7 @@ fn apart(one: &Side, other: &Side, host: &[String]) -> Outcome<String> {
             return Err(format!("the file servers: {servers:?}"));
         };
         files.push(server);
-        want(!side.mounts.is_empty(), "no copies")?;
+        want(!side.copies.is_empty(), "no copies")?;
         let all: Vec<Process> = side.processes.iter().map(|p| p.0.clone()).collect();
         want(only_loopback(&all), "a network with more than loopback")?;
     }
@@ -275,8 +275,8 @@ fn apart(one: &Side, other: &Side, host: &[String]) -> Outcome<String> {
         format!("one file server's user: {files:?}"),
     )?;
     want(one.group != other.group, "one group")?;
-    let same = one.mounts.iter().find(|m| other.mounts.contains(m));
-    want(same.is_none(), format!("one mount: {same:?}"))?;
+    let same = one.copies.iter().find(|m| other.copies.contains(m));
+    want(same.is_none(), format!("one filesystem: {same:?}"))?;
     Ok(format!(
         "two groups, two filesystems of copies, file servers {} and {}, and {} and {} processes \
          without a common namespace of the kinds {}. The file servers: mnt, net, pid and user",
@@ -286,6 +286,40 @@ fn apart(one: &Side, other: &Side, host: &[String]) -> Outcome<String> {
         other.processes.len(),
         NAMESPACES.join(", ")
     ))
+}
+
+/// The records of the helper's session that names a decision of `order`, and all others.
+/// Several launches write into one store.
+pub fn split(records: &[Value], order: &Launch) -> (Vec<Value>, Vec<Value>) {
+    let ours: Vec<String> = order.granted.iter().map(|g| uuid(g.event_id)).collect();
+    let names = |record: &&Value| {
+        let named = record["body"]["authorization_event_ids"]["value"].as_array();
+        let mut named = named.into_iter().flatten().filter_map(Value::as_str);
+        named.any(|id| ours.iter().any(|own| own == id))
+    };
+    let sessions: BTreeSet<&str> = records
+        .iter()
+        .filter(names)
+        .filter_map(|r| r["producer"]["epoch"].as_str())
+        .collect();
+    let of_ours = |r: &Value| {
+        let session = r["producer"]["epoch"].as_str();
+        session.is_some_and(|session| sessions.contains(session))
+    };
+    records.iter().cloned().partition(of_ours)
+}
+
+/// As the records write an ID.
+fn uuid(id: u128) -> String {
+    let hex = format!("{id:032x}");
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    parts.join("-")
 }
 
 /// One of two launches at the same time.
@@ -308,7 +342,7 @@ impl All {
             *started.0.lock().unwrap() += 1;
             started.1.notify_all();
         };
-        let [mut one, mut two] = self.machine.two();
+        let [mut one, mut two] = self.machine.two()?;
         let (first, second) = scope(|threads| {
             let first = threads.spawn(|| {
                 let asked = Asked {
@@ -339,12 +373,21 @@ impl All {
             let second = second.map(|r| (r, Instant::now()));
             (first.join(), second)
         });
-        let first = first.map_err(|_| "a launch failed")?;
+        let (mut first, mut second) = (first.map_err(|_| "a launch failed")?, second);
+        let mut foreign = Vec::new();
         // Both, before either error is told.
-        for ran in [&first, &second].into_iter().flatten() {
+        for ran in [&mut first, &mut second].into_iter().flatten() {
+            let (own, others) = split(&ran.0.records, &ran.0.order);
+            ran.0.records = own;
+            foreign.push(others);
             self.after(&ran.0.records, ran.0.helper)?;
         }
-        Ok([first?, second?])
+        let (first, second) = (first?, second?);
+        for (others, peer) in foreign.iter().zip([&second, &first]) {
+            let strange = split(others, &peer.0.order).1;
+            want(strange.is_empty(), format!("of neither: {strange:?}"))?;
+        }
+        Ok([first, second])
     }
 
     pub fn peers(&mut self) -> Outcome<()> {
@@ -634,7 +677,7 @@ fn looks(all: &str, own: &str, other: &str) -> Vec<String> {
 }
 
 fn both_sides(machine: &Machine) -> Outcome<String> {
-    let groups = groups()?;
+    let groups = units();
     let [one, two] = &groups[..] else {
         return Err(format!("{} tasks", groups.len()));
     };
@@ -669,6 +712,7 @@ fn both_sides(machine: &Machine) -> Outcome<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const ALL: &str = "mark00";
 
@@ -780,15 +824,60 @@ mod tests {
     fn a_side(n: u32) -> Side {
         let own = |of: u32| NAMESPACES.map(|k| format!("{k}:[{n}{of}]")).to_vec();
         Side {
-            group: format!("/sys/fs/cgroup/zcage/{n}").into(),
-            mounts: vec![format!(
-                "9 9 0:{n} / /run/zcage/tasks/{n}/copies ro - tmpfs x"
-            )],
+            group: format!("/sys/fs/cgroup/zcage.slice/{n}").into(),
+            copies: vec![format!("0:{n}")],
             processes: vec![
                 (process(900_001 + 3 * n, n * 100, 1), own(1)),
                 (process(SENTRY, n * 100 + 1, 1), own(2)),
                 (process(SENTRY, n * 100 + 2, 7), own(2)),
             ],
+        }
+    }
+
+    /// The sessions of two launches, mixed as in the store.
+    #[test]
+    fn each_launch_gets_the_records_of_its_own_session_only() {
+        let folder = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let folder = folder.join(format!("zcage-split-{}", std::process::id()));
+        fs::create_dir(&folder).unwrap();
+        let (mut order, _) = Machine::order_unrecorded(&Asked::new(&folder, &["/probe"])).unwrap();
+        fs::remove_dir(&folder).unwrap();
+        // The form is the fixture's own.
+        let fixture = include_str!("../../../fixtures/audit/accept/helper-intent.json");
+        let intent: Value = serde_json::from_str(fixture).unwrap();
+        let record = |phase: &str, session: &str, decision: Option<u128>| {
+            let mut record = intent.clone();
+            record["phase"] = phase.into();
+            record["producer"]["epoch"] = session.into();
+            match decision {
+                Some(id) => {
+                    record["body"]["authorization_event_ids"]["value"] = json!([uuid(id)]);
+                }
+                None => record["body"] = json!({}),
+            }
+            record
+        };
+        assert_eq!(
+            intent["body"]["authorization_event_ids"]["value"][0],
+            uuid(0x101)
+        );
+        let all = [
+            record("standalone", "a", None),
+            record("standalone", "b", None),
+            record("intent", "b", Some(0x202)),
+            record("intent", "a", Some(0x101)),
+            record("outcome", "b", None),
+            record("outcome", "a", None),
+        ];
+        let of = |n: &[usize]| n.iter().map(|&n| all[n].clone()).collect::<Vec<_>>();
+        for (id, own, others) in [
+            (0x101, &[0, 3, 5][..], &[1, 2, 4][..]),
+            (0x202, &[1, 2, 4], &[0, 3, 5]),
+            // A launch that nobody recorded has none.
+            (0x303, &[], &[0, 1, 2, 3, 4, 5]),
+        ] {
+            order.granted[0].event_id = id;
+            assert_eq!(split(&all, &order), (of(own), of(others)), "{id:x}");
         }
     }
 
@@ -812,8 +901,8 @@ mod tests {
             differs(&|side| side.processes[0].1[n] = host[n].clone());
         }
         differs(&|side| side.group = one.group.clone());
-        differs(&|side| side.mounts = one.mounts.clone());
-        differs(&|side| side.mounts.clear());
+        differs(&|side| side.copies = one.copies.clone());
+        differs(&|side| side.copies.clear());
         differs(&|side| side.processes[0].0 = one.processes[0].0.clone());
         differs(&|side| side.processes[1].0 = process(SENTRY, 201, 5));
         differs(&|side| drop(side.processes.remove(0)));
