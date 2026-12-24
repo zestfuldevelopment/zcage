@@ -3,7 +3,8 @@
 Builds zcage's audit records from what producers say (SEC-AUD-002).
 
 **Unfinished.** There is a program and its systemd units, and nothing installs
-them. No producer sends to it yet, and the record of a read has no message.
+them. No producer sends to it yet and no command asks it anything. `read`, of
+protected evidence, is not built (the plan's P12).
 
 ## The program
 
@@ -60,6 +61,54 @@ more is read from another version, so an older or newer launcher is not read
 wrongly. A producer sends through `Connection`, which greets when it opens and
 is given up at its first error.
 
+## What a user may ask
+
+On the launcher's socket a user can ask two things, and only about that user's
+own records. The user is the kernel's word. No question names one.
+
+| Question | What it holds | What is answered |
+| --- | --- | --- |
+| `result` | A request ID, nothing else | How far the request got, and how whole the sessions that hold its records are |
+| `check` | Nothing | Which of the user's sessions are complete |
+
+A user's records are those that the user's launcher sent, and those of the
+helper that say the user ordered them. What another user sends never shows,
+whatever IDs it names.
+
+**A result is a success only if it says exit code 0 and `Complete`**
+(`Found::succeeded`). An exit code that is stored in a session without its end,
+or with something missing, is told with that state. A session is:
+
+| State | It is the first of these that applies |
+| --- | --- |
+| `Damaged` | A record is missing from it, comes after its end, shares its sequence number, or shares its event ID with another |
+| `NoEnd` | It has no closing record. It may still run |
+| `Open` | An intent in it has no outcome |
+| `Complete` | None of these |
+
+A request whose records are in more than 8 sessions is told as `Damaged`.
+
+**A refused `result` is recorded as `audit.read`.** An ID that is another
+user's is answered as one that nobody has used: `NoResult`, with the same
+record but for the ID asked. It is answered only once that record is on disk,
+and `NotKept` otherwise. A result of one's own, and a `check`, are not
+protected evidence and are not recorded. A collector that has stopped taking
+records answers no question.
+
+**What a question costs** is bounded, however much is stored. A `check` lists
+at most 64 sessions, those that are not complete first and each kind with the
+newest first, and counts all of them. After a refused read a connection waits
+100 ms before its next message is read, so that one that only asks leaves the
+writer free. **There is no limit on how much one user reads or makes the
+collector record.** That is the plan's P10.
+
+**What an answer does not show.** `lost` in a `check` says that the store, when
+the collector opened it, showed that something that had been in it may be gone.
+A session that is gone whole is not listed, an older copy of the store is not
+seen, and neither is a change to the files while the collector runs. The
+answers are built from what it read at its start and has stored since, and
+take memory for each session, request and event ID.
+
 ## When an intent is taken
 
 The helper's intent names the launcher's decision for each input. The collector
@@ -106,7 +155,7 @@ Each message is answered before the next is read. `Kept` means the record is on
 disk. A refusal means that nothing of it was written, except `NotKept`, after
 which nothing is known: a helper starts no task, and the store may still show
 the intent. A store that is missing or not understood is left as it is, and every
-message is refused.
+message and question is refused.
 
 | Limit | Value |
 | --- | --- |
