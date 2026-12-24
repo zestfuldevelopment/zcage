@@ -20,6 +20,22 @@
     }
   },
   "additionalProperties": false,
+  "allOf": [
+    {
+      "$comment": "The program and its arguments are written in one convention.",
+      "if": {
+        "required": ["arguments"],
+        "properties": {
+          "arguments": {
+            "required": ["value"],
+            "properties": { "value": { "required": ["convention"], "properties": { "convention": { "const": "posix" } } } }
+          }
+        }
+      },
+      "then": { "properties": { "executable": { "properties": { "value": { "properties": { "convention": { "const": "posix" } } } } } } },
+      "else": { "properties": { "executable": { "properties": { "value": { "properties": { "convention": { "const": "windows" } } } } } } }
+    }
+  ],
   "$defs": {
     "posix_argument": {
       "description": "As posix_string, or withheld in place so position and count survive.",

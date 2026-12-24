@@ -168,7 +168,7 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 
 **The image has no links.** The helper checks each file of a root image by its digest and refuses a link, so `fetch.sh` puts a copy in the place of each. The root image of the preview will need an answer to that too (P6).
 
-The ordinary user downloads them, checks each digest and unpacks them, all with [`fetch.sh`](../../crates/zcage-sandbox-tests/tools/fetch.sh). If a source does not answer, the run fails, and no other source is used. No package is installed and no script of a package runs, and a wrong digest ends the run before root starts anything. Then root copies the checked files into a folder of their own, `/opt/zcage-tools`. That is the tests' folder and not part of zcage, so no uninstall removes it. It goes with GitHub's machine. The tools run only in the sandbox.
+The ordinary user downloads them, checks each digest and unpacks them, all with [`fetch.sh`](../../crates/zcage-sandbox-tests/tools/fetch.sh). A package that Ubuntu's snapshot server does not give comes from Launchpad, where Ubuntu builds it and keeps every version, under the same file name. There are these two fixed sources and no other. The digest decides, and if a file comes from neither, the run fails. No package is installed and no script of a package runs, and a wrong digest ends the run before root starts anything. Then root copies the checked files into a folder of their own, `/opt/zcage-tools`. That is the tests' folder and not part of zcage, so no uninstall removes it. It goes with GitHub's machine. The tools run only in the sandbox.
 
 ## Limits
 
