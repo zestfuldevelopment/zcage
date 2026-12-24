@@ -43,6 +43,9 @@ pub enum NotRecorded {
     NotKept(io::Error),
     /// The store holds another record under this ID, and this one too.
     Disputed,
+    /// The member's allowance has no room for it (SEC-RES-004), and has again
+    /// after at least this many seconds. Nothing of it was written.
+    OverLimit(u32),
     /// No record can hold what there is to say.
     Unfit(&'static str),
 }
@@ -392,6 +395,10 @@ impl Records {
                     return Err(Failed::Now(io::Error::other("the collector is busy")));
                 }
                 Answer::Refused(Why::Root) => return Err(Failed::For(NotRecorded::Root)),
+                // Asking again at once would only be counted again.
+                Answer::Refused(Why::OverLimit(seconds)) => {
+                    return Err(Failed::For(NotRecorded::OverLimit(seconds)));
+                }
                 Answer::Refused(why) => {
                     let why = format!("the collector refused: {why:?}");
                     return Err(not_kept(io::Error::other(why)));

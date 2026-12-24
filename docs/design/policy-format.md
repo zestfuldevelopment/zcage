@@ -68,6 +68,10 @@ One unknown right rejects the whole policy, so a policy written for a newer vers
 
 *Project decision, 22 December 2026: reject a policy that contains an unknown right.*
 
+### What may be added
+
+**Nothing, without a new version.** A new member, a new right and a new kind of resource each need one. An older loader refuses such a policy as a whole, because the part that it doesn't know could be a restriction. Only the rejection codes may grow: a reader of them that doesn't know one treats the policy as refused.
+
 ## Rejections
 
 The loader accepts the whole document or none of it. It reports the first fault it finds, in this order:

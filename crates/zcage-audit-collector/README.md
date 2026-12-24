@@ -70,10 +70,16 @@ or `NotKept` if that cannot be written. It is never answered
 `EvidenceUnavailable`. **The published limit:** if the stored evidence cannot be
 opened, only what the record holds in the clear is compared.
 
-At its start the collector compares the files with the records, and writes to
-its log the ID of each that is lost or damaged, and how many files no record
-names, such as one that a crash left before its record. It changes none of
-them. A folder it cannot read does not stop the start.
+After its start the collector compares the files with the records, **while it
+takes connections.** It looks at the intents that were stored when it started,
+and at the files that were there before the first connection. It writes to its
+log that it began, then the ID of each file that is lost or damaged, and how
+many there are of each kind, also of files that no record names, such as one
+that a crash left before its record. A file that is gone is not lost if its
+expiry is recorded. A stop does not wait for the check, and the log then says
+that it was not finished. It changes no file. A file that cannot be read is
+named with its error, and the check goes on. Only a folder that cannot be listed
+ends it, and does not stop the start.
 
 ## Who starts it
 

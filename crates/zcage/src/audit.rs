@@ -91,6 +91,13 @@ fn ask(request: u128, around: &Around) -> Result<Vec<Argument>, Not> {
         )),
         Err(Why::Root) => Err(not("root", "zcage is not for root")),
         Err(Why::Busy) => Err(not("busy", "the audit collector is busy. Try again")),
+        Err(Why::OverLimit(seconds)) => Err(not(
+            "over_limit",
+            format!(
+                "you have used up what the audit collector records for you. \
+                 Try again in {seconds} seconds"
+            ),
+        )),
         Err(why) => Err(not(
             "refused",
             format!("the audit collector refused the question: {why:?}"),

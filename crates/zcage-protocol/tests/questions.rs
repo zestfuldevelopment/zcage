@@ -3,8 +3,8 @@
 
 use zcage_protocol::message::audit::{
     Answer, Argument, Checked, Content, Found, LISTED_MAX, Listed, Sent, Standing, State, Why,
-    encode_check, encode_checked, encode_question, encode_read, encode_reply, encode_shown, read,
-    read_checked, read_reply, read_sent, read_shown,
+    encode_answer, encode_check, encode_checked, encode_question, encode_read, encode_reply,
+    encode_shown, read, read_answer, read_checked, read_reply, read_sent, read_shown,
 };
 use zcage_protocol::message::{ARGUMENTS_MAX, MESSAGE_MAX, Unread};
 
@@ -231,4 +231,33 @@ fn a_command_that_was_read_arrives_as_it_is_or_not_at_all() {
         session: State::Complete,
     };
     refused(read_shown(&mut encode_reply(Ok(found)).as_slice()));
+}
+
+/// SEC-RES-004: the one reason that says more than its code, which is how long
+/// there will be no room.
+#[test]
+fn over_limit_says_how_many_seconds() {
+    for seconds in [0, 1, 70, u32::MAX] {
+        let why = Why::OverLimit(seconds);
+        let answer = encode_answer(Answer::Refused(why));
+        assert_eq!(answer[6..], seconds.to_be_bytes());
+        let read = read_answer(&mut answer.as_slice()).unwrap();
+        assert_eq!(read, Answer::Refused(why));
+        let reply = encode_reply(Err(why));
+        assert_eq!(read_reply(&mut reply.as_slice()).unwrap(), Err(why));
+        let checked = encode_checked(Err(why));
+        assert_eq!(read_checked(&mut checked.as_slice()).unwrap(), Err(why));
+        let shown = encode_shown(Err(why));
+        assert_eq!(read_shown(&mut shown.as_slice()).unwrap(), Err(why));
+    }
+    // Without all four bytes, or with one more, it is no answer.
+    let body = encode_answer(Answer::Refused(Why::OverLimit(70)))[4..].to_vec();
+    for wrong in [
+        body[..body.len() - 1].to_vec(),
+        body[..2].to_vec(),
+        [&body[..], &[0]].concat(),
+    ] {
+        refused(read_answer(&mut framed(&wrong).as_slice()));
+        refused(read_shown(&mut framed(&wrong).as_slice()));
+    }
 }

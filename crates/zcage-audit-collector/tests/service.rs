@@ -8,11 +8,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::evidence::{Evidence, Files, Keys};
-use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
+use zcage_audit_collector::service::{Compared, Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Error, Report, Store, check};
 use zcage_protocol::message::audit::{
     Answer, Correlation, Decision, Event, Launched, Outcome, Redacted, Said, Verdict, Why, encode,
