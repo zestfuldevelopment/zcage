@@ -83,8 +83,13 @@ files that are **lost**, those that are **damaged** and the names that **no
 record holds**. A file that is gone has **expired** if a later `evidence.expired`
 names it. One that is still there beside such a record is **still to be deleted**,
 as a crash between the two leaves it. An expiry that was recorded sooner than the
-days that it states allow is reported too. None of these makes a session
-incomplete. There is no command for either check yet.
+days that it states allow is reported too. A file that **can't be read** is
+reported with the error, and isn't called lost. None of these makes a session
+incomplete.
+
+The days count from when the collector got the intent, **corrected by its
+`clock.read` records** where its clock was wrong
+([retention](../../docs/design/zb-m1-evidence.md#6-retention)). There is no command for either check yet.
 
 ## What is not seen
 

@@ -9,15 +9,25 @@ use zcage_protocol::message::audit::{Connection, Content};
 const DAY: u64 = 86_400;
 const HOUR: u64 = 3600;
 
-/// The two clocks of a round, in seconds, and how often they were read.
+/// The two clocks, in seconds, how often a round read them, and which start of
+/// the computer it is.
 #[derive(Debug)]
-struct Hands(Mutex<(u64, u64, u64)>);
+struct Hands(Mutex<(u64, u64, u64)>, u128);
 
 impl Clocks for Hands {
     fn read(&self) -> (Duration, Duration) {
         let mut hands = self.0.lock().unwrap();
         hands.2 += 1;
         (Duration::from_secs(hands.0), Duration::from_secs(hands.1))
+    }
+
+    fn look(&self) -> (Duration, Duration) {
+        let hands = self.0.lock().unwrap();
+        (Duration::from_secs(hands.0), Duration::from_secs(hands.1))
+    }
+
+    fn boot(&self) -> u128 {
+        self.1
     }
 }
 
@@ -27,7 +37,19 @@ impl Hands {
     fn after(days: u64) -> &'static Hands {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let day = now.as_secs() + 1000 + days * DAY;
-        Box::leak(Box::new(Hands(Mutex::new((day, 500, 0)))))
+        Hands::at(1, day)
+    }
+
+    /// Start `boot` of the computer, when the time of day is `day`.
+    fn at(boot: u128, day: u64) -> &'static Hands {
+        Box::leak(Box::new(Hands(Mutex::new((day, 500, 0)), boot)))
+    }
+
+    /// Both clocks move while no collector runs.
+    fn moved(&self, day: i64, uptime: u64) {
+        let mut hands = self.0.lock().unwrap();
+        hands.0 = hands.0.checked_add_signed(day).unwrap();
+        hands.1 += uptime;
     }
 
     /// Both clocks go on, and a round that saw it has ended.
@@ -141,8 +163,11 @@ fn an_old_command_expires_once_and_the_store_says_so() {
     assert_eq!(expiry["event_time"], expiry["ingestion"]["ingested_at"]);
     assert!(expiry["event_time"].as_str() > intent["event_time"].as_str());
 
-    // Another start changes nothing, and the check says expired and not lost.
-    with(&folder, Hands::after(200)).stop();
+    // Another start changes nothing, and both checks say expired and not lost.
+    let collector = with(&folder, Hands::after(200));
+    let (held_then, _) = checked(&collector);
+    assert_eq!((held_then.expired, held_then.lost.len()), (1, 0));
+    collector.stop();
     assert_eq!(expiries(&folder).len(), 1);
     assert_eq!(held(&folder), (0, 1, 0));
     let collectors = |s: &&zcage_audit_store::Session| s.role == "collector";
@@ -301,4 +326,204 @@ fn many(folder: &Folder, count: u32) {
         evidence["size_bytes"] = content.len().into();
         store.append(ROOT, &record).unwrap();
     }
+}
+
+/// A collector of `hands` that has taken one command, and the name of its
+/// evidence. The record has the computer's own time, which to `hands` is the
+/// time of a clock that was not set yet.
+fn took(folder: &Folder, hands: &'static Hands) -> (Collector, String) {
+    let collector = with(folder, hands);
+    let mut helper = granted(&collector);
+    assert_eq!(send(&mut helper, &message(USER, COMMAND)), KEPT);
+    drop(helper);
+    let object = object(intents(folder).last().unwrap());
+    (collector, object)
+}
+
+fn there(folder: &Folder, object: &str) -> bool {
+    evidence_folder(folder).join(object).exists()
+}
+
+const AHEAD: i64 = (40 * DAY).cast_signed();
+
+/// SEC-AUD-006: a computer without a battery for its clock was off for 40 days,
+/// runs a launch before the time is set, and then sets it. The command is kept
+/// for its whole time, also over another start of the collector before the jump
+/// or after it.
+#[test]
+fn a_command_from_before_the_time_was_set_counts_from_the_jump() {
+    for restarted in [false, true] {
+        let folder = Folder::new();
+        let hands = Hands::after(0);
+        let (mut collector, object) = took(&folder, hands);
+        if restarted {
+            collector.stop();
+            collector = with(&folder, hands);
+        }
+        hands.set(AHEAD, HOUR);
+        collector.stop();
+        // At this start nothing is left to compare with but the log.
+        let collector = with(&folder, hands);
+        assert!(there(&folder, &object), "{restarted}");
+        assert!(matches!(read(&collector, USER), Ok(Content::Given(_))));
+        collector.stop();
+        let collector = with(&folder, hands);
+        hands.pass(29 * DAY);
+        assert!(there(&folder, &object));
+        hands.pass(2 * DAY);
+        assert!(!there(&folder, &object));
+        collector.stop();
+        assert_eq!(held(&folder), (0, 1, 0));
+    }
+}
+
+/// The collector ended after the jump and before it recorded it.
+#[test]
+fn a_jump_that_the_next_start_is_the_first_to_see_counts_the_same() {
+    let folder = Folder::new();
+    let hands = Hands::after(0);
+    let (collector, object) = took(&folder, hands);
+    collector.stop();
+    hands.moved(AHEAD, HOUR);
+    let collector = with(&folder, hands);
+    assert!(there(&folder, &object));
+    hands.pass(31 * DAY);
+    assert!(!there(&folder, &object));
+    collector.stop();
+    assert_eq!(held(&folder), (0, 1, 0));
+}
+
+/// Stores one more intent as if the run of the collector that has just ended had
+/// taken it, and gives the name of its evidence.
+fn one_more(folder: &Folder) -> String {
+    many(folder, 1);
+    format!("{:032x}", 1)
+}
+
+/// The time of day in 40 days.
+fn in_40_days() -> u64 {
+    Hands::after(40).0.lock().unwrap().0
+}
+
+/// A start of the computer whose time is never set, and another after it. What it
+/// recorded waits for a clock that is past the log. What a start with a right
+/// time recorded before goes on time.
+#[test]
+fn what_a_start_in_1970_recorded_waits_for_a_right_time() {
+    let folder = Folder::new();
+    let (collector, earlier) = took(&folder, Hands::after(0));
+    collector.stop();
+    with(&folder, Hands::at(2, 1000)).stop();
+    let lost_time = one_more(&folder);
+    with(&folder, Hands::at(3, 1000)).stop();
+    assert!(there(&folder, &earlier) && there(&folder, &lost_time));
+
+    let right = Hands::at(4, in_40_days());
+    let collector = with(&folder, right);
+    assert!(!there(&folder, &earlier));
+    assert!(there(&folder, &lost_time));
+    right.pass(29 * DAY);
+    assert!(there(&folder, &lost_time));
+    right.pass(2 * DAY);
+    assert!(!there(&folder, &lost_time));
+    collector.stop();
+    assert_eq!(held(&folder), (0, 2, 0));
+}
+
+#[test]
+fn a_start_in_1970_that_sets_its_time_counts_from_then() {
+    let folder = Folder::new();
+    let (collector, _) = took(&folder, Hands::after(0));
+    collector.stop();
+    let hands = Hands::at(2, 1000);
+    with(&folder, hands).stop();
+    let object = one_more(&folder);
+    hands.moved(in_40_days().cast_signed() - 1000, HOUR);
+    let collector = with(&folder, hands);
+    assert!(there(&folder, &object));
+    hands.pass(31 * DAY);
+    assert!(!there(&folder, &object));
+    collector.stop();
+    assert_eq!(held(&folder), (0, 2, 0));
+}
+
+/// Without the correction its time would be 100 days ahead, and it would stay
+/// for 130. **The check of a copy sees the same,** and calls no expiry early.
+#[test]
+fn a_command_from_a_clock_that_was_ahead_counts_from_when_it_is_set_back() {
+    let folder = Folder::new();
+    let hands = Hands::after(0);
+    let (collector, object) = took(&folder, hands);
+    hands.set(-(100 * DAY).cast_signed(), HOUR);
+    hands.pass(29 * DAY);
+    assert!(there(&folder, &object));
+    hands.pass(2 * DAY);
+    assert!(!there(&folder, &object));
+    collector.stop();
+    assert_eq!(held(&folder), (0, 1, 0));
+}
+
+/// Each start records both clocks and which start of the computer it is, and a
+/// jump between rounds does.
+#[test]
+fn the_log_says_what_the_clock_does() {
+    let folder = Folder::new();
+    let hands = Hands::at(7, 2_000_000_000);
+    let collector = with(&folder, hands);
+    hands.pass(DAY);
+    hands.set(AHEAD, HOUR);
+    collector.stop();
+    let all = folder.records().into_iter();
+    let read: Vec<_> = all.filter(|r| r["event_type"] == "clock.read").collect();
+    let since = read
+        .iter()
+        .map(|r| r["body"]["since_boot_ms"]["value"].as_u64().unwrap());
+    let since: Vec<_> = since.collect();
+    let jumped = 500 + DAY + HOUR;
+    assert_eq!(since, [500_000, jumped * 1000]);
+    let boot = "00000000-0000-0000-0000-000000000007";
+    assert!(read.iter().all(|r| r["body"]["boot_id"]["value"] == boot));
+    let times = read.iter().map(|r| &r["ingestion"]["ingested_at"]);
+    let times: Vec<_> = times.map(|at| at.as_str().unwrap()).collect();
+    let wanted = [
+        "2033-05-18T03:33:20.000000000Z",
+        "2033-06-28T03:33:20.000000000Z",
+    ];
+    assert_eq!(times, wanted);
+}
+
+/// No round runs beside the check of the evidence, so the check meets no file
+/// that goes meanwhile. A jump during the check is on file before the first
+/// round.
+#[test]
+fn the_first_round_waits_for_the_check_and_for_the_log_to_know_of_a_jump() {
+    let folder = Folder::new();
+    let hands = Hands::after(0);
+    let (collector, object) = took(&folder, hands);
+    collector.stop();
+    let waits = Box::leak(Box::new(AtomicBool::new(true)));
+    let limits = Limits {
+        check_waits: Some(waits),
+        round: Duration::from_millis(1),
+        clocks: Some(hands),
+        ..patient()
+    };
+    let read_before = hands.0.lock().unwrap().2;
+    let collector = try_start(&folder, limits).unwrap();
+    hands.moved(AHEAD, HOUR);
+    let readings = || {
+        let all = folder.records().into_iter();
+        all.filter(|r| r["event_type"] == "clock.read").count()
+    };
+    let started = Instant::now();
+    // Two starts, and the jump.
+    while readings() < 3 {
+        assert!(started.elapsed() < Duration::from_secs(30), "no reading");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(hands.0.lock().unwrap().2, read_before, "a round ran");
+    waits.store(false, Ordering::SeqCst);
+    hands.reach(read_before + 2);
+    assert!(there(&folder, &object));
+    collector.stop();
 }

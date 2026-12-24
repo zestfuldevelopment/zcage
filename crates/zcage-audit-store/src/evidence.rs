@@ -4,6 +4,7 @@
 //! needs no key and reads nothing that is protected.
 
 use crate::Error;
+use crate::ages::{self, Ages};
 use crate::format::FORMAT_FILE;
 use crate::scan;
 use serde_json::Value;
@@ -67,8 +68,9 @@ fn hex(text: &str) -> Option<Vec<u8>> {
 /// which they are stored, so an intent comes before the expiry of what it names.
 #[derive(Clone, Debug, Default)]
 pub struct Expiries {
-    /// When the collector got the latest intent that names each piece.
-    got: HashMap<String, Duration>,
+    ages: Ages,
+    /// The place and time of each intent that names each piece.
+    got: HashMap<String, Vec<(usize, Duration)>>,
     /// The pieces whose expiry is recorded, and whether that was too early: the
     /// evidence was younger than the time that the record states.
     stated: HashMap<String, bool>,
@@ -76,10 +78,11 @@ pub struct Expiries {
 
 impl Expiries {
     pub fn note(&mut self, record: &Value) {
-        let at = || moment(record["ingestion"]["ingested_at"].as_str()?);
+        let place = self.ages.note(record);
+        let at = || ages::ingested_at(record);
         if let Some(says) = referred(record) {
             if let Some(at) = at() {
-                self.got.insert(says.object, at);
+                self.got.entry(says.object).or_default().push((place, at));
             }
             return;
         }
@@ -94,16 +97,25 @@ impl Expiries {
             let days = body["retention_days"]["value"].as_u64()?;
             Some(Duration::from_secs(days.checked_mul(86_400)?))
         };
-        // Without one of the three nobody can say that it was too early.
-        let due = || self.got.get(object)?.checked_add(kept()?);
-        let early = due().zip(at()).is_some_and(|(due, at)| at < due);
+        // Without one of the three nobody can say that it was too early. An
+        // intent whose age is not known yet was not due.
+        let early = || {
+            let (named, kept, at) = (self.got.get(object)?, kept()?, at()?);
+            let due = |&(place, got)| self.ages.counts_from(place, got)?.checked_add(kept);
+            Some(
+                named
+                    .iter()
+                    .any(|named| due(named).is_none_or(|due| at < due)),
+            )
+        };
+        let early = early() == Some(true);
         *self.stated.entry(object.to_owned()).or_default() |= early;
     }
 }
 
 /// A time as the collector writes it, in UTC with up to nine digits after the
 /// point, since 1970. The days are Howard Hinnant's `days_from_civil`.
-fn moment(text: &str) -> Option<Duration> {
+pub(crate) fn moment(text: &str) -> Option<Duration> {
     let (whole, part) = match text.strip_suffix('Z')?.split_once('.') {
         Some((whole, part)) => (whole, part),
         None => (text.strip_suffix('Z')?, "0"),
@@ -279,13 +291,35 @@ fn digest_between(
         return Ok(Some(None));
     }
     between();
-    let Some(file) = there(File::open(path))? else {
+    let Some(file) = there(open(path))? else {
         return Ok(None);
     };
+    // Something else can have taken its place since the look.
+    if !file.metadata()?.is_file() {
+        return Ok(Some(None));
+    }
     let mut content = Vec::new();
     file.take(LONGEST_FILE).read_to_end(&mut content)?;
     let length = content.len() as u64;
     Ok(Some(Some((Sha256::digest(&content).into(), length))))
+}
+
+/// Opens a file of evidence without following a link and without waiting for
+/// whoever would write into a pipe.
+#[cfg(unix)]
+fn open(path: &Path) -> io::Result<File> {
+    use rustix::fs::OFlags;
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits().cast_signed())
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open(path: &Path) -> io::Result<File> {
+    File::open(path)
 }
 
 /// `None` if nothing is there, which it can stop being at any time.
@@ -474,6 +508,37 @@ mod tests {
         })
     }
 
+    /// What a correction of the clock makes younger is due later, and an expiry
+    /// before that was too early.
+    #[test]
+    fn an_expiry_counts_from_where_the_clock_readings_put_the_intent() {
+        let id = "0".repeat(32);
+        let reading = |at, since: u64| {
+            json!({
+                "event_type": "clock.read",
+                "producer": { "role": "collector" },
+                "ingestion": { "ingested_at": at },
+                "body": {
+                    "boot_id": { "value": id },
+                    "since_boot_ms": { "value": since },
+                },
+            })
+        };
+        let early = |expired_at| {
+            let mut expiries = Expiries::default();
+            expiries.note(&reading("2026-01-01T00:00:00Z", 0));
+            let digest = format!("sha256:{}", "a0".repeat(32));
+            let mut record = intent(&id, &digest);
+            record["ingestion"] = json!({ "ingested_at": "2026-01-01T00:01:00Z" });
+            expiries.note(&record);
+            expiries.note(&reading("2026-03-01T00:00:00Z", 3_600_000));
+            expiries.note(&expiry(&id, expired_at, 1));
+            expiries.stated[&id]
+        };
+        assert!(early("2026-03-01T23:59:59Z"));
+        assert!(!early("2026-03-02T00:00:00Z"));
+    }
+
     /// The table of the design: what the file is, against what the store says.
     #[test]
     fn expired_lost_damaged_and_unfinished_are_told_apart() {
@@ -557,6 +622,33 @@ mod tests {
         fs::write(&path, "abc").unwrap();
         let found = digest_between(&path, || fs::remove_file(&path).unwrap());
         assert_eq!(found.unwrap(), None);
+    }
+
+    /// Neither is read, and a pipe with nobody to write into it is not waited
+    /// for.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_or_a_link_that_takes_a_files_place_is_not_read() {
+        use rustix::fs::{CWD, FileType, Mode, mknodat};
+        let folder = std::env::temp_dir().join(format!("zc-p-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let [path, other] = ["a", "b"].map(|name| folder.join(name));
+        fs::write(&path, "abc").unwrap();
+        fs::write(&other, "abc").unwrap();
+        let found = digest_between(&path, || {
+            fs::remove_file(&path).unwrap();
+            mknodat(CWD, &path, FileType::Fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
+        });
+        assert_eq!(found.unwrap(), Some(None));
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "abc").unwrap();
+        let found = digest_between(&path, || {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(&other, &path).unwrap();
+        });
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(found.is_err(), "{found:?}");
     }
 
     /// SEC-AUD-006: what is wrong with one file hides nothing about another.

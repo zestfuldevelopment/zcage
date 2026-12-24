@@ -175,7 +175,7 @@ fn it_serves_the_sockets_by_their_names_and_ends_its_session_when_stopped() {
             matches!(collectors[..], [own] if own.complete()),
             "{report:?}"
         );
-        assert_eq!(report.records, 3);
+        assert_eq!(report.records, 4);
         // The check of the evidence says that it began and what came of it.
         let log = String::from_utf8(output.stderr).unwrap();
         assert!(log.contains("evidence is being checked"), "{log}");
@@ -217,8 +217,8 @@ fn a_stop_among_writes_leaves_what_was_answered_and_no_more() {
         let kept: u64 = sender.join().unwrap();
         let report = folder.report();
         assert!(report.interrupted.is_empty(), "{report:?}");
-        // And the start and the end of the collector's session.
-        assert_eq!(report.records, kept + 2, "{report:?}");
+        // And the start and the end of the collector's session, and its clocks.
+        assert_eq!(report.records, kept + 3, "{report:?}");
     }
 }
 
@@ -402,18 +402,18 @@ fn count_gives_the_records_and_the_pieces_and_changes_nothing() {
     let folder = Folder::new();
     folder.counts(Ok((0, 0)));
     folder.served();
-    // The collector's own start and end are records too.
-    folder.counts(Ok((3, 0)));
+    // The collector's own start, clocks and end are records too.
+    folder.counts(Ok((4, 0)));
     let piece = |name: &str| folder.path.join("ev").join(name);
     let (one, other) = ("0".repeat(32), "f".repeat(32));
     fs::write(piece(&one), "made up").unwrap();
     fs::write(piece(&other), "made up").unwrap();
     // A write that was cut off: no record can name it.
     fs::write(piece(&format!("{}.new", "a".repeat(32))), "half").unwrap();
-    folder.counts(Ok((3, 2)));
+    folder.counts(Ok((4, 2)));
     // No key is needed.
     fs::remove_dir_all(folder.path.join("keys")).unwrap();
-    folder.counts(Ok((3, 2)));
+    folder.counts(Ok((4, 2)));
 }
 
 /// SEC-AUD-005: a store that ended without a clean stop is read as it is.
@@ -427,7 +427,7 @@ fn count_needs_no_repair_after_a_write_was_cut_off() {
     file.write_all(&[0, 0, 1]).unwrap();
     fs::write(folder.path.join("s/new-file"), "half").unwrap();
     assert!(!folder.report().interrupted.is_empty());
-    folder.counts(Ok((3, 0)));
+    folder.counts(Ok((4, 0)));
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn count_gives_no_number_for_what_it_cannot_read_whole() {
     fs::write(&segment, damaged).unwrap();
     folder.counts(Err("unreadable audit store"));
     fs::write(&segment, whole).unwrap();
-    folder.counts(Ok((3, 0)));
+    folder.counts(Ok((4, 0)));
 
     fs::rename(folder.path.join("ev"), folder.path.join("gone")).unwrap();
     let output = folder.count();
@@ -473,7 +473,7 @@ fn count_refuses_at_once_while_the_collector_runs() {
     assert_eq!(session(&folder.path.join("l"), 3 << 64), Answer::Kept);
     let output = running.stop();
     assert!(output.status.success(), "{output:?}");
-    folder.counts(Ok((4, 0)));
+    folder.counts(Ok((5, 0)));
 }
 
 /// Stores so many old intents, each with a file of evidence, as a collector that
@@ -553,8 +553,9 @@ fn a_kill_while_evidence_expires_loses_none_and_records_none_twice() {
     assert!(kills > 3, "only {kills} kills met a round");
     let (report, held) = held();
     assert_eq!((held.kept, held.expired), (0, MANY));
-    // The starts of the collector's sessions and one record for each file.
+    // The start and the clocks of each of the collector's sessions, and one
+    // record for each file.
     let starts = report.sessions.iter().filter(|s| s.role == "collector");
     let own: u64 = starts.clone().map(|s| s.last).sum();
-    assert_eq!(own, starts.count() as u64 + MANY, "{report}");
+    assert_eq!(own, 2 * starts.count() as u64 + MANY, "{report}");
 }

@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::mem;
 use std::time::Duration;
+use zcage_audit_store::{Ages, ingested_at};
 use zcage_protocol::message::ARGUMENTS_MAX;
 use zcage_protocol::message::audit::{Argument, Content, Redacted};
 use zeroize::{Zeroize, Zeroizing};
@@ -20,8 +21,9 @@ pub(crate) struct Intent {
     pub(crate) event_id: u128,
     /// The user that the launch was for.
     pub(crate) user: u32,
-    /// When the collector got it, as the record says.
-    got: String,
+    /// Its place in the log, and when the collector got it, as the record says.
+    place: usize,
+    got: Option<Duration>,
     /// The record's reference to the evidence.
     pub(crate) command: Value,
 }
@@ -34,18 +36,21 @@ impl Intent {
         object.and_then(number)
     }
 
-    /// Whether the collector got it before `oldest`, a time as records have it.
-    /// Both are written the same way, so their order is that of the times.
-    fn is_older(&self, oldest: Option<&str>) -> bool {
+    /// Whether it counts from before `oldest`, by what `ages` says of the
+    /// clock. One whose age is not known yet does not.
+    fn is_older(&self, ages: &Ages, oldest: Option<Duration>) -> bool {
         // One without a time is no record of the collector's.
-        oldest.is_some_and(|oldest| !self.got.is_empty() && *self.got < *oldest)
+        let counts = self.got.and_then(|got| ages.counts_from(self.place, got));
+        oldest
+            .zip(counts)
+            .is_some_and(|(oldest, counts)| counts < oldest)
     }
 }
 
 /// The time that evidence has to be older than at `now`, if it is kept for
 /// `days`. `None` if there is none since 1970.
-pub(crate) fn oldest(now: Duration, days: u32) -> Option<String> {
-    now.checked_sub(kept(days)).map(records::utc)
+pub(crate) fn oldest(now: Duration, days: u32) -> Option<Duration> {
+    now.checked_sub(kept(days))
 }
 
 pub(crate) fn kept(days: u32) -> Duration {
@@ -62,13 +67,16 @@ pub(crate) struct Commands {
     by_request: HashMap<(u32, u128), Vec<usize>>,
     /// The evidence whose expiry is recorded.
     expired: HashSet<u128>,
+    /// From when each record counts, by what the records say of the clock.
+    pub(crate) ages: Ages,
 }
 
 impl Commands {
     /// `record`, from `sender`, is stored, and was not before.
     pub(crate) fn note(&mut self, sender: u32, record: &Value) {
+        let place = self.ages.note(record);
         match record["event_type"].as_str() {
-            Some("launch.intent") => self.intend(sender, record),
+            Some("launch.intent") => self.intend(sender, record, place),
             Some("evidence.expired") => {
                 let object = record["body"]["evidence"]["value"]["object"].as_str();
                 self.expired.extend(object.and_then(number));
@@ -77,7 +85,7 @@ impl Commands {
         }
     }
 
-    fn intend(&mut self, sender: u32, record: &Value) {
+    fn intend(&mut self, sender: u32, record: &Value, place: usize) {
         let event_id = record["event_id"].as_str().and_then(number);
         let request = record["request_id"].as_str().and_then(number);
         let user = record["who"]["caller"]["value"]["id"]
@@ -87,11 +95,11 @@ impl Commands {
             return;
         };
         let at = self.stored.len();
-        let got = record["ingestion"]["ingested_at"].as_str();
         self.stored.push(Intent {
             event_id,
             user,
-            got: got.unwrap_or_default().to_owned(),
+            place,
+            got: ingested_at(record),
             command: record["body"]["command"].clone(),
         });
         self.by_intent
@@ -103,7 +111,7 @@ impl Commands {
 
     /// Which of `files` are due if evidence from before `oldest` is not kept. One
     /// that several intents name is kept until all of them are old enough.
-    pub(crate) fn due(&self, files: &[u128], oldest: Option<&str>) -> Due {
+    pub(crate) fn due(&self, files: &[u128], oldest: Option<Duration>) -> Due {
         // The latest intent of each, and whether all are old enough.
         let mut named: HashMap<u128, Option<(&Intent, bool)>> =
             files.iter().map(|&file| (file, None)).collect();
@@ -112,7 +120,7 @@ impl Commands {
             let Some(place) = place else {
                 continue;
             };
-            let old = intent.is_older(oldest);
+            let old = intent.is_older(&self.ages, oldest);
             *place = Some(match *place {
                 Some((latest, all)) if latest.got > intent.got => (latest, all && old),
                 Some((_, all)) => (intent, all && old),
@@ -178,7 +186,7 @@ impl Commands {
         let (Some(days), Some(now)) = (days, now) else {
             return unavailable;
         };
-        if intent.is_older(oldest(now, days).as_deref()) {
+        if intent.is_older(&self.ages, oldest(now, days)) {
             return expired;
         }
         let bound = Bound {
@@ -416,7 +424,7 @@ mod tests {
         let tick = Duration::from_nanos(1);
         let files = [object, 5];
         let due = |commands: &Commands, now| {
-            let mut due = commands.due(&files, oldest(now, 1).as_deref());
+            let mut due = commands.due(&files, oldest(now, 1));
             assert_eq!(mem::take(&mut due.unnamed), [5]);
             due
         };

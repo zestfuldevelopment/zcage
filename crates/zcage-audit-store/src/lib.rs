@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+mod ages;
 mod check;
 mod evidence;
 mod format;
@@ -21,6 +22,7 @@ mod space;
 #[cfg(unix)]
 mod store;
 
+pub use ages::{Ages, Reading, STEP, ingested_at};
 pub use check::{Conflict, Intent, Report, Session, check};
 pub use evidence::{
     Expiries, Held, Named, Referred, check_evidence, compare, compare_listed, count, names,

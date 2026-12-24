@@ -17,11 +17,17 @@ use std::time::{Duration, UNIX_EPOCH};
 /// two rounds.
 const STEP: Duration = Duration::from_secs(3600);
 
-/// The two clocks of a round.
+/// The computer's two clocks, or a test's.
 pub trait Clocks: Debug + Sync {
     /// The time of day since 1970, and the time on a clock that nobody sets and
     /// that also runs while the computer sleeps. Read once for each round.
     fn read(&self) -> (Duration, Duration);
+
+    /// The same, for the log: at the start and between rounds.
+    fn look(&self) -> (Duration, Duration);
+
+    /// Which start of the computer it is.
+    fn boot(&self) -> u128;
 }
 
 /// Whether the time of day can be believed, as far as can be seen.

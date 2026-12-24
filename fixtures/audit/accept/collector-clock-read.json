@@ -1,0 +1,30 @@
+{
+  "body": {
+    "boot_id": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000-0000-0000-0000-000000000801"
+    },
+    "since_boot_ms": {
+      "source": "host_observed",
+      "status": "present",
+      "value": 86400250
+    }
+  },
+  "event_id": "00000000-0000-0000-0000-000000000129",
+  "event_time": "2026-01-31T00:01:41.250000000Z",
+  "event_type": "clock.read",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-31T00:01:41.250000000Z",
+    "log_position": 58
+  },
+  "phase": "standalone",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000800",
+    "id": "zcage-collector",
+    "role": "collector",
+    "sequence": 9
+  },
+  "schema_version": "zcage.audit/v1"
+}

@@ -694,7 +694,7 @@ fn room_is_the_helpers_to_ask_and_a_session_has_one() {
     );
     // Nothing of it is a record.
     let kinds: Vec<_> = folder.records();
-    assert_eq!(kinds.len(), 1, "{kinds:?}");
+    assert_eq!(kinds.len(), 2, "{kinds:?}");
     collector.stop();
 }
 
@@ -882,7 +882,7 @@ fn the_question_before_the_policy_records_and_holds_nothing() {
         assert_eq!(asked(USER), Answer::Granted);
     }
     assert_eq!(rooms_left(&collector, USER, 100).0, ROOMS);
-    assert_eq!(folder.records().len(), 1);
+    assert_eq!(folder.records().len(), 2);
     // It asks for what a room needs: with 7 held, a session's records would
     // still fit, and a room does not.
     until_rooms(&collector, USER, 150, ROOMS);
