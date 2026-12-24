@@ -29,6 +29,7 @@ The zcage maintainers own every crate. Changes to proof files also need the proo
 | `zcage-audit-collector` | `crates/zcage-audit-collector` | Takes what producers say, builds audit records and writes the store. Nothing installs its program yet | Yes, once finished |
 | [`zcage-audit-store`](crates/zcage-audit-store/README.md) | `crates/zcage-audit-store` | Keeps audit records and says what is missing from them | Yes, once there is a collector |
 | `zcage-protocol` | `crates/zcage-protocol` | What the launcher and the root helper say to each other, and the stream of input files | Yes |
+| `zcage-artifacts` | `crates/zcage-artifacts` | The reviewed [list of files](docs/design/zb-m1-artifacts.md#3-the-list-of-files) from others that zcage runs | Yes |
 | `zcage-helper` | `crates/zcage-helper` | Makes one gVisor sandbox for one launch order. Linux only, and unfinished: its root part is built with the feature `test-only` and runs only on GitHub-hosted machines | Yes, once finished |
 | `zcage-launcher` | `crates/zcage-launcher` | Reads the inputs of a launch as the caller and sends them. Linux only, and unfinished | Yes, once finished |
 | `zcage-sandbox-tests` | `crates/zcage-sandbox-tests` | Runs the [listed sandbox cases](crates/zcage-helper/sandbox-cases.txt) in the `sandbox` workflow, and reads the trace of opens | Never |

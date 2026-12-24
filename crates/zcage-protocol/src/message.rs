@@ -17,11 +17,12 @@ use std::io::{self, Read, Write};
 
 pub mod audit;
 pub mod own;
+mod redact;
 
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 5;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
@@ -323,6 +324,12 @@ reasons! {
     RequestIdUsed = 20 "request_id_used",
     /// The user stopped the launch before its workload was started.
     Stopped = 21 "stopped",
+    /// A file belongs to a version that was withdrawn.
+    ReleaseWithdrawn = 22 "release_withdrawn",
+    /// A file belongs to a version below the recorded minimum.
+    ReleaseTooOld = 23 "release_too_old",
+    /// A file was made for the other CPU.
+    ReleaseWrongCpu = 24 "release_wrong_cpu",
 }
 
 /// Why no message was read.

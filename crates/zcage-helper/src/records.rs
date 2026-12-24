@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{self, Write};
 use std::time::Duration;
+use zcage_protocol::message::audit::{Argument, Redacted};
 use zcage_protocol::message::{Granted, Holder, Label, Launch, Rights};
 
 /// The largest number that the audit format takes.
@@ -160,13 +161,19 @@ impl<'a> Records<'a> {
     /// Must be on disk before the sandbox is made.
     pub fn intent(&mut self, stamp: Stamp) -> Value {
         let decisions: Vec<u128> = self.order.granted.iter().map(|g| g.event_id).collect();
-        let arguments = self.order.command.arguments();
-        let vector: Vec<Value> = arguments.iter().map(|a| utf8(a)).collect();
+        // What runs gets the real arguments. A record never does.
+        let command = Redacted::of(&self.order.command);
+        let arguments = command.arguments();
+        let vector: Vec<Value> = arguments.iter().map(argument).collect();
         let native = |text| seen(json!({ "convention": "posix", "string": utf8(text) }));
+        let executable = match &arguments[0] {
+            Argument::Given(path) => native(path),
+            Argument::Withheld => absent("redacted"),
+        };
         let body = json!({
             "authorization_event_ids": seen(decisions.iter().map(|&d| uuid(d)).collect::<Vec<_>>()),
             "profile": seen(self.order.profile.as_str()),
-            "executable": native(&arguments[0]),
+            "executable": executable,
             "arguments": seen(json!({ "convention": "posix", "vector": vector })),
             "working_directory": native("/"),
             "guest_visibility": seen("entry_command_only"),
@@ -363,6 +370,17 @@ fn no_statements() -> Value {
 fn names(rights: Rights) -> Vec<&'static str> {
     let named = [(rights.read, "read"), (rights.write, "write")];
     named.iter().filter(|r| r.0).map(|r| r.1).collect()
+}
+
+/// An argument as the schema holds it. A withheld one keeps its place, and
+/// neither its length nor a digest of it is recorded.
+fn argument(argument: &Argument) -> Value {
+    match argument {
+        Argument::Given(text) => utf8(text),
+        Argument::Withheld => {
+            json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" })
+        }
+    }
 }
 
 fn utf8(text: &str) -> Value {

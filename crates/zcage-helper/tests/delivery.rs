@@ -21,8 +21,8 @@ use zcage_helper::delivery::{Collector, NotSaid};
 use zcage_helper::launch_file::{Disk, Folder, LaunchFile};
 use zcage_helper::launch_state::{Entry, Opened, UnitGroup};
 use zcage_protocol::message::audit::{
-    Answer, Connection, Correlation, Decision, Event, Launched, Outcome, Said, Verdict, Why,
-    encode_answer,
+    Answer, Connection, Correlation, Decision, Event, Launched, Outcome, Redacted, Said, Verdict,
+    Why, encode_answer,
 };
 use zcage_protocol::message::{Command, Holder, Label, Rights, read_greeting, write_greeting};
 
@@ -169,7 +169,7 @@ fn intent() -> Event {
         launch: launched(),
         profile: Label::new("explorer").unwrap(),
         decisions: vec![DECISION],
-        command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
     }
 }
 

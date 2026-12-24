@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::AtomicBool;
 use zcage_protocol::message::Unread;
 use zcage_protocol::message::audit::{
-    Checked, Connection, Found, LISTED_MAX, Listed, Refusal, Refused, Standing, State,
+    Checked, Connection, Found, LISTED_MAX, Listed, Redacted, Refusal, Refused, Standing, State,
     encode_check, encode_question, read_checked, read_reply,
 };
 
@@ -111,7 +111,7 @@ fn intended(user: u32, decision: u128) -> Event {
         launch: launched(user),
         profile: Label::new("explorer").unwrap(),
         decisions: vec![decision],
-        command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
     }
 }
 

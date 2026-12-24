@@ -198,6 +198,18 @@ fn several_inputs_have_a_decision_each_and_one_intent() {
 }
 
 #[test]
+fn an_argument_that_looks_like_a_credential_is_not_in_the_record() {
+    let mut order = order();
+    order.command = common::command(&["/probe", "--token", "made-up-value", "kept"]);
+    let intent = records(&order).intent(stamp(INTENT, 2));
+    let vector = &intent["body"]["arguments"]["value"]["vector"];
+    let withheld = json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" });
+    assert_eq!(vector[2], withheld);
+    assert_eq!(vector[3], json!({ "encoding": "utf8", "data": "kept" }));
+    assert!(!intent.to_string().contains("made-up-value"));
+}
+
+#[test]
 fn a_record_is_one_line_at_the_end() {
     let path = folder("records").join("log");
     let mut log = OpenOptions::new()

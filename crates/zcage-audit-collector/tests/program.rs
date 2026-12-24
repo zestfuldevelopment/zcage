@@ -36,7 +36,7 @@ impl Folder {
         fs::create_dir(&path).unwrap();
         let init = Command::new(PROGRAM)
             .arg("init")
-            .arg(path.join("s"))
+            .args([path.join("s"), path.join("ev"), path.join("keys")])
             .status();
         assert!(init.unwrap().success());
         let at = |name| UnixListener::bind(path.join(name)).unwrap();
@@ -269,4 +269,55 @@ fn a_store_that_is_not_there_is_not_made_and_is_said_to_senders() {
     assert!(output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("not understood"));
     assert!(!folder.path.join("s").exists());
+}
+
+/// SEC-AUD-006: the folders and the first key, and a later key.
+#[test]
+fn init_makes_a_key_only_with_a_new_store() {
+    let path = std::env::temp_dir().join(format!("zc-p-keys-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir(&path).unwrap();
+    let [store, evidence, keys] = ["s", "e", "k"].map(|name| path.join(name));
+    let program = |arguments: &[&Path]| {
+        let mut command = Command::new(PROGRAM);
+        command.args(arguments).stderr(Stdio::null());
+        command.status().unwrap().success()
+    };
+    let init = [Path::new("init"), &store, &evidence, &keys];
+    let held = || {
+        let entries = fs::read_dir(&keys).unwrap();
+        let mut names: Vec<_> = entries.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+
+    assert!(program(&init));
+    assert!(fs::read_dir(&evidence).unwrap().next().is_none());
+    // One key and the name of it.
+    assert_eq!(held().len(), 2);
+    let first = fs::read(keys.join("current")).unwrap();
+
+    // Over a store that is there, it does nothing, whatever else is missing.
+    assert!(!program(&init));
+    fs::remove_dir_all(&keys).unwrap();
+    fs::remove_dir_all(&evidence).unwrap();
+    assert!(!program(&init));
+    assert!(!keys.exists() && !evidence.exists());
+
+    // Nor is a store made where a key is left.
+    fs::create_dir(&keys).unwrap();
+    fs::write(keys.join("current"), &first).unwrap();
+    fs::remove_dir_all(&store).unwrap();
+    assert!(!program(&init));
+    assert!(!store.exists());
+
+    // `new-key` adds a key and keeps the old ones.
+    fs::remove_dir_all(&keys).unwrap();
+    assert!(program(&init));
+    let before = held();
+    assert!(program(&[Path::new("new-key"), &keys]));
+    let after = held();
+    assert_eq!(after.len(), 3);
+    assert!(before.iter().all(|name| after.contains(name)));
+    fs::remove_dir_all(&path).unwrap();
 }
