@@ -45,7 +45,7 @@ The files are protected by the read-only mounts, not by this list. The writing c
 
 ### The measurement on x86-64
 
-**No call was missing.** The same commands ran once with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox: [run 51500441709](https://github.com/zestfuldevelopment/zcage/actions/runs/51500441709) at `8c64cd9`, on 24 December 2026. The tools were those of the test image below. They used 121 calls. Three of them are not on this list, and all three are left out on purpose: `clone3`, `io_uring_setup` and `io_uring_enter`.
+**No call was missing.** The same commands ran once with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox: [run 51500441709](https://github.com/zestfuldevelopment/zcage/actions/runs/51500441709) at `8c64cd9`, on 24 December 2026. The tools were those of the test image below. They used 121 calls. [`measured-calls.txt`](../../crates/zcage-sandbox-tests/tools/measured-calls.txt) has the count of each, for both CPUs, because GitHub keeps a run's files for 90 days only. Three of them are not on this list, and all three are left out on purpose: `clone3`, `io_uring_setup` and `io_uring_enter`.
 
 The older forms that no tool used stay on the list for programs with another C library. They can do nothing that the newer forms on the list can't.
 
