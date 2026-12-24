@@ -2,12 +2,11 @@
 //! installation adds and nothing else. It is compared here with what it was made from:
 //! the reviewed list of files, the units themselves and the programs that we build.
 
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use zcage_artifacts::{Artifact, Cpu, LIST, List};
-use zcage_install::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, MEMBERS, NUMBER};
+use zcage_install::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, MEMBERS};
 use zcage_install::{CPUS, Kept, Kind, Line, What, all, downloads, problems, toml};
 
 fn repository() -> PathBuf {
@@ -97,8 +96,14 @@ fn the_file_marks_the_data_and_names_what_else_is_made() {
 /// if it has the number of the record, so two lists must not share one that was released.
 /// If this fails: raise `NUMBER` in `entries.rs` and add its digest here. Only for a list
 /// that was never released may the digest of the same number be replaced.
+///
+/// On Linux only, where the crate has `sha2`. The list is the same everywhere.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_number_of_the_list_goes_with_what_is_on_it() {
+    use sha2::{Digest, Sha256};
+    use zcage_install::entries::NUMBER;
+
     const LISTS: &[(u32, &str)] = &[(
         1,
         "532cac3a34af8ef8c94a303c3df6d80e6238b358abfcc587e756d6e197953651",
