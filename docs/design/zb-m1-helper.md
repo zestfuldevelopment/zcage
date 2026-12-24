@@ -2,7 +2,7 @@
 
 Design for part P5 of the [ZB-M1 plan](zb-m1-plan.md): the helper as a system service, its cleanup, its installer and its threats (SEC-ISO-005, SEC-FS-002, SEC-AUTH-002, SEC-AUD-005, SEC-PLAT-007).
 
-**Only the first part, P5-1, is built.** Everything else here is a plan. These words say how far each fact is known:
+**Only two parts are built: P5-1, and P5-3a without its use.** Everything else here is a plan. These words say how far each fact is known:
 
 - **Seen:** tried with harmless user units on systemd 255.4, without root. Not tried with the real helper, with gVisor or as a system unit.
 - **Read:** found in the source of systemd v255, gVisor `release-20261222.0` or Linux 6.8.
@@ -121,15 +121,26 @@ If no slot is free, the launch is refused with `no_identity`. All Sentries still
 
 ## The launch's file
 
-`/var/lib/zcage/launches/<user>-<request ID>`, for root only. It starts with the version of its format. Each entry has its length and SHA-256 and is synced before the step that it announces. A cut last entry is ignored, because its step was never taken.
+**Built without root in P5-3a, and not used yet:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. No helper writes one so far.
+
+`/var/lib/zcage/launches/<user>-<request ID>`, for root only. It starts with the version of its format. Each entry has its length and a SHA-256 and is synced before the step that it announces. A cut last entry is ignored, because its step was never taken. Everything else that is not as written is damage. Each sum also covers the one before. Otherwise a file without its `starting` entry would still read well, and would say that the task never ran.
+
+The version stands there twice, the second time with every bit turned. So a damaged version is damage of one file and not another version, which would stop everything. **Every later version has to keep this start of the file.**
+
+Each reason to end a task is written once at most: the time limit, a launcher that has gone, a stop. So a launch can never fill its file and leave no room for the last word.
+
+The file gets its name after its lock and its first entry. So nobody finds one that is empty, or unlocked while its helper lives.
 
 1. `opened`: the slot, user, request ID, the caller's session name, the unit, **the boot ID and the inode number of the unit's control group**
 2. `starting`: before the question for the exit status and `runsc start`
-3. `message`: **every message to the collector, with its sequence number, before it is sent**. These are the start and end of the producer's session, the intent, the time limit, `launcher_gone`, a stop and the outcome
+3. `message`: **every message to the collector, with its sequence number, before it is sent**. These are the start and end of the producer's session, the intent, the start of the task, the time limit, `launcher_gone`, a stop and the outcome
 4. `delivered`: for each message that the collector acknowledged
-5. `settled`: nothing of the launch is left on the machine
+5. `refused`: the collector will never take this intent
+6. `settled`: nothing of the launch is left on the machine
 
-**`settled` and "all delivered" are two facts.** A launch can be settled while its records still wait for the collector. The file is cut down to a few bytes only when both are true.
+**`settled` and "all delivered" are two facts.** A launch can be settled while its records still wait for the collector. The file is cut down to a few bytes only when both are true. Its first bytes then say that the launch is over.
+
+**An intent can be refused for good.** The collector takes one only for a grant that it has kept since its last start. Otherwise it answers `NotDecided`, and nothing was written. Then nothing ran, so nothing is missing. `refused` drops the intent and all that was written after it, which was never sent. The end of the session takes the number that is free again. After `NotKept` or no answer, nothing is known, and the same message is sent again with the same number.
 
 This file is also the spool, so the plan's `zcage-spool.service` is not needed. Messages keep their event ID and sequence number, so sending one again gives one record. The outcome is written before it is sent. Otherwise the helper could send "exited 0" and die, and `settle` would then send "unknown" under the same ID.
 
@@ -143,13 +154,14 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 4. Write the outcome, send it and note `delivered`. If the collector is away, go on.
 5. Remove the slot if it names this launch. Write `settled`.
 
-If a process survives, the outcome is `unresolved`. The process is named in the log, the slot is kept and `settled` is not written. The next launch settles up to 4 such files before its own, and the boot unit all of them.
+If a process survives, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
 
 ### `recover`
 
 - It looks at each file that is not settled **or** not fully delivered.
-- It skips a file whose lock is held, because that launch is running.
-- A damaged file is named and keeps its slot. The others go on.
+- The first look reads only the start of each file and takes no lock. A lock that is held only for a look could make a `settle` give up.
+- It skips a file whose lock is held, because that launch is running or being settled.
+- A damaged file is named and keeps its slot. So is one that the system does not let it read, with the system's error and not as damage. The others go on.
 - A file of an unknown version stops everything. No file is changed, and no launch is accepted.
 
 ### It cannot touch what is not ours
@@ -169,7 +181,7 @@ A: connected, no file yet. B: file open, copies being made. C: intent written. D
 
 **What the launcher learns.** systemd keeps its own copy of the connection until the stop command has ended (seen). So the end of the connection means that the cleanup is over. `settle` does not write to it, because the helper may have died in the middle of a message. The launcher asks once on a new connection, `ended <request ID>`, and gets the answer from the launch's file. If nobody answers, it says that it is not known whether anything is left.
 
-**Tests.** The test build stops at a named step, and then the part is killed. After each: no process, group, mount, file or slot, exactly one outcome of the right kind, and the next launch works. Also:
+**Tests.** The test build stops at a named step, and then the part is killed. After each: no process, group, mount, file or slot, exactly one last outcome of the right kind, after at most one `unresolved`, and the next launch works. Also:
 
 - a kill between "number written" and "slot made", while another launch holds that slot, which must keep it
 - a group of the same name after a simulated restart, which must not be harmed
@@ -290,7 +302,8 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | --- | --- | --- |
 | **P5-1** | Version, what was left, time limits. **Built** | Nothing |
 | P5-2 | The helper in a unit: socket, access list, slice, groups below the unit, mount namespace, who may ask, watchdog | Units, group, test users |
-| P5-3 | ID range, launch file, `settle`, `recover` | `zcage-tasks` with its range |
+| P5-3a | The launch's file, its lock, and what is still to do after a death. **Built, not used yet** | Nothing |
+| P5-3b | ID range, `settle`, `recover` | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
 | P5-5 | Used IDs, two sessions, `list`, `stop`, `ended` | Nothing new |
 | P5-6 | List, installer, uninstall | All of it, by the installer |
@@ -317,3 +330,5 @@ The plan's text changes with the part that each of these belongs to.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
 - The numbers in the table of planned limits.
+
+**A limit of every such file:** after a failed sync, `settle` may read an entry from memory that never reached the disk. If the machine then dies too, the file can be damaged, or another last word can follow under the same number. Nothing can rule that out.
