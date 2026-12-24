@@ -750,7 +750,7 @@ fn random() -> io::Result<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcage_protocol::message::audit::{Launched, Outcome, encode_check};
+    use zcage_protocol::message::audit::{Launched, Outcome, encode, encode_check, read_answer};
 
     #[test]
     fn a_stopped_collector_answers_no_question() {
@@ -941,5 +941,116 @@ mod tests {
             .writer
             .take_within(Who::Member(Some(1002)), Duration::ZERO);
         assert!(next.is_some());
+    }
+
+    fn until(mut what: impl FnMut() -> bool) {
+        let started = Instant::now();
+        while !what() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::yield_now();
+        }
+    }
+
+    /// A record that arrived whole is kept, whether or not its sender still
+    /// waits, and until its turn it counts as one of its user's connections. So
+    /// nobody fills the queue by hanging up and connecting again (SEC-RES-004).
+    #[test]
+    fn who_hangs_up_keeps_its_place_and_its_connection_until_its_turn() {
+        let folder = std::env::temp_dir().join(format!("zc-turns-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        let store = folder.join("s");
+        Store::init(&store).unwrap();
+        let path = folder.join("launcher");
+        let sockets = Sockets {
+            helper: UnixListener::bind(folder.join("helper")).unwrap(),
+            launcher: UnixListener::bind(&path).unwrap(),
+        };
+        let limits = Limits {
+            each_user: 2,
+            turn: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        let none = Path::new("none");
+        let running = start(
+            &store,
+            Evidence::at(none, none, none),
+            sockets,
+            Label::new("host-fixture").unwrap(),
+            Box::new(|_| Ok(1001)),
+            limits,
+        )
+        .unwrap();
+        let send = |number: u128| {
+            let mut stream = UnixStream::connect(&path).unwrap();
+            // One that is refused is not read from, so writing to it may fail.
+            let _ = write_greeting(&mut stream);
+            read_greeting(&mut stream).unwrap();
+            let record = Said {
+                event_id: number,
+                epoch: number,
+                sequence: 1,
+                ..said(Event::SessionStarted)
+            };
+            let _ = stream.write_all(&encode(&record).unwrap());
+            stream
+        };
+        let holds = running.shared.writer.take(Who::End);
+        for number in 1..=2 {
+            let gone = send(number);
+            until(|| running.shared.writer.lined_up().1 == [(Some(1001), number as usize)]);
+            drop(gone);
+        }
+        let refused = read_answer(&mut send(3)).unwrap();
+        assert_eq!(refused, Answer::Refused(Why::Busy));
+        drop(holds);
+        // The places get free, and what was sent is kept.
+        until(|| read_answer(&mut send(4)).unwrap() == Answer::Kept);
+        running.stop().unwrap();
+        let report = zcage_audit_store::check(&store).unwrap();
+        let mut kept: Vec<u128> = report
+            .sessions
+            .iter()
+            .filter(|session| session.role == "launcher")
+            .map(|session| u128::from_str_radix(&session.epoch.replace('-', ""), 16).unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(kept, [1, 2, 4]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Half a record is none. It takes no place in the queue, and its sender's
+    /// connection ends when the sender goes, however long the turn takes.
+    #[test]
+    fn half_a_record_takes_no_place() {
+        let shared = Arc::new(Shared {
+            writer: Turns::new(None),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
+            host: Label::new("host-fixture").unwrap(),
+            limits: Limits {
+                turn: Duration::from_secs(60),
+                ..Limits::default()
+            },
+        });
+        let _holds = shared.writer.take(Who::End);
+        let (mut mine, theirs) = UnixStream::pair().unwrap();
+        let serving = thread::spawn({
+            let shared = shared.clone();
+            move || serve(&shared, Socket::Launcher, 1001, &theirs)
+        });
+        write_greeting(&mut mine).unwrap();
+        read_greeting(&mut mine).unwrap();
+        let first = Said {
+            sequence: 1,
+            ..said(Event::SessionStarted)
+        };
+        let record = encode(&first).unwrap();
+        mine.write_all(&record[..record.len() - 1]).unwrap();
+        drop(mine);
+        until(|| serving.is_finished());
+        serving.join().unwrap();
+        assert_eq!(shared.writer.lined_up(), (0, Vec::new()));
     }
 }
