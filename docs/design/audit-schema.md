@@ -146,7 +146,7 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 
 `authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and the record gives the reason for what the core was given. If the loader rejects the document and the host supplies no accepted policy, the reason is `policy_unavailable`, with no policy revision. If the core receives a policy that holds an unknown right, the reason is `policy_invalid`, with that policy's revision.
 
-Version `zcage.audit/v1` is fixed. A new event type may be added to it. A change to an existing type needs a new version. **So version 1 forbids only what can't be true,** because a rule can't be loosened later.
+Version `zcage.audit/v1` is fixed. [Versions and unknown types](#versions-and-unknown-types) lists what may be added to it. **So version 1 forbids only what can't be true,** because a rule can't be loosened later.
 
 | Contract field | In the record |
 | --- | --- |
@@ -278,7 +278,9 @@ A reader refuses a record whose `schema_version` it does not know, reports it, a
 
 A writer refuses as well. It adds nothing to a store whose format it does not know, and leaves its bytes unchanged. It never starts a new store or uses an older copy instead ([SEC-CFG-002](../requirements.md#sec-cfg-002)). Without a usable store no workload starts, and preflight names the store as the unmet prerequisite ([SEC-PLAT-002](../requirements.md#sec-plat-002)). Running work can still be cancelled and stopped ([SEC-AUD-005](../requirements.md#sec-aud-005)). No writer exists before ZB-M1.
 
-A new event type does not change the version. Once a version is final, any change to the envelope or an existing type does too, including a new decision reason or any other enum value. The reason list therefore needs no version of its own. A new type must not change the meaning of an existing record.
+**What may be added to a version without a new one:** event types, reasons of a refusal or of a denial, names in `detail`, `limits` and `unmet`, and rights vocabularies. Everything else needs a new version: any other change to the envelope or to an existing type, and any other new enum value. A new type must not change the meaning of an existing record.
+
+A reader that doesn't know a reason relies on `decision` for a denial, and on the type of the event for a refusal. **A reader that doesn't know a record's vocabulary shows its rights as unknown and relies only on `decision` and `committed`.** It never reads them as no access, or as the rights of vocabulary 1.
 
 When the version is known and the type is not, the reader checks the envelope only and gives a third verdict, `Unrecognised`. It then keeps the record, counts its sequence, treats its contents as protected and draws no conclusion from it. An unrecognised record never closes an intent. The collector must refuse unrecognised types from its own producers, because a misspelt type looks the same as a new one.
 
