@@ -48,7 +48,12 @@ It fits: 16 inputs with 64 rules take less than 13 KiB of the 64 KiB, and the re
 
 So the two fit together in either order. Whoever comes second changes these five places.
 
-**The helper checks the list again,** because it can't tell who made the order. It refuses with `invalid_order` if the list is empty or too long, if two inputs have the same name, resource, grant or decision, or if one grant contradicts itself. The checks of expiry use the earliest one.
+**The helper checks the list again,** because it can't tell who made the order. It refuses with `invalid_order` if the list is empty or too long, if two inputs have the same name, resource, grant or decision, or if one grant contradicts itself. Two checks go across the inputs:
+
+- **The rules of all inputs together are 64 at most, and none is there twice.** A rule names one resource, so it can't match two inputs. Without this check the record of the intent would fail only after the copies are made, with `audit_unavailable`, which is the wrong reason.
+- **No grant is the parent of another input's grant.**
+
+Each grant carries its own expiry. Today the launcher writes the earliest of the order there, which is the same for one input. The helper compares the time with the earliest one.
 
 ## Copying
 
@@ -66,7 +71,7 @@ An input that **the policy** denies is something else, and stays as it is: a req
 
 **The inputs are not copied at one moment.** Each file is whole and unchanged while it is read, but a file that moves from one input to another meanwhile can be there twice or not at all. A task gets nothing that way that wasn't granted. One moment for all of them comes with ZB-M2.
 
-**A file with a second name in another input is refused,** like one with a name outside. Then the answer about one input doesn't depend on which others are asked for.
+**A file with a second name in another input is refused,** like one with a name outside. Then the answer about one input doesn't depend on which others are asked for. The message says that the file also has a name outside *that* input, so it is true in both cases.
 
 ## Two inputs with the same name
 
@@ -89,7 +94,7 @@ If the launcher meets another resource only while it copies, it stops with `inpu
 
 A policy may have 1,024 rules, but a message names at most 64 for one decision, and a record of the launch at most 64 for all of it. Today `zcage settings --input` knows nothing of that, so it could promise a launch that then fails.
 
-**The limit moves to `zcage-authorize`,** which both use: the rules that match the inputs asked for may be 64 together. More refuse the launch before the core is asked, because such a decision couldn't be recorded. `launch.refused` says `prerequisite_unmet` with `rules_within_limit`, and the report names the number. More than 16 inputs are refused at the same place, with `inputs_within_limit`. Both names are in the [audit schema](audit-schema.md#launch-requests). This settles the note for P8.
+**The limit moves to `zcage-authorize`,** which both use: the rules that match the inputs asked for may be 64 together. More refuse the launch before the core is asked, because such a decision couldn't be recorded. `launch.refused` says `prerequisite_unmet` with `rules_within_limit`, and the report names the number. More than 16 inputs are refused with `inputs_within_limit`, before any folder is opened. Both names are in the [audit schema](audit-schema.md#launch-requests). This settles the note for P8.
 
 ## The audit records
 
@@ -104,7 +109,8 @@ A policy may have 1,024 rules, but a message names at most 64 for one decision, 
 **Without root:**
 
 - The message: every field, 0, 1, 16 and 17 inputs, version 2 refused.
-- Each of the helper's checks above, taken out once.
+- Each of the helper's checks above, taken out once. Among them 40 and 40 rules, one rule in two inputs, and a grant that is another one's parent.
+- 17 inputs open no folder.
 - The writer: a name too much, one missing, another order, a file at the top.
 - Limits on bytes and entries that only two inputs together exceed.
 - One of three inputs fails at each place in the order: nothing starts, and the refusal names it.
