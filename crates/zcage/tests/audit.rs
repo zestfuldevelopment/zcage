@@ -209,6 +209,11 @@ fn what_is_not_given_says_why_and_fails() {
         (Err(Why::Root), "root", "zcage is not for root"),
         (Err(Why::Busy), "busy", "the audit collector is busy"),
         (
+            Err(Why::OverLimit(70)),
+            "over_limit",
+            "you have used up what the audit collector records for you. Try again in 70 seconds",
+        ),
+        (
             Err(Why::Stopping),
             "refused",
             "the audit collector refused the question: Stopping",

@@ -26,6 +26,11 @@ pub use scan::{Interrupted, Short};
 #[cfg(unix)]
 pub use store::{Appended, Store};
 
+/// The ID of the store in `dir`, read without opening it.
+pub fn identity(dir: &std::path::Path) -> Result<[u8; 16], Error> {
+    scan::identity(dir)
+}
+
 use std::{fmt, io};
 
 /// Why a store was not read or written.

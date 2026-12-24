@@ -755,6 +755,12 @@ fn a_busy_collector_is_asked_again_and_one_that_did_not_keep_is_not() {
         );
         assert_eq!(messages.try_iter().count(), 1, "{why:?}");
     }
+    // SEC-RES-004: asking again at once would only be counted again.
+    let ground = Ground::new();
+    let messages = made_up(&ground, |_| Some(Answer::Refused(Why::OverLimit(70))));
+    let said = ground.records().ordered(&ground.order());
+    assert!(matches!(said, Err(NotRecorded::OverLimit(70))), "{said:?}");
+    assert_eq!(messages.try_iter().count(), 1);
     let ground = Ground::new();
     let _messages = made_up(&ground, |_| Some(Answer::Conflicting));
     let said = ground.records().ordered(&ground.order());
