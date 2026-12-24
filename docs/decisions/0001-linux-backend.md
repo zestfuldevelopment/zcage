@@ -24,7 +24,7 @@ The answer decides the design. **By itself it does not approve running anything 
 
 On the same day the owner added a condition for `runsc`: **it may run as root only if it never opens task files as root, and a trial must prove that.** If the trial cannot, the choice returns to the owner.
 
-The trial showed that `runsc` can open an original input as root. On 23 December the owner decided to **[give the sandbox copies of its inputs](#inputs-are-copies)** and kept the condition. The one trial case with copies showed no root open on either CPU. No trial run was complete, but the owner [accepted runs 3 and 4 together](0001-trial-results.md#the-owners-answer-on-the-void-cases) as enough to continue with gVisor and copies. The condition is not met until the real helper passes its own tests. It remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
+The trial showed that `runsc` can open an original input as root. On 23 December the owner decided to **[give the sandbox copies of its inputs](#inputs-are-copies)** and kept the condition. The one trial case with copies showed no root open on either CPU. No trial run was complete, but the owner [accepted runs 3 and 4 together](0001-trial-results.md#the-owners-answer-on-the-void-cases) as enough to continue with gVisor and copies. The condition counts as met only for a helper that passes its own tests. The test-only helper has, within [named limits](#what-is-shown-so-far). The installed helper has not. The condition remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
 
 The decision covers the Linux backend for ZB-M1. It does not choose a macOS or Windows backend.
 
@@ -169,7 +169,7 @@ On any backend, a missing facility means refusal. zcage must never fall back to 
 | [SEC-CFG-002](../requirements.md#sec-cfg-002) stored formats | None | None | Check the format of the policy, settings and audit stores before asking the backend for anything. Keep `kill` and `delete` working when a store is refused | None backend-specific. Not designed |
 | [SEC-AUTH-002](../requirements.md#sec-auth-002) session identity | None | None | Authenticate the caller and bind a host-issued identity | A user ID cannot tell a person from that person's agent |
 | [SEC-AUTH-005](../requirements.md#sec-auth-005) grants | None | None | Build every helper instruction from a committed grant, and give no access without one | The helper is another process and [cannot receive a grant](../design/decision-contract.md#assumptions-and-unproved-callers), so the launcher stays trusted. Not designed or tested |
-| [SEC-ISO-001](../requirements.md#sec-iso-001) isolation | One sandbox per task | One VM per task | Select, preflight, refuse. No fallback | No evaluated configuration yet. The [condition on `runsc` as root](#blocking-gap-runtime-and-gofer-privileges) is not met |
+| [SEC-ISO-001](../requirements.md#sec-iso-001) isolation | One sandbox per task | One VM per task | Select, preflight, refuse. No fallback | No evaluated configuration yet. The [condition on `runsc` as root](#blocking-gap-runtime-and-gofer-privileges) is [met for the test-only helper only](#what-is-shown-so-far) |
 | [SEC-ISO-002](../requirements.md#sec-iso-002) allowlist | Environment and mounts come from the spec | Only configured devices exist | Clear environment, close descriptors, choose every mount or image | Helper must open inputs with the caller's authority |
 | [SEC-ISO-003](../requirements.md#sec-iso-003) privilege | Sentry applies user, capabilities, no-new-privileges and seccomp from the spec | Guest kernel and guest init apply them | Write and review the profile | B and C trust the guest kernel for these |
 | [SEC-ISO-004](../requirements.md#sec-iso-004) peers | Separate Sentry, mounts and cgroup | Separate VM, images and cgroup | Unique state, paths and sockets per task | Hardware side channels remain |
@@ -293,7 +293,7 @@ Sentries of different tasks share host user 65534, so [SEC-ISO-004](../requireme
 
 ### Blocking gap: runtime and gofer privileges
 
-Started directly by the helper, `runsc` and, without a user namespace, its gofer run as root. That is much more code than a small helper. The owner allows `runsc` to run as root only if it never opens task files as root. That condition is not yet met. There were two ways to close the gap. The owner chose the first, with [copies](#inputs-are-copies):
+Started directly by the helper, `runsc` and, without a user namespace, its gofer run as root. That is much more code than a small helper. The owner allows `runsc` to run as root only if it never opens task files as root. That condition is [met for the test-only helper](#what-is-shown-so-far) and not yet for the installed one. There were two ways to close the gap. The owner chose the first, with [copies](#inputs-are-copies):
 
 1. Keep `runsc` as root and meet the condition. A user namespace in the generated spec takes the gofer out of host root [[G23]](#sources). The helper must also stop `runsc` from opening task files, as described below.
 2. The helper does only the privileged setup and starts `runsc` as an unprivileged user, with ID mappings in the spec. That uses `runsc`'s rootless code paths [[G3]](#sources), which a maintainer calls generally less secure [[G2]](#sources), and may add the `newuidmap` setuid programs to the trusted base.
@@ -329,15 +329,33 @@ In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch 
 
 The helper's own open came from `fsmount`, which returns a handle to the new filesystem. The filesystem was still empty. We did not make an exception for it in the trace, because one exception makes the next one easier to miss. **The helper now uses the older `mount` call, which returns no handle, so that root has nothing to open.** It asks for `noswap` separately first, on a filesystem that it never mounts, to keep that reason apart from other failures.
 
-**Limit of the trace:** it sees opens of files in memory, where the tests keep the originals and the copies. It does not see access checks or reading a link. The kernel can also skip a probe at the start of an open, for example inside another probe, and nothing would show it. The two opens by root on purpose show a tracer that does not work, not a single open that it missed.
+**Limit of the trace:** it sees only opens of files in memory (`tmpfs`). The tests put the originals there for that reason, and the copies are there by design. An open of a file on a disk would not show. The trace also does not see access checks or reading a link. The kernel can also skip a probe at the start of an open, for example inside another probe, and nothing would show it. The two opens by root on purpose show a tracer that does not work, not a single open that it missed.
 
 **The trial must prove the condition.** Trace every open of a task file by every process, the helper included. Start before the helper first touches an input, and stop after teardown is complete. A trace that starts at `create` would miss files the helper had already opened. For each open, record the process, the resolved file and the effective authority. Where an open handle is passed on, record who first opened it and show that no privileged process reopens the file.
 
-Cover a launch that succeeds, one that is refused and one that fails after the inputs are open. Include a source that the mapped user cannot read, and one swapped after the helper's check. If any open uses root's authority, the condition fails. The condition stays blocking until the trial shows that it holds. This is also what the [SEC-ISO-005 check](../verification-matrix.md#zb-m1) requires of the helper.
+Cover a launch that succeeds, one that is refused and one that fails after the inputs are open. Include a source that the mapped user cannot read, and one swapped after the helper's check. If any open uses root's authority, the condition fails. The condition stays blocking until it is shown for the installed helper. This is also what the [SEC-ISO-005 check](../verification-matrix.md#zb-m1) requires of the helper.
 
 **Check before evaluation:** the gap is closed, and a test reads the host user ID and capabilities of every process involved in a task, from the helper's first action to the end of teardown, and matches them against the approved list. It covers the supplementary groups as well.
 
 Residual risk: a Sentry flaw exposes the host system calls the sandbox is allowed. A flaw in any root process exposes root.
+
+#### What is shown so far
+
+**The condition is met for the test-only helper at commit [`b975950`](https://github.com/zestfuldevelopment/zcage/commit/b9759505366e04f6174d30de54b53688df069b1e), on GitHub's `ubuntu-24.04` and `ubuntu-24.04-arm` machines.** cage-review judged this from the artifacts of [run 51487144024](https://github.com/zestfuldevelopment/zcage/actions/runs/51487144024), within the limits below ([verdict](https://github.com/zestfuldevelopment/zcage/pull/40#issuecomment-8017315311)). All 43 cases passed on both CPUs. The three traced launches on each CPU (one that succeeds, one that is refused and one that fails after the copies are made) have complete traces, and none shows an open of an original or a copy with root's authority.
+
+A later run on `main`, [51487379898](https://github.com/zestfuldevelopment/zcage/actions/runs/51487379898) at [`1c55ae1`](https://github.com/zestfuldevelopment/zcage/commit/1c55ae11ba710b0d2fbc19552ef936303836a459), passed all 69 cases on both CPUs, and its six traces are complete and show no such open. The verdict above does not cover this run.
+
+**It is not met for the installed helper,** which has to pass the same traces (P5 in the [ZB-M1 plan](../design/zb-m1-plan.md)). No configuration is evaluated, and [SEC-ISO-005](../requirements.md#sec-iso-005) stays Pending.
+
+The limits of the verdict, as of `b975950`:
+
+- The helper was the `test-only` build, started once for each launch with `sudo`. There was no installed service, no check that the caller is in zcage's group, no mount namespace of its own, no range of task user IDs from the host, no cleanup after a crash and no separate audit collector. It kept all of root's capabilities.
+- Only three launches were traced, each with one folder that held one file. A file that the caller cannot read (`deny.group0-file`), the launcher going away after `create` (`deny.launcher-gone`) and the time limit (`fail.time-limit`) ran without a trace. A replaced folder (`input.folder-replaced`) was not a case yet. No trace covers a crash of the helper, the launcher or the Sentry, or an input with subfolders, symbolic links or hard links.
+- The trace sees opens of files in memory only (`tmpfs`). The uploaded files hold the lines that the check kept, not the tracer's whole output.
+- The users, groups, capabilities, namespaces and filters of the processes were read at two moments, not from the helper's first action to the end of teardown.
+- The stores for policies and resources were made up in memory, and the helper took a short task's exit status from `runsc wait`.
+
+GitHub keeps the artifacts of both runs until 24 March 2027.
 
 ## Rejected alternatives
 
