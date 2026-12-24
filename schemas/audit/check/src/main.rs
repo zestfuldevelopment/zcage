@@ -19,6 +19,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const ENVELOPE: &str = include_str!("../../envelope.schema.json");
 const EVENT: &str = include_str!("../../event.schema.json");
+const EVIDENCE: &str = include_str!("../../evidence.schema.json");
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../fixtures/audit");
 
 /// Why a record was rejected: where, and which schema keyword refused it. `decoded`, `contract` and `self_link` are the checker's own rules.
@@ -39,6 +40,7 @@ enum Verdict {
 struct Schema {
     envelope: Validator,
     event: Validator,
+    evidence: Validator,
     envelope_doc: Value,
     event_doc: Value,
 }
@@ -47,8 +49,12 @@ impl Schema {
     fn load() -> Result<Self> {
         let envelope_doc: Value = serde_json::from_str(ENVELOPE)?;
         let event_doc: Value = serde_json::from_str(EVENT)?;
-        let id = envelope_doc["$id"].as_str().ok_or("envelope has no $id")?;
-        let registry = Registry::new().add(id, envelope_doc.clone())?.prepare()?;
+        let evidence_doc: Value = serde_json::from_str(EVIDENCE)?;
+        let id = |doc: &Value| doc["$id"].as_str().map(str::to_owned).ok_or("no $id");
+        let registry = Registry::new()
+            .add(id(&envelope_doc)?, envelope_doc.clone())?
+            .add(id(&event_doc)?, event_doc.clone())?
+            .prepare()?;
         let build = |doc: &Value| {
             jsonschema::options()
                 .with_registry(&registry)
@@ -59,6 +65,7 @@ impl Schema {
         Ok(Self {
             envelope: build(&envelope_doc)?,
             event: build(&event_doc)?,
+            evidence: build(&evidence_doc)?,
             envelope_doc,
             event_doc,
         })
@@ -78,19 +85,7 @@ impl Schema {
             .as_str()
             .is_none_or(|t| self.event_types().contains(&t));
         let validator = if known { &self.event } else { &self.envelope };
-        let mut faults: Vec<Fault> = validator
-            .iter_errors(record)
-            .map(|e| {
-                let mut path = e.instance_path().as_str().to_owned();
-                if let ValidationErrorKind::Required { property } = e.kind() {
-                    path = format!("{path}/{}", property.as_str().unwrap_or_default());
-                }
-                Fault {
-                    path,
-                    keyword: e.kind().keyword().to_owned(),
-                }
-            })
-            .collect();
+        let mut faults = faults(validator, record);
         if known {
             check_encoded(record, "", &mut faults);
             check_links(record, &mut faults);
@@ -102,6 +97,16 @@ impl Schema {
             (false, _) => Verdict::Rejected(faults),
             (true, true) => Verdict::Valid,
             (true, false) => Verdict::Unrecognised,
+        }
+    }
+
+    /// The evidence that a launch's intent refers to, which is not a record.
+    fn judge_evidence(&self, content: &Value) -> Verdict {
+        let mut faults = faults(&self.evidence, content);
+        check_encoded(content, "", &mut faults);
+        match faults.is_empty() {
+            true => Verdict::Valid,
+            false => Verdict::Rejected(faults),
         }
     }
 
@@ -160,6 +165,23 @@ impl Schema {
             _ => _ = out.insert(path.to_owned(), class),
         }
     }
+}
+
+/// What the schema refuses.
+fn faults(validator: &Validator, value: &Value) -> Vec<Fault> {
+    validator
+        .iter_errors(value)
+        .map(|e| {
+            let mut path = e.instance_path().as_str().to_owned();
+            if let ValidationErrorKind::Required { property } = e.kind() {
+                path = format!("{path}/{}", property.as_str().unwrap_or_default());
+            }
+            Fault {
+                path,
+                keyword: e.kind().keyword().to_owned(),
+            }
+        })
+        .collect()
 }
 
 /// Checks what encoded arguments and paths decode to, which the schema cannot express.
@@ -249,9 +271,20 @@ fn check_decision(record: &Value, faults: &mut Vec<Fault>) {
     };
     // A grant, and every reason after `parent_unknown`, means the parent exists. Its ID is then in use.
     let reason = value("reason").as_str().unwrap_or_default();
+    // Today's reasons that say something about the parent. A later name says nothing here.
+    let of_the_parent = [
+        "parent_unknown",
+        "parent_not_held",
+        "parent_resource_mismatch",
+        "parent_invalid",
+        "parent_terminated",
+        "parent_revoked",
+        "parent_expired",
+    ];
+    let after_parent = ["request_expired", "no_common_rights"].contains(&reason);
     let parent_exists = value("decision") == "granted"
-        || (reason.starts_with("parent_") && reason != "parent_unknown")
-        || ["request_expired", "no_common_rights"].contains(&reason);
+        || (of_the_parent.contains(&reason) && reason != "parent_unknown")
+        || after_parent;
     if let (Some(grant), Some(parent)) = (
         value("grant_id").as_str(),
         record["who"]["parent"]["value"].as_str(),
@@ -297,12 +330,17 @@ fn check_decision(record: &Value, faults: &mut Vec<Fault>) {
     let unknown = requested
         .union(&to_delegate)
         .any(|right| !defined.contains(right));
-    match reason {
-        "right_unknown" => require(unknown, "reason"),
-        r if r.starts_with("parent_") || r == "request_expired" || r == "no_common_rights" => {
-            require(!unknown, "reason")
+    // Under any vocabulary, a right that is unknown was asked for.
+    if reason == "right_unknown" {
+        require(!requested.is_empty() || !to_delegate.is_empty(), "reason");
+    }
+    // What a later vocabulary defines is not known here.
+    if body["rights_vocabulary"]["value"] == 1 {
+        match reason {
+            "right_unknown" => require(unknown, "reason"),
+            r if of_the_parent.contains(&r) || after_parent => require(!unknown, "reason"),
+            _ => {}
         }
-        _ => {}
     }
     if let (Some(now), Some(requested_expiry)) = (now, requested_expiry) {
         match reason {
@@ -454,7 +492,12 @@ fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
             }
             for (name, member) in members {
                 let at = format!("{path}/{name}");
-                out.push((at.clone(), None));
+                // The limits are an open set of names, so any one of several may
+                // be left out.
+                let one_of_many = path.ends_with("/limits/value") && members.len() > 1;
+                if !one_of_many {
+                    out.push((at.clone(), None));
+                }
                 if name == "source" {
                     // Host and broker are both trusted, and some fields allow either.
                     let statements = ["workload_statement", "caller_statement"];
@@ -480,9 +523,14 @@ fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
             // Free text is the exception: any string can be an argument, claim, destination or requested right.
             if path.ends_with("/data") {
                 set(path, "\0".into());
-            } else if !["/claimed_identity/", "/destination/", "/requested"]
-                .iter()
-                .any(|f| path.contains(f))
+            } else if ![
+                "/claimed_identity/",
+                "/destination/",
+                "/requested/value/",
+                "/requested_delegable/value/",
+            ]
+            .iter()
+            .any(|f| path.contains(f))
             {
                 set(path, "Not a listed value!".into());
             }
@@ -533,6 +581,15 @@ fn check_fixtures(schema: &Schema) -> Result<Vec<String>> {
         );
     }
 
+    let evidence = records("evidence")?;
+    for (name, content) in &evidence {
+        let verdict = schema.judge_evidence(content);
+        expect(
+            matches!(verdict, Verdict::Valid),
+            format!("evidence {name}: {verdict:?}"),
+        );
+    }
+
     let rejects: Vec<Reject> =
         serde_json::from_value(read(&Path::new(FIXTURES).join("reject.json"))?)?;
     expect(
@@ -540,16 +597,19 @@ fn check_fixtures(schema: &Schema) -> Result<Vec<String>> {
         format!("{} reject cases", rejects.len()),
     );
     for case in rejects {
-        let base = accepted
-            .iter()
-            .chain(&unrecognised)
-            .find(|(name, _)| *name == case.base);
-        let mut record = base
+        let named = |(name, _): &&(String, Value)| *name == case.base;
+        let found = accepted.iter().chain(&unrecognised).find(named);
+        let content = evidence.iter().find(named);
+        let mut record = found
+            .or(content)
             .ok_or_else(|| format!("{}: no fixture {}", case.name, case.base))?
             .1
             .clone();
         change(&mut record, &case.at, case.set)?;
-        let verdict = schema.judge(&record);
+        let verdict = match content {
+            Some(_) => schema.judge_evidence(&record),
+            None => schema.judge(&record),
+        };
         let ok = matches!(&verdict, Verdict::Rejected(faults) if faults.contains(&case.expect));
         let detail = if ok {
             format!("{:?}", case.expect)
@@ -580,14 +640,20 @@ fn check_fixtures(schema: &Schema) -> Result<Vec<String>> {
     }
 
     let mut swept = 0;
-    for (name, record) in &accepted {
+    let records = accepted.iter().map(|r| (r, false));
+    let contents = evidence.iter().map(|r| (r, true));
+    for ((name, record), is_evidence) in records.chain(contents) {
         let mut changes = Vec::new();
         sweep(record, "", &mut changes);
         for (at, set) in changes {
             let mut changed = record.clone();
             change(&mut changed, &at, set.clone())?;
             swept += 1;
-            if !matches!(schema.judge(&changed), Verdict::Rejected(_)) {
+            let verdict = match is_evidence {
+                true => schema.judge_evidence(&changed),
+                false => schema.judge(&changed),
+            };
+            if !matches!(verdict, Verdict::Rejected(_)) {
                 expect(
                     false,
                     format!("sweep {name}: still accepted after {at} -> {set:?}"),
@@ -597,7 +663,7 @@ fn check_fixtures(schema: &Schema) -> Result<Vec<String>> {
     }
     expect(
         swept > 0,
-        format!("sweep tried {swept} single changes to accepted records"),
+        format!("sweep tried {swept} single changes to accepted records and evidence"),
     );
 
     let classes = schema.classes();

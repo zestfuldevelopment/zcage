@@ -12,14 +12,16 @@ User=zcage-audit
 Group=zcage-audit
 Slice=zcage.slice
 Sockets=zcage-audit-helper.socket zcage-audit-launcher.socket
-ExecStart=/opt/zcage/zcage-audit-collector /var/lib/zcage/audit /run/zcage/audit/helper.sock /run/zcage/audit/launcher.sock
+ExecStart=/opt/zcage/zcage-audit-collector /var/lib/zcage/audit /var/lib/zcage/evidence /var/lib/zcage/keys /run/zcage/audit/helper.sock /run/zcage/audit/launcher.sock
 Restart=no
+# A core dump would hold a key and arguments.
+LimitCORE=0
 # Its limits on connections take up to 640 descriptors.
 LimitNOFILE=1024
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
-ReadWritePaths=/var/lib/zcage/audit
+ReadWritePaths=/var/lib/zcage/audit /var/lib/zcage/evidence
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes

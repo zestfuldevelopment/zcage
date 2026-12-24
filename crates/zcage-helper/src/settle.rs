@@ -317,7 +317,7 @@ fn write_outcome<D: Disk>(file: &mut LaunchFile<D>, word: Word) -> io::Result<()
         return Err(lost());
     };
     let (kind, outcome) = match word {
-        Word::NotStarted => (Kind::Outcome, Outcome::NotStarted),
+        Word::NotStarted => (Kind::Outcome, Outcome::NotStarted(None)),
         Word::Unknown { started } => {
             // When it was found gone. The clock may have been set back since the start.
             let ended = now().max(started);

@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Report, Store, check};
 use zcage_helper::delivery::{Collector, NotSaid};
@@ -48,6 +49,8 @@ impl Ground {
         fs::create_dir(&path).unwrap();
         fs::create_dir(path.join("launches")).unwrap();
         Store::init(&path.join("s")).unwrap();
+        Files::init(&path.join("ev")).unwrap();
+        Keys::init(&path.join("keys")).unwrap();
         Ground(path)
     }
 
@@ -89,7 +92,9 @@ impl Ground {
             Ok(if root { 0 } else { USER })
         });
         let host = Label::new("host-fixture").unwrap();
-        start(&self.0.join("s"), sockets, host, user_of, Limits::default()).unwrap()
+        let evidence = Evidence::at(&self.0.join("ev"), &self.0.join("keys"));
+        let store = self.0.join("s");
+        start(&store, evidence, sockets, host, user_of, Limits::default()).unwrap()
     }
 
     /// The launcher's record of the grant that the intent names.
@@ -170,6 +175,15 @@ fn intent() -> Event {
         profile: Label::new("explorer").unwrap(),
         decisions: vec![DECISION],
         command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
+        limits: zcage_protocol::message::Limits {
+            cpu_thousandths: 1_000,
+            memory_bytes: 1 << 28,
+            processes: 64,
+            scratch_bytes: 1 << 26,
+            wall_ms: 60_000,
+            input_bytes: 1 << 20,
+            input_entries: 100,
+        },
     }
 }
 
@@ -327,6 +341,31 @@ fn an_intent_that_is_refused_for_good_is_dropped_and_frees_its_number() {
     assert_eq!(report.records, 4, "{report:?}");
 }
 
+/// SEC-AUD-006: no evidence, no launch.
+#[test]
+fn an_intent_refused_for_lack_of_evidence_is_dropped_too() {
+    let ground = Ground::new();
+    let asked = AtomicUsize::new(0);
+    let _messages = made_up(&ground, move |stream| {
+        let answer = match asked.fetch_add(1, Ordering::Relaxed) {
+            0 => Answer::Kept,
+            _ => Answer::Refused(Why::EvidenceUnavailable),
+        };
+        stream.write_all(&encode_answer(answer))
+    });
+    let socket = ground.helper();
+    let to = Collector {
+        socket: &socket,
+        within: PATIENT,
+    };
+    let mut file = ground.file();
+    say(&to, &mut file, 1, Event::SessionStarted).unwrap();
+    let said = say(&to, &mut file, INTENT, intent());
+    assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
+    assert_eq!(file.state().next_sequence(), 2);
+    assert_eq!(waiting(&file), 0);
+}
+
 #[test]
 fn a_message_whose_id_is_taken_arrived_and_is_disputed() {
     let ground = Ground::new();
@@ -401,7 +440,13 @@ fn a_message_goes_out_again_byte_for_byte_after_its_answer_is_lost() {
 
 #[test]
 fn no_refusal_but_of_an_intent_drops_anything() {
-    for why in [Why::NotDecided, Why::Stopping, Why::NotKept, Why::Invalid] {
+    for why in [
+        Why::NotDecided,
+        Why::EvidenceUnavailable,
+        Why::Stopping,
+        Why::NotKept,
+        Why::Invalid,
+    ] {
         let ground = Ground::new();
         let answer = encode_answer(Answer::Refused(why));
         let _messages = made_up(&ground, move |stream| stream.write_all(&answer));
@@ -584,6 +629,7 @@ fn a_decision_is_not_the_helpers_to_send() {
         sandbox: None,
         policy_revision: None,
         rules: Vec::new(),
+        detail: None,
     }));
     let said = say(&to, &mut file, 1, decision);
     assert!(matches!(said, Err(NotSaid::File(_))), "{said:?}");

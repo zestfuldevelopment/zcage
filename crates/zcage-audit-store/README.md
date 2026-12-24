@@ -8,7 +8,7 @@ zcage's audit store: append-only files that one user owns, and the check that sa
 
 A store is a folder with mode 0700. Its files have mode 0600.
 
-- `format` is exactly three lines: `zcage audit store 1`, `records zcage.audit/v1alpha1` and `store <32 hex digits>`, each ending with a newline. The digits are random.
+- `format` is exactly three lines: `zcage audit store 1`, `records zcage.audit/v1` and `store <32 hex digits>`, each ending with a newline. The digits are random.
 - `segment-0000000000000001` and on. No segment grows past 64 MiB.
 - `new-file` is a file being made. It is given its own name once it is whole, so it never holds anything that was acknowledged.
 - Anything else in the folder makes the store unknown.
@@ -59,6 +59,16 @@ One record is written and synced before the next. So only the last record of a s
 **Every record must lie between the start and the end of a session of the collector's.** Nothing would show that a record outside one, and all that follows it, had been cut off. So a store that was just made, with no such session, is not complete either. The collector is to write the start of its own session before anything else, its end after everything else, and to take the role `collector` from no one else.
 
 A copy of a store that is still being written has a collector session without an end. It is never called complete. A check beside a running writer can also catch a record half written.
+
+## Evidence
+
+`check_evidence` checks a store, or a copy of one, together with its folder of
+evidence ([SEC-AUD-006](../../docs/requirements.md#sec-aud-006)). A
+`launch.intent` names a file by its ID, which is 32 hex digits, with the digest
+and size of the stored, encrypted bytes, so no key is needed. It reports the
+files that are **lost**, those that are **damaged** and the names that **no
+record holds**. None of these makes a session incomplete. It says nothing of
+expiry, which nothing does yet. There is no command for either check yet.
 
 ## What is not seen
 

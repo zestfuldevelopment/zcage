@@ -8,6 +8,10 @@
       "reason": "unknown",
       "status": "absent"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
     "cost": {
       "cpu_time_us": {
         "reason": "not_observed",
@@ -82,7 +86,7 @@
     "sequence": 10
   },
   "request_id": "00000000-0000-0000-0000-000000000100",
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "where": {
     "backend": {
       "source": "host_observed",

@@ -1,5 +1,5 @@
 {
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "event_id": "00000000-0000-4000-8000-000000000017",
   "event_type": "execution.outcome",
   "phase": "outcome",
@@ -127,6 +127,10 @@
       "reason": "not_observed"
     },
     "cause": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
+    "detail": {
       "status": "absent",
       "reason": "not_observed"
     },

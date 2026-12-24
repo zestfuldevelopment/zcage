@@ -114,8 +114,14 @@ impl Records {
     }
 
     /// Records the end of a launch that its order did not get past. `input` names
-    /// the input that it was about, and `None` the last one decided.
-    pub fn stopped(&mut self, what: Stopped, input: Option<&str>) -> Result<(), NotRecorded> {
+    /// the input that it was about, and `None` the last one decided. `detail` is
+    /// the reason that the helper gave, if it was the helper.
+    pub fn stopped(
+        &mut self,
+        what: Stopped,
+        input: Option<&str>,
+        detail: Option<message::Reason>,
+    ) -> Result<(), NotRecorded> {
         let (request, profile) = self.request.clone().ok_or(NotRecorded::Unfit("no order"))?;
         let of = |name: &str| self.decided.iter().find(|(n, _)| n == name);
         let found = input.map_or_else(|| self.decided.last(), of);
@@ -131,7 +137,7 @@ impl Records {
                 after: Some(after.event_id),
             },
         };
-        self.refusal(request, reason, Some(profile), Some(&after))?;
+        self.refusal(request, reason, Some(profile), Some(&after), detail)?;
         self.send()
     }
 
@@ -147,7 +153,7 @@ impl Records {
                     let unmet = vec!["linux".to_owned()];
                     let profile = Some(label(profile)?);
                     let reason = Refused::PlatformUnsupported { unmet };
-                    self.refusal(request, reason, profile, None)?;
+                    self.refusal(request, reason, profile, None, None)?;
                     self.send()
                 }
                 _ => Err(NotRecorded::Unfit("no request ID")),
@@ -160,7 +166,7 @@ impl Records {
             .flatten();
         self.decisions(request, refusal.decisions(), uncommitted)?;
         if let Some((reason, after)) = self.why_refused(refusal)? {
-            self.refusal(request, reason, Some(profile), after.as_ref())?;
+            self.refusal(request, reason, Some(profile), after.as_ref(), None)?;
         }
         self.send()
     }
@@ -170,7 +176,7 @@ impl Records {
     pub fn unsupported(&mut self, profile: &str, unmet: Vec<String>) -> Result<(), NotRecorded> {
         let request = random().map_err(NotRecorded::NotKept)?;
         let reason = Refused::ProfileUnsupported { unmet };
-        self.refusal(request, reason, Some(label(profile)?), None)?;
+        self.refusal(request, reason, Some(label(profile)?), None, None)?;
         self.send()
     }
 
@@ -283,8 +289,10 @@ impl Records {
         reason: Refused,
         profile: Option<Label>,
         after: Option<&After>,
+        detail: Option<message::Reason>,
     ) -> Result<(), NotRecorded> {
         let refusal = audit::Refusal {
+            detail,
             request_id,
             reason,
             profile,

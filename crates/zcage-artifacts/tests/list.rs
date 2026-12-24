@@ -435,6 +435,11 @@ fn one_path_cannot_be_two_things() {
     assert_eq!(with(["bin/a", "b"], &["b/c"]), twice);
     // It isn't empty.
     assert_eq!(with(["bin/a", "b"], &["bin"]), twice);
+    // Nor may the empty folders take each other's place.
+    assert_eq!(with(["bin/a", "b"], &["dev", "devices"]), None);
+    assert_eq!(with(["bin/a", "b"], &["dev", "dev"]), twice);
+    assert_eq!(with(["bin/a", "b"], &["dev", "dev/sub"]), twice);
+    assert_eq!(with(["bin/a", "b"], &["dev/sub", "dev"]), twice);
     assert_eq!(
         with(["bin/a", "b"], &["../dev"]),
         Some("a path that leaves the artifact's folder")

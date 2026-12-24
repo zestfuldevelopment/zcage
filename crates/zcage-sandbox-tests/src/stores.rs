@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
 use zcage_audit_collector::service::{Limits, Sockets, start, user_of};
 use zcage_audit_store::Store as AuditStore;
 use zcage_authorize::{
@@ -405,13 +406,18 @@ fn told_a_collector(
     at("a folder", fs::create_dir(&folder))?;
     let stored = folder.join("store");
     at("a store", AuditStore::init(&stored))?;
+    let (files, keys) = (folder.join("evidence"), folder.join("keys"));
+    let made = Files::init(&files).and_then(|_| Keys::init(&keys));
+    at("the evidence", made)?;
+    let evidence = Evidence::at(&files, &keys);
     let bound = |name: &str| at("a socket", UnixListener::bind(folder.join(name)));
     let sockets = Sockets {
         helper: bound("h")?,
         launcher: bound("l")?,
     };
     let host = Label::new("sandbox-tests").ok_or("the host's name")?;
-    let running = start(&stored, sockets, host, Box::new(user_of), Limits::default());
+    let limits = Limits::default();
+    let running = start(&stored, evidence, sockets, host, Box::new(user_of), limits);
     let running = at("the collector", running)?;
     let patience = Duration::from_secs(30);
     let told = Records::new(folder.join("l"), patience).and_then(|mut ours| {

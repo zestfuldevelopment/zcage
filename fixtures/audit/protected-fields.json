@@ -1,6 +1,5 @@
 [
-  "body.arguments",
-  "body.executable",
+  "body.command",
   "body.payloads.prompt",
   "body.payloads.tool_input",
   "body.requested",

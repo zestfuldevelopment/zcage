@@ -1,5 +1,5 @@
 {
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "event_id": "00000000-0000-4000-8000-000000000007",
   "event_type": "launch.intent",
   "phase": "intent",
@@ -128,64 +128,24 @@
       "value": "readonly",
       "source": "host_observed"
     },
-    "executable": {
-      "status": "present",
-      "value": {
-        "convention": "windows",
-        "string": {
-          "encoding": "utf8",
-          "data": "C:\\tools\\tool.exe"
-        }
-      },
-      "source": "host_observed"
+    "root_image": {
+      "status": "absent",
+      "reason": "not_applicable"
     },
-    "arguments": {
+    "limits": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
+    "command": {
       "status": "present",
       "value": {
-        "convention": "windows",
-        "command_line": [
-          {
-            "encoding": "utf8",
-            "data": "tool.exe \"two words\" --token "
-          },
-          {
-            "encoding": "withheld",
-            "withheld_reason": "declared_sensitive"
-          },
-          {
-            "encoding": "utf8",
-            "data": " "
-          },
-          {
-            "encoding": "utf16le_base64",
-            "data": "ANhhAA=="
-          }
-        ],
-        "derived_vector": {
-          "method": "launcher_quoting",
-          "vector": [
-            {
-              "encoding": "utf8",
-              "data": "tool.exe"
-            },
-            {
-              "encoding": "utf8",
-              "data": "two words"
-            },
-            {
-              "encoding": "utf8",
-              "data": "--token"
-            },
-            {
-              "encoding": "withheld",
-              "withheld_reason": "declared_sensitive"
-            },
-            {
-              "encoding": "utf16le_base64",
-              "data": "ANhhAA=="
-            }
-          ]
-        }
+        "store": "store-fixture",
+        "object": "evidence-command-windows",
+        "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "size_bytes": 412,
+        "omissions": [
+          "declared_sensitive"
+        ]
       },
       "source": "host_observed"
     },

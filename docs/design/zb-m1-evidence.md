@@ -84,7 +84,7 @@ The exact patterns are a list in the tests, with made-up secrets and with ordina
 
 **Published limit: some arguments are withheld without need.** `max_token=100`, `--page-token 3` and `http://name@host` hold no secret and are withheld, because a name or a shape is all that the helper can judge. That is the right side to err on, and the record says that something was withheld.
 
-**Published limit:** this finds some secrets and not all. It does not find `-p secret`, `-u user:password`, a secret with no known shape, one split over two arguments or one that is encoded. That is why the rest is encrypted too. A command line is also shown to other local users in the process list while `zcage` runs, and is kept in the shell's history, so it is no place for a secret.
+**Published limit:** this finds some secrets and not all. It does not find `-p secret`, `-u user:password`, a name and value with spaces around the `=` such as `password = x`, a secret with no known shape, one split over two arguments or one that is encoded. That is why the rest is encrypted too. A command line is also shown to other local users in the process list while `zcage` runs, and is kept in the shell's history, so it is no place for a secret.
 
 **Left out.** Redacting in the collector: the helper's file would already hold the secret. Withholding part of an argument: the schema replaces a whole one, and a part shows the secret's shape. Patterns that the owner adds: more for root to read, and it can come later.
 
@@ -161,7 +161,7 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 - **The record is on disk before the answer.** If it cannot be written, the answer is `NotKept` and nothing else.
 - **A denied read says nothing about the record.** Another user's request and an unused ID take the same steps and give the same answer and record.
 - **Limits.** One request ID for each question. A command line that fitted into an order fits into an answer. After each read the connection is held for 100 ms and closed, as after a refused `result`.
-- **Published limit:** until P10, nothing limits how often a user reads, and each read makes a record.
+- **Published limit:** until [P10](zb-m1-users.md), nothing limits how often a user reads, and each read makes a record. After that, a read over the limit is refused and shows nothing.
 - **Root** is refused on this socket, so it cannot read through the collector. Root can read the key and the files, and we publish that.
 - `zcage audit read` shows the arguments through `zcage-display`, so they cannot act on the terminal ([SEC-OUT-002](../requirements.md#sec-out-002)). `--json` gives them as data.
 
@@ -173,7 +173,7 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 
 **Writing.** The collector writes the file under a temporary name, syncs it, renames it and syncs the folder. Then it writes the intent. A crash between leaves a file that no record names.
 
-**Expiry.** At its start and once an hour, the collector takes each file whose intent it got longer ago than the retention time. It reads its clock once for the round, and uses that reading for every age and as the time of every expiry record, so a step of the clock during a round cannot make a record that looks early. For each such file it writes `evidence.expired`, with the evidence ID, the intent's event ID and the retention time in days. When that is on disk, it deletes the file and syncs the folder. After a crash between the two, the next round deletes the file and writes no second record, also if the retention time was raised meanwhile. A file that no record names is deleted once it is older than the retention time. It is not deleted sooner, because after an old copy of the store was put back, it may be newer evidence.
+**Expiry.** At its start and once an hour, the collector takes each file whose intent it got longer ago than the retention time. It reads its clock once for the round, and uses that reading for every age and as the time of every expiry record, so a step of the clock during a round cannot make a record that looks early. For each such file it writes `evidence.expired`, with the evidence ID, the event ID of the record that refers to it (the intent) and the retention time in days. When that is on disk, it deletes the file and syncs the folder. After a crash between the two, the next round deletes the file and writes no second record, also if the retention time was raised meanwhile. A file that no record names is deleted once it is older than the retention time. It is not deleted sooner, because after an old copy of the store was put back, it may be newer evidence.
 
 **A wrong clock.** A clock that jumped forward would make everything old at once. So before each later round the collector compares how far its own clock has moved since the last round with the clock that nobody sets and that runs during sleep (`CLOCK_BOOTTIME`, as for grants). If its clock has gained more than an hour on that one, it expires nothing until its next start, and writes a line in the log. So a computer that only slept is not mistaken for one whose clock jumped. **Published limit:** at its start the collector has nothing to compare with, so a clock that is far ahead then deletes evidence that is not old. A step of an hour or less between two rounds is not noticed.
 
@@ -201,12 +201,13 @@ An expiry record for evidence younger than the time that it states is reported t
 `zcage.audit/v1alpha1` becomes `zcage.audit/v1` with these changes, all in one pull request.
 
 1. The version in every record, the schemas' IDs and the store's `format` file. A store of the draft version is refused. None is in use.
-2. `launch.intent`: `executable` and `arguments` go, and `command` comes: a reference to evidence. It may be absent with `capture_policy`, which leaves room for a switch. `working_directory` stays.
+2. `launch.intent`: `executable` and `arguments` go, and `command` comes: a reference to evidence. It may be absent with `capture_policy`, which leaves room for a switch. `working_directory` stays. The helper's own log, which it writes while nothing connects it to the collector, keeps no evidence, so it says `capture_policy`.
 3. A new schema for the evidence itself: the program and the arguments, in the forms that records use now. The checker's rules on arguments move to it, and still apply to `working_directory` in the record.
 4. `audit.read`: the target of a `read` is the request ID, and also the evidence ID when content was given. A new member says `given`, `expired`, `unavailable` or `nothing_recorded`, and is `not_applicable` when denied.
 5. A new event type, `evidence.expired`, from the collector. A new type alone would not need a new version.
+6. `cancellation.request`: the trigger `caller_gone`, for ZB-M3. The messages get it when something sends it.
 
-The other changes that the plan names are in the schema already: the trigger `launcher_gone` and an intent that names several decisions. So are stop requests and the cancellation triggers for output, resources and audit quota. P10's count of requests that change nothing can be a new type, which leaves the version as it is. **Before the pull request merges, cage-lead asks whether another part needs to change an existing type.**
+The other changes that the plan names are in the schema already: the trigger `launcher_gone` and an intent that names several decisions. So are stop requests and the cancellation triggers for output, resources and audit quota. [P10's count](zb-m1-users.md#the-count) of requests that change nothing is a new type, `requests.counted`, which leaves the version as it is. **Before the pull request merges, cage-lead asks whether another part needs to change an existing type.**
 
 The messages change too, with a new protocol version: redacted arguments in the intent, the `read` question and its answers, and a reason that refuses an intent for lack of evidence, `EvidenceUnavailable`.
 
@@ -221,7 +222,7 @@ The messages change too, with a new protocol version: redacted arguments in the 
 
 Decisions, refusals, outcomes, time limits and cancellations hold no content, so they are recorded as before, and running tasks can be stopped ([SEC-AUD-005](../requirements.md#sec-aud-005)). `result` and `check` are answered.
 
-**An intent sent again** is one that the collector may have. If it has, it opens the stored evidence and compares: the same is `Kept`, and another command is a conflict, as today. If it cannot open the evidence, for whatever reason (the key is gone, the file is lost or damaged, it has expired, or the setting cannot be read), it compares the clear members only. **A stored intent is never refused as `EvidenceUnavailable`.** That would tell the helper that nothing was written, and free a sequence number that is taken. **Published limit:** another command would then not be seen. Only root can send an intent.
+**An intent sent again** is one that the collector may have. If it has, it opens the stored evidence and compares: the same is `Kept`, and another command is a conflict, as today. If it cannot open the evidence, for whatever reason (the key is gone, the file is lost or damaged, it has expired, or the setting cannot be read), it compares the clear members only. If it opens the evidence and finds another command, and cannot write evidence for that one, the answer is `NotKept`. **A stored intent is never refused as `EvidenceUnavailable`.** That would tell the helper that nothing was written, and free a sequence number that is taken. **Published limit:** another command would then not be seen. Only root can send an intent.
 
 The helper's launch file holds the redacted command, readable by root alone, until the launch is over and the collector has its records.
 

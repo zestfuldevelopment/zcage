@@ -236,9 +236,10 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
         && let Some(intent) = audit.intent
     {
         let outcome = result.unwrap_or(Outcome::NotStarted);
+        let why = result.err();
         let stamp = audit.stamp();
         let kept = stamp.and_then(|stamp| {
-            let record = audit.records.outcome(stamp, intent, outcome);
+            let record = audit.records.outcome(stamp, intent, outcome, why);
             audit.keep(&record)?;
             let record = audit.records.epoch_closed(audit.stamp()?);
             audit.keep(&record)

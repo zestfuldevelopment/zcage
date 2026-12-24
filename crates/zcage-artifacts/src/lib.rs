@@ -275,6 +275,15 @@ impl List {
             if is_taken(a, a.folders[i], (a.archives.len(), 0)) {
                 return Some("a path is there twice");
             }
+            let mut j = 0;
+            while j < i {
+                if lies_at_or_below(a.folders[i], a.folders[j])
+                    || lies_at_or_below(a.folders[j], a.folders[i])
+                {
+                    return Some("a path is there twice");
+                }
+                j += 1;
+            }
             i += 1;
         }
         i = at + 1;

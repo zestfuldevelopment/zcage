@@ -213,6 +213,15 @@ fn a_message_s_command_is_checked_when_it_is_read() {
             profile: Label::new("explorer").unwrap(),
             decisions: vec![10],
             command: Redacted::of(&command),
+            limits: zcage_protocol::message::Limits {
+                cpu_thousandths: 1_000,
+                memory_bytes: 1 << 28,
+                processes: 64,
+                scratch_bytes: 1 << 26,
+                wall_ms: 60_000,
+                input_bytes: 1 << 20,
+                input_entries: 100,
+            },
         },
     };
     let bytes = audit::encode(&said).unwrap();
@@ -228,11 +237,15 @@ fn a_message_s_command_is_checked_when_it_is_read() {
     // A program that is no full path, and a NUL in an argument.
     assert!(read(&with(at(b"/probe"), b'x')).is_err());
     assert!(read(&with(at(b"kept"), 0)).is_err());
-    // The command ends the message, and its last argument is withheld: one
-    // byte that says so. No other byte means anything.
-    assert_eq!(bytes.last(), Some(&1));
-    assert!(read(&with(bytes.len() - 1, 2)).is_err());
+    // The last argument of the command is withheld: one byte that says so. No
+    // other byte means anything. The limits follow it, and end the message.
+    let marker = bytes.len() - LIMITS - 1;
+    assert_eq!(bytes[marker], 1);
+    assert!(read(&with(marker, 2)).is_err());
 }
+
+/// The bytes of the limits in a message.
+const LIMITS: usize = 4 + 8 + 4 + 8 + 4 + 8 + 4;
 
 #[test]
 fn a_long_argument_takes_little_time() {

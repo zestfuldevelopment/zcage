@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::thread;
 use std::time::{Duration, Instant};
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
 use zcage_audit_collector::service::{Limits, Sockets, UserOf, start};
 use zcage_audit_store::Store;
 use zcage_protocol::message::Label;
@@ -22,6 +23,8 @@ fn an_ended_connection_holds_no_descriptor() {
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir(&folder).unwrap();
     Store::init(&folder.join("s")).unwrap();
+    Files::init(&folder.join("ev")).unwrap();
+    Keys::init(&folder.join("keys")).unwrap();
     let helper = folder.join("h");
     let sockets = Sockets {
         helper: UnixListener::bind(&helper).unwrap(),
@@ -29,7 +32,15 @@ fn an_ended_connection_holds_no_descriptor() {
     };
     let user_of: UserOf = Box::new(|_| Ok(0));
     let host = Label::new("host-fixture").unwrap();
-    let running = start(&folder.join("s"), sockets, host, user_of, Limits::default()).unwrap();
+    let running = start(
+        &folder.join("s"),
+        Evidence::at(&folder.join("ev"), &folder.join("keys")),
+        sockets,
+        host,
+        user_of,
+        Limits::default(),
+    )
+    .unwrap();
 
     let connect = |n: u128| {
         let mut stream = UnixStream::connect(&helper).unwrap();

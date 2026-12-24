@@ -8,8 +8,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{self, Write};
 use std::time::Duration;
-use zcage_protocol::message::audit::{Argument, Redacted};
-use zcage_protocol::message::{Granted, Holder, Label, Launch, Rights};
+use zcage_protocol::message::{Granted, Holder, Label, Launch, Reason, Rights};
 
 /// The largest number that the audit format takes.
 const MAX_COUNT: u64 = (1 << 53) - 1;
@@ -161,21 +160,26 @@ impl<'a> Records<'a> {
     /// Must be on disk before the sandbox is made.
     pub fn intent(&mut self, stamp: Stamp) -> Value {
         let decisions: Vec<u128> = self.order.granted.iter().map(|g| g.event_id).collect();
-        // What runs gets the real arguments. A record never does.
-        let command = Redacted::of(&self.order.command);
-        let arguments = command.arguments();
-        let vector: Vec<Value> = arguments.iter().map(argument).collect();
-        let native = |text| seen(json!({ "convention": "posix", "string": utf8(text) }));
-        let executable = match &arguments[0] {
-            Argument::Given(path) => native(path),
-            Argument::Withheld => absent("redacted"),
-        };
+        // The helper keeps no evidence, so its own record names no command
+        // (SEC-AUD-006).
+        let limits: serde_json::Map<String, Value> = self
+            .order
+            .limits
+            .named()
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), json!(value)))
+            .collect();
         let body = json!({
             "authorization_event_ids": seen(decisions.iter().map(|&d| uuid(d)).collect::<Vec<_>>()),
             "profile": seen(self.order.profile.as_str()),
-            "executable": executable,
-            "arguments": seen(json!({ "convention": "posix", "vector": vector })),
-            "working_directory": native("/"),
+            "command": absent("capture_policy"),
+            // Nothing tells which image of the reviewed list the sandbox has.
+            "root_image": absent("not_observed"),
+            "limits": seen(json!(limits)),
+            "working_directory": seen(json!({
+                "convention": "posix",
+                "string": { "encoding": "utf8", "data": "/" },
+            })),
             "guest_visibility": seen("entry_command_only"),
         });
         let mut record = self.envelope(stamp, "launch.intent", "intent", body);
@@ -198,10 +202,23 @@ impl<'a> Records<'a> {
     }
 
     /// Closes the intent. A status that was not seen is never a success.
-    pub fn outcome(&mut self, stamp: Stamp, intent: u128, outcome: Outcome) -> Value {
+    /// `why` is the reason that it did not start, if it did not.
+    pub fn outcome(
+        &mut self,
+        stamp: Stamp,
+        intent: u128,
+        outcome: Outcome,
+        why: Option<Reason>,
+    ) -> Value {
         let lost = || absent("not_observed");
         let unused = || absent("not_applicable");
         let link = |id: Option<u128>| id.map_or_else(|| absent("unknown"), |id| seen(uuid(id)));
+        let detail = match outcome {
+            Outcome::NotStarted => why.map_or_else(lost, |why| seen(why.name())),
+            Outcome::TimeLimit { .. } => seen("wall_ms"),
+            Outcome::Exited { .. } | Outcome::Signalled { .. } => unused(),
+            Outcome::Unknown { .. } | Outcome::Unresolved { .. } => lost(),
+        };
         let (result, status, cause, cancellation) = match outcome {
             Outcome::NotStarted => ("not_started", unused(), seen("setup_failed"), unused()),
             Outcome::Exited { code, .. } => (
@@ -256,6 +273,7 @@ impl<'a> Records<'a> {
             "result": seen(result),
             "exit_status": status,
             "cause": cause,
+            "detail": detail,
             "cancellation_event_id": cancellation,
             "started_at": started_at,
             "ended_at": ended_at,
@@ -286,7 +304,7 @@ impl<'a> Records<'a> {
         self.sequence += 1;
         let at = utc(stamp.at);
         json!({
-            "schema_version": "zcage.audit/v1alpha1",
+            "schema_version": "zcage.audit/v1",
             "event_id": uuid(stamp.event_id),
             "event_type": kind,
             "phase": phase,
@@ -370,21 +388,6 @@ fn no_statements() -> Value {
 fn names(rights: Rights) -> Vec<&'static str> {
     let named = [(rights.read, "read"), (rights.write, "write")];
     named.iter().filter(|r| r.0).map(|r| r.1).collect()
-}
-
-/// An argument as the schema holds it. A withheld one keeps its place, and
-/// neither its length nor a digest of it is recorded.
-fn argument(argument: &Argument) -> Value {
-    match argument {
-        Argument::Given(text) => utf8(text),
-        Argument::Withheld => {
-            json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" })
-        }
-    }
-}
-
-fn utf8(text: &str) -> Value {
-    json!({ "encoding": "utf8", "data": text })
 }
 
 fn id(raw: u128) -> String {

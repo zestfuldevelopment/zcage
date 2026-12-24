@@ -14,7 +14,7 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::time::Duration;
 use zcage_helper::records::{Outcome, Producer, Records, Stamp, append};
-use zcage_protocol::message::Launch;
+use zcage_protocol::message::{Launch, Reason};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
 const INTENT: u128 = 0x102;
@@ -98,7 +98,9 @@ fn all() -> Vec<(&'static str, Value)> {
         ("unresolved-after-limit", unresolved(Some(LIMIT))),
     ];
     for (name, outcome) in ends {
-        all.push((name, r.outcome(stamp(0x104, 24), INTENT, outcome)));
+        // Why, for the one that did not start.
+        let why = matches!(outcome, Outcome::NotStarted).then_some(Reason::SandboxFailed);
+        all.push((name, r.outcome(stamp(0x104, 24), INTENT, outcome, why)));
     }
     all.push(("epoch-closed", r.epoch_closed(stamp(0x111, 25))));
     all
@@ -198,15 +200,15 @@ fn several_inputs_have_a_decision_each_and_one_intent() {
 }
 
 #[test]
-fn an_argument_that_looks_like_a_credential_is_not_in_the_record() {
+fn no_argument_is_in_the_record() {
     let mut order = order();
-    order.command = common::command(&["/probe", "--token", "made-up-value", "kept"]);
+    order.command = common::command(&["/made-up-program", "--token", "made-up-value", "kept"]);
     let intent = records(&order).intent(stamp(INTENT, 2));
-    let vector = &intent["body"]["arguments"]["value"]["vector"];
-    let withheld = json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" });
-    assert_eq!(vector[2], withheld);
-    assert_eq!(vector[3], json!({ "encoding": "utf8", "data": "kept" }));
-    assert!(!intent.to_string().contains("made-up-value"));
+    let none = json!({ "status": "absent", "reason": "capture_policy" });
+    assert_eq!(intent["body"]["command"], none);
+    for argument in ["/made-up-program", "--token", "made-up-value", "kept"] {
+        assert!(!intent.to_string().contains(argument), "{argument}");
+    }
 }
 
 #[test]
@@ -217,9 +219,10 @@ fn a_record_is_one_line_at_the_end() {
         .append(true)
         .open(&path)
         .unwrap();
-    let mut order = order();
-    order.command = common::command(&["/probe", "line\nbreak"]);
-    let intent = records(&order).intent(stamp(INTENT, 2));
+    let order = order();
+    let mut intent = records(&order).intent(stamp(INTENT, 2));
+    // Text with a newline in it stays on the line.
+    intent["body"]["profile"]["value"] = json!("line\nbreak");
     append(&mut log, &intent).unwrap();
     append(&mut log, &json!({ "second": true })).unwrap();
     let text = fs::read_to_string(&path).unwrap();
