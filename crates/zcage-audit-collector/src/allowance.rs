@@ -402,6 +402,17 @@ mod tests {
         assert_eq!(ledger.room(1002, Need::Session, at(33), 7), Ok(()));
     }
 
+    /// The date is only for the record of a count. A jump of it ends no limit.
+    #[test]
+    fn a_jump_of_the_date_ends_no_limit() {
+        const YEAR: u64 = 366 * 86_400;
+        let mut ledger = Ledger::new(SIZES);
+        ledger.member(1001, at(0)).launches = Balance::of(0, at(0));
+        for day in [2 * YEAR, 3 * YEAR, YEAR, 0] {
+            assert_eq!(ledger.room(1001, Need::Session, at(0), day), Err(30));
+        }
+    }
+
     #[test]
     fn what_was_lost_is_taken_to_be_used_up() {
         let mut ledger = Ledger::new(SIZES);

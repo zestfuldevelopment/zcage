@@ -7,7 +7,6 @@
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
-#[allow(dead_code)]
 mod allowance;
 #[cfg(unix)]
 mod answers;
@@ -26,3 +25,5 @@ pub mod service;
 pub mod setting;
 #[cfg(unix)]
 mod turns;
+#[cfg(unix)]
+pub mod usage;

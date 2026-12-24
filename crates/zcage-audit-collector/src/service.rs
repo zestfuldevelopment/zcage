@@ -9,6 +9,7 @@
 //! work. Nothing is read from a connection until the user behind it is known to
 //! be one that its socket takes.
 
+use crate::allowance::{self, Counted, Need};
 use crate::answers::Answers;
 use crate::commands::{Commands, Intent, evidence_text, number};
 use crate::evidence::{Bound, Evidence};
@@ -16,6 +17,7 @@ use crate::grants::Grants;
 use crate::random;
 use crate::records::{self, Own, Received, Socket, admit, record, uuid};
 use crate::turns::{Turn, Turns, Who};
+use crate::usage::{Account, Allowances};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -97,6 +99,8 @@ pub fn user_of(peer: &UnixStream) -> io::Result<u32> {
 pub struct Running {
     shared: Arc<Shared>,
     accepting: JoinHandle<()>,
+    /// Writes the file of usage and the daily counts, if there are allowances.
+    keeping: Option<JoinHandle<()>>,
     /// What the store held at the start. `None` if it could not be understood,
     /// and then nothing is written and every message is refused.
     pub found: Option<Report>,
@@ -126,6 +130,8 @@ struct Writer {
     grants: Grants,
     answers: Answers,
     commands: Commands,
+    /// `None`: there is no limit on what a member has recorded.
+    account: Option<Account>,
 }
 
 /// Opens the store, writes the start of the collector's session and takes
@@ -144,6 +150,26 @@ pub fn start(
     user_of: UserOf,
     limits: Limits,
 ) -> Result<Running, Error> {
+    start_limited(store, evidence, sockets, host, user_of, limits, None)
+}
+
+/// As [`start`], with each member's allowances if they are given (SEC-RES-004).
+/// **The program gives none yet:** nothing makes the folder of the file, and
+/// nothing reads the store's size and the group (ZCAG-84).
+pub fn start_limited(
+    store: &Path,
+    evidence: Evidence,
+    sockets: Sockets,
+    host: Label,
+    user_of: UserOf,
+    limits: Limits,
+    allowances: Option<Allowances>,
+) -> Result<Running, Error> {
+    // A store that is not understood is refused below.
+    let mut account = allowances.and_then(|allowances| {
+        let id = zcage_audit_store::identity(store).ok()?;
+        Some(Account::open(allowances, u128::from_be_bytes(id)))
+    });
     let mut answers = Answers::default();
     let mut commands = Commands::default();
     let mut intents = Vec::new();
@@ -152,6 +178,11 @@ pub fn start(
         if let Ok(record) = serde_json::from_slice::<Value>(record) {
             answers.note(sender, &record);
             commands.note(sender, &record);
+            if let Some((account, through)) = &mut account {
+                let position = record["ingestion"]["log_position"].as_u64();
+                let charged = position.is_none_or(|position| position > *through);
+                account.note(sender, &record, charged);
+            }
             let id = record["event_id"].as_str();
             if let (Some(says), Some(id)) = (zcage_audit_store::referred(&record), id) {
                 intents.push((sender, id.to_owned(), says));
@@ -171,6 +202,7 @@ pub fn start(
                 grants: Grants::default(),
                 answers,
                 commands,
+                account: account.map(|(account, _)| account),
             };
             let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
             let previous = latest.and_then(|s| {
@@ -185,6 +217,8 @@ pub fn start(
     };
     sockets.helper.set_nonblocking(true)?;
     sockets.launcher.set_nonblocking(true)?;
+    let keeps = writer.as_ref().and_then(|w| w.account.as_ref());
+    let keeps = keeps.map(|account| (account.folder(), account.every()));
     let shared = Arc::new(Shared {
         writer: Turns::new(writer),
         stopping: AtomicBool::new(false),
@@ -193,6 +227,14 @@ pub fn start(
         host,
         limits,
     });
+    let keeping = keeps
+        .map(|(folder, every)| {
+            let shared = shared.clone();
+            thread::Builder::new()
+                .name("usage".into())
+                .spawn(move || keep_usage(&shared, &folder, every))
+        })
+        .transpose()?;
     let accepting = thread::Builder::new().name("accept".into()).spawn({
         let shared = shared.clone();
         move || accept(&shared, &sockets, &user_of)
@@ -200,6 +242,7 @@ pub fn start(
     Ok(Running {
         shared,
         accepting,
+        keeping,
         found,
         held,
     })
@@ -221,11 +264,25 @@ impl Running {
         if self.accepting.join().is_err() {
             return Err(io::Error::other("a thread of the collector failed").into());
         }
+        if let Some(keeping) = self.keeping {
+            keeping.thread().unpark();
+            if keeping.join().is_err() {
+                return Err(io::Error::other("a thread of the collector failed").into());
+            }
+        }
         // Every connection has ended, so nobody waits.
-        match self.shared.writer.take(Who::End).as_mut() {
+        let mut writer = self.shared.writer.take(Who::End);
+        let closed = match writer.as_mut() {
             Some(writer) => writer.own(|own| own.closed()),
             None => Ok(()),
+        };
+        let account = writer.as_ref().and_then(|w| w.account.as_ref());
+        let folder = account.map(Account::folder);
+        drop(writer);
+        if let Some(folder) = folder {
+            save(&self.shared, &folder);
         }
+        closed
     }
 }
 
@@ -248,9 +305,73 @@ impl Writer {
             at: now(),
             log_position: self.store.next_position(),
         };
-        self.store.append(self.user, &build(&own))?;
+        let record = build(&own);
+        self.store.append(self.user, &record)?;
         self.sequence += 1;
+        if let Some(account) = &mut self.account {
+            account.note(self.user, &record, true);
+        }
         Ok(())
+    }
+}
+
+/// Now and then, until the stop: one record for each count that is a day old,
+/// and the file of usage.
+fn keep_usage(shared: &Shared, folder: &Path, every: Duration) {
+    let mut last = Instant::now();
+    while !shared.stopping.load(Ordering::SeqCst) {
+        let remains = every.saturating_sub(last.elapsed());
+        if !remains.is_zero() {
+            thread::park_timeout(remains.min(Duration::from_millis(100)));
+            continue;
+        }
+        write_counts(shared);
+        save(shared, folder);
+        last = Instant::now();
+    }
+}
+
+fn write_counts(shared: &Shared) {
+    let mut turn = shared.writer.take(Who::Member(None));
+    let Some(writer) = turn.as_mut() else {
+        return;
+    };
+    let due = writer.account.as_ref().map(Account::due);
+    for (user, counted, since) in due.unwrap_or_default() {
+        let Counted {
+            launches,
+            results,
+            reads,
+        } = counted;
+        // It stays in the file until a record has it.
+        if let Err(e) = writer.own(|own| own.counted(user, since, launches, results, reads)) {
+            eprintln!("a count of refused requests was not recorded: {e}");
+            let stopped = writer.store.stopped();
+            shared.stopped.store(stopped, Ordering::SeqCst);
+            return;
+        }
+    }
+}
+
+/// The picture is taken at a turn of its own and written after it.
+fn save(shared: &Shared, folder: &Path) {
+    let picture = shared
+        .writer
+        .take(Who::Member(None))
+        .as_mut()
+        .and_then(|writer| {
+            let through = writer.store.next_position().saturating_sub(1);
+            writer.account.as_mut()?.picture(through)
+        });
+    let Some(picture) = picture else {
+        return;
+    };
+    if let Err(e) = Account::save(folder, &picture) {
+        eprintln!("the file of usage was not written: {e}");
+        let mut turn = shared.writer.take(Who::Member(None));
+        if let Some(account) = turn.as_mut().and_then(|w| w.account.as_mut()) {
+            account.not_saved();
+        }
     }
 }
 
@@ -390,11 +511,17 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
         let mut pause = None;
         // A refused question ends its connection.
         let (answer, more) = match read_sent(&mut message) {
-            Ok(Sent::Record(said)) => (encode_answer(keep(shared, socket, user, &said)), true),
+            Ok(Sent::Record(said)) => {
+                let answer = keep(shared, socket, user, &said);
+                // As after a refused question.
+                let over = matches!(answer, Answer::Refused(Why::OverLimit(_)));
+                pause = over.then_some(shared.limits.refused);
+                (encode_answer(answer), !over)
+            }
             Ok(Sent::Result(request)) => {
                 let found = result(shared, socket, user, request);
                 // Either a record was written or one was tried.
-                let cost = matches!(found, Err(Why::NoResult | Why::NotKept));
+                let cost = matches!(found, Err(Why::NoResult | Why::NotKept | Why::OverLimit(_)));
                 pause = cost.then_some(shared.limits.refused);
                 (encode_reply(found), found.is_ok())
             }
@@ -407,7 +534,10 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
                 let shown = read(shared, socket, user, request);
                 // Each read ends its connection, and one that was recorded or
                 // tried holds it first.
-                let cost = matches!(shown, Ok(_) | Err(Why::NoResult | Why::NotKept));
+                let cost = matches!(
+                    shown,
+                    Ok(_) | Err(Why::NoResult | Why::NotKept | Why::OverLimit(_))
+                );
                 pause = cost.then_some(shared.limits.refused);
                 let reply = encode_shown(shown.as_ref().map_err(|&why| why));
                 if let Ok(content) = shown {
@@ -485,12 +615,19 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         grants,
         answers,
         commands,
+        account,
         ..
     } = writer;
     let allows = |grants: &Grants, store: &Store| {
         let disputed = |user, decision| store.disputed(user, &uuid(decision));
         grants.allow(&said.event, now_ms, uptime(), disputed)
     };
+    // What a member has left is asked only of what would be new, so what is
+    // stored is acknowledged whatever is left.
+    let mut unasked = account
+        .as_ref()
+        .and_then(|account| asks(account, socket, sender, said, record.to_string().len()));
+    let mut over = None;
     // The record of an intent names its evidence, which is on disk first.
     if let Event::Intent {
         launch, command, ..
@@ -519,6 +656,12 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
                 if !allows(grants, store) {
                     return Answer::Refused(Why::NotDecided);
                 }
+                // Before the evidence, so that nothing is written.
+                if let (Some(account), Some((user, need))) = (account.as_mut(), unasked.take())
+                    && let Err(why) = account.room(user, need)
+                {
+                    return Answer::Refused(why);
+                }
                 let written = shared.evidence.keep(of.store, of.intent, of.user, &content);
                 match written {
                     Ok(w) => records::reference(of.store, w.evidence, &w.digest, w.size, command),
@@ -536,7 +679,21 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         };
         record["body"]["command"] = member;
     }
-    match store.append_if(sender, &record, |store| allows(grants, store)) {
+    let appended = store.append_if(sender, &record, |store| {
+        if !allows(grants, store) {
+            return false;
+        }
+        if let (Some(account), Some((user, need))) = (account.as_mut(), unasked) {
+            over = account.room(user, need).err();
+        }
+        over.is_none()
+    });
+    if let Ok(Appended::Stored(_) | Appended::Conflicting(_)) = appended
+        && let Some(account) = account
+    {
+        account.note(sender, &record, true);
+    }
+    match appended {
         Ok(Appended::Stored(_)) => {
             answers.note(sender, &record);
             commands.note(sender, &record);
@@ -552,11 +709,41 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
             commands.note(sender, &record);
             Answer::Conflicting
         }
-        Ok(Appended::Refused) => Answer::Refused(Why::NotDecided),
+        Ok(Appended::Refused) => Answer::Refused(over.unwrap_or(Why::NotDecided)),
         Err(_) => {
             shared.stopped.store(store.stopped(), Ordering::SeqCst);
             Answer::Refused(Why::NotKept)
         }
+    }
+}
+
+/// What `said` asks of a member's allowance before it is written. `None`: it is
+/// always taken. That is every end, everything of a launch after its intent, and
+/// what the helper records without naming a member.
+fn asks(
+    account: &Account,
+    socket: Socket,
+    sender: u32,
+    said: &Said,
+    length: usize,
+) -> Option<(u32, Need)> {
+    let launch = Need::Launch(allowance::charge(length));
+    match (&said.event, socket) {
+        (
+            Event::Intent {
+                launch, command, ..
+            },
+            Socket::Helper,
+        ) => {
+            let evidence = evidence_text(command).len();
+            let cost = allowance::intent(length, evidence as u64);
+            Some((launch.caller, Need::Launch(cost)))
+        }
+        (_, Socket::Helper) => None,
+        (Event::SessionStarted, Socket::Launcher) => Some((sender, Need::Session)),
+        // Its start paid for it, once.
+        (Event::SessionClosed, Socket::Launcher) if account.is_paid(sender, said.epoch) => None,
+        (_, Socket::Launcher) => Some((sender, launch)),
     }
 }
 
@@ -630,6 +817,10 @@ fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<F
     if let Some(found) = writer.answers.result(user, request) {
         return Ok(found);
     }
+    // Another's ID and an unused one alike.
+    if let Some(account) = &mut writer.account {
+        account.room(user, Need::Result)?;
+    }
     match writer.own(|own| own.read_refused(user, request)) {
         Ok(()) => Err(Why::NoResult),
         Err(_) => {
@@ -646,6 +837,10 @@ fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<F
 fn read(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Content, Why> {
     let mut writer = shared.writer(Who::Member(Some(user)))?;
     let writer = asked(shared, socket, &mut writer)?;
+    // Before anything is looked up: nothing is shown without a record.
+    if let Some(account) = &mut writer.account {
+        account.room(user, Need::Read)?;
+    }
     let (content, what) = match writer.answers.result(user, request) {
         None => (None, records::Shown::Denied),
         Some(_) => {
