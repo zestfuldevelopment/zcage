@@ -28,7 +28,7 @@ use zcage_sandbox_tests::trace::{Controls, Task, Trace};
 pub type Outcome<T> = Result<T, String>;
 
 pub const INSTALLED: &str = "/opt/zcage";
-const HELPER: &str = "/opt/zcage/zcage-helper";
+const HELPER: &str = zcage_helper::units::PROGRAM;
 /// Only root can change this folder, as the helper asks.
 pub const MEETING: &str = "/run/zcage-tests";
 const GROUPS: &str = "/sys/fs/cgroup/zcage";

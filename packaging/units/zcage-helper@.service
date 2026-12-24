@@ -6,8 +6,8 @@ CollectMode=inactive-or-failed
 Type=notify
 # No program that the helper starts can report for it.
 NotifyAccess=main
-ExecStart=/opt/zcage/own/zcage-helper
-ExecStopPost=/opt/zcage/own/zcage-helper settle
+ExecStart=/opt/zcage/zcage-helper
+ExecStopPost=/opt/zcage/zcage-helper settle
 Slice=zcage.slice
 
 # The connection is the only handle that comes from outside.

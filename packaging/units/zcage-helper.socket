@@ -1,8 +1,13 @@
 [Unit]
 Description=Where zcage asks for a sandbox
+# By default, a socket comes before `sockets.target` and each service after it. This one
+# comes after a service, so at boot each would wait for the other.
+DefaultDependencies=no
 # What a restart interrupted is settled first.
-Requires=zcage-recover.service
-After=zcage-recover.service
+Requires=zcage-recover.service sysinit.target
+After=zcage-recover.service sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
 
 [Socket]
 ListenStream=/run/zcage/helper.sock
@@ -15,4 +20,4 @@ MaxConnections=64
 TriggerLimitIntervalSec=0
 
 [Install]
-WantedBy=sockets.target
+WantedBy=multi-user.target

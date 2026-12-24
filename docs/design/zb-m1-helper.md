@@ -26,7 +26,7 @@ The installer starts these in this order, and later the boot does. A connection 
 | `zcage-audit.service` | The collector. `Restart=no`, and `Sockets=` with both of its sockets |
 | Two socket units of the collector, one for the helper and one for the launcher | Each has `BindsTo=zcage-audit.service`, so it ends whenever the collector does |
 | `zcage-recover.service` | Runs after the collector and before the socket. It settles what a restart interrupted and delivers records that were not acknowledged |
-| `zcage-helper.socket` | `/run/zcage/helper.sock`, `root:zcage`, mode 0660, `Accept=yes`, `MaxConnections=64`, `TriggerLimitIntervalSec=0` |
+| `zcage-helper.socket` | `/run/zcage/helper.sock`, `root:zcage`, mode 0660, `Accept=yes`, `MaxConnections=64`, `TriggerLimitIntervalSec=0`, `DefaultDependencies=no`, wanted by `multi-user.target` |
 | `zcage-helper@.service` | One for each connection |
 
 **No launch starts the collector.** A helper that cannot reach it refuses. A collector that has stopped for good, for example after a failed sync, must not come back because somebody connects.
@@ -36,6 +36,8 @@ The installer starts these in this order, and later the boot does. A connection 
 - **Starting one of these sockets starts the collector** (seen). So no other unit may want or require them or the collector: not the helper's socket, not `zcage-recover.service` and no launch. These have only an order, `After=`. Only the installer and the boot start the collector, or an administrator.
 
 **`zcage-recover.service` runs at every start of the collector.** The collector's unit wants it, and it is a `oneshot` without `RemainAfterExit=yes`. With that setting it would count as running, and a second start would do nothing. Seen: it ran again when the collector was started again. The socket requires it, so it also runs at each start of the socket, and the socket did not start after it had failed (both seen). Running it twice changes nothing.
+
+**The socket has no default dependencies.** By default a socket comes before `sockets.target`, and a service after it. Our socket comes after a service, so each would wait for the other, and systemd would leave something out at boot, perhaps every socket of the computer. `systemd-analyze verify` found this cycle, and finds none in the units as they are now. A test asks it both. So the socket names what it still needs itself: `sysinit.target` before it, and its end at a shutdown.
 
 `TriggerLimitIntervalSec=0`: by default, 200 starts in 2 seconds make the socket fail for good (read). One member could then stop zcage for everybody.
 
@@ -353,7 +355,8 @@ The plan's text changes with the part that each of these belongs to.
 - `useradd` with a set count of IDs.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
-- The unit files as system units. With a user's systemd they were tried with a stand-in for the helper that starts one `sleep`: a clean end, a kill, a helper that hangs, and two connections at once. For that, the owner of the socket and `zcage-recover.service` were taken out, and the watchdog's time was 2 seconds.
+- The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it, with a stand-in for `zcage-recover.service`.
+- The unit files as system units. With a user's systemd they were tried with a stand-in for the helper that starts one `sleep`: a clean end, a kill, a helper that hangs, and two connections at once. For that, the owner of the socket, `zcage-recover.service` and `sysinit.target` were taken out, and the watchdog's time was 2 seconds.
 - The numbers in the table of planned limits.
 
 **A limit of every such file:** after a failed sync, `settle` may read an entry from memory that never reached the disk. If the machine then dies too, the file can be damaged, or another last word can follow under the same number. Nothing can rule that out.
