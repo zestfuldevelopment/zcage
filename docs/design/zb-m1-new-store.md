@@ -193,7 +193,7 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 
 **This command is needed most when the disk is full, and a new store wants 128 MiB,** two segments that are allocated whole.
 
-**The command works it out before it changes anything:** what is free for the collector's user, and what the old store could give back, against what the new store needs. That is 128 MiB and one more for the first records. Only sizes are read for this, so it works with a broken store as well.
+**The command works it out before it changes anything:** what is free for the collector's user, and what the old store could give back, against what the new store needs. That is 128 MiB and one more for the first records. Only sizes are read for this, so it works with a broken store as well. If the old `audit` is missing, or the collector's user can't open it, the old store counts as giving back 0, and that is an answer like any other. Otherwise such a store could never be replaced.
 
 The old store can give back the segment that was kept ready, which is empty, and the space behind the end of the last one, except for 64 KiB for its last records. **That is between 64 and 128 MiB** if a segment is kept ready, and no byte of a record changes.
 
@@ -268,6 +268,12 @@ If the renaming fails, the store is still there as before, and the command says 
 - `remove-store` with the store in use, an unknown name, a path and a link as its name.
 - **Space:** enough, enough only with what the old store gives back, and one byte too little. In the last case nothing has changed, and the old store has its segment ready. Also with space that disappears between the two looks and after the second.
 - **A unit that doesn't start,** each of them, after the swap and after a failure before it. `begun` is there, the unit is named, and the command goes on once it can start.
+
+**With the collector's real program,** as part b:
+
+- `space` with an `audit` that is missing, and with one that its user can't open: it answers, and counts 0 for the old store.
+- `next` with `broken` and the same two: it makes the new store, although there is nothing it could read or lock.
+- `about` with the store in use, while the collector writes to it.
 
 **On a real machine only:**
 
