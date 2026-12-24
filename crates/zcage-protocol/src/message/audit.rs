@@ -30,6 +30,8 @@ const WORKLOAD_STARTED: u8 = 5;
 const DECISION: u8 = 6;
 const REFUSAL: u8 = 7;
 const INTENT: u8 = 8;
+const ASK_RESULT: u8 = 9;
+const ASK_CHECK: u8 = 10;
 
 /// The most decisions that one intent names, one for each input.
 pub const DECISIONS_MAX: usize = 64;
@@ -37,6 +39,11 @@ pub const DECISIONS_MAX: usize = 64;
 const KEPT: u8 = 1;
 const CONFLICTING: u8 = 2;
 const REFUSED: u8 = 3;
+const STANDING: u8 = 4;
+const CHECKED: u8 = 5;
+
+/// The most sessions that the reply to a check lists.
+pub const LISTED_MAX: usize = 64;
 
 /// One event of the sender's session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -274,9 +281,23 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
     out.framed()
 }
 
-/// Reads one message. Anything that [`encode`] would not write is refused.
+/// Reads one record. Anything that [`encode`] would not write is refused, and so
+/// is a question.
 pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
+    match read_sent(from)? {
+        Sent::Record(said) => Ok(*said),
+        Sent::Result(_) | Sent::Check => Err(Unread::Invalid),
+    }
+}
+
+/// Reads one record or question, as the collector does.
+pub fn read_sent(from: &mut impl Read) -> Result<Sent, Unread> {
     let body = read_message(from)?;
+    match body.first() {
+        Some(&ASK_RESULT) => return decode(&body, |_, f| f.id().map(Sent::Result)),
+        Some(&ASK_CHECK) => return decode(&body, |_, _| Some(Sent::Check)),
+        _ => {}
+    }
     let said = decode(&body, |kind, f| {
         let event_id = f.id()?;
         let epoch = f.id()?;
@@ -317,7 +338,8 @@ pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
             event,
         })
     })?;
-    said.is_sound().then_some(said).ok_or(Unread::Invalid)
+    let record = said.is_sound().then(|| Sent::Record(Box::new(said)));
+    record.ok_or(Unread::Invalid)
 }
 
 /// What the collector says to each message.
@@ -361,10 +383,13 @@ pub enum Why {
     /// Nothing of the intent was written. So its sequence number is free, and
     /// the sender's next message uses it.
     NotDecided,
+    /// Of a read: the collector has nothing of the asker's under this request
+    /// ID. It says the same whether or not another user has something there.
+    NoResult,
 }
 
 /// In the order of their codes, from 1.
-const WHY: [Why; 9] = [
+const WHY: [Why; 10] = [
     Why::NotRoot,
     Why::Root,
     Why::WrongSocket,
@@ -374,7 +399,245 @@ const WHY: [Why; 9] = [
     Why::NotKept,
     Why::Stopping,
     Why::NotDecided,
+    Why::NoResult,
 ];
+
+/// How far the store shows one of the asker's own launches to have got. It says
+/// no more than the records do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// A refusal is stored, and nothing from the helper.
+    Refused,
+    /// Decisions are stored, and no refusal or anything from the helper.
+    Decided,
+    /// The helper has spoken of it, and no outcome is stored. It may still run,
+    /// or how it ended has not arrived.
+    NoOutcome,
+    /// The stored outcomes contradict each other.
+    Disputed,
+    /// The outcomes, as the helper recorded them.
+    NotStarted,
+    Exited(u8),
+    Signalled(u8),
+    TimeLimit,
+    EndUnknown,
+    Unresolved,
+}
+
+impl Standing {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Standing::Refused => vec![1],
+            Standing::Decided => vec![2],
+            Standing::NoOutcome => vec![3],
+            Standing::Disputed => vec![4],
+            Standing::NotStarted => vec![5],
+            Standing::Exited(code) => vec![6, code],
+            Standing::Signalled(signal) => vec![7, signal],
+            Standing::TimeLimit => vec![8],
+            Standing::EndUnknown => vec![9],
+            Standing::Unresolved => vec![10],
+        }
+    }
+
+    fn from(f: &mut Fields) -> Option<Standing> {
+        Some(match f.byte()? {
+            1 => Standing::Refused,
+            2 => Standing::Decided,
+            3 => Standing::NoOutcome,
+            4 => Standing::Disputed,
+            5 => Standing::NotStarted,
+            6 => Standing::Exited(f.byte()?),
+            7 => Standing::Signalled(f.byte()?),
+            8 => Standing::TimeLimit,
+            9 => Standing::EndUnknown,
+            10 => Standing::Unresolved,
+            _ => return None,
+        })
+    }
+}
+
+/// How whole a session is, as far as the store shows. A later one in this list
+/// says more against it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum State {
+    /// It has its end, nothing is missing or in question, and every intent in it
+    /// has an outcome.
+    Complete,
+    /// An intent in it has no outcome.
+    Open,
+    /// It has no end. It may still run, or its end is lost.
+    NoEnd,
+    /// A record is missing from it, comes after its end, shares its place in
+    /// the session, or shares its event ID with another.
+    Damaged,
+}
+
+/// In the order of their codes, from 1.
+const STATE: [State; 4] = [State::Complete, State::Open, State::NoEnd, State::Damaged];
+
+fn state(f: &mut Fields) -> Option<State> {
+    STATE.get(usize::from(f.byte()?).checked_sub(1)?).copied()
+}
+
+/// What the store shows of one of the asker's requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub standing: Standing,
+    /// The least whole of the sessions that hold its records.
+    pub session: State,
+}
+
+impl Found {
+    /// Only an exit code of 0, from sessions that are complete.
+    pub fn succeeded(self) -> bool {
+        self.standing == Standing::Exited(0) && self.session == State::Complete
+    }
+}
+
+/// One session that holds records of the asker's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub epoch: u128,
+    /// The helper's session of one of the asker's launches, not the launcher's.
+    pub helpers: bool,
+    pub state: State,
+}
+
+/// The reply to a check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// When the collector opened the store, it showed that something that had
+    /// been in it may be gone. A session that is gone whole is not listed.
+    pub lost: bool,
+    /// How many sessions the asker has.
+    pub sessions: u32,
+    /// And how many of them are not complete.
+    pub incomplete: u32,
+    /// At most [`LISTED_MAX`]: those that are not complete first, and each
+    /// kind with the newest first.
+    pub listed: Vec<Listed>,
+}
+
+/// What a producer sends: a record of its own, or a question. Only the
+/// launcher's socket is asked. Who asks is the kernel's word, so a question
+/// names no user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sent {
+    Record(Box<Said>),
+    /// How did the request with this ID end?
+    Result(u128),
+    /// Which of the asker's sessions are complete?
+    Check,
+}
+
+/// The question of a result, its length included.
+pub fn encode_question(request_id: u128) -> Vec<u8> {
+    let mut message = vec![0, 0, 0, 17, ASK_RESULT];
+    message.extend(request_id.to_be_bytes());
+    message
+}
+
+/// The question of a check, its length included.
+pub fn encode_check() -> Vec<u8> {
+    vec![0, 0, 0, 1, ASK_CHECK]
+}
+
+fn framed(kind: u8, body: &[u8]) -> Vec<u8> {
+    // A reply is far shorter than a message may be.
+    let mut message = (body.len() as u32 + 1).to_be_bytes().to_vec();
+    message.push(kind);
+    message.extend(body);
+    message
+}
+
+/// The whole reply to the question of a result, its length included.
+pub fn encode_reply(reply: Result<Found, Why>) -> Vec<u8> {
+    match reply {
+        Err(why) => encode_answer(Answer::Refused(why)),
+        Ok(found) => {
+            let mut body = found.standing.bytes();
+            body.push(found.session as u8 + 1);
+            framed(STANDING, &body)
+        }
+    }
+}
+
+/// The whole reply to the question of a check, its length included.
+pub fn encode_checked(reply: Result<&Checked, Why>) -> Vec<u8> {
+    match reply {
+        Err(why) => encode_answer(Answer::Refused(why)),
+        Ok(checked) => {
+            let listed = &checked.listed[..checked.listed.len().min(LISTED_MAX)];
+            let mut body = vec![u8::from(checked.lost)];
+            body.extend(checked.sessions.to_be_bytes());
+            body.extend(checked.incomplete.to_be_bytes());
+            body.push(listed.len() as u8);
+            for session in listed {
+                body.extend(session.epoch.to_be_bytes());
+                body.push(u8::from(session.helpers));
+                body.push(session.state as u8 + 1);
+            }
+            framed(CHECKED, &body)
+        }
+    }
+}
+
+fn why(f: &mut Fields) -> Option<Why> {
+    WHY.get(usize::from(f.byte()?).checked_sub(1)?).copied()
+}
+
+fn flag(f: &mut Fields) -> Option<bool> {
+    match f.byte()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+pub fn read_reply(from: &mut impl Read) -> Result<Result<Found, Why>, Unread> {
+    let body = read_message(from)?;
+    decode(&body, |kind, f| match kind {
+        STANDING => Some(Ok(Found {
+            standing: Standing::from(f)?,
+            session: state(f)?,
+        })),
+        REFUSED => why(f).map(Err),
+        _ => None,
+    })
+}
+
+pub fn read_checked(from: &mut impl Read) -> Result<Result<Checked, Why>, Unread> {
+    let body = read_message(from)?;
+    decode(&body, |kind, f| match kind {
+        CHECKED => {
+            let lost = flag(f)?;
+            let sessions = u32::from_be_bytes([f.byte()?, f.byte()?, f.byte()?, f.byte()?]);
+            let incomplete = u32::from_be_bytes([f.byte()?, f.byte()?, f.byte()?, f.byte()?]);
+            let count = usize::from(f.byte()?);
+            if count > LISTED_MAX || incomplete > sessions {
+                return None;
+            }
+            let listed = (0..count)
+                .map(|_| {
+                    Some(Listed {
+                        epoch: f.id()?,
+                        helpers: flag(f)?,
+                        state: state(f)?,
+                    })
+                })
+                .collect::<Option<_>>()?;
+            Some(Ok(Checked {
+                lost,
+                sessions,
+                incomplete,
+                listed,
+            }))
+        }
+        REFUSED => why(f).map(Err),
+        _ => None,
+    })
+}
 
 /// The whole answer, its length included.
 pub fn encode_answer(answer: Answer) -> Vec<u8> {
@@ -434,20 +697,49 @@ impl<S: Read + Write> Connection<S> {
     pub fn tell(&mut self, said: &Said) -> io::Result<Answer> {
         // Nothing has been sent, so this leaves the connection as it is.
         let bytes = encode(said)?;
+        // Only a refusal can be true of a message that did not arrive whole: a
+        // `Kept` then belongs to something else.
+        let refusal = |answer: &Answer| matches!(answer, Answer::Refused(_));
+        self.exchange(&bytes, |stream| read_answer(stream), refusal)
+    }
+
+    /// Asks how one of the sender's own requests ended. As [`tell`](Self::tell),
+    /// an error leaves nothing known and the connection given up.
+    pub fn ask(&mut self, request_id: u128) -> io::Result<Result<Found, Why>> {
+        let question = encode_question(request_id);
+        self.exchange(&question, |stream| read_reply(stream), Result::is_err)
+    }
+
+    /// Asks which of the sender's sessions are complete.
+    pub fn check(&mut self) -> io::Result<Result<Checked, Why>> {
+        self.exchange(
+            &encode_check(),
+            |stream| read_checked(stream),
+            Result::is_err,
+        )
+    }
+
+    fn exchange<T>(
+        &mut self,
+        bytes: &[u8],
+        read: impl FnOnce(&mut S) -> Result<T, Unread>,
+        refusal: impl FnOnce(&T) -> bool,
+    ) -> io::Result<T> {
         let gone = || io::Error::other("this connection was given up");
         let mut stream = self.0.take().ok_or_else(gone)?;
         // A collector that refuses the sender answers without reading, so the
-        // answer is read even if the message could not be written. Only a
-        // refusal can be true of a message that did not arrive whole: a `Kept`
-        // then belongs to something else.
-        let sent = stream.write_all(&bytes);
-        match (read_answer(&mut stream), sent) {
+        // answer is read even if the message could not be written.
+        let sent = stream.write_all(bytes);
+        match (read(&mut stream), sent) {
             (Ok(answer), Ok(())) => {
                 self.0 = Some(stream);
                 Ok(answer)
             }
-            (Ok(answer @ Answer::Refused(_)), Err(_)) => Ok(answer),
-            (_, Err(e)) => Err(e),
+            (Ok(answer), Err(e)) => match refusal(&answer) {
+                true => Ok(answer),
+                false => Err(e),
+            },
+            (Err(_), Err(e)) => Err(e),
             (Err(e), Ok(())) => Err(io::Error::other(format!("no answer: {e:?}"))),
         }
     }
