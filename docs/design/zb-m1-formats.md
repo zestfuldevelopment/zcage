@@ -72,7 +72,7 @@ A caller names the version that it was written for: `--launch-version <number>`.
 
 - It is the audit's [correlation ID](audit-schema.md#caller-correlation-id), with the same rules: a UUID in small letters that the caller makes for one launch.
 - **`null` means that the caller gave none.** A malformed one is refused with `invalid_request` and never repeated, so it is `null` there too.
-- **It is a claim and only for finding.** Two launches can have the same one, and zcage looks nothing up by it. Nothing private belongs in it, because it is recorded and shown.
+- **It is a claim and only for finding.** Two launches can have the same one, also from another program of the same user, and zcage looks nothing up by it. **So a caller shows a match as unconfirmed and stops nothing by itself because of it.** A person may. Nothing private belongs in it, because it is recorded and shown.
 
 ### Messages
 
@@ -96,7 +96,7 @@ All have `format`, `document` (`zcage.launch`), `type`, `request_id` and `correl
 
 - After `refused`, nothing ran and nothing will.
 - Without `launching`, nothing starts. If it can't be sent, the launch is given up and the audit says `not_started`.
-- **A caller can stop a launch by closing the pipe before `launching` is written.** But a message that is in the pipe already counts as sent. So the caller first reads to the end: only if there is no `launching`, nothing starts.
+- **Closing the pipe is no way to stop a launch.** zcage can write `launching` right before the close. Nobody reads it then, and the task starts. So a caller that closes the pipe without having seen `refused` or `ended` doesn't know whether the task started. To stop it, the caller sends [a signal](#signals-to-zcage) or uses [`zcage stop`](#zcage-stop), and reads on to the end.
 - **Silence means nothing.** If the pipe closes without `refused` or `ended`, for example because zcage was killed, the outcome is unknown, and the task may still run. The caller asks [`zcage result`](#zcage-result) then, [with `--wait`](#waiting-for-the-end) if it is still `open`.
 - **The caller and zcage's own launcher are two programs.** `stops_with_caller` is only about the caller, the program that started zcage:
 
@@ -187,6 +187,10 @@ Both take their words from the audit's `execution.outcome`. The code gets one fu
 **With `--wait <seconds>`, 60 at most, the answer comes as soon as it isn't `open` any more,** or at the end of that time with what holds then. If it is still `open`, the caller may start the next wait right away. **Nobody asks without `--wait` on a timer.**
 
 How it could wait, as a proposal: the collector keeps the one question open and looks again whenever it stores a record of that launch. So a wait counts as one question, however long it takes. It holds one of the user's 8 connections for questions, and a user can have 2 waits at a time, so the others stay free. A third is `unknown` with `not_reached` at once. This can be built after `zcage result` itself.
+
+**After `not_reached`, a caller waits 5 seconds before it asks again.** Such an answer gets no record, so it uses up nothing of the user's allowance.
+
+A caller with several launches uses [`zcage list --wait`](#waiting-for-several-launches).
 
 ### From the records to the answer
 
@@ -291,7 +295,7 @@ The code is 0 if the owner's chosen profile is `available`.
 
 ## `zcage list`
 
-`zcage list [--json]` asks the helper for the user's own launches that aren't over. It works without the collector and after the caller is gone. The document is `zcage.list`.
+`zcage list [--json] [--wait <seconds>]` asks the helper for the user's own launches that aren't over. It works without the collector and after the caller is gone. The document is `zcage.list`.
 
 ```json
 {"format":1,"document":"zcage.list","whole":true,"launches":[{"request_id":"7f3c…","correlation_id":"c0a1…","stage":"running","started_at_unix_ms":"1790000000000"}]}
@@ -305,12 +309,20 @@ The code is 0 if the owner's chosen profile is `available`.
 | `unresolved` | Nobody can say whether it is gone |
 
 - `started_at_unix_ms` is `null` if the workload hasn't started or the time isn't known. The oldest come first.
-- `correlation_id` needs a place in the launch's file, which it gets with ZCAG-72.
+- `correlation_id` needs a place in the launch's file, which it gets with ZCAG-72. For a launch whose file can't be read, `null` means that it isn't known.
 - **`whole: false` means that one of the user's launches may be missing:** there are more than 64, the time ran out, the helper couldn't look at everything, or it couldn't be reached, for example while an administrator restarts its sockets. Then an empty list doesn't mean that nothing runs. The code is 0 only with `whole: true`.
 - If the helper can't be reached, the list is empty, and the text on standard error says why.
 - **A launch whose file can't be read is listed** as `unresolved`, with `why` set to `record_unreadable`. Its ID is in the file's name, which only root can write. Today such a launch only makes the list not whole, so that changes with ZCAG-72.
 
 **A launch that isn't in a whole list isn't running.** The list says nothing about how it ended.
+
+### Waiting for several launches
+
+**With `--wait <seconds>`, 60 at most, the answer comes as soon as one of the launches that were there at the beginning is over,** or at the end of that time. If there is none, it comes at once. So a caller needs one wait for all its launches. It then asks `zcage result` once for each that is gone, and starts the next wait.
+
+**Limit:** a launch that ended right before the wait began isn't noticed by it. The caller sees that in the next answer, after 60 seconds at the latest.
+
+How it could wait, as a proposal: one helper stays for the question and looks once a second. Each question to the helper is a process of its own, with about 2 MB (measured for one that refused at once), and holds one of the user's 8 places for questions. So a user can have one such wait at a time. A second gets at once what comes if the helper can't be reached, and the 5 seconds from above apply. This is built after `zcage list` itself.
 
 ## `zcage stop`
 
@@ -371,7 +383,7 @@ The code is 0 if the owner's chosen profile is `available`.
 - For every outcome that the audit allows, the channel and `result` say the same. The test makes the list from the schema and not by hand.
 - The table from the records to the answer: each row, and each pair of neighbouring rows in the other order. The records arrive in every order.
 - Two launches with the same correlation ID: both are listed, and neither answer mixes them up.
-- `--wait`: an end that comes during it, one that never comes, a third one at the same time, a collector that stops meanwhile, and a caller that goes away.
+- `result --wait` and `list --wait`: an end that comes during it, one that never comes, one right before it, one wait too many at the same time, a collector that stops meanwhile, and a caller that goes away.
 - `texts.json` has a sentence for each reason and each name that the code knows, and no other.
 - `end_lost`: a launch from before the computer's last start with only decisions, with an intent, and with a lost file. The same launch in the same start of the computer is `open`. The crash at a bad moment above, with a launch that still runs: never `end_lost`.
 - Nothing that a launch sends or prints before `launching` has the request ID, standard error included. Only a refusal has it.
