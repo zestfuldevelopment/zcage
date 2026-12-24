@@ -174,6 +174,7 @@ jobs:
       - name: Install the audit collector and start it
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          touch "$RUNNER_TEMP/before-account"
           sudo groupadd --system zcage
           sudo useradd --system --no-create-home --shell /usr/sbin/nologin zcage-audit
           sudo usermod -aG zcage "$USER"
@@ -218,6 +219,21 @@ jobs:
           owned /run/zcage/audit/launcher.sock 'root zcage 660'
           owned /var/lib/zcage/audit 'zcage-audit zcage-audit 700'
           owned /var/lib/zcage/launches 'root root 700'
+
+      # Which logs on the machine take note when an account is made and units
+      # start. As the ordinary user: names only, no contents, and a folder that
+      # the user cannot enter is named by `find` as denied. Its failure does not
+      # fail the run.
+      - name: List the names of the logs that changed
+        continue-on-error: true
+        run: |
+          {
+            echo "rsyslog: $(systemctl is-active rsyslog)"
+            ls -ld /var/log/journal /run/log/journal || true
+            echo 'changed since just before the account was made:'
+            find /var/log /run/systemd ! -type d -newer "$RUNNER_TEMP/before-account" || true
+          } > "$EVIDENCE/log-names.txt" 2>&1
+          cat "$EVIDENCE/log-names.txt"
 
       # As the ordinary user, who starts each root command with sudo. The list of
       # those commands is part of the evidence. A case that is listed and did not
