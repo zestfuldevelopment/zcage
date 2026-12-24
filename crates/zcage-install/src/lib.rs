@@ -106,16 +106,37 @@ pub fn file_name(archive: &Archive) -> &'static str {
     archive.from.rsplit('/').next().unwrap_or_default()
 }
 
+/// A second address of the same file. Launchpad keeps every package of Ubuntu's archive
+/// under its file name. Without a mirror an administrator is stuck when Ubuntu's snapshot
+/// server doesn't answer. **It has to have the same digest,** and nothing here checks that
+/// before it is fetched: who changes the list has to try each new one.
+pub fn mirror(archive: &Archive) -> Option<String> {
+    let ubuntu = archive.from.starts_with("https://snapshot.ubuntu.com/");
+    ubuntu.then(|| {
+        let name = file_name(archive);
+        format!("https://launchpad.net/ubuntu/+archive/primary/+files/{name}")
+    })
+}
+
 /// What an administrator has to fetch before, in the form that `curl --config` reads.
 /// The digests are in it for people. The installer checks each file itself.
-pub fn downloads(list: &List, cpu: Cpu) -> Result<String, String> {
+///
+/// `curl` can't try a second address by itself. So `mirrors` gives the same form with
+/// only the files that have one, from there.
+pub fn downloads(list: &List, cpu: Cpu, mirrors: bool) -> Result<String, String> {
     let mut text = "fail\nlocation\nproto = \"=https\"\nproto-redir = \"=https\"\n".to_owned();
     for (_, artifact) in from_others(list, cpu)? {
         for a in artifact.archives {
-            let (name, from) = (file_name(a), a.from);
+            let name = file_name(a);
+            let (from, other) = match (mirrors, mirror(a)) {
+                (true, Some(mirror)) => (mirror, String::new()),
+                (true, None) => continue,
+                (false, Some(mirror)) => (a.from.to_owned(), format!("# Also at {mirror}\n")),
+                (false, None) => (a.from.to_owned(), String::new()),
+            };
             let _ = write!(
                 text,
-                "\n# {} {}, SHA-256 {}\nurl = \"{from}\"\noutput = \"{name}\"\n",
+                "\n# {} {}, SHA-256 {}\n{other}url = \"{from}\"\noutput = \"{name}\"\n",
                 a.name, a.version, a.sha256
             );
         }
@@ -233,12 +254,15 @@ pub fn toml(list: &List) -> Result<String, String> {
                 folders.entry(folder).or_default().push(target(cpu));
             }
             for a in artifact.archives {
-                let keys = [
+                let mut keys = vec![
                     ("name", text(file_name(a))),
                     ("targets", format!("[{}]", text(target(cpu)))),
                     ("url", text(a.from)),
-                    ("sha256", text(a.sha256)),
                 ];
+                if let Some(mirror) = mirror(a) {
+                    keys.push(("mirrors", format!("[{}]", text(&mirror))));
+                }
+                keys.push(("sha256", text(a.sha256)));
                 fetched += &table("download", &keys);
                 for (path, digest, _) in a.files {
                     let path = text(&format!("{top}/{path}"));

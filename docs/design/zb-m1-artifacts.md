@@ -365,6 +365,8 @@ Without a trace, a killed `install` would leave files that the next one takes fo
 
 `zcage-install downloads` prints what has to be fetched for this computer, with the digests. Each file keeps its publisher's name, which has the CPU in it. `curl --config` reads it, and takes nothing that doesn't come over https, also after a redirect.
 
+**If Ubuntu's server doesn't answer,** `zcage-install mirrors` prints the same packages with their address at Launchpad, in the same form. `curl` can't try a second address by itself. gVisor's download has only one. The list names these addresses as `mirrors`, and the same digest holds for all of them. A file with another digest is refused, wherever it came from. All 50 packages for both CPUs were fetched from Launchpad on 24 December 2026 and had the listed digest. Whoever changes the list has to try that again.
+
 *Left out:* a TOML reader in the installer. It would be a new package in a program that root runs, only for a text that we wrote ourselves.
 
 ## 7. What somebody needs to build the same bytes
