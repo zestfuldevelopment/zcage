@@ -336,6 +336,11 @@ Without a trace, a killed `install` would leave files that the next one takes fo
 
 **What this can't show:** a real power cut, because no test here takes the power away. The tests check only that each line is synced before its step. Also not shown: the system's own tools for accounts and systemd, and a second command that starts in the moment between opening `/var/lib/zcage` and locking it. The code looks for that, but no test can hit the moment.
 
+**Two limits stay:**
+
+- `install` makes new files by their path, in folders that it has checked or just made. Only the rename into place goes through the open folder. All these folders are root's, so only root could swap one.
+- Nothing closes the short moment between comparing a file's digest and removing it. Whoever can change our files then is root too.
+
 ### Update, uninstall and what is kept
 
 | | An ordinary uninstall | `--remove-data` |
