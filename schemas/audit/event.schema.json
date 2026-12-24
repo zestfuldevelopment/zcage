@@ -161,7 +161,7 @@
       "additionalProperties": false
     },
     "right": { "description": "Rights vocabulary 1.", "enum": ["read", "write"] },
-    "rights": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/right" } },
+    "rights": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/token" } },
     "requested_rights": {
       "description": "Right names exactly as received, so an unknown or repeated name stays visible.",
       "type": "array",
@@ -691,24 +691,8 @@
           "$ref": "#/$defs/fact",
           "properties": {
             "value": {
-              "description": "In precedence order.",
-              "enum": [
-                "policy_unavailable",
-                "policy_invalid",
-                "time_unavailable",
-                "grant_id_in_use",
-                "resource_unresolved",
-                "right_unknown",
-                "parent_unknown",
-                "parent_not_held",
-                "parent_resource_mismatch",
-                "parent_invalid",
-                "parent_terminated",
-                "parent_revoked",
-                "parent_expired",
-                "request_expired",
-                "no_common_rights"
-              ]
+              "description": "Vocabulary 1's in precedence order: policy_unavailable, policy_invalid, time_unavailable, grant_id_in_use, resource_unresolved, right_unknown, parent_unknown, parent_not_held, parent_resource_mismatch, parent_invalid, parent_terminated, parent_revoked, parent_expired, request_expired and no_common_rights. Not a closed list.",
+              "$ref": "#/$defs/token"
             },
             "reason": { "enum": ["not_applicable"] }
           },
@@ -752,7 +736,10 @@
         },
         "rights_vocabulary": {
           "$ref": "#/$defs/fact",
-          "properties": { "status": { "const": "present" }, "value": { "const": 1 } },
+          "properties": {
+            "status": { "const": "present" },
+            "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+          },
           "x-sensitivity": "routine"
         },
         "requested": {
@@ -811,14 +798,7 @@
           "then": {
             "properties": {
               "reason": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
-              "resource": {
-                "properties": {
-                  "status": { "const": "present" },
-                  "value": { "properties": { "kind": { "const": "file_tree" } } }
-                }
-              },
-              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
-              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "resource": { "properties": { "status": { "const": "present" } } },
               "held": { "properties": { "status": { "const": "present" }, "value": { "minItems": 1 } } },
               "delegable": { "properties": { "status": { "const": "present" } } },
               "withheld": { "properties": { "status": { "const": "present" } } },
@@ -840,6 +820,36 @@
               "withheld": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
               "expires_at_unix_ms": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
               "committed": { "properties": { "value": { "const": false } } }
+            }
+          }
+        },
+        {
+          "$comment": "What vocabulary 1 defines. A later one has its own rights and kinds.",
+          "if": {
+            "required": ["rights_vocabulary"],
+            "properties": { "rights_vocabulary": { "required": ["value"], "properties": { "value": { "const": 1 } } } }
+          },
+          "then": {
+            "properties": {
+              "held": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "withheld": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["decision", "rights_vocabulary"],
+            "properties": {
+              "decision": { "required": ["value"], "properties": { "value": { "const": "granted" } } },
+              "rights_vocabulary": { "required": ["value"], "properties": { "value": { "const": 1 } } }
+            }
+          },
+          "then": {
+            "properties": {
+              "resource": { "properties": { "value": { "properties": { "kind": { "const": "file_tree" } } } } },
+              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } }
             }
           }
         },
@@ -919,8 +929,9 @@
         },
         {
           "if": {
-            "required": ["reason"],
+            "required": ["reason", "rights_vocabulary"],
             "properties": {
+              "rights_vocabulary": { "required": ["value"], "properties": { "value": { "const": 1 } } },
               "reason": {
                 "required": ["value"],
                 "properties": {
@@ -1875,17 +1886,7 @@
           "properties": {
             "status": { "const": "present" },
             "value": {
-              "enum": [
-                "caller_not_authenticated",
-                "invalid_request",
-                "platform_unsupported",
-                "profile_unsupported",
-                "prerequisite_unmet",
-                "audit_unavailable",
-                "input_not_granted",
-                "input_refused",
-                "order_refused"
-              ]
+              "$ref": "#/$defs/token"
             }
           },
           "x-sensitivity": "routine"
@@ -1950,8 +1951,30 @@
               "unmet": { "properties": { "status": { "const": "present" } } },
               "profile": { "properties": { "status": { "const": "present" } } }
             }
+          }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "caller_not_authenticated",
+                      "invalid_request",
+                      "audit_unavailable",
+                      "input_not_granted",
+                      "input_refused",
+                      "order_refused"
+                    ]
+                  }
+                }
+              }
+            }
           },
-          "else": { "properties": { "unmet": { "properties": { "status": { "const": "absent" } } } } }
+          "then": { "properties": { "unmet": { "properties": { "status": { "const": "absent" } } } } }
         },
         {
           "if": {
