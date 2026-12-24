@@ -768,7 +768,8 @@ fn answered_questions_on_one_connection_hold_up_no_write() {
     // More than the writer's records, so the two did compete.
     assert!(answered > 20, "{answered}");
     collector.stop();
-    assert_eq!(reads(&folder).len(), answered);
+    // An answered question writes nothing. Only a refused read is recorded.
+    assert!(reads(&folder).is_empty());
 }
 
 /// Asks for a request that there is none of, and takes whatever comes of it, or
