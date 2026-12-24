@@ -58,6 +58,10 @@ pub struct Limits {
     /// user can have only so many refusals recorded in a time. That is no limit
     /// on how many; that is the plan's P10.
     pub refused: Duration,
+    /// How long a record or a question waits for its user's turn. Then it is
+    /// refused as [`Why::Busy`], and nothing of it is kept. The sender waits no
+    /// longer either.
+    pub turn: Duration,
 }
 
 impl Default for Limits {
@@ -70,6 +74,7 @@ impl Default for Limits {
             launchers: 64,
             each_user: 8,
             refused: Duration::from_millis(100),
+            turn: time::RECORD,
         }
     }
 }
@@ -216,7 +221,8 @@ impl Running {
         if self.accepting.join().is_err() {
             return Err(io::Error::other("a thread of the collector failed").into());
         }
-        match self.shared.writer(Who::End).as_mut() {
+        // Every connection has ended, so nobody waits.
+        match self.shared.writer.take(Who::End).as_mut() {
             Some(writer) => writer.own(|own| own.closed()),
             None => Ok(()),
         }
@@ -224,8 +230,11 @@ impl Running {
 }
 
 impl Shared {
-    fn writer(&self, who: Who) -> Turn<'_, Option<Writer>> {
-        self.writer.take(who)
+    /// The writer, at `who`'s turn.
+    fn writer(&self, who: Who) -> Result<Turn<'_, Option<Writer>>, Why> {
+        self.writer
+            .take_within(who, self.limits.turn)
+            .ok_or(Why::Busy)
     }
 }
 
@@ -441,7 +450,10 @@ fn turn_of(socket: Socket, sender: u32, event: &Event) -> Who {
 }
 
 fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
-    let mut writer = shared.writer(turn_of(socket, sender, &said.event));
+    let mut writer = match shared.writer(turn_of(socket, sender, &said.event)) {
+        Ok(writer) => writer,
+        Err(why) => return Answer::Refused(why),
+    };
     // What had arrived when the stop began is not kept, so it does not put the
     // end off.
     if shared.stopping.load(Ordering::SeqCst) {
@@ -613,7 +625,7 @@ fn asked<'a>(
 /// protected, so only a refused read is recorded (SEC-AUD-004): that of an ID
 /// that is another's like that of one that nobody has used.
 fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Found, Why> {
-    let mut writer = shared.writer(Who::Member(Some(user)));
+    let mut writer = shared.writer(Who::Member(Some(user)))?;
     let writer = asked(shared, socket, &mut writer)?;
     if let Some(found) = writer.answers.result(user, request) {
         return Ok(found);
@@ -632,7 +644,7 @@ fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<F
 /// read is on disk before anything is given (SEC-AUD-004), and a request that is
 /// another's takes the same steps as an ID that nobody has used.
 fn read(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Content, Why> {
-    let mut writer = shared.writer(Who::Member(Some(user)));
+    let mut writer = shared.writer(Who::Member(Some(user)))?;
     let writer = asked(shared, socket, &mut writer)?;
     let (content, what) = match writer.answers.result(user, request) {
         None => (None, records::Shown::Denied),
@@ -671,7 +683,7 @@ fn wipe(content: Content) {
 /// Answers a user about their own sessions. It names none of another's, so
 /// there is nothing to refuse.
 fn check(shared: &Shared, socket: Socket, user: u32) -> Result<Checked, Why> {
-    let mut writer = shared.writer(Who::Member(Some(user)));
+    let mut writer = shared.writer(Who::Member(Some(user)))?;
     let writer = asked(shared, socket, &mut writer)?;
     Ok(writer.answers.check(user))
 }
@@ -738,7 +750,7 @@ fn random() -> io::Result<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcage_protocol::message::audit::{Launched, Outcome};
+    use zcage_protocol::message::audit::{Launched, Outcome, encode_check};
 
     #[test]
     fn a_stopped_collector_answers_no_question() {
@@ -821,11 +833,12 @@ mod tests {
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
         });
-        let holds = shared.writer(Who::End);
+        let holds = shared.writer.take(Who::End);
         type Ask = fn(&Shared);
         let asks: [Ask; 5] = [
+            // An end by a launcher's word is no end.
             |s| {
-                keep(s, Socket::Launcher, 1002, &said(Event::SessionStarted));
+                keep(s, Socket::Launcher, 1002, &said(Event::SessionClosed));
             },
             |s| {
                 let _ = result(s, Socket::Launcher, 1003, 1);
@@ -863,5 +876,70 @@ mod tests {
         for thread in threads {
             thread.join().unwrap();
         }
+    }
+
+    /// A turn that does not come in time is refused, and nothing is done.
+    #[test]
+    fn who_waits_too_long_for_a_turn_is_told_that_the_collector_is_busy() {
+        let limits = Limits {
+            turn: Duration::from_millis(1),
+            ..Limits::default()
+        };
+        let shared = Shared {
+            writer: Turns::new(None),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
+            host: Label::new("host-fixture").unwrap(),
+            limits,
+        };
+        let _holds = shared.writer.take(Who::End);
+        let kept = keep(
+            &shared,
+            Socket::Launcher,
+            1001,
+            &said(Event::SessionStarted),
+        );
+        assert_eq!(kept, Answer::Refused(Why::Busy));
+        assert_eq!(result(&shared, Socket::Launcher, 1001, 1), Err(Why::Busy));
+        assert_eq!(read(&shared, Socket::Launcher, 1001, 1), Err(Why::Busy));
+        assert_eq!(check(&shared, Socket::Launcher, 1001), Err(Why::Busy));
+        assert_eq!(shared.writer.lined_up(), (0, Vec::new()));
+    }
+
+    /// Its record would still be kept, if it were one, so a sender that leaves
+    /// keeps its place until its turn, and no longer.
+    #[test]
+    fn a_connection_that_ends_leaves_no_place_behind() {
+        let shared = Arc::new(Shared {
+            writer: Turns::new(None),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
+            host: Label::new("host-fixture").unwrap(),
+            limits: Limits::default(),
+        });
+        let holds = shared.writer.take(Who::End);
+        let (mut mine, theirs) = UnixStream::pair().unwrap();
+        let serving = thread::spawn({
+            let shared = shared.clone();
+            move || serve(&shared, Socket::Launcher, 1001, &theirs)
+        });
+        write_greeting(&mut mine).unwrap();
+        read_greeting(&mut mine).unwrap();
+        mine.write_all(&encode_check()).unwrap();
+        let started = Instant::now();
+        while shared.writer.lined_up().1.is_empty() {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::yield_now();
+        }
+        drop(mine);
+        drop(holds);
+        serving.join().unwrap();
+        assert_eq!(shared.writer.lined_up(), (0, Vec::new()));
+        let next = shared
+            .writer
+            .take_within(Who::Member(Some(1002)), Duration::ZERO);
+        assert!(next.is_some());
     }
 }

@@ -6,10 +6,14 @@
 //! The queue has a lock of its own, which is held only to join it or to leave
 //! it. So others line up while a record syncs, and the next is chosen when it
 //! is done.
+//!
+//! **A place in the queue always gets free:** with the turn, or when its time is
+//! over. A turn ends when it is dropped, also by a panic.
 
 use std::collections::VecDeque;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 /// What a turn is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +61,15 @@ impl Queue {
         number
     }
 
+    /// Gives up the place `number`.
+    fn leave(&mut self, number: u64) {
+        self.ends.retain(|&n| n != number);
+        for (_, numbers) in &mut self.members {
+            numbers.retain(|&n| n != number);
+        }
+        self.members.retain(|(_, numbers)| !numbers.is_empty());
+    }
+
     /// Takes the turn if nobody has it and `number` is the next.
     fn take(&mut self, number: u64) -> bool {
         if self.taken {
@@ -95,7 +108,7 @@ impl<T> Turns<T> {
         }
     }
 
-    /// Waits for `who`'s turn.
+    /// Waits for `who`'s turn, however long it takes.
     pub(crate) fn take(&self, who: Who) -> Turn<'_, T> {
         let mut queue = self.queue();
         let number = queue.line_up(who);
@@ -106,9 +119,34 @@ impl<T> Turns<T> {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         drop(queue);
-        // Only the one whose turn it is comes here. A thread that panicked
-        // while writing leaves the store to refuse what does not fit, so the
-        // others go on.
+        self.hold()
+    }
+
+    /// As [`take`](Self::take), but gives the place up after `within`.
+    pub(crate) fn take_within(&self, who: Who, within: Duration) -> Option<Turn<'_, T>> {
+        let started = Instant::now();
+        let mut queue = self.queue();
+        let number = queue.line_up(who);
+        while !queue.take(number) {
+            let Some(remains) = within.checked_sub(started.elapsed()) else {
+                queue.leave(number);
+                // The next may have waited behind this one.
+                self.left.notify_all();
+                return None;
+            };
+            queue = self
+                .left
+                .wait_timeout(queue, remains)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        drop(queue);
+        Some(self.hold())
+    }
+
+    /// Only the one whose turn it is comes here. A thread that panicked while
+    /// writing leaves the store to refuse what does not fit, so the others go on.
+    fn hold(&self) -> Turn<'_, T> {
         let value = self.value.lock().unwrap_or_else(PoisonError::into_inner);
         Turn {
             value: Some(value),
@@ -166,7 +204,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
-    use std::time::{Duration, Instant};
 
     const A: Who = Who::Member(Some(1001));
     const B: Who = Who::Member(Some(1002));
@@ -256,6 +293,32 @@ mod tests {
             thread.join().unwrap();
         }
         assert_eq!(*turns.take(A), 1600);
+    }
+
+    #[test]
+    fn a_place_is_free_when_its_time_is_over() {
+        let turns = Arc::new(Turns::new(Vec::new()));
+        let holds = turns.take(A);
+        for who in [A, B, Who::End] {
+            assert!(turns.take_within(who, Duration::from_millis(1)).is_none());
+        }
+        assert_eq!(turns.lined_up(), (0, Vec::new()));
+        // Who gave up does not hold up the one behind.
+        let gives_up = {
+            let shared = turns.clone();
+            thread::spawn(move || shared.take_within(B, Duration::from_millis(200)).is_some())
+        };
+        until(|| waiting(&turns) == 1);
+        let behind = {
+            let shared = turns.clone();
+            thread::spawn(move || shared.take(C).push("c"))
+        };
+        until(|| waiting(&turns) == 2);
+        assert!(!gives_up.join().unwrap());
+        drop(holds);
+        behind.join().unwrap();
+        let turn = turns.take_within(A, Duration::from_secs(10));
+        assert_eq!(*turn.unwrap(), ["c"]);
     }
 
     #[test]
