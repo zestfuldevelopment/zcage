@@ -6,6 +6,10 @@
 //! names the rest. The design is in `docs/design/zb-m1-artifacts.md`.
 
 use crate::entries::{ENTRIES, FROM_OTHERS, NUMBER, THERE_BEFORE};
+mod new_store;
+
+pub use new_store::NewStore;
+
 use crate::record::{
     self, BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, PROGRAMS, Record, TASKS, Thing, WANTS,
 };
@@ -41,7 +45,7 @@ pub enum Stop {
     Refused(Vec<String>),
     /// What was made is gone again, except for what is named here.
     Failed(String, Left),
-    /// It ended in the middle. `uninstall` goes on.
+    /// It ended in the middle. `uninstall` goes on, and after `new-store` that does too.
     Stuck(String),
 }
 
@@ -227,6 +231,7 @@ impl<S: System> Installer<'_, S> {
             sums: from.sums.to_owned(),
             kept: old.map_or(Vec::new(), |old| self.kept(&old)),
             made: Vec::new(),
+            new: None,
         };
         if !there {
             self.system.before();
@@ -289,15 +294,24 @@ impl<S: System> Installer<'_, S> {
             may_go_on(&running, launches)?;
             // This command can replace or remove it.
             let older = self.older(&record).or_else(refused)?;
-            // With `data`, that of an earlier installation goes in the same command.
-            self.look(&[Some(&record), older.as_ref().filter(|_| data)])?;
-            let doing = record.doing;
-            left = self.clean(record).map_err(stuck)?;
             changed = true;
-            let gone = self.facts(PLACE).map_err(stuck)?.is_none();
-            let waits = self.facts(BEGUN).map_err(stuck)?.is_some();
-            if gone || waits || doing == Doing::Remove {
-                return Ok(left);
+            if record.doing == Doing::NewStore {
+                self.look(&[older.as_ref()])?;
+                // Nothing of the installation was changed. Of the two stores only one that
+                // is new and not in use goes, and then this is an ordinary uninstall.
+                self.no_new_store(&record).map_err(stuck)?;
+                self.system.before();
+                self.take_record(BEGUN).map_err(stuck)?;
+            } else {
+                // With `data`, that of an earlier installation goes in the same command.
+                self.look(&[Some(&record), older.as_ref().filter(|_| data)])?;
+                let doing = record.doing;
+                left = self.clean(record).map_err(stuck)?;
+                let gone = self.facts(PLACE).map_err(stuck)?.is_none();
+                let waits = self.facts(BEGUN).map_err(stuck)?.is_some();
+                if gone || waits || doing == Doing::Remove {
+                    return Ok(left);
+                }
             }
         }
         let mut record = match self.record(INSTALLED) {
@@ -557,8 +571,8 @@ impl<S: System> Installer<'_, S> {
             .map_err(|odd| format!("{path} {odd}"))?;
         let text = self.text(path).map_err(why(path))?;
         let record = Record::parse(&text).map_err(|odd| format!("{path}: {odd}"))?;
-        // Such a removal ends without a record.
-        if path == INSTALLED && record.doing == Doing::Remove {
+        // These two end without a record.
+        if path == INSTALLED && matches!(record.doing, Doing::Remove | Doing::NewStore) {
             return Err(format!("{path} says something else than ours"));
         }
         Ok(Some(record))
@@ -567,16 +581,23 @@ impl<S: System> Installer<'_, S> {
     /// The record of what was there before the command that `begun` is about. Whatever else
     /// has its name isn't ours, and this command would replace or remove it.
     fn older(&self, begun: &Record) -> Done<Option<Record>> {
+        let new_store = begun.doing == Doing::NewStore;
         let older = self.record(INSTALLED).and_then(|older| match &older {
             // An installation begins only without one, or beside kept data.
             Some(old) if begun.doing == Doing::Install && old.doing != Doing::Uninstall => {
                 Err(format!("{INSTALLED} doesn't belong to {BEGUN}"))
             }
+            // A new store begins only in a whole installation.
+            Some(Record { doing, .. }) if new_store && *doing != Doing::Install => {
+                Err(format!("{INSTALLED} doesn't belong to {BEGUN}"))
+            }
+            None if new_store => Err(format!("{INSTALLED} is missing")),
             _ => Ok(older),
         });
         // An unfinished removal has all that the older one says.
         let needed = begun.doing == Doing::Install && !begun.kept.is_empty();
         let then = match needed {
+            _ if new_store => "Put the record of the installation back",
             true => "Put the record of the kept data back, or move this away if it is lost",
             false => "Move it away",
         };
@@ -619,7 +640,12 @@ impl<S: System> Installer<'_, S> {
             return Ok((problems, None));
         }
         if self.facts(BEGUN)?.is_some() {
-            problems.push("an earlier command did not finish. Run uninstall first".to_owned());
+            let begun = self.record(BEGUN).ok().flatten();
+            let new_store = begun.is_some_and(|begun| begun.doing == Doing::NewStore);
+            problems.push(match new_store {
+                true => "a new store was not finished. Run new-store again".to_owned(),
+                false => "an earlier command did not finish. Run uninstall first".to_owned(),
+            });
             return Ok((problems, None));
         }
         problems.extend(self.next_is_ours().err());
@@ -1080,6 +1106,7 @@ impl<S: System> Installer<'_, S> {
         let goes = |thing: &Thing| match (record.doing, thing) {
             (Doing::Install, thing) => record.made.contains(thing),
             (Doing::Remove, _) => true,
+            (Doing::NewStore, _) => false,
             (Doing::Uninstall, Thing::Path(path)) => {
                 line_of(path).is_none_or(|line| line.4 == Kept::No)
             }

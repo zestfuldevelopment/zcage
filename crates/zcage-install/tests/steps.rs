@@ -8,6 +8,8 @@
 
 #[path = "../../zcage-image/tests/common/mod.rs"]
 mod common;
+#[path = "steps/new_store.rs"]
+mod new_store;
 
 use common::{file, tar};
 use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
@@ -27,8 +29,8 @@ use zcage_install::entries::{ACCOUNTS, ENTRIES, NUMBER, THERE_BEFORE};
 use zcage_install::record::{
     BEGUN, Doing, INSTALLED, Kind as Id, PLACE, Record, Thing, WANTS, accounts,
 };
-use zcage_install::steps::{Installer, Left, Sources, Stop, sums};
-use zcage_install::system::System;
+use zcage_install::steps::{Installer, Left, NewStore, Sources, Stop, sums};
+use zcage_install::system::{Asked, System, Unsettled};
 use zcage_install::{Kept, Kind, all, tree};
 
 fn leak<T>(value: T) -> &'static T {
@@ -142,6 +144,17 @@ struct Machine {
     /// The disk reports an error at this sync, counted from 0.
     bad: Option<usize>,
     syncs: Cell<usize>,
+    /// The lock on the old store, while the collector's program holds it.
+    holds: RefCell<Option<File>>,
+    /// The ID of the store that was in use at the last step.
+    in_use: RefCell<Option<String>>,
+    /// The collector's program was asked something and hasn't ended.
+    works: Cell<bool>,
+    /// Before this step somebody starts the collector by hand, and it keeps this lock.
+    by_hand: Option<usize>,
+    hand: RefCell<Option<File>>,
+    /// How often a command waited for launches.
+    pauses: Cell<usize>,
 }
 
 impl Machine {
@@ -155,6 +168,12 @@ impl Machine {
             swap: None,
             bad: None,
             syncs: Cell::new(0),
+            holds: RefCell::new(None),
+            in_use: RefCell::new(None),
+            works: Cell::new(false),
+            by_hand: None,
+            hand: RefCell::new(None),
+            pauses: Cell::new(0),
         }
     }
 
@@ -411,6 +430,7 @@ impl Commands<'_> {
     ) -> Result<T, Stop> {
         let machine = self.0.system;
         let (before, marks) = (machine.picture(), machine.marks());
+        machine.in_use.take();
         let made = self.made();
         // What an earlier process left is as it is.
         if machine.at(BEGUN).is_file()
@@ -546,8 +566,17 @@ impl System for Machine {
 
     fn start(&self, units: &[&str]) -> io::Result<()> {
         assert!(!units.contains(&"zcage-helper@.service"));
-        self.set("active", &units.join("\n"));
+        let mut active: BTreeSet<String> = self.read("active").lines().map(str::to_owned).collect();
+        active.extend(units.iter().map(|unit| unit.to_string()));
+        self.set("active", &active.into_iter().collect::<Vec<_>>().join("\n"));
         let record = Record::parse(&fs::read(self.at(BEGUN))?).map_err(io::Error::other)?;
+        // The numbers are in the record of the installation then, and some may run already.
+        let again = record.doing == Doing::NewStore;
+        let record = match again {
+            true => Record::parse(&fs::read(self.at(INSTALLED))?).map_err(io::Error::other)?,
+            false => record,
+        };
+        self.made_up_start(units)?;
         for &(path, kind, owner, mode, _) in ENTRIES.iter().filter(|l| l.0.starts_with("/run/")) {
             self.before();
             if path == "/run/zcage/helper.sock" && self.read("fails") == "a socket" {
@@ -558,6 +587,9 @@ impl System for Machine {
             }
             let (user, group) = owner.split_once(':').unwrap();
             let id = |kind, name| record.number(kind, name).unwrap();
+            if again && (self.at(path).exists() || !units.contains(&unit_of(path))) {
+                continue;
+            }
             match kind {
                 Kind::Socket => {
                     let mode = Mode::from_raw_mode(0o600);
@@ -569,7 +601,7 @@ impl System for Machine {
         }
         // The collector begins its store, and somebody may have asked for a launch.
         self.before();
-        if !self.at("/var/lib/zcage/store/audit/store").exists() {
+        if !again && !self.at("/var/lib/zcage/store/audit/store").exists() {
             fs::write(self.at("/var/lib/zcage/store/audit/store"), "first record")?;
         }
         if self.has("launch") {
@@ -582,9 +614,22 @@ impl System for Machine {
     fn stop(&self, units: &[&str]) -> io::Result<()> {
         assert!(!units.is_empty());
         self.set("stopped", &units.join("\n"));
-        let _ = fs::remove_file(self.state.join("active"));
-        let _ = fs::remove_file(self.state.join("running"));
+        let all = units.contains(&"zcage.slice");
+        self.made_up_stop(units)?;
+        let end = self.read("fails") != "end";
+        if end && (all || units.contains(&"zcage-helper@.service")) {
+            let _ = fs::remove_file(self.state.join("running"));
+        }
+        let active = self.read("active");
+        let active: Vec<&str> = active.lines().filter(|u| !units.contains(u)).collect();
+        match all || active.is_empty() {
+            true => drop(fs::remove_file(self.state.join("active"))),
+            false => self.set("active", &active.join("\n")),
+        }
         for line in ENTRIES.iter().filter(|line| line.1 == Kind::Socket) {
+            if !all && !units.contains(&unit_of(line.0)) {
+                continue;
+            }
             self.before();
             match fs::remove_file(self.at(line.0)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -596,6 +641,27 @@ impl System for Machine {
 
     fn launches(&self) -> io::Result<Vec<String>> {
         Ok(self.read("running").lines().map(str::to_owned).collect())
+    }
+
+    fn recover(&self) -> io::Result<Unsettled> {
+        self.made_up_recover()
+    }
+
+    fn ask<'a>(
+        &'a self,
+        words: &[&std::ffi::OsStr],
+        ids: (u32, u32),
+        lock: &File,
+    ) -> io::Result<Box<dyn Asked + 'a>> {
+        self.made_up_ask(words, ids, lock)
+    }
+
+    fn pause(&self, _: std::time::Duration) {
+        self.made_up_pause();
+    }
+
+    fn tell(&self, what: &str) {
+        self.set("told", what);
     }
 
     fn survivors(&self) -> io::Result<Vec<String>> {
@@ -610,6 +676,7 @@ impl System for Machine {
             let synced = self.synced.borrow().get(&key(&facts)).copied();
             assert_eq!(synced, Some(facts.len()), "not synced");
         }
+        self.the_store_was_locked();
         if self.end_at == Some(self.step.get()) {
             // Nothing is cleaned up.
             std::process::exit(KILLED);
@@ -667,6 +734,14 @@ impl System for Machine {
     }
 }
 
+/// Whose start makes this socket or its folder.
+fn unit_of(path: &str) -> &'static str {
+    match path.starts_with("/run/zcage/audit") {
+        true => "zcage-audit.service",
+        false => "zcage-helper.socket",
+    }
+}
+
 fn key(facts: &Metadata) -> String {
     let made = facts.created().unwrap();
     let made = made.duration_since(std::time::UNIX_EPOCH).unwrap();
@@ -693,6 +768,7 @@ fn child() {
             .map(|()| Left::default()),
         "uninstall" => installer.uninstall(false, false),
         "remove" => installer.uninstall(true, false),
+        "new-store" => installer.new_store(false, false).map(|_| Left::default()),
         _ => unreachable!(),
     };
     fs::write(Path::new(at).join("said"), format!("{done:?}")).unwrap();

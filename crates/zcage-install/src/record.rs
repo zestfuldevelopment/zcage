@@ -27,6 +27,8 @@ pub enum Doing {
     Uninstall,
     /// The data goes too.
     Remove,
+    /// A new store takes the place of the one in use. Nothing is installed or removed.
+    NewStore,
 }
 
 /// What the system's tools change one after another, so each is looked at by itself.
@@ -45,10 +47,11 @@ const KINDS: [(Kind, &str); 4] = [
     (Kind::UserIds, "user-ids"),
     (Kind::GroupIds, "group-ids"),
 ];
-const DOING: [(Doing, &str); 3] = [
+const DOING: [(Doing, &str); 4] = [
     (Doing::Install, "install"),
     (Doing::Uninstall, "uninstall"),
     (Doing::Remove, "remove"),
+    (Doing::NewStore, "new-store"),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +82,9 @@ pub struct Record {
     /// What was there before, from an earlier installation.
     pub kept: Vec<Thing>,
     pub made: Vec<Thing>,
+    /// The ID of the new store, once there is one. Whether it has taken the place of the
+    /// old one is seen by the ID that is there.
+    pub new: Option<String>,
 }
 
 impl Record {
@@ -108,6 +114,9 @@ impl Record {
         for thing in &self.made {
             text += &made(thing);
         }
+        if let Some(new) = &self.new {
+            let _ = writeln!(text, "new {new}");
+        }
         text
     }
 
@@ -136,9 +145,18 @@ impl Record {
             sums: sums.to_owned(),
             kept: Vec::new(),
             made: Vec::new(),
+            new: None,
         };
         for line in lines {
             let (how, what) = line.split_once(' ').ok_or(odd(line))?;
+            // It has this line and no other.
+            if record.doing == Doing::NewStore {
+                if how != "new" || !hex(what, 32) || record.new.is_some() {
+                    return Err(odd(line));
+                }
+                record.new = Some(what.to_owned());
+                continue;
+            }
             let thing = thing(what).ok_or(odd(line))?;
             if record.all().any(|other| same(&other, &thing)) {
                 return Err(odd(line));
@@ -201,6 +219,6 @@ fn number(text: &str) -> Option<u32> {
     (number.to_string() == text).then_some(number)
 }
 
-fn hex(text: &str, length: usize) -> bool {
+pub(crate) fn hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
