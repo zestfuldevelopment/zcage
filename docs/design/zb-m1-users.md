@@ -51,7 +51,18 @@ Read in the code and, where it says so, measured on one ARM64 computer with an N
 - **Why equal parts and not first come, first served?** With shares that are kept free, "nobody can stop another's launches" is a sum that can be checked. The cost is that places stay empty.
 - **With one member there is nothing to share,** and that member has everything but the 16 launches. That is the usual case.
 - **When the parts don't add up,** because there are more than 64 members or little memory, each still gets one launch at a time, if there is room. Then others can be in the way. `check` says so. [Where this begins](#6-places-and-memory) is a number.
-- **The settings** are `audit_bytes`, `launches` and `memory_bytes` in `/etc/zcage/limits.json`, which only root can write. If it can't be read or understood, nothing new starts, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). A stop still works.
+- **The settings** are `audit_bytes`, `launches` and `memory_bytes` in `/etc/zcage/limits.json`, which only root can write. If it isn't there or can't be read or understood, nothing new starts, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). A stop still works.
+
+An installation writes `{"format": 1, "audit_bytes": 4294967296, "launches": 64}`.
+
+| Member | Values |
+| --- | --- |
+| `format` | 1. Another one is refused |
+| `audit_bytes` | At least 128 MiB |
+| `launches` | 1 to 1024 |
+| `memory_bytes` | At least 1. Without it, half of the machine's memory. More than the machine has counts as all of it |
+
+**One function reads this file and [`audit.json`](zb-m1-evidence.md#6-retention)** (`zcage_protocol::setting`). The file and its folder have to belong to root, and nobody else may write to either. A link is refused, and so are a pipe, more than 4096 bytes, an unknown member, a member given twice, and any value but a whole number.
 
 ### When the group changes
 
