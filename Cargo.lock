@@ -490,6 +490,8 @@ dependencies = [
  "rustix",
  "serde_json",
  "zcage",
+ "zcage-audit-collector",
+ "zcage-audit-store",
  "zcage-authorize",
  "zcage-helper",
  "zcage-launcher",

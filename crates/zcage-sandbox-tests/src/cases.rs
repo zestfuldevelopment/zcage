@@ -37,7 +37,7 @@ pub struct All {
     pub machine: Machine,
     ran: Vec<Ran>,
     /// Every launch's records, for the audit check.
-    records: Vec<Vec<Value>>,
+    pub records: Vec<Vec<Value>>,
     /// What was still there after some launch.
     pub left: Vec<String>,
 }

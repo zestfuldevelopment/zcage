@@ -137,6 +137,7 @@ So a home folder cannot be a resource. **Published limit:** a filesystem that sh
 
 **Later:**
 
+- **A version that can enforce the profile `builder`:** the three valid policy fixtures with a rule for `source` are for it, so none of them has started a task byte for byte. `store.valid-policy` starts them with this one name changed to `explorer`, and then takes the files as they are.
 - **P5-2b:** another user tries to write the stores. The cases with a running workload are the `store.` ones in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt).
 - **P6:** the installed places in `/opt` and `/etc`, and an example of the four files.
 - **P8:** preflight that names a refused store, and the record of such a refusal.

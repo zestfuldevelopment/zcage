@@ -103,7 +103,8 @@ several.limit-together      the entries of three inputs count together: all go i
 # What the owner's files, a repository file and the caller change (SEC-POL-001,
 # SEC-POL-004, SEC-CFG-001, SEC-CFG-002). Without an order nobody can ask the helper,
 # so nothing starts. The launcher's own record of that is not tested here.
-store.valid-policy          each of three valid fixtures starts a task, and its records have the digest listed for the file
+store.valid-policy          each of three valid fixtures, with the name `builder` changed to `explorer` in its one place, starts a task. Its records have the digest of these bytes, and it may only read, also where the policy allows writing
+store.valid-policy-other-profile  the same three byte for byte, for `builder`: an order with the digest listed for the file, and no message for the helper. The launcher, its record and `zcage settings` name the same reason
 store.rejected-policies     none of the 25 rejected fixtures gives an order, each for its listed reason and place. One names a credential, which no owner's store has yet, and is refused for that
 store.newer-or-unreadable   each of the four stores in a later version, and unreadable: no order, the store is named, and no byte changes. The older copies beside it are not used, although each of them would have allowed the launch
 store.newer-while-running   all four become a later version while a task runs. Its time limit still ends it, with a record
