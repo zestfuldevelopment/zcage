@@ -167,16 +167,21 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
         Ok(outcome) if !gone => Ok(unresolved(outcome)),
         other => other,
     };
-    if let Some(mut audit) = audit {
+    if let Some(audit) = audit {
         // Of the machine, whatever becomes of the records.
-        let clean = left == Left::NOTHING;
-        if let Err(why) = audit.end(result.unwrap_or(Outcome::NotStarted)) {
-            note("the collector does not have all", format!("{why:?}"));
-            left = left.and(Left::RECORDS);
+        let gone = left == Left::NOTHING;
+        let mut log = Vec::new();
+        let ended = audit.end(result.unwrap_or(Outcome::NotStarted), gone, &mut log);
+        for line in log {
+            note("the records", line);
         }
-        if clean && let Err(e) = audit.settle() {
-            note("the launch's file", e);
-            left = left.and(Left::RECORDS);
+        match ended {
+            Ok(true) => {}
+            Ok(false) => left = left.and(Left::RECORDS),
+            Err(e) => {
+                note("the launch's file", e);
+                left = left.and(Left::RECORDS);
+            }
         }
     }
     let reply = match result {

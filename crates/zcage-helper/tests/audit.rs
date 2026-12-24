@@ -13,14 +13,26 @@ use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zcage_helper::audit::{Audit, SOCKET, only_roots};
 use zcage_helper::delivery::{Collector, NotSaid};
-use zcage_helper::launch_file::{Folder, Name, Taken};
-use zcage_protocol::message::audit::{Answer, Outcome, encode_answer};
+use zcage_helper::launch_file::{Folder, Look, Name};
+use zcage_helper::launch_state::State;
+use zcage_protocol::message::audit::{Answer, Outcome, Why, encode_answer};
 use zcage_protocol::message::{Launch, Reason};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
+
+/// What the one launch's file in `folder` says now.
+fn look(folder: &Path) -> Look {
+    let launches = Folder::open(folder).unwrap();
+    let mut names = fs::read_dir(folder).unwrap();
+    let only = names.next().unwrap().unwrap().file_name();
+    assert!(names.next().is_none());
+    let name = Name::parse(only.to_str().unwrap()).unwrap();
+    launches.look(name, Instant::now() + PATIENT).unwrap()
+}
 
 struct Launching {
     ground: Ground,
@@ -47,18 +59,21 @@ impl Launching {
         Audit::new(collector, file, &self.order, USER, "release-20261222.0").unwrap()
     }
 
-    /// Whether the launch's file says only that the launch is over. Its name
-    /// stays either way.
+    /// What the launch's file says now.
+    fn look(&self) -> Look {
+        look(&self.ground.0.join("launches"))
+    }
+
+    /// Whether the file says only that the launch is over. Its name stays either
+    /// way.
     fn cut_down(&self) -> bool {
-        let folder = self.ground.0.join("launches");
-        let launches = Folder::open(&folder).unwrap();
-        let mut names = fs::read_dir(&folder).unwrap();
-        let only = names.next().unwrap().unwrap().file_name();
-        assert!(names.next().is_none());
-        let name = Name::parse(only.to_str().unwrap()).unwrap();
-        match launches.take(name) {
-            Taken::Over => true,
-            Taken::Open(_) => false,
+        matches!(self.look(), Look::Over(_))
+    }
+
+    /// All that the file holds of a launch that is not cut down.
+    fn state(&self) -> Box<State> {
+        match self.look() {
+            Look::Open(state) => state,
             other => panic!("{other:?}"),
         }
     }
@@ -67,6 +82,12 @@ impl Launching {
         let kind = |r: &Value| r["event_type"].as_str().unwrap().to_owned();
         self.ground.stored().iter().map(kind).collect()
     }
+}
+
+/// The end of a launch of which nothing is left on the machine. Whether the
+/// collector has everything.
+fn end(audit: Audit<'_>, outcome: Outcome) -> bool {
+    audit.end(outcome, true, &mut Vec::new()).unwrap()
 }
 
 fn exited() -> Outcome {
@@ -87,8 +108,7 @@ fn a_launch_that_ran_is_kept_and_its_file_cut_down() {
     let started = now();
     audit.starting(started).unwrap();
     audit.started(started, PATIENT).unwrap();
-    audit.end(exited()).unwrap();
-    audit.settle().unwrap();
+    assert!(end(audit, exited()));
     running.stop().unwrap();
 
     assert!(launch.cut_down());
@@ -140,10 +160,12 @@ fn without_a_collector_no_start_can_be_noted() {
     assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
     assert!(audit.starting(now()).is_err());
     // The end of the session waits in the file behind its start.
-    let said = audit.end(Outcome::NotStarted);
-    assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
-    assert_eq!(audit.file().state().to_do().send.len(), 2);
-    audit.settle().unwrap();
+    assert!(!end(audit, Outcome::NotStarted));
+    let state = launch.state();
+    let to_do = state.to_do();
+    assert_eq!(to_do.send.len(), 2);
+    // Settled all the same: what waits is all that is left.
+    assert_eq!(to_do.slot, None);
     assert!(!launch.cut_down(), "it holds what did not arrive");
 }
 
@@ -155,8 +177,7 @@ fn a_launch_with_no_decision_kept_has_no_intent() {
     let said = audit.intend();
     assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
     assert!(audit.starting(now()).is_err());
-    audit.end(Outcome::NotStarted).unwrap();
-    audit.settle().unwrap();
+    assert!(end(audit, Outcome::NotStarted));
     running.stop().unwrap();
     assert!(launch.cut_down());
     assert_eq!(
@@ -177,13 +198,12 @@ fn a_time_limit_is_written_at_once_and_sent_with_the_outcome() {
     let cancellation = audit.time_limit().unwrap();
     // Ending the task does not wait for the collector.
     assert_eq!(audit.file().state().to_do().send.len(), 1);
-    audit
-        .end(Outcome::TimeLimit {
-            started,
-            ended: now(),
-            cancellation: Some(cancellation),
-        })
-        .unwrap();
+    let limit = Outcome::TimeLimit {
+        started,
+        ended: now(),
+        cancellation: Some(cancellation),
+    };
+    assert!(end(audit, limit));
     running.stop().unwrap();
     let records = launch.ground.stored();
     assert_eq!(records[2]["event_type"], "cancellation.request");
@@ -195,7 +215,7 @@ fn a_time_limit_is_written_at_once_and_sent_with_the_outcome() {
 }
 
 #[test]
-fn an_unresolved_launch_keeps_its_session_and_cannot_be_settled() {
+fn an_unresolved_launch_keeps_its_session_and_is_not_settled() {
     let launch = Launching::new();
     let running = launch.ground.collector();
     launch.ground.decide();
@@ -203,15 +223,40 @@ fn an_unresolved_launch_keeps_its_session_and_cannot_be_settled() {
     audit.intend().unwrap();
     let started = now();
     audit.starting(started).unwrap();
-    audit
-        .end(Outcome::Unresolved {
-            started,
-            cancellation: None,
-        })
-        .unwrap();
-    assert!(audit.settle().is_err());
+    let unresolved = Outcome::Unresolved {
+        started,
+        cancellation: None,
+    };
+    // Even if it were said to be gone: its true outcome may still follow.
+    assert!(end(audit, unresolved));
+    assert!(launch.state().to_do().slot.is_some());
     running.stop().unwrap();
     assert_eq!(launch.kinds().last().unwrap(), "execution.outcome");
+}
+
+/// The order of [`settle`](zcage_helper::settle): a collector that does not answer
+/// then holds up nothing, and a helper that dies while sending leaves only that.
+#[test]
+fn the_launch_is_noted_as_settled_before_its_last_words_are_sent() {
+    let launch = Launching::new();
+    let folder = launch.ground.0.join("launches");
+    let (seen, settled) = mpsc::channel();
+    let _messages = made_up(&launch.ground, move |stream| {
+        let Look::Open(state) = look(&folder) else {
+            panic!("cut down early");
+        };
+        seen.send(state.to_do().slot.is_none()).unwrap();
+        stream.write_all(&encode_answer(Answer::Kept))
+    });
+    let mut audit = launch.audit(PATIENT);
+    audit.intend().unwrap();
+    audit.starting(now()).unwrap();
+
+    assert!(end(audit, exited()));
+
+    // The session and the intent, and then the outcome and the end of the session.
+    let settled: Vec<bool> = settled.try_iter().collect();
+    assert_eq!(settled, [false, false, true, true]);
 }
 
 #[test]
@@ -225,11 +270,11 @@ fn a_collector_lost_while_the_task_runs_leaves_the_outcome_in_the_file() {
     audit.starting(started).unwrap();
     running.stop().unwrap();
     assert!(audit.started(started, PATIENT).is_err());
-    let said = audit.end(exited());
-    assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
+    let mut log = Vec::new();
+    assert!(!audit.end(exited(), true, &mut log).unwrap());
+    assert!(log[0].contains("records wait"), "{log:?}");
     // The start, the outcome and the end of the session.
-    assert_eq!(audit.file().state().to_do().send.len(), 3);
-    audit.settle().unwrap();
+    assert_eq!(launch.state().to_do().send.len(), 3);
     assert!(!launch.cut_down());
 }
 
@@ -266,7 +311,7 @@ fn a_collector_stopped_and_started_again_leaves_no_gap_and_one_open_intent() {
     audit.intend().unwrap();
     audit.starting(now()).unwrap();
     running.stop().unwrap();
-    assert!(audit.end(exited()).is_err());
+    assert!(!end(audit, exited()));
     launch.ground.collector().stop().unwrap();
 
     let report = launch.ground.report();
@@ -297,16 +342,41 @@ fn an_intent_that_arrives_on_a_resend_starts_nothing() {
     let said = audit.intend();
     assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
     assert!(audit.starting(now()).is_err());
-
-    audit.end(Outcome::NotStarted).unwrap();
-
-    assert!(audit.file().state().to_do().send.is_empty());
-    assert!(audit.starting(now()).is_err());
     assert!(audit.started(now(), PATIENT).is_err());
+
+    // The only resend is the end, which takes the launch's words with it.
+    assert!(end(audit, Outcome::NotStarted));
+
+    assert!(launch.cut_down());
     let sent: Vec<_> = messages.try_iter().collect();
     // The session, the intent twice, byte for byte, then the outcome and the end.
     assert_eq!(sent.len(), 5);
     assert_eq!(sent[1], sent[2]);
+}
+
+#[test]
+fn an_intent_that_is_refused_when_it_is_sent_again_leaves_a_closed_session() {
+    let launch = Launching::new();
+    // The session is kept, the first answer to the intent is lost, and the second
+    // is that there is no decision for it.
+    let answered = AtomicUsize::new(0);
+    let messages = made_up(&launch.ground, move |stream| {
+        let answer = match answered.fetch_add(1, Ordering::Relaxed) {
+            1 => return Err(io::ErrorKind::ConnectionReset.into()),
+            2 => Answer::Refused(Why::NotDecided),
+            _ => Answer::Kept,
+        };
+        stream.write_all(&encode_answer(answer))
+    });
+    let mut audit = launch.audit(PATIENT);
+    assert!(audit.intend().is_err());
+
+    assert!(end(audit, Outcome::NotStarted));
+
+    assert!(launch.cut_down());
+    // The session, the intent twice, and the end of the session, which takes the
+    // number that the intent leaves.
+    assert_eq!(messages.try_iter().count(), 4);
 }
 
 #[test]

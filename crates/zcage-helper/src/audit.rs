@@ -12,6 +12,7 @@ use crate::delivery::{Collector, NotSaid, write};
 use crate::launch_file::{Disk, LaunchFile};
 use crate::launch_state::Entry;
 use crate::release;
+use crate::settle::{Log, hand_over, write_outcome};
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -158,35 +159,35 @@ impl<'a, D: Disk> Audit<'a, D> {
         Ok(id)
     }
 
-    /// The last words: what became of the intent, if there is one, and the end
-    /// of the session, unless the true outcome may still follow. `Ok` means that
-    /// the collector has everything of this launch.
-    pub fn end(&mut self, outcome: Outcome) -> Result<(), NotSaid> {
+    /// The last words, in the order of [`settle`](crate::settle): what became of
+    /// the intent, if there is one; that the launch is settled, if `gone` says that
+    /// nothing of it is left on this machine; then the end of the session and what
+    /// waits, unless the true outcome may still follow. `Ok(true)` means that the
+    /// collector has everything, and the file is then cut down. Its name stays, so
+    /// the request ID is not taken again.
+    pub fn end(mut self, outcome: Outcome, gone: bool, log: &mut Log) -> io::Result<bool> {
         if self.file.state().to_do().outcome.is_some() {
-            let (id, at) = self.stamp()?;
-            let event = Event::Outcome {
-                launch: self.launch.clone(),
-                intent: self.intent,
-                outcome,
+            write_outcome(&mut self.file, outcome)?;
+        }
+        // **Before anything is sent,** so that a collector that does not answer
+        // holds up nothing else.
+        if gone && self.file.state().to_do().outcome.is_none() {
+            self.file.add(&Entry::Settled)?;
+        }
+        let collector = self.collector;
+        let mut within = collector.within;
+        let send = |file: &mut LaunchFile<D>, within| {
+            let collector = Collector {
+                within,
+                ..collector
             };
-            write(&mut self.file, id, self.epoch, at, event)?;
-        }
-        if self.file.state().to_do().close {
-            let (id, at) = self.stamp()?;
-            write(&mut self.file, id, self.epoch, at, Event::SessionClosed)?;
-        }
-        self.collector.send(&mut self.file)
-    }
-
-    /// Notes that nothing of the launch is left on this machine, and cuts the
-    /// file down if the collector has all of it. Its name stays, so the request
-    /// ID is not taken again.
-    pub fn settle(mut self) -> io::Result<()> {
-        self.file.add(&Entry::Settled)?;
+            collector.send(file)
+        };
+        let all = hand_over(&mut self.file, &mut within, log, send)?;
         if self.file.state().to_do().cut_down {
             self.file.cut_down()?;
         }
-        Ok(())
+        Ok(all)
     }
 
     /// An ID and the time for one record.
