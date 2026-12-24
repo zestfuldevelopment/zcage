@@ -12,6 +12,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use zcage_audit_collector::records::Own;
 use zcage_audit_collector::usage::init;
 use zcage_audit_collector::words::{self, NEEDED, Stop};
 use zcage_audit_store::{Follows, Store, check, follows, identity, previous, record_digest};
@@ -569,6 +571,30 @@ fn close_ends_the_old_store_once_and_gives_back_its_space() {
     assert!(taken(&folder.old()) < 64 << 10);
 }
 
+/// A store whose last record says that it was replaced, in a run that lacks its
+/// beginning, gets a whole one.
+#[test]
+fn close_does_not_take_half_a_run_for_the_end() {
+    let folder = Folder::new();
+    let mut store = open(&folder.old());
+    let position = store.next_position();
+    let record = Own {
+        event_id: 1,
+        epoch: 1,
+        sequence: 2,
+        at: Duration::from_secs(1_700_000_000),
+        log_position: position,
+    };
+    store.append(0, &record.replaced()).unwrap();
+    drop(store);
+    let done = folder.close();
+    assert_eq!(done.code, 0, "{}", done.messages);
+    assert_eq!(
+        kinds(&folder.old())[1..],
+        ["producer.epoch_started", "producer.epoch_closed"]
+    );
+}
+
 #[test]
 fn close_says_that_it_cannot_read_a_store() {
     let folder = Folder::used();
@@ -703,7 +729,7 @@ fn a_close_that_is_killed_at_any_change_can_be_done_again() {
     let mut at = 0;
     loop {
         let folder = Folder::used();
-        folder.next(&[]);
+        folder.next(&["give-back"]);
         let bytes = records(&folder.old());
         if !killed(&folder, "close", at) {
             break;
@@ -712,6 +738,8 @@ fn a_close_that_is_killed_at_any_change_can_be_done_again() {
             let is = fs::read(folder.old().join(name)).unwrap();
             assert!(is.starts_with(was), "before change {at}: {name}");
         }
+        // It gets none of the space back that it gave.
+        assert!(taken(&folder.old()) < 1 << 20, "before change {at}");
         let fits = follows(&folder.at("new"), &folder.old()).unwrap();
         assert!(matches!(fits, Follows::Yes { .. }), "{at}: {fits:?}");
         let done = folder.close();
@@ -790,5 +818,17 @@ fn the_check_of_two_stores_says_what_does_not_fit() {
     let length = fs::metadata(&segment).unwrap().len();
     let file = OpenOptions::new().write(true).open(segment).unwrap();
     file.set_len(length - 1).unwrap();
+    assert_eq!(fits(&less), Follows::Missing);
+    // Another one is in its place.
+    let mut store = open(&less);
+    say(
+        &mut store,
+        "producer.epoch_closed",
+        "collector",
+        2,
+        "2026-03-05",
+    );
+    assert_eq!(store.next_position(), 5);
+    drop(store);
     assert_eq!(fits(&less), Follows::Missing);
 }
