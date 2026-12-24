@@ -19,6 +19,15 @@ fn each_limit_is_longer_than_everything_inside_it() {
         ),
         // One of the first two: it ends by itself, or is ended at its limit.
         ("AFTER_TASK", AFTER_TASK, &[GONE, EMPTY, OTHER, CLEAN]),
+        // Reading a message is the longest wait in which the helper cannot report.
+        ("WATCHDOG", WATCHDOG, &[REPORT, MESSAGE]),
+        // `settle` ends the groups and hands over the last record.
+        ("STOP", STOP, &[EMPTY, DELIVERY, OTHER]),
+        (
+            "RUN",
+            RUN,
+            &[GREETING, TO_INPUT, TO_READY, TASK, AFTER_TASK],
+        ),
     ];
     for (name, outer, inside) in table {
         let sum: Duration = inside.iter().sum();

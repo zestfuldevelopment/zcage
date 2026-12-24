@@ -1,0 +1,94 @@
+//! SEC-AUTH-002: who may ask the helper. Every identity here is made up.
+#![cfg(target_os = "linux")]
+
+use std::os::unix::net::UnixStream;
+use zcage_helper::caller::{Accounts, Caller, may_ask};
+
+const USERS: &str = "\
+root:x:0:0:root:/root:/bin/bash
+second-root:x:0:0::/root:/bin/bash
+nobody:x:65534:65534::/:/usr/sbin/nologin
+zcage-audit:x:990:990::/:/usr/sbin/nologin
+ann:x:1000:1000:Ann,,,:/home/ann:/bin/bash
+bob:x:1001:1001::/home/bob:/bin/bash
+carl:x:1002:985::/home/carl:/bin/bash
+twin-a:x:1003:1003::/:/bin/sh
+twin-b:x:1003:1003::/:/bin/sh
+short:x:1004:1004
++far:x:1005:1005:::
+annette:x:1006:1006::/:/bin/sh
+task:x:200001:200001::/:/bin/sh
+";
+const GROUPS: &str = "\
+root:x:0:root,ann
+zcage:x:985:root,second-root,nobody,zcage-audit,ann,twin-a,twin-b,short,far,task,gone
+zcage-old:x:986:bob
+bob:x:1001:
+";
+
+fn asks(user: u32, group: u32, users: &str, groups: &str) -> &'static str {
+    let accounts = Accounts {
+        users,
+        groups,
+        reserved: &[990..=990, 200_000..=203_071],
+    };
+    may_ask(Caller { user, group }, &accounts).map_or_else(|refused| refused.name(), |()| "yes")
+}
+
+#[test]
+fn only_a_listed_member_may_ask() {
+    for (user, wanted) in [
+        (1000, "yes"),
+        // In another group with a similar name, and in none.
+        (1001, "caller_not_a_member"),
+        // It is this user's first group, but the list does not name them.
+        (1002, "caller_not_a_member"),
+        // The start of the name is a member's.
+        (1006, "caller_not_a_member"),
+        // These are on the list, and it makes no difference.
+        (0, "caller_is_root"),
+        (65534, "caller_is_reserved"),
+        (u32::MAX, "caller_is_reserved"),
+        (990, "caller_is_reserved"),
+        (200_001, "caller_is_reserved"),
+        (200_000, "caller_is_reserved"),
+        (203_071, "caller_is_reserved"),
+        // Not here, twice, cut short, and from a directory service.
+        (203_072, "caller_unknown"),
+        (1003, "caller_unknown"),
+        (1004, "caller_unknown"),
+        (1005, "caller_unknown"),
+    ] {
+        assert_eq!(asks(user, user, USERS, GROUPS), wanted, "{user}");
+    }
+}
+
+#[test]
+fn a_reserved_user_or_group_is_enough() {
+    assert_eq!(asks(990, 1000, USERS, GROUPS), "caller_is_reserved");
+    assert_eq!(asks(1000, 200_002, USERS, GROUPS), "caller_is_reserved");
+    assert_eq!(asks(1000, 65534, USERS, GROUPS), "caller_is_reserved");
+}
+
+#[test]
+fn without_a_clear_group_nobody_may_ask() {
+    let twice = format!("{GROUPS}zcage:x:987:ann\n");
+    let short = "zcage:x:985\n";
+    let none = "other:x:985:ann\n";
+    for groups in [&twice, short, none, ""] {
+        assert_eq!(asks(1000, 1000, USERS, groups), "group_unknown", "{groups}");
+    }
+    let empty = "zcage:x:985:\n";
+    assert_eq!(asks(1000, 1000, USERS, empty), "caller_not_a_member");
+    assert_eq!(asks(1000, 1000, "", GROUPS), "caller_unknown");
+}
+
+#[test]
+fn the_kernel_says_who_connected() {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let wanted = Caller {
+        user: rustix::process::geteuid().as_raw(),
+        group: rustix::process::getegid().as_raw(),
+    };
+    assert_eq!(Caller::of(&ours).unwrap(), wanted);
+}
