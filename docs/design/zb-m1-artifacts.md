@@ -64,6 +64,12 @@ If one of the last two fails, it is named and everything in the next table is "n
 
 **[`evaluated.rs`](../../crates/zcage-helper/src/evaluated.rs) holds this list, and it is a proof file:** an entry lets zcage run on a system, so it needs the proof owner's approval (SEC-GOV-004). gVisor's version is written out there. A new gVisor on the list of files is therefore not tested until somebody says so here. The entries for GitHub's machines are in it too. If GitHub changes to another kernel series, every case refuses with `not_evaluated`, and the run's first lines name the kernel that it found and the one that was expected.
 
+**Two kernels of one series can differ, and we have a real example.** GitHub's x86-64 machines are in two clouds. In the 18 sandbox runs of 24 December 2026 whose records we kept, nine had the kernel `7.0.0-1018-aws` and nine `7.0.0-1020-azure`. Those in Azure had four different processors, from AMD and from Intel. The ARM64 machines of these runs all had `7.0.0-1020-azure`.
+
+- **The entry `7.0` takes both kernels.** For the tests that is fine. The same 105 cases passed on x86-64 with each of them: run 51532747459 (`azure`) at `b0f25e0` and run 51537112195 (`aws`) at `bae9e28`.
+- **Evidence names the full kernel and the cloud of its run,** never only "GitHub's x86-64 machine".
+- **Before P13,** the complete list of cases must have passed on both kernels for x86-64. Otherwise the entry names only the one that was tested.
+
 ### What of this is built
 
 [`judge`](../../crates/zcage-helper/src/preflight.rs) holds all rules of the second table except the image, which comes with P6-4. It only compares facts and touches nothing. So each rule is tested with made-up machines, without root.

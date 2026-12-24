@@ -96,6 +96,8 @@ These settings of the host reduce it. They belong to its administrator. zcage do
 | The kernel's protection against known processor flaws | On, none `Vulnerable` | `/sys/devices/system/cpu/vulnerabilities/` |
 | Merging equal memory pages (KSM) | 0 | `/sys/kernel/mm/ksm/run` |
 
+**What one run shows here is true for its machine only.** GitHub's x86-64 machines have different processors. On 24 December 2026, `Vulnerable` was in three lines on an AMD EPYC 9V74 (run 51529521836), in two on an Intel Xeon 6973P-C (51531657097), both in Azure, and in none on an Intel Xeon 6975P-C in AWS (51537865296). Two threads on one core were on in all three.
+
 ## Host-only markers (SEC-ISO-002)
 
 Made-up markers are put where a task must not see them. Then the search above runs in the task, and must find only the one in its input.

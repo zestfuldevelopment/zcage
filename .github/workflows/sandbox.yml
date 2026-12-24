@@ -81,6 +81,8 @@ jobs:
             echo "workflow sha256: $(sha256sum .github/workflows/sandbox.yml | cut -d' ' -f1)"
             echo "image: $ImageOS $ImageVersion"
             echo "kernel: $(uname -srm)"
+            # GitHub's machines are in more than one cloud, with different kernels.
+            echo "cloud: $(cat /sys/class/dmi/id/sys_vendor || echo 'not known')"
             echo "cpu: $(lscpu | sed -n 's/^Model name: *//p' | head -1), $(nproc) processors"
             # What reduces side channels between tasks (GAP-11). Only read.
             grep -Hs . /sys/devices/system/cpu/smt/control /sys/kernel/mm/ksm/run \
