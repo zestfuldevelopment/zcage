@@ -110,6 +110,16 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 - The 96 KiB are also the **audit quota of one task**, which SEC-RES-004 wants. No task can reach it in ZB-M1, because a task causes no records itself. A test does it with a made-up producer, and the launch ends with `audit_quota`.
 - **The start of the session is recorded right after the file is made,** and no longer after the copies. So each file belongs to a record that somebody paid for.
 
+**Built:** `Room` and its answer, in the collector. It keeps the rules above, and these:
+
+- **Until the session has started, the room belongs to the connection that asked** and ends with it, also when the collector closes it after refusing something. So a helper keeps that connection until it has recorded the start. After that the room ends with the session, also one that another run of the helper closes. A restart of the collector keeps room only for a session whose intent is stored.
+- **64 sessions at most have room at once.** Another gets `busy`.
+- **A session that never gets its end keeps its room, also after a restart.** Only a launch file that is lost or damaged leads to that. 64 of them would stop every launch.
+- The launcher can ask whether there is room, with a message of its own that records nothing and sets nothing aside. A yes promises nothing: `Room` decides.
+- The audit quota refuses a record of a launch with room that would take its records past 96 KiB, but never the time limit, an outcome or the end of the session.
+
+**Not built:** the helper doesn't ask for room yet. Its intent gets its room with it, if the part has 108 KiB. Nothing calls the launcher's question yet. And **the collector's program has no allowances yet** ([below](#restarts-and-the-clock)), so it grants every room and sets nothing aside.
+
 ### Room that is really there
 
 A number in the program is no space on a disk that somebody else fills. So the space is taken in advance:
@@ -122,7 +132,7 @@ A number in the program is no space on a disk that somebody else fills. So the s
 - **When a segment is left, the space behind its end is given back.** Cutting it to the length that it has does that and changes no byte (tried on ext4: 64 MiB became 3). At the start, the collector does it again for older segments.
 - **Published limit:** some filesystems can't allocate in advance. zcage works there without this promise, and `check` says so.
 
-**Built:** the [store](../../crates/zcage-audit-store/README.md#space) does the segments, which the collector's program writes with already, so it takes up to 128 MiB of disk. A segment gets its name with its first record in it. **Nothing is set aside yet:** that comes with `Room`. The 256 KiB of the launch's file and what `check` says are not built.
+**Built:** the [store](../../crates/zcage-audit-store/README.md#space) does the segments, which the collector's program writes with already, so it takes up to 128 MiB of disk. A segment gets its name with its first record in it. It keeps the room of the launches free, once the program has allowances. If no next segment can be had, `Room`, the launcher's question and anything that begins something new are refused as not kept. The 256 KiB of the launch's file and what `check` says are not built.
 
 ## 4. The allowance
 
@@ -169,9 +179,10 @@ A refused request keeps its connection for 100 ms, as today.
 
 What is built differs from the above in this:
 
-- A launch over the limit is refused at its first record. The question before the policy comes with `Room`.
+- The collector can be asked before the policy whether there is room, and nothing asks it yet. So a launch over the limit is refused at its first record.
 - The collector's own 64 MiB are not counted, so `requests.counted` is always written.
-- Not built: the member's part of the store and `store_part_full`, the helper's counts of unknown stops, and what `check` shows.
+- `store_part_full` doesn't say how much is used or what the part is.
+- Not built: the helper's counts of unknown stops, and what `check` shows.
 
 ## 5. The writer takes turns
 

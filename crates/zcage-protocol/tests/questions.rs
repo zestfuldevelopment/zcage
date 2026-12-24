@@ -4,7 +4,8 @@
 use zcage_protocol::message::audit::{
     Answer, Argument, Checked, Content, Found, LISTED_MAX, Listed, Sent, Standing, State, Why,
     encode_answer, encode_check, encode_checked, encode_question, encode_read, encode_reply,
-    encode_shown, read, read_answer, read_checked, read_reply, read_sent, read_shown,
+    encode_room, encode_room_question, encode_shown, read, read_answer, read_checked, read_reply,
+    read_sent, read_shown,
 };
 use zcage_protocol::message::{ARGUMENTS_MAX, MESSAGE_MAX, Unread};
 
@@ -259,5 +260,36 @@ fn over_limit_says_how_many_seconds() {
     ] {
         refused(read_answer(&mut framed(&wrong).as_slice()));
         refused(read_shown(&mut framed(&wrong).as_slice()));
+    }
+}
+
+/// SEC-RES-004: the two messages about room, and what only they are answered
+/// with.
+#[test]
+fn a_message_about_room_is_read_as_it_was_sent_and_holds_nothing_more() {
+    let session = 0x0123_4567_89ab_cdef_0123_4567_89ab_cdef;
+    let room = encode_room(u32::MAX - 1, session);
+    let sent = read_sent(&mut room.as_slice()).unwrap();
+    let user = u32::MAX - 1;
+    assert_eq!(sent, Sent::Room { user, session });
+    let asked = encode_room_question();
+    assert_eq!(read_sent(&mut asked.as_slice()).unwrap(), Sent::AskRoom);
+    for message in [room, asked] {
+        // Neither is a record.
+        refused(read(&mut message.as_slice()));
+        let body = &message[4..];
+        refused(read_sent(&mut framed(&[body, &[0]].concat()).as_slice()));
+    }
+    refused(read_sent(&mut framed(&encode_room(1, 2)[4..24]).as_slice()));
+
+    let granted = encode_answer(Answer::Granted);
+    assert_eq!(
+        read_answer(&mut granted.as_slice()).unwrap(),
+        Answer::Granted
+    );
+    for why in [Why::StorePartFull, Why::AuditQuota] {
+        let answer = encode_answer(Answer::Refused(why));
+        let read = read_answer(&mut answer.as_slice()).unwrap();
+        assert_eq!(read, Answer::Refused(why));
     }
 }
