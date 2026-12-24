@@ -58,3 +58,9 @@ fn nothing_but_the_boot_or_an_administrator_starts_it_again() {
         assert!(!socket.contains(&"[Install]".to_owned()));
     }
 }
+
+#[test]
+fn it_runs_in_the_slice_that_holds_everything_of_zcage() {
+    let service = unit("zcage-audit.service");
+    assert_eq!(values(&service, "Slice"), ["zcage.slice"]);
+}

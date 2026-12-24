@@ -10,6 +10,7 @@ After=zcage-audit-helper.socket zcage-audit-launcher.socket
 [Service]
 User=zcage-audit
 Group=zcage-audit
+Slice=zcage.slice
 Sockets=zcage-audit-helper.socket zcage-audit-launcher.socket
 ExecStart=/opt/zcage/zcage-audit-collector /var/lib/zcage/audit /run/zcage/audit/helper.sock /run/zcage/audit/launcher.sock
 Restart=no
