@@ -523,6 +523,39 @@ fn output_that_never_ends_does_not_hold_the_launcher() {
     }
 }
 
+/// Such as a pipe whose reader has gone. The result counts, and the output is not whole.
+#[test]
+fn output_that_nobody_takes_is_said_to_be_missing() {
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let input = File::open(folder("closed")).unwrap();
+    let told = thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut h = Helper(theirs);
+            let [mut out, _err] = until(&mut h, Step::Started).try_into().unwrap();
+            // More than the pipe holds, so somebody has to go on reading.
+            out.write_all(&[b'x'; 200_000]).unwrap();
+            drop(out);
+            h.say(Reply::Ended(Ending::Exited(0), Left::NOTHING), &[]);
+        });
+        let output = Output {
+            stdout: Closed,
+            stderr: io::sink(),
+        };
+        launch(ours, WAITS, order(), input.as_fd(), output, || Ok(()))
+    });
+    assert!(matches!(told.end, End::Ended(Ending::Exited(0))));
+    assert!(!told.output_whole);
+}
+
 /// Whoever takes the output slowly still gets all of it.
 #[test]
 fn a_slow_taker_loses_nothing() {

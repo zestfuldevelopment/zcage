@@ -24,6 +24,8 @@ pub const QUESTION: Duration = Duration::from_secs(20);
 pub const GONE: Duration = Duration::from_secs(5);
 /// Until a control group is empty after everything in it was ended.
 pub const EMPTY: Duration = Duration::from_secs(10);
+/// Until a mount is free to be removed after its last process has ended.
+pub const UNMOUNT: Duration = Duration::from_secs(1);
 /// `runsc delete`.
 pub const DELETE: Duration = Duration::from_secs(30);
 /// For what has no limit of its own on a busy machine: reading digests, writing
