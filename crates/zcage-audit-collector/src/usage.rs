@@ -187,6 +187,10 @@ pub(crate) struct Account {
     written: Duration,
 }
 
+/// When an intent that found no room is told to come back, in seconds. A launch
+/// runs for 10 minutes at most, and of many one ends far sooner.
+const ANOTHER_ENDS: u32 = 60;
+
 impl Account {
     /// Reads the file. The position is that of the last record that the file
     /// has taken off already.
@@ -260,6 +264,21 @@ impl Account {
         }
     }
 
+    /// Like [`Account::room`], for an intent. A launch that has no room takes
+    /// one of the rooms with its intent. **It is never refused as busy:** the
+    /// helper sends such a message again, and nothing is to start later.
+    pub(crate) fn room_for_intent(&mut self, user: u32, need: Need) -> Result<(), Why> {
+        let none_left = matches!(need, Need::Intent(_)) && self.ledger.no_more_rooms();
+        let room = match none_left {
+            true => Err(Why::Busy),
+            false => self.room(user, need),
+        };
+        room.map_err(|why| match why {
+            Why::Busy => Why::OverLimit(ANOTHER_ENDS),
+            why => why,
+        })
+    }
+
     pub(crate) fn recovered(&mut self) {
         self.ledger.recovered();
     }
@@ -281,6 +300,7 @@ impl Account {
         room.map_err(|short| match short {
             Short::Wait(seconds) => Why::OverLimit(seconds),
             Short::Full => Why::StorePartFull,
+            Short::Busy => Why::Busy,
         })
     }
 

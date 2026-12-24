@@ -193,6 +193,9 @@ pub(crate) enum Short {
     Wait(u32),
     /// The member's part of the store, or the total, has no more.
     Full,
+    /// Only what is set aside for the launches that are open leaves no space.
+    /// There is some again when one of them ends.
+    Busy,
 }
 
 pub(crate) struct Ledger {
@@ -273,7 +276,6 @@ impl Ledger {
         day: u64,
     ) -> Result<(), Short> {
         let sizes = self.sizes;
-        // Waiting does not help where the store has no more.
         let stored = match need {
             Need::Session => LAUNCH,
             Need::Launch(bytes) => bytes,
@@ -281,7 +283,7 @@ impl Ledger {
             Need::Room => ROOM,
             Need::Intent(bytes) => bytes.max(ROOM),
         };
-        let full = !self.fits(user, stored);
+        let space = self.space(user, stored);
         let member = self.member(user, now);
         let (balance, size, needed, next) = match need {
             Need::Session | Need::Room => (&mut member.launches, sizes.launches, LAUNCH, LAUNCH),
@@ -292,10 +294,12 @@ impl Ledger {
         };
         // More than the whole allowance could never be had.
         let needed = needed.min(size);
-        let short = match (full, balance.wait(needed, size, now)) {
-            (true, _) => Short::Full,
-            (false, 0) => return Ok(()),
-            (false, _) => Short::Wait(balance.wait(next.max(needed).min(size), size, now)),
+        let short = match (space, balance.wait(needed, size, now)) {
+            // Nothing is counted: no limit refused it.
+            (Some(Short::Busy), _) => return Err(Short::Busy),
+            (Some(full), _) => full,
+            (None, 0) => return Ok(()),
+            (None, _) => Short::Wait(balance.wait(next.max(needed).min(size), size, now)),
         };
         if member.counted.is_empty() {
             member.since = (now, day);
@@ -311,9 +315,10 @@ impl Ledger {
         Err(short)
     }
 
-    /// Whether `bytes` more fit into the member's part and into the total, with
-    /// what is set aside counted as used.
-    fn fits(&self, user: u32, bytes: u64) -> bool {
+    /// Why `bytes` more do not fit into the member's part or into the total,
+    /// with what is set aside counted as used. `None` if they fit. Waiting does
+    /// not help where the records alone leave no space.
+    fn space(&self, user: u32, bytes: u64) -> Option<Short> {
         let aside = |room: &Room| ROOM.saturating_sub(room.records.saturating_add(room.rest));
         let used = self.members.get(&user).map_or(0, |member| member.used);
         let rooms = self.held_rooms();
@@ -323,7 +328,14 @@ impl Ledger {
         let within = |used: u64, aside: u64, most: u64| {
             used.saturating_add(aside).saturating_add(bytes) <= most
         };
-        within(used, mine, self.sizes.part) && within(self.used, all, self.sizes.total)
+        let fits = |mine, all| {
+            within(used, mine, self.sizes.part) && within(self.used, all, self.sizes.total)
+        };
+        match (fits(0, 0), fits(mine, all)) {
+            (false, _) => Some(Short::Full),
+            (true, false) => Some(Short::Busy),
+            (true, true) => None,
+        }
     }
 
     /// What the store has to keep free for the records of the launches that have

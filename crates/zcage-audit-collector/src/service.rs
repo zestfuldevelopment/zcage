@@ -27,7 +27,7 @@ use std::num::NonZeroU64;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_store::{Appended, Error, Held, Referred, Report, Store};
@@ -138,6 +138,9 @@ struct Shared {
     stopped: AtomicBool,
     /// Numbers for the connections that ask for room.
     asking: AtomicU64,
+    /// Held while the file of usage is written, from the picture on. So an
+    /// older picture never takes the place of a newer one.
+    filing: Mutex<()>,
     evidence: Evidence,
     host: Label,
     limits: Limits,
@@ -263,6 +266,7 @@ pub fn start_limited(
         stopping: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
         asking: AtomicU64::new(0),
+        filing: Mutex::new(()),
         evidence,
         host,
         limits,
@@ -340,8 +344,10 @@ impl Running {
             account.folder()
         });
         drop(writer);
-        if let Some(folder) = folder {
-            save(&self.shared, &folder);
+        if let Some(folder) = folder
+            && let Err(e) = save(&self.shared, &folder)
+        {
+            eprintln!("the file of usage was not written: {e}");
         }
         closed
     }
@@ -434,7 +440,9 @@ fn keep_usage(shared: &Shared, folder: &Path, every: Duration) {
             continue;
         }
         write_counts(shared);
-        save(shared, folder);
+        if let Err(e) = save(shared, folder) {
+            eprintln!("the file of usage was not written: {e}");
+        }
         last = Instant::now();
     }
 }
@@ -485,8 +493,10 @@ fn write_counts(shared: &Shared) {
     }
 }
 
-/// The picture is taken at a turn of its own and written after it.
-fn save(shared: &Shared, folder: &Path) {
+/// Writes the file of usage if it is behind. The picture is taken at a turn of
+/// its own and written after it.
+fn save(shared: &Shared, folder: &Path) -> io::Result<()> {
+    let _one = shared.filing.lock().unwrap_or_else(PoisonError::into_inner);
     let picture = shared
         .writer
         .take(Who::Member(None))
@@ -496,15 +506,16 @@ fn save(shared: &Shared, folder: &Path) {
             writer.account.as_mut()?.picture(through)
         });
     let Some(picture) = picture else {
-        return;
+        return Ok(());
     };
-    if let Err(e) = Account::save(folder, &picture) {
-        eprintln!("the file of usage was not written: {e}");
+    let saved = Account::save(folder, &picture);
+    if saved.is_err() {
         let mut turn = shared.writer.take(Who::Member(None));
         if let Some(account) = turn.as_mut().and_then(|w| w.account.as_mut()) {
             account.behind();
         }
     }
+    saved
 }
 
 struct Connection {
@@ -653,7 +664,9 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
                 // As after a refused question.
                 let over = matches!(
                     answer,
-                    Answer::Refused(Why::OverLimit(_) | Why::StorePartFull | Why::AuditQuota)
+                    Answer::Refused(
+                        Why::Busy | Why::OverLimit(_) | Why::StorePartFull | Why::AuditQuota
+                    )
                 );
                 pause = over.then_some(shared.limits.refused);
                 (encode_answer(answer), !over)
@@ -663,7 +676,11 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
                 // Either a record was written or one was tried.
                 let cost = matches!(
                     found,
-                    Err(Why::NoResult | Why::NotKept | Why::OverLimit(_) | Why::StorePartFull)
+                    Err(Why::NoResult
+                        | Why::NotKept
+                        | Why::Busy
+                        | Why::OverLimit(_)
+                        | Why::StorePartFull)
                 );
                 pause = cost.then_some(shared.limits.refused);
                 (encode_reply(found), found.is_ok())
@@ -713,6 +730,7 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
                     Ok(_)
                         | Err(Why::NoResult
                             | Why::NotKept
+                            | Why::Busy
                             | Why::OverLimit(_)
                             | Why::StorePartFull)
                 );
@@ -832,11 +850,22 @@ fn recovered(shared: &Shared, socket: Socket) -> Answer {
         Ok(writer) => writer,
         Err(why) => return Answer::Refused(why),
     };
-    if let Some(account) = &mut writer.account {
-        account.recovered();
-    }
+    let Some(account) = &mut writer.account else {
+        return Answer::Granted;
+    };
+    account.recovered();
+    let folder = account.folder();
     writer.set_aside();
-    Answer::Granted
+    drop(turn);
+    // The helper says it once. So it is on disk before it is answered, and it
+    // is said again if it is not.
+    match save(shared, &folder) {
+        Ok(()) => Answer::Granted,
+        Err(e) => {
+            eprintln!("the file of usage was not written: {e}");
+            Answer::Refused(Why::NotKept)
+        }
+    }
 }
 
 /// Whether there is room for a launch of the asker's, before the policy is
@@ -851,10 +880,13 @@ fn ask_room(shared: &Shared, socket: Socket, user: u32) -> Answer {
         Err(why) => return Answer::Refused(why),
     };
     if let Some(account) = &mut writer.account {
+        if account.ledger().no_more_rooms() {
+            return Answer::Refused(Why::Busy);
+        }
         if !writer.store.room() {
             return Answer::Refused(Why::NotKept);
         }
-        if let Err(why) = account.room(user, Need::Session) {
+        if let Err(why) = account.room(user, Need::Room) {
             return Answer::Refused(why);
         }
     }
@@ -986,7 +1018,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
                 }
                 // Before the evidence, so that nothing is written.
                 if let (Some(account), Some((user, need))) = (account.as_mut(), unasked.take())
-                    && let Err(why) = account.room(user, need)
+                    && let Err(why) = account.room_for_intent(user, need)
                 {
                     return Answer::Refused(why);
                 }
@@ -1073,7 +1105,10 @@ fn asks(
             let evidence = evidence_text(command).len() as u64;
             let need = match account.ledger().has_room(said.epoch) {
                 // Its room holds evidence of the ordinary size.
-                Some(_) => Need::Launch(evidence.checked_sub(allowance::charge(0))?),
+                Some(_) => {
+                    let over = evidence.checked_sub(allowance::charge(0));
+                    Need::Launch(over.filter(|&over| over > 0)?)
+                }
                 None => Need::Intent(allowance::intent(length, evidence)),
             };
             Some((launch.caller, need))
@@ -1308,6 +1343,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(true),
             asking: AtomicU64::new(0),
+            filing: Mutex::new(()),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
@@ -1384,6 +1420,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
+            filing: Mutex::new(()),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
@@ -1445,6 +1482,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
+            filing: Mutex::new(()),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits,
@@ -1473,6 +1511,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
+            filing: Mutex::new(()),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
@@ -1586,6 +1625,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
+            filing: Mutex::new(()),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits {
@@ -1674,6 +1714,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
+            filing: Mutex::new(()),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
@@ -1736,6 +1777,7 @@ mod tests {
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
+            filing: Mutex::new(()),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),

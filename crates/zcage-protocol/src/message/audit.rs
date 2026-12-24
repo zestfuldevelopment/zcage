@@ -395,7 +395,8 @@ pub enum Why {
     WrongSocket,
     /// Not a message.
     Invalid,
-    /// Too many connections are open.
+    /// Too many connections are open, the turn didn't come in time, or there is
+    /// space in the store only once an open launch has ended (SEC-RES-004).
     Busy,
     /// The store is missing, of an unknown format or unreadable.
     StoreUnknown,
@@ -423,10 +424,11 @@ pub enum Why {
     EvidenceUnavailable,
     /// The member's allowance has no room for this now (SEC-RES-004). It has
     /// room again after at least this many seconds. Nothing of the message was
-    /// written, as after [`Why::NotDecided`].
+    /// written, as after [`Why::NotDecided`]. Also said of an intent that finds
+    /// no room for its launch, so that the helper gives it up.
     OverLimit(u32),
-    /// The member's part of the audit store, or the whole store, has no more
-    /// (SEC-RES-004). Waiting does not help. Nothing of the message was
+    /// The records leave no space in the member's part of the audit store, or in
+    /// the whole store (SEC-RES-004). Waiting does not help. Nothing of the message was
     /// written.
     StorePartFull,
     /// The launch has had as much recorded as one may (SEC-RES-004). Nothing of
