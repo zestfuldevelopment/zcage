@@ -137,7 +137,7 @@ So a home folder cannot be a resource. **Published limit:** a filesystem that sh
 
 **Later:**
 
-- **P5-2b and P7 (b):** another user and a workload try to write the stores, and the cases with a running workload. Two inputs in one launch, because the message to the helper takes exactly one today.
+- **P5-2b:** another user tries to write the stores. The cases with a running workload are the `store.` ones in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt).
 - **P6:** the installed places in `/opt` and `/etc`, and an example of the four files.
 - **P8:** preflight that names a refused store, and the record of such a refusal.
 - **ZB-M3:** refusal of an older policy.

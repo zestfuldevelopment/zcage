@@ -10,23 +10,23 @@ use serde_json::{Value, json};
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use zcage_authorize::{Store, Why as NoOrder, authorize};
+use zcage_authorize::{Asked as Wanted, Store, Unusable, Why as NoOrder, authorize};
 use zcage_launcher::helper::End;
 use zcage_launcher::inputs::Why;
 use zcage_protocol::message::Ending;
 use zcage_sandbox_tests::trace::Seen;
 
 /// In the order asked for, which is not the order of the store.
-const ALL: [&str; 3] = ["notes", "source", "data"];
+pub const ALL: [&str; 3] = ["notes", "source", "data"];
 
 /// A made-up home with the four files, and three folders with one file each.
-struct Owner {
-    root: PathBuf,
+pub struct Owner {
+    pub root: PathBuf,
     folders: Vec<(&'static str, PathBuf)>,
 }
 
 impl Owner {
-    fn new(base: &Path, name: &str) -> Outcome<Owner> {
+    pub fn new(base: &Path, name: &str) -> Outcome<Owner> {
         let root = base.join(format!("owner-{name}"));
         let mut folders = Vec::new();
         for input in ["data", "notes", "source"] {
@@ -47,15 +47,15 @@ impl Owner {
         Ok(Owner { root, folders })
     }
 
-    fn put(&self, name: &str, content: &Value) -> Outcome<()> {
+    pub fn put(&self, name: &str, content: impl AsRef<[u8]>) -> Outcome<()> {
         let path = self.root.join(STORE).join(name);
-        at("a store", fs::write(&path, content.to_string()))?;
+        at("a store", fs::write(&path, content))?;
         let own = Permissions::from_mode(0o600);
         at("a mode", fs::set_permissions(path, own))
     }
 
     /// The store as `zcage` reads it. The policy allows reading `allowed`.
-    fn store(&self, allowed: &[&str], required: &[&str], entries: u32) -> Outcome<Store> {
+    pub fn store(&self, allowed: &[&str], required: &[&str], entries: u32) -> Outcome<Store> {
         let mut resources = Vec::new();
         for (name, folder) in &self.folders {
             let facts = at("a folder", fs::metadata(folder))?;
@@ -80,45 +80,48 @@ impl Owner {
                 "wall_ms": l.wall_ms, "input_bytes": l.input_bytes, "input_entries": entries,
             },
         });
-        self.put(
-            "policy.json",
-            &json!({ "format": "zcage.policy/v1alpha1", "rules": rules }),
-        )?;
-        self.put(
-            "resources.json",
-            &json!({ "format": "zcage.resources/v1alpha1", "resources": resources }),
-        )?;
-        self.put(
-            "profiles.json",
-            &json!({ "format": "zcage.profiles/v1alpha1", "use": "explorer", "profiles": [profile] }),
-        )?;
-        self.put(
-            "settings.json",
-            &json!({ "format": "zcage.settings/v1alpha1" }),
-        )?;
-        let user = getuid().as_raw();
-        let passwd = format!("ada:x:{user}:{user}::/home/ada:/bin/sh\n");
-        Store::load_in(&self.root, user, &passwd).map_err(|why| format!("the stores: {why:?}"))
+        let policy = json!({ "format": "zcage.policy/v1alpha1", "rules": rules });
+        self.put("policy.json", policy.to_string())?;
+        let resources = json!({ "format": "zcage.resources/v1alpha1", "resources": resources });
+        self.put("resources.json", resources.to_string())?;
+        let profiles = json!({
+            "format": "zcage.profiles/v1alpha1", "use": "explorer", "profiles": [profile],
+        });
+        self.put("profiles.json", profiles.to_string())?;
+        let settings = json!({ "format": "zcage.settings/v1alpha1" });
+        self.put("settings.json", settings.to_string())?;
+        self.load().map_err(|why| format!("the stores: {why:?}"))
     }
 
-    fn folder(&self, input: &str) -> Outcome<&Path> {
+    /// The four files as they are now.
+    pub fn load(&self) -> Result<Store, Unusable> {
+        let user = getuid().as_raw();
+        let passwd = format!("ada:x:{user}:{user}::/home/ada:/bin/sh\n");
+        Store::load_in(&self.root, user, &passwd)
+    }
+
+    pub fn folder(&self, input: &str) -> Outcome<&Path> {
         let found = self.folders.iter().find(|(name, _)| *name == input);
         Ok(&found.ok_or("no such input")?.1)
     }
 }
 
-const STORE: &str = "home/ada/.config/zcage";
-const ENTRIES: u32 = LIMITS.input_entries;
+pub const STORE: &str = "home/ada/.config/zcage";
+pub const ENTRIES: u32 = LIMITS.input_entries;
 
-fn asked<'a>(owner: &'a Owner, store: &'a Store, command: &'a [&'a str]) -> Asked<'a> {
+pub fn asked<'a>(owner: &'a Owner, store: &'a Store, command: &'a [&'a str]) -> Asked<'a> {
+    let wanted = Wanted {
+        inputs: &ALL,
+        ..Wanted::default()
+    };
     Asked {
-        several: Some((store, &ALL)),
+        several: Some((store, wanted)),
         ..Asked::new(&owner.root, command)
     }
 }
 
 /// What the probe reads in /in, if it holds `inputs` of the owner `name`.
-fn whole(name: &str, inputs: &[&str]) -> Vec<String> {
+pub fn whole(name: &str, inputs: &[&str]) -> Vec<String> {
     let mut wanted = vec!["list /in ok".to_owned()];
     for input in inputs {
         wanted.push(format!("/in/{input} folder 755"));
@@ -129,7 +132,7 @@ fn whole(name: &str, inputs: &[&str]) -> Vec<String> {
 }
 
 /// Nothing was started, and the launcher named `input`, `entry` and `why`.
-fn not_sent(ran: &Ran, input: &str, entry: &str, why: &Why) -> Outcome<String> {
+pub fn not_sent(ran: &Ran, input: &str, entry: &str, why: &Why) -> Outcome<String> {
     let End::InputNotSent(unsent) = &ran.end else {
         return Err(format!("{:?}", ran.end));
     };

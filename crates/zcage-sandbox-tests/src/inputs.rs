@@ -18,8 +18,12 @@ const SECRET: &str = "nobody-granted-this";
 
 /// What the probe wrote for one kind of step.
 pub fn lines<'a>(ran: &'a Ran, step: &str) -> Vec<&'a str> {
+    of_step(&ran.stdout, step)
+}
+
+pub fn of_step<'a>(stdout: &'a str, step: &str) -> Vec<&'a str> {
     let step = format!("{step}: ");
-    let all = ran.stdout.lines();
+    let all = stdout.lines();
     all.filter_map(|l| l.strip_prefix(&step)).collect()
 }
 

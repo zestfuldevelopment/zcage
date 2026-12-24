@@ -100,6 +100,22 @@ several.required-denied     no order, if the policy denies a required one of the
 several.one-unreadable      an optional input with a file that the caller cannot read: nothing starts, and it is named
 several.limit-together      the entries of three inputs count together: all go in, and with room for one less nothing starts
 
+# What the owner's files, a repository file and the caller change (SEC-POL-001,
+# SEC-POL-004, SEC-CFG-001, SEC-CFG-002). Without an order nobody can ask the helper,
+# so nothing starts. The launcher's own record of that is not tested here.
+store.valid-policy          each of three valid fixtures starts a task, and its records have the digest listed for the file
+store.rejected-policies     none of the 25 rejected fixtures gives an order, each for its listed reason and place. One names a credential, which no owner's store has yet, and is refused for that
+store.newer-or-unreadable   each of the four stores in a later version, and unreadable: no order, the store is named, and no byte changes. The older copies beside it are not used, although each of them would have allowed the launch
+store.newer-while-running   all four become a later version while a task runs. Its time limit still ends it, with a record
+store.repository-narrows    the file of one input leaves out another one, which is not in /in any more
+store.wider-refused         no order: a caller or a repository file names another profile, or a repository file sets rights, rules, required inputs or a grant's length, or is a policy
+store.task-cannot-write     the task cannot open, add to or list the owner's folder, by its path or through a link in an input, and nothing there changes
+store.limits-as-reported    processors, memory, room for copies, processes, /tmp and time are what `zcage settings` reports, in two launches. The first three are read on the host. Settings, repository file and caller each have some tighter values, which apply, and looser ones, which do not
+store.input-limits          entries with a limit from a repository file, bytes with one from the caller: all go in, and with room for one less nothing starts
+
+# Everything that a task has (SEC-AUTH-005)
+grant.nothing-else          for one and for three inputs: only those of the message in /in, the seven known mounts with only / and /in from the host and read-only, gVisor's emulated devices, three pipes as handles, and no network
+
 # Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.
 # A lost event, a cut-off name or a tracer that ended early fails the case.
 trace.control               an open by root on purpose is seen, in every trace
