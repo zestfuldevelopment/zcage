@@ -15,11 +15,12 @@
 use std::io::{self, Read, Write};
 
 pub mod audit;
+pub mod own;
 
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here and of the stream of input files.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
@@ -228,6 +229,29 @@ pub enum Ending {
     Unresolved,
 }
 
+impl Ending {
+    fn code(self) -> [u8; 2] {
+        match self {
+            Ending::Exited(code) => [0, code],
+            Ending::TimeLimit => [1, 0],
+            Ending::Unknown => [2, 0],
+            Ending::Unresolved => [3, 0],
+            Ending::Signalled(signal) => [4, signal],
+        }
+    }
+
+    fn from_code(code: [u8; 2]) -> Option<Ending> {
+        match code {
+            [0, code] => Some(Ending::Exited(code)),
+            [1, 0] => Some(Ending::TimeLimit),
+            [2, 0] => Some(Ending::Unknown),
+            [3, 0] => Some(Ending::Unresolved),
+            [4, signal @ 1..=64] => Some(Ending::Signalled(signal)),
+            _ => None,
+        }
+    }
+}
+
 macro_rules! reasons {
     ($($(#[$doc:meta])* $name:ident = $code:literal $text:literal,)*) => {
         /// Why nothing ran.
@@ -288,6 +312,10 @@ reasons! {
     OutlastsGrant = 18 "outlasts_grant",
     /// The other side speaks another version of these messages.
     VersionUnknown = 19 "version_unknown",
+    /// This user has used the request ID before.
+    RequestIdUsed = 20 "request_id_used",
+    /// The user stopped the launch before its workload was started.
+    Stopped = 21 "stopped",
 }
 
 /// Why no message was read.
@@ -346,16 +374,7 @@ fn decode_reply(body: &[u8]) -> Result<Reply, Unread> {
         SEND_INPUT => Some(Reply::SendInput),
         READY => Some(Reply::Ready),
         ENDED => {
-            let how = f.byte()?;
-            let code = f.byte()?;
-            let ending = match (how, code) {
-                (0, code) => Ending::Exited(code),
-                (1, 0) => Ending::TimeLimit,
-                (2, 0) => Ending::Unknown,
-                (3, 0) => Ending::Unresolved,
-                (4, signal @ 1..=64) => Ending::Signalled(signal),
-                _ => return None,
-            };
+            let ending = Ending::from_code([f.byte()?, f.byte()?])?;
             Some(Reply::Ended(ending, Left::from_bits(f.byte()?)?))
         }
         REFUSED => {
@@ -519,15 +538,14 @@ pub fn encode_ask(ask: &Ask) -> io::Result<Vec<u8>> {
 
 /// The whole message, its length included.
 pub fn encode_reply(reply: Reply) -> Vec<u8> {
-    let body: &[u8] = match reply {
-        Reply::SendInput => &[SEND_INPUT],
-        Reply::Ready => &[READY],
-        Reply::Ended(Ending::Exited(code), left) => &[ENDED, 0, code, left.0],
-        Reply::Ended(Ending::TimeLimit, left) => &[ENDED, 1, 0, left.0],
-        Reply::Ended(Ending::Unknown, left) => &[ENDED, 2, 0, left.0],
-        Reply::Ended(Ending::Unresolved, left) => &[ENDED, 3, 0, left.0],
-        Reply::Ended(Ending::Signalled(signal), left) => &[ENDED, 4, signal, left.0],
-        Reply::Refused(reason, left) => &[REFUSED, reason.code(), left.0],
+    let body = match reply {
+        Reply::SendInput => vec![SEND_INPUT],
+        Reply::Ready => vec![READY],
+        Reply::Ended(ending, left) => {
+            let [how, code] = ending.code();
+            vec![ENDED, how, code, left.0]
+        }
+        Reply::Refused(reason, left) => vec![REFUSED, reason.code(), left.0],
     };
     // At most four bytes.
     let mut message = vec![0, 0, 0, body.len() as u8];

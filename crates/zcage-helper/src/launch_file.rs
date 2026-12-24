@@ -19,18 +19,21 @@
 //! damage. **A changed length is damage too,** and never looks like a cut.
 //!
 //! When all is settled and delivered, the header changes to that of a launch that is
-//! over, and the rest is cut off. The name stays, so that nobody uses it again.
+//! over, how it ended (2) and a SHA-256 (32) over the file's name and that. All of this
+//! is one write. Then the rest is cut off. The name stays, so that nobody uses it again.
 
 use crate::launch_state::{Entry, Kind, Message, Misplaced, Opened, State, UnitGroup};
-use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, linkat, openat};
+use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, linkat, openat, statat};
+use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use std::fs::{File, TryLockError};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::time::Duration;
-use zcage_protocol::message::{Label, MESSAGE_MAX};
+use std::time::{Duration, Instant};
+use zcage_protocol::message::own::Fate;
+use zcage_protocol::message::{Label, MESSAGE_MAX, Reason};
 
 const OPEN: &[u8; 8] = b"zcagerun";
 /// Differs from [`OPEN`] in many bits, so that no small change makes one the other.
@@ -39,6 +42,8 @@ pub const VERSION: u32 = 1;
 const HEADER: usize = 16;
 const LENGTHS: usize = 8;
 const SUM: usize = 32;
+/// The whole file of a launch that is over. No other undamaged file is so short.
+const OVER_LENGTH: usize = HEADER + 2 + SUM;
 /// Room for a message with its own length, and for the fields before it.
 const BODY_MAX: usize = MESSAGE_MAX + 64;
 /// Far more than the longest launch that `State` allows. A longer file is not read.
@@ -110,7 +115,7 @@ pub enum Content {
     /// A launch that may not be over, and where its next entry goes.
     Open { state: Box<State>, next: Place },
     /// It is over. `whole`: the rest has not been cut off yet.
-    Over { whole: bool },
+    Over { fate: Fate, whole: bool },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,8 +131,9 @@ pub fn read(bytes: &[u8], name: Name) -> Result<Content, Fault> {
     let damaged = |at, why| Fault::Damaged { at, why };
     let over = is_over(bytes)?;
     if over {
-        let whole = bytes.len() > HEADER;
-        return Ok(Content::Over { whole });
+        let fate = fate_in(bytes, name).ok_or(damaged(HEADER, "no way it ended"))?;
+        let whole = bytes.len() > OVER_LENGTH;
+        return Ok(Content::Over { fate, whole });
     }
     let mut state: Option<State> = None;
     let mut at = HEADER;
@@ -176,6 +182,22 @@ fn is_over(bytes: &[u8]) -> Result<bool, Fault> {
         VERSION => Ok(magic == OVER),
         other => Err(Fault::Version(other)),
     }
+}
+
+/// How a launch that is over ended.
+fn fate_in(bytes: &[u8], name: Name) -> Option<Fate> {
+    let (code, rest) = bytes.get(HEADER..)?.split_first_chunk::<2>()?;
+    let sum = rest.first_chunk::<SUM>()?;
+    let right = *sum == sum_of_fate(name, code);
+    Fate::from_code(*code).filter(|_| right)
+}
+
+fn sum_of_fate(name: Name, code: &[u8; 2]) -> [u8; SUM] {
+    Sha256::new()
+        .chain_update(name.text())
+        .chain_update(code)
+        .finalize()
+        .into()
 }
 
 /// The entry that `bytes` begin with, and its length. `None` if they end before it
@@ -424,15 +446,23 @@ impl<D: Disk> LaunchFile<D> {
             return Err(io::Error::other("the launch is not over"));
         }
         self.even_out()?;
-        cut_down(&self.disk)
+        let name = Name::from(&self.state.opened);
+        cut_down(&self.disk, name, self.state.fate())
     }
 }
 
-/// First the header, which alone says that the launch is over.
-fn cut_down(disk: &impl Disk) -> io::Result<()> {
-    disk.put(&header(OVER), 0)?;
+/// First the header and how it ended, which alone say that the launch is over.
+fn cut_down(disk: &impl Disk, name: Name, fate: Fate) -> io::Result<()> {
+    let code = fate.code().ok_or(io::ErrorKind::InvalidInput)?;
+    let start = [
+        header(OVER),
+        code.to_vec(),
+        sum_of_fate(name, &code).to_vec(),
+    ]
+    .concat();
+    disk.put(&start, 0)?;
     disk.sync()?;
-    disk.cut(HEADER as u64)?;
+    disk.cut(OVER_LENGTH as u64)?;
     disk.sync()
 }
 
@@ -451,6 +481,39 @@ pub enum Taken {
     /// The system did not let it be read, or finished. **That says nothing about the
     /// file,** which may be good, and nothing about any other.
     Failed(io::Error),
+}
+
+/// Why a launch has no file, and so must not go on.
+#[derive(Debug)]
+pub enum NotBegun {
+    /// This user has used the request ID, at any time since zcage was installed.
+    Used,
+    Failed(io::Error),
+}
+
+impl NotBegun {
+    pub fn reason(&self) -> Reason {
+        match self {
+            NotBegun::Used => Reason::RequestIdUsed,
+            NotBegun::Failed(_) => Reason::HostFailure,
+        }
+    }
+}
+
+impl<E: Into<io::Error>> From<E> for NotBegun {
+    fn from(e: E) -> NotBegun {
+        NotBegun::Failed(e.into())
+    }
+}
+
+/// What [`Folder::look`] finds.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Look {
+    Nothing,
+    /// What the file says. **Nobody knows whether its helper lives.**
+    Open(Box<State>),
+    Over(Fate),
+    Fault(Fault),
 }
 
 /// Which files `recover` has to take, one by one.
@@ -484,11 +547,10 @@ impl Folder {
     }
 
     /// Makes the file of a new launch, with its first entry and its lock.
-    /// `AlreadyExists` means that this user has used the request ID.
     ///
     /// It gets its name last. So nobody ever sees one without its first entry, or
     /// finds it unlocked while its helper lives.
-    pub fn begin(&self, opened: Opened) -> io::Result<LaunchFile> {
+    pub fn begin(&self, opened: Opened) -> Result<LaunchFile, NotBegun> {
         let flags = OFlags::RDWR | OFlags::TMPFILE | OFlags::CLOEXEC;
         let file = File::from(openat(&self.0, ".", flags, Mode::RUSR | Mode::WUSR)?);
         file.try_lock()?;
@@ -499,7 +561,10 @@ impl Folder {
         let name = Name::from(&opened).text();
         // The other way to give it a name needs `CAP_DAC_READ_SEARCH`.
         let itself = format!("/proc/self/fd/{}", file.as_raw_fd());
-        linkat(CWD, itself, &self.0, name, AtFlags::SYMLINK_FOLLOW)?;
+        match linkat(CWD, itself, &self.0, name, AtFlags::SYMLINK_FOLLOW) {
+            Err(Errno::EXIST) => return Err(NotBegun::Used),
+            other => other?,
+        }
         rustix::fs::fsync(&self.0)?;
         let next = Place {
             at: bytes.len() as u64,
@@ -525,20 +590,17 @@ impl Folder {
             Err(TryLockError::WouldBlock) => return Ok(Taken::Running),
             Err(TryLockError::Error(e)) => return Err(e),
         }
-        let mut bytes = Vec::new();
-        (&file).take(FILE_MAX + 1).read_to_end(&mut bytes)?;
+        let bytes = all_of(&file)?;
         if bytes.len() as u64 > FILE_MAX {
-            let why = "longer than any launch's file";
-            let fault = is_over(&bytes).err();
-            return Ok(Taken::Fault(fault.unwrap_or(Fault::Damaged { at: 0, why })));
+            return Ok(Taken::Fault(too_long(&bytes)));
         }
         Ok(match read(&bytes, name) {
             Ok(Content::Open { state, next }) => {
                 Taken::Open(Box::new(LaunchFile::new(file, *state, next)))
             }
-            Ok(Content::Over { whole }) => {
+            Ok(Content::Over { fate, whole }) => {
                 if whole {
-                    cut_down(&file)?;
+                    cut_down(&file, name, fate)?;
                 }
                 Taken::Over
             }
@@ -566,11 +628,14 @@ impl Folder {
             let over = self.file(&text, OFlags::RDONLY).and_then(|file| {
                 let mut start = [0; HEADER];
                 file.read_exact_at(&mut start, 0)?;
-                Ok((is_over(&start), file.metadata()?.len() > HEADER as u64))
+                Ok((
+                    is_over(&start),
+                    file.metadata()?.len() == OVER_LENGTH as u64,
+                ))
             });
             match over {
                 Ok((Err(Fault::Version(other)), _)) => return Err(Stopped::Version(name, other)),
-                Ok((Ok(true), false)) => {}
+                Ok((Ok(true), true)) => {}
                 _ => choice.work.push(name),
             }
         }
@@ -579,10 +644,81 @@ impl Folder {
         Ok(choice)
     }
 
+    /// Reads one launch's file for a question. It takes no lock, because a `settle` that
+    /// finds the lock held gives up. Its helper may write meanwhile, so this reads again
+    /// until two readings are the same.
+    pub fn look(&self, name: Name, until: Instant) -> io::Result<Look> {
+        let file = match self.file(&name.text(), OFlags::RDONLY) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Look::Nothing),
+            other => other?,
+        };
+        let mut bytes = all_of(&file)?;
+        loop {
+            let again = all_of(&file)?;
+            if again == bytes {
+                break;
+            }
+            if Instant::now() >= until {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            bytes = again;
+        }
+        if bytes.len() as u64 > FILE_MAX {
+            return Ok(Look::Fault(too_long(&bytes)));
+        }
+        Ok(match read(&bytes, name) {
+            Ok(Content::Open { state, .. }) => Look::Open(state),
+            Ok(Content::Over { fate, .. }) => Look::Over(fate),
+            Err(fault) => Look::Fault(fault),
+        })
+    }
+
+    /// The launches of one user whose files are longer than that of one that is over. It
+    /// opens no file, and of other users' it sees the names only. `false`: there may be
+    /// more, because `most` were found or the time was over.
+    pub fn of(&self, user: u32, most: usize, until: Instant) -> io::Result<(Vec<Name>, bool)> {
+        let mut found = Vec::new();
+        for entry in Dir::read_from(&self.0)? {
+            let entry = entry?;
+            if Instant::now() >= until {
+                return Ok((found, false));
+            }
+            let name = entry.file_name().to_str().ok().and_then(Name::parse);
+            let Some(name) = name.filter(|name| name.user == user) else {
+                continue;
+            };
+            let facts = statat(&self.0, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)?;
+            if facts.st_size == OVER_LENGTH as i64 {
+                continue;
+            }
+            if found.len() == most {
+                return Ok((found, false));
+            }
+            found.push(name);
+        }
+        Ok((found, true))
+    }
+
     /// Opens a file of this folder. A link is not followed. A folder or a pipe in its
     /// place does not hold this up, and cannot be read then.
     fn file(&self, name: &str, access: OFlags) -> io::Result<File> {
         let flags = access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         Ok(File::from(openat(&self.0, name, flags, Mode::empty())?))
     }
+}
+
+/// From its start, and one byte more than a launch's file can have.
+fn all_of(file: &File) -> io::Result<Vec<u8>> {
+    let mut file = file;
+    file.seek(SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.take(FILE_MAX + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn too_long(bytes: &[u8]) -> Fault {
+    let why = "longer than any launch's file";
+    is_over(bytes)
+        .err()
+        .unwrap_or(Fault::Damaged { at: 0, why })
 }

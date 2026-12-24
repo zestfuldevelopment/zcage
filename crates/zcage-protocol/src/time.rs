@@ -48,6 +48,13 @@ pub const STOP: Duration = Duration::from_secs(60);
 /// How long one helper may live at all. This stands behind the watchdog.
 pub const RUN: Duration = Duration::from_secs(1200);
 
+/// How long the helper looks for the answer to a question about launches.
+pub const ANSWER: Duration = Duration::from_secs(5);
+/// How often the helper of a running launch looks whether it was stopped.
+pub const STOP_LOOK: Duration = Duration::from_secs(1);
+/// How long a caller waits for the answer to such a question.
+pub const TO_ANSWER: Duration = Duration::from_secs(20);
+
 /// How long the launcher waits for the helper's greeting.
 pub const TO_GREETING: Duration = Duration::from_secs(15);
 /// From the order to the request for the input, or to a refusal.

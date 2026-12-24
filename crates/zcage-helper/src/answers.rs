@@ -1,0 +1,143 @@
+//! Answers a user's questions about their own launches (SEC-PLAT-007, SEC-AUTH-002).
+//!
+//! **From the launch files alone,** so it works when the program that started zcage is
+//! gone, and without the collector. It never takes a lock.
+//!
+//! The file's name has the user in it, and that user is the one that the kernel names.
+//! So another user's ID leads to the same missing file as one that never was, and no
+//! file of another user is opened. A damaged file of one's own gets the same answer too.
+//! Only the helper's log tells them apart.
+
+use crate::caller::Caller;
+use crate::launch_file::{Fault, Folder, Look, Name};
+use crate::launch_state::Stand;
+use crate::stops::Stops;
+use std::time::Instant;
+use zcage_protocol::message::Left;
+use zcage_protocol::message::own::{Answer, LIST_MAX, Listed, Question, Stage};
+
+/// The most files that one list reads. The time for one is `time::ANSWER`.
+pub const READS_MAX: usize = 256;
+
+pub struct Desk<'a> {
+    pub launches: &'a Folder,
+    pub stops: &'a Stops,
+}
+
+/// What the caller is told, and what is only for the helper's log.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answered {
+    pub answer: Answer,
+    pub log: Vec<String>,
+}
+
+/// One launch, as far as its user may know.
+enum Found {
+    Stand(Stand),
+    Unknown,
+    /// Of another version, or not readable now.
+    NotReadable,
+}
+
+impl Desk<'_> {
+    /// `caller` is who the kernel says has connected, and was let in.
+    pub fn answer(&self, caller: Caller, question: Question, until: Instant) -> Answered {
+        let mut log = Vec::new();
+        let mine = |request_id| Name {
+            user: caller.user,
+            request_id,
+        };
+        let answer = match question {
+            Question::List => self.list(caller.user, until, &mut log),
+            Question::Ended(id) => said(self.find(mine(id), until, &mut log)),
+            Question::Stop(id) => self.stop(mine(id), until, &mut log),
+        };
+        Answered { answer, log }
+    }
+
+    fn list(&self, user: u32, until: Instant, log: &mut Vec<String>) -> Answer {
+        let (names, mut whole) = match self.launches.of(user, READS_MAX, until) {
+            Ok(found) => found,
+            Err(e) => {
+                log.push(format!("the launch files: {e}"));
+                return Answer::NotAnswered;
+            }
+        };
+        let mut launches = Vec::new();
+        for name in names {
+            if Instant::now() >= until {
+                whole = false;
+                break;
+            }
+            match self.find(name, until, log) {
+                Found::Stand(Stand::There(stage, started)) => launches.push(Listed {
+                    request_id: name.request_id,
+                    stage,
+                    started_ms: started.map(|at| at.as_millis() as u64),
+                }),
+                Found::Stand(Stand::Over(..)) => {}
+                // It may be running.
+                Found::Unknown | Found::NotReadable => whole = false,
+            }
+        }
+        // The oldest first, and those that have not started last.
+        launches.sort_by_key(|l| (l.started_ms.is_none(), l.started_ms, l.request_id));
+        whole &= launches.len() <= LIST_MAX;
+        launches.truncate(LIST_MAX);
+        Answer::Listed { launches, whole }
+    }
+
+    fn stop(&self, name: Name, until: Instant, log: &mut Vec<String>) -> Answer {
+        match self.find(name, until, log) {
+            Found::Stand(Stand::There(Stage::Preparing | Stage::Running, _)) => {}
+            // It is being ended already.
+            Found::Stand(Stand::There(..)) => return Answer::Accepted,
+            other => return said(other),
+        }
+        self.mark(name, until, log)
+    }
+
+    /// The second half of a stop, for a launch that was not over a moment ago.
+    pub fn mark(&self, name: Name, until: Instant, log: &mut Vec<String>) -> Answer {
+        if let Err(e) = self.stops.ask(name) {
+            log.push(format!("no mark for {}: {e}", name.text()));
+            return Answer::NotAnswered;
+        }
+        // It may have ended in between. Then nobody else takes the mark away.
+        match self.find(name, until, log) {
+            over @ Found::Stand(Stand::Over(..)) => {
+                if let Err(e) = self.stops.clear(name) {
+                    log.push(format!("the mark for {} stays: {e}", name.text()));
+                }
+                said(over)
+            }
+            _ => Answer::Accepted,
+        }
+    }
+
+    fn find(&self, name: Name, until: Instant, log: &mut Vec<String>) -> Found {
+        let (found, what) = match self.launches.look(name, until) {
+            Ok(Look::Open(state)) => return Found::Stand(state.stand()),
+            Ok(Look::Over(fate)) => return Found::Stand(Stand::Over(fate, Left::NOTHING)),
+            Ok(Look::Nothing) => (Found::Unknown, "no such file".to_owned()),
+            Ok(Look::Fault(Fault::Damaged { at, why })) => {
+                (Found::Unknown, format!("damaged at {at}: {why}"))
+            }
+            Ok(Look::Fault(Fault::Version(other))) => {
+                (Found::NotReadable, format!("of version {other}"))
+            }
+            Err(e) => (Found::NotReadable, e.to_string()),
+        };
+        log.push(format!("{}: {what}", name.text()));
+        found
+    }
+}
+
+fn said(found: Found) -> Answer {
+    match found {
+        Found::Stand(Stand::There(stage, _)) => Answer::There(stage),
+        Found::Stand(Stand::Over(fate, left)) => Answer::Over(fate, left),
+        Found::Unknown => Answer::Unknown,
+        Found::NotReadable => Answer::NotAnswered,
+    }
+}
