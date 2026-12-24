@@ -40,7 +40,7 @@ fn an_ended_connection_holds_no_descriptor() {
             at: Duration::from_secs(1_767_225_600),
             event: Event::SessionStarted,
         };
-        let answer = Connection::new(&mut stream).tell(&said);
+        let answer = Connection::open(&mut stream).unwrap().tell(&said);
         assert_eq!(answer.unwrap(), Answer::Kept);
         stream
     };

@@ -19,6 +19,12 @@ It holds only what its sender may say. The collector adds the sender's role,
 when the message arrived and where the record stands in the log. The collector's
 own session has no message, so nobody else can claim its role.
 
+**A version comes first.** On both sockets the producer greets with the version
+of the messages that it speaks, and the collector answers with its own. Nothing
+more is read from another version, so an older or newer launcher is not read
+wrongly. A producer sends through `Connection`, which greets when it opens and
+is given up at its first error.
+
 ## When an intent is taken
 
 The helper's intent names the launcher's decision for each input. The collector

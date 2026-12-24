@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::time::Duration;
 use zcage_protocol::message::audit::{Answer, Connection, Event, Said, encode_answer};
+use zcage_protocol::message::{Unread, VERSION, write_greeting};
 
 /// A collector's side that does what the test lists.
 #[derive(Default)]
@@ -61,6 +62,12 @@ fn said(sequence: u64) -> Said {
     }
 }
 
+fn greeting() -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    write_greeting(&mut bytes).unwrap();
+    Some(bytes)
+}
+
 fn kept() -> Option<Vec<u8>> {
     Some(encode_answer(Answer::Kept))
 }
@@ -68,10 +75,10 @@ fn kept() -> Option<Vec<u8>> {
 #[test]
 fn a_late_answer_is_not_the_next_messages() {
     let mut peer = Peer {
-        reads: [None, kept()].into(),
+        reads: [greeting(), None, kept()].into(),
         ..Peer::default()
     };
-    let mut connection = Connection::new(&mut peer);
+    let mut connection = Connection::open(&mut peer).unwrap();
     assert!(connection.tell(&said(1)).is_err());
     assert!(!connection.is_open());
     let refused = connection.tell(&said(2)).unwrap_err();
@@ -80,20 +87,20 @@ fn a_late_answer_is_not_the_next_messages() {
     assert_eq!(peer.reads.len(), 1);
     let sent = peer.written.len();
     let mut one = Peer {
-        reads: [kept()].into(),
+        reads: [greeting(), kept()].into(),
         ..Peer::default()
     };
-    Connection::new(&mut one).tell(&said(1)).unwrap();
+    Connection::open(&mut one).unwrap().tell(&said(1)).unwrap();
     assert_eq!(sent, one.written.len());
 }
 
 #[test]
 fn a_connection_that_answers_goes_on() {
     let mut peer = Peer {
-        reads: [kept(), Some(encode_answer(Answer::Conflicting))].into(),
+        reads: [greeting(), kept(), Some(encode_answer(Answer::Conflicting))].into(),
         ..Peer::default()
     };
-    let mut connection = Connection::new(&mut peer);
+    let mut connection = Connection::open(&mut peer).unwrap();
     assert_eq!(connection.tell(&said(1)).unwrap(), Answer::Kept);
     assert_eq!(connection.tell(&said(2)).unwrap(), Answer::Conflicting);
     assert!(connection.is_open());
@@ -102,11 +109,11 @@ fn a_connection_that_answers_goes_on() {
 #[test]
 fn an_answer_to_a_message_that_could_not_be_written_ends_the_connection() {
     let mut peer = Peer {
-        reads: [kept(), kept()].into(),
+        reads: [greeting(), kept(), kept()].into(),
         write_fails: true,
         ..Peer::default()
     };
-    let mut connection = Connection::new(&mut peer);
+    let mut connection = Connection::open(&mut peer).unwrap();
     assert_eq!(connection.tell(&said(1)).unwrap(), Answer::Kept);
     assert!(!connection.is_open());
     assert!(connection.tell(&said(2)).is_err());
@@ -115,11 +122,11 @@ fn an_answer_to_a_message_that_could_not_be_written_ends_the_connection() {
 #[test]
 fn a_message_that_gets_neither_written_nor_answered_ends_the_connection() {
     let mut peer = Peer {
-        reads: [None, kept()].into(),
+        reads: [greeting(), None, kept()].into(),
         write_fails: true,
         ..Peer::default()
     };
-    let mut connection = Connection::new(&mut peer);
+    let mut connection = Connection::open(&mut peer).unwrap();
     let failed = connection.tell(&said(1)).unwrap_err();
     assert_eq!(failed.kind(), io::ErrorKind::BrokenPipe);
     assert!(!connection.is_open());
@@ -128,12 +135,30 @@ fn a_message_that_gets_neither_written_nor_answered_ends_the_connection() {
 #[test]
 fn a_message_that_is_not_sent_leaves_the_connection() {
     let mut peer = Peer {
-        reads: [kept()].into(),
+        reads: [greeting(), kept()].into(),
         ..Peer::default()
     };
-    let mut connection = Connection::new(&mut peer);
+    let mut connection = Connection::open(&mut peer).unwrap();
     // No record has the sequence number 0.
     assert!(connection.tell(&said(0)).is_err());
     assert!(connection.is_open());
     assert_eq!(connection.tell(&said(1)).unwrap(), Answer::Kept);
+}
+
+#[test]
+fn a_collector_of_another_version_is_sent_nothing() {
+    let other = [&b"zcage:"[..], &(VERSION + 1).to_be_bytes()].concat();
+    for (read, expected) in [
+        (Some(other), Unread::Version(VERSION + 1)),
+        (Some(encode_answer(Answer::Kept)), Unread::Invalid),
+        (None, Unread::Broken),
+    ] {
+        let mut peer = Peer {
+            reads: [read, kept()].into(),
+            ..Peer::default()
+        };
+        let opened = Connection::open(&mut peer).map(drop);
+        assert_eq!(opened, Err(expected));
+        assert_eq!(Some(peer.written), greeting());
+    }
 }

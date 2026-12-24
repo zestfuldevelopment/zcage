@@ -9,7 +9,10 @@ mod decided;
 
 pub use decided::{Correlation, Decision, Denial, Refusal, Refused, Verdict};
 
-use super::{ARGUMENTS_MAX, Command, Fields, Label, Out, RULES_MAX, Unread, decode, read_message};
+use super::{
+    ARGUMENTS_MAX, Command, Fields, Label, Out, RULES_MAX, Unread, decode, read_greeting,
+    read_message, write_greeting,
+};
 use decided::are_rules;
 use std::io::{self, Read, Write};
 use std::time::Duration;
@@ -409,9 +412,14 @@ pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
 pub struct Connection<S>(Option<S>);
 
 impl<S: Read + Write> Connection<S> {
-    /// Set the stream's time limits first.
-    pub fn new(stream: S) -> Self {
-        Connection(Some(stream))
+    /// Greets the collector, which has to speak the same version. Set the
+    /// stream's time limits first.
+    pub fn open(mut stream: S) -> Result<Self, Unread> {
+        // A collector that refuses the sender greets and answers without
+        // reading, so its greeting is read even if ours could not be written.
+        let _ = write_greeting(&mut stream);
+        read_greeting(&mut stream)?;
+        Ok(Connection(Some(stream)))
     }
 
     /// Whether another message can be sent here.
