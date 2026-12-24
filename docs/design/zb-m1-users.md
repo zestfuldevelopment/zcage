@@ -196,7 +196,7 @@ One record at a time is written and synced, for everybody. So the order decides 
 
 **The largest launch needs 1.2 GiB. The parts add up if each holds one,** and then nobody gets more than their part. That takes 2.5 GiB of the machine's memory for each member, so 20 GiB for 8. With less, a member's only launch may be larger than their part, if there is room. **Published limit:** on such a machine, others with large launches can be in the way.
 
-**Built and not used yet:** [`places.rs`](../../crates/zcage-helper/src/places.rs) has the parts, the sums and the slots. `Shares::read` takes them from the settings and the machine's memory. If either can't be used, it gives an error for the log and no numbers, so nothing new can start. The number of members comes from whoever asks.
+**Built:** [`places.rs`](../../crates/zcage-helper/src/places.rs) has the parts, the sums and the slots, and each launch takes its slot from there. It runs in the sandbox tests on both CPUs. `Shares::read` takes them from the settings and the machine's memory. If either can't be used, it gives an error for the log and no numbers, so nothing new can start and the answer is `settings_unusable`. The number of members comes from the group.
 
 **Questions need memory too.** A helper that refused at once used about 2 MB (measured). One that answers reads one launch's file at a time, twice, with 1 MiB at most. It is counted with 8 MiB.
 
@@ -282,6 +282,7 @@ The table is for a group that stays the same.
 | `store_part_full` | That an administrator has to begin a new store. It says how much is used and what the part is | Not by itself |
 | `too_many_launches` | How many are running and how many may | When one ends |
 | `no_memory_left` | What the launch needs and what is free of the part | When one ends |
+| `settings_unusable` | That an administrator has to look at `/etc/zcage/limits.json`. What is wrong with it is only in the helper's log | Not by itself |
 | `busy` | Try again. The launcher does that itself for up to 10 seconds | Soon |
 
 - `check` shows the member's part and what is used of it, and warns from three quarters of the store on. The collector writes that to the log too, once a day, for the administrator.

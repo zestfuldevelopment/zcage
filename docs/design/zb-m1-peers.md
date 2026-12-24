@@ -6,11 +6,11 @@ These are tests. What the installed helper does is unchanged, and so are the sto
 
 ## A second program for the tests
 
-Two of the questions below need something that the installed helper must never do: a filter that allows IPv4 and IPv6, and a helper that starts with a marker in an open handle. So the tests get a program of their own, `zcage-helper-for-tests`. It is a file of the crate `zcage-sandbox-tests`, uses the helper's library, and runs as root on GitHub's machines only, behind the same guard.
+Two of the questions below need something that the installed helper must never do: a filter that allows IPv4 and IPv6, and a helper that starts with a marker in an open handle. So the tests get a program of their own, `zcage-helper-for-tests`. It is a file of the crate `zcage-sandbox-tests`, uses the helper's library, and runs as root on GitHub's machines only, behind the same guard. A test changes the helper's unit to start it, and puts the unit back before the next one.
 
 | Word | What is different from the helper |
 | --- | --- |
-| `sockets` | `socket` may also have `AF_INET` and `AF_INET6`. Nothing else in the filter changes |
+| `more-calls` | `socket` may also have `AF_INET` and `AF_INET6`. Nothing else in the filter changes |
 | `marked` | It has a pipe with a marker open, which programs that it starts would inherit |
 
 **The installed file doesn't have either.** The function that takes another filter is in the library only with a feature that the helper's own build never gets, and a release build with that feature doesn't compile. This is shown in four ways:
@@ -38,7 +38,7 @@ The order, for each of the two filters:
 
 **The case passes if every receiver has both markers from outside and nothing else.** The receivers decide, and not the errors that the task sees. The sandbox has a loopback of its own, so a UDP packet to `127.0.0.1` can be sent without an error and still arrive nowhere.
 
-**With `sockets` the task also has to show that its sockets work:** it listens on its own loopback, for both families, and reaches itself. Without that, a filter that still refuses everything would look like a good result.
+**With `more-calls` the task also has to show that its sockets work:** it listens on its own loopback, for both families, and reaches itself. Without that, a filter that still refuses everything would look like a good result.
 
 **What it doesn't show:**
 - Port 53 isn't used, because it needs root. The sandbox has no interface but loopback, so the port makes no difference. No system library looks up a name.
@@ -105,7 +105,7 @@ Made-up markers are put where a task must not see them. Then the search above ru
 | Place | How the marker gets there |
 | --- | --- |
 | Environment | A variable of the launcher, and one of the helper |
-| Open handles | A file that the launcher has open, and the pipe of `marked`. **The second is needed:** `sudo` closes all other handles, so the launcher's never reaches the helper, and the case would pass for the wrong reason |
+| Open handles | A file that the launcher has open, and the pipe of `marked`. **The second is needed:** systemd starts the helper, so the launcher's never reaches it, and the case would pass for the wrong reason |
 | Devices | A file in the host's `/dev/shm`. A new device would need root. What is in `/dev` is compared with a fixed list, as `grant.nothing-else` does |
 | Mounts | The name of the folder that holds the input, so that a path of the host would show it. The mounts are compared with the seven known ones |
 | Files and sockets | Files in the host's `/tmp` and in the ordinary user's home folder. Two Unix sockets of the host, with and without a file, which the task tries to reach |
@@ -124,7 +124,7 @@ Before and after the task, a check outside finds each marker in its place. For t
 | `peer.one-is-ended` | The other ends with its own exit status |
 | `marker.absent` | None of the host's markers is in the task, and the one in the input is |
 
-Two tasks of two different users come later, with ZCAG-70.
+Two tasks of two different users come later.
 
 ## What changes
 

@@ -65,6 +65,10 @@ path = "/var/lib/zcage/usage"  # data
 directory = true
 
 [[path]]
+path = "/run/zcage/helper"
+directory = true
+
+[[path]]
 path = "/run/zcage/ids"
 directory = true
 
@@ -89,7 +93,13 @@ path = "/etc/systemd/system/zcage-audit-helper.socket"
 path = "/etc/systemd/system/zcage-audit-launcher.socket"
 
 [[path]]
-path = "/etc/systemd/system/zcage-helper.socket"
+path = "/etc/systemd/system/zcage-recover.service"
+
+[[path]]
+path = "/etc/systemd/system/zcage-sockets.service"
+
+[[path]]
+path = "/etc/systemd/system/zcage-helper@.socket"
 
 [[path]]
 path = "/etc/systemd/system/zcage-helper@.service"
@@ -174,8 +184,8 @@ path = "/etc/systemd/system/multi-user.target.wants/zcage-audit.service"
 target = "/etc/systemd/system/zcage-audit.service"
 
 [[link]]
-path = "/etc/systemd/system/multi-user.target.wants/zcage-helper.socket"
-target = "/etc/systemd/system/zcage-helper.socket"
+path = "/etc/systemd/system/multi-user.target.wants/zcage-sockets.service"
+target = "/etc/systemd/system/zcage-sockets.service"
 
 [[socket]]
 path = "/run/zcage/audit/helper.sock"
@@ -185,12 +195,6 @@ mode = "0600"
 
 [[socket]]
 path = "/run/zcage/audit/launcher.sock"
-owner = "root"
-group = "zcage"
-mode = "0660"
-
-[[socket]]
-path = "/run/zcage/helper.sock"
 owner = "root"
 group = "zcage"
 mode = "0660"
@@ -1424,8 +1428,16 @@ name = "zcage-audit-launcher.socket"
 standing = true
 
 [[unit]]
-name = "zcage-helper.socket"
+name = "zcage-recover.service"
 standing = true
+
+[[unit]]
+name = "zcage-sockets.service"
+standing = true
+
+[[unit]]
+name = "zcage-helper@.socket"
+standing = false
 
 [[unit]]
 name = "zcage-helper@.service"

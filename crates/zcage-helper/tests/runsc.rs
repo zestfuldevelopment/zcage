@@ -97,7 +97,7 @@ fn gv12_each_step_is_its_own_command() {
 #[test]
 fn every_command_names_the_same_state_and_flags() {
     let runsc = runsc();
-    let flags = |c: Command| -> Vec<_> { c.get_args().take(14).map(|a| a.to_owned()).collect() };
+    let flags = |c: Command| -> Vec<_> { c.get_args().take(15).map(|a| a.to_owned()).collect() };
     let start = flags(runsc.start("t"));
     assert_eq!(start[..2], ["--root", "/run/state/t"]);
     assert!(
