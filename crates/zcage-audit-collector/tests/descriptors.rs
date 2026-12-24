@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use zcage_audit_collector::service::{Limits, Sockets, UserOf, start};
 use zcage_audit_store::Store;
 use zcage_protocol::message::Label;
-use zcage_protocol::message::audit::{Answer, Event, Said, tell};
+use zcage_protocol::message::audit::{Answer, Connection, Event, Said};
 
 fn open_descriptors() -> usize {
     fs::read_dir("/dev/fd").unwrap().count()
@@ -40,7 +40,8 @@ fn an_ended_connection_holds_no_descriptor() {
             at: Duration::from_secs(1_767_225_600),
             event: Event::SessionStarted,
         };
-        assert_eq!(tell(&mut stream, &said).unwrap(), Answer::Kept);
+        let answer = Connection::new(&mut stream).tell(&said);
+        assert_eq!(answer.unwrap(), Answer::Kept);
         stream
     };
     // The first record makes the store's segment, which stays open.

@@ -401,17 +401,44 @@ pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
     })
 }
 
-/// Sends one message and reads the answer. An error means that nothing is known
-/// about the record, and the same message may be sent again.
-pub fn tell(to: &mut (impl Read + Write), said: &Said) -> io::Result<Answer> {
-    let bytes = encode(said)?;
-    // A collector that refuses the sender answers without reading, so the
-    // answer is read even if the message could not be written.
-    let sent = to.write_all(&bytes);
-    match (read_answer(to), sent) {
-        (Ok(answer), _) => Ok(answer),
-        (Err(_), Err(e)) => Err(e),
-        (Err(e), Ok(())) => Err(io::Error::other(format!("no answer: {e:?}"))),
+/// A connection to the collector, given up at its first error.
+///
+/// An answer does not say which message it is for. After an error it may still
+/// be on its way, and would then be read as the answer to the next message
+/// (SEC-AUD-005). So the stream is dropped, and the caller connects again.
+pub struct Connection<S>(Option<S>);
+
+impl<S: Read + Write> Connection<S> {
+    /// Set the stream's time limits first.
+    pub fn new(stream: S) -> Self {
+        Connection(Some(stream))
+    }
+
+    /// Whether another message can be sent here.
+    pub fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Sends one message and reads the answer. An error means that nothing is
+    /// known about the record, and the same message may be sent again, on a new
+    /// connection.
+    pub fn tell(&mut self, said: &Said) -> io::Result<Answer> {
+        // Nothing has been sent, so this leaves the connection as it is.
+        let bytes = encode(said)?;
+        let gone = || io::Error::other("this connection was given up");
+        let mut stream = self.0.take().ok_or_else(gone)?;
+        // A collector that refuses the sender answers without reading, so the
+        // answer is read even if the message could not be written.
+        let sent = stream.write_all(&bytes);
+        match (read_answer(&mut stream), sent) {
+            (Ok(answer), Ok(())) => {
+                self.0 = Some(stream);
+                Ok(answer)
+            }
+            (Ok(answer), Err(_)) => Ok(answer),
+            (Err(_), Err(e)) => Err(e),
+            (Err(e), Ok(())) => Err(io::Error::other(format!("no answer: {e:?}"))),
+        }
     }
 }
 

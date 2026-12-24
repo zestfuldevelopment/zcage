@@ -13,8 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Error, Report, Store, check};
 use zcage_protocol::message::audit::{
-    Answer, Correlation, Decision, Event, Launched, Outcome, Said, Verdict, Why, encode,
-    read_answer, tell,
+    Answer, Connection, Correlation, Decision, Event, Launched, Outcome, Said, Verdict, Why,
+    encode, read_answer,
 };
 use zcage_protocol::message::{Command, Holder, Label, Rights};
 
@@ -175,6 +175,11 @@ fn outcome(sequence: u64, code: u8) -> Event {
             code,
         },
     }
+}
+
+/// Sends one message on a stream that the test goes on to look at.
+fn tell(stream: &mut UnixStream, said: &Said) -> std::io::Result<Answer> {
+    Connection::new(stream).tell(said)
 }
 
 /// The other side has closed, having said nothing more. It is a reset if it
