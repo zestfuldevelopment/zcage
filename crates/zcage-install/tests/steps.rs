@@ -1086,21 +1086,247 @@ fn a_running_launch_or_a_process_that_survives_is_named() {
     }
     machine.set("survivors", "4711\n");
     let left = installer.uninstall(true, true).unwrap();
-    assert!(
-        !left.other.is_empty() && left.other.iter().all(|l| l.contains("4711")),
-        "{left:?}"
-    );
-    // Its numbers can't go to somebody else, and nothing but these is left.
+    only_the_tasks_are_left(&machine, &before, &left);
+    let now = machine.picture();
+    assert_eq!(installer.uninstall(true, true).unwrap(), left);
+    assert_eq!(machine.picture(), now);
+    for refused in [
+        installer.uninstall(false, true).map(drop),
+        installer.install(&fetched.sources()),
+    ] {
+        assert!(matches!(refused, Err(Stop::Refused(_))), "{refused:?}");
+        assert_eq!(machine.picture(), now);
+    }
+    // After a restart the process is gone, and the same command finishes it.
+    machine.set("survivors", "");
+    assert_eq!(installer.uninstall(true, false).unwrap(), Left::default());
+    assert_eq!(machine.picture(), before);
+    // Beside kept data there is nothing to finish: the next installation uses it again.
+    installer.install(&fetched.sources()).unwrap();
+    machine.set("survivors", "4711\n");
+    let left = installer.uninstall(false, false).unwrap();
+    assert_eq!(left.other, ["zcage-tasks is still used by 4711"]);
+    assert!(!machine.at(BEGUN).exists());
+    installer.install(&fetched.sources()).unwrap();
+    assert_eq!(installer.check().unwrap(), Vec::<String>::new());
+}
+
+/// Its numbers can't go to somebody else. Nothing but these and the record is left.
+fn only_the_tasks_are_left(machine: &Machine, before: &BTreeMap<String, String>, left: &Left) {
+    assert!(left.data.is_empty() && left.other.len() == 1, "{left:?}");
+    let said = |l: &String| l.contains("4711") && l.contains("again");
+    assert!(left.other.iter().all(said), "{left:?}");
     let mut after = machine.picture();
+    assert!(after.remove(PLACE).is_some() && after.remove(BEGUN).is_some());
     for (kind, name) in accounts() {
         let there = machine.number(kind, name).unwrap().is_some();
         assert_eq!(there, name == ACCOUNTS[1], "{name}");
-        after.insert(
-            Machine::file_of(kind).into(),
-            before[Machine::file_of(kind)].clone(),
+        let file = Machine::file_of(kind);
+        after.insert(file.into(), before[file].clone());
+    }
+    assert_eq!(&after, before);
+}
+
+#[test]
+fn a_process_that_survives_a_killed_installation_keeps_its_number() {
+    let fetched = fetched("survivor");
+    for with_data in [false, true] {
+        let (machine, at) = Machine::new("survivor");
+        let installer = machine.installer(&fetched.list);
+        if with_data {
+            installer.install(&fetched.sources()).unwrap();
+            use_it(&machine);
+            installer.uninstall(false, false).unwrap();
+        }
+        let before = machine.picture();
+        assert!(killed(&at, &fetched, "install", 70));
+        machine.set("survivors", "4711\n");
+        let left = installer.uninstall(false, false).unwrap();
+        assert!(left.other.iter().any(|l| l.contains("4711")), "{left:?}");
+        assert!(machine.at(BEGUN).exists());
+        assert!(machine.number(Id::User, ACCOUNTS[1]).unwrap().is_some());
+        if !with_data {
+            only_the_tasks_are_left(&machine, &before, &left);
+        }
+        machine.set("survivors", "");
+        let left = installer.uninstall(false, false).unwrap();
+        assert_eq!((left.other.len(), left.data.is_empty()), (0, !with_data));
+        assert_eq!(machine.picture(), before);
+    }
+}
+
+/// Another list has other digests and folders, so its program can't tell what is ours.
+#[test]
+fn only_the_same_list_goes_on_with_a_killed_command() {
+    let fetched = fetched("lists");
+    for (command, step) in [("install", 100), ("uninstall", 20), ("remove", 20)] {
+        let (machine, at) = Machine::new("lists");
+        let before = machine.picture();
+        if command != "install" {
+            let installer = machine.installer(&fetched.list);
+            installer.install(&fetched.sources()).unwrap();
+        }
+        assert!(killed(&at, &fetched, command, step));
+        let good = fs::read_to_string(machine.at(BEGUN)).unwrap();
+        let mut record = Record::parse(good.as_bytes()).unwrap();
+        for other in [NUMBER - 1, NUMBER + 1] {
+            record.list = other;
+            fs::write(machine.at(BEGUN), record.text()).unwrap();
+            let now = machine.picture();
+            for data in [false, true] {
+                let seen = machine.installer(&fetched.list).uninstall(data, true);
+                let Err(Stop::Refused(why)) = seen else {
+                    panic!("{command}: {seen:?}");
+                };
+                // `uninstall` alone doesn't go on with this one, whatever the list is.
+                let named = why[0].contains(&format!("list {other}"));
+                assert!(named || command == "remove" && !data, "{why:?}");
+                assert_eq!(machine.picture(), now, "{command}");
+            }
+        }
+        fs::write(machine.at(BEGUN), good).unwrap();
+        let installer = machine.installer(&fetched.list);
+        installer.uninstall(command != "install", false).unwrap();
+        installer.uninstall(true, false).unwrap();
+        assert_eq!(machine.picture(), before);
+    }
+}
+
+#[test]
+fn only_the_same_list_uninstalls_a_whole_installation() {
+    let fetched = fetched("whole-lists");
+    let (machine, _) = Machine::new("whole-lists");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    let mut record = Record::parse(&fs::read(machine.at(INSTALLED)).unwrap()).unwrap();
+    record.list = NUMBER + 1;
+    fs::write(machine.at(INSTALLED), record.text()).unwrap();
+    let now = machine.picture();
+    for data in [false, true] {
+        let seen = installer.uninstall(data, true);
+        assert!(matches!(seen, Err(Stop::Refused(_))), "{seen:?}");
+        assert_eq!(machine.picture(), now);
+    }
+}
+
+/// Only data is left then, and no digest belongs to it. So any program can remove it,
+/// and go on with that after a kill.
+#[test]
+fn the_data_of_another_list_can_be_removed() {
+    let fetched = fetched("older");
+    for other in [NUMBER - 1, NUMBER + 1] {
+        each_step(|step| {
+            let (machine, at) = Machine::new(&format!("older-{other}-{step}"));
+            let before = machine.picture();
+            let installer = machine.installer(&fetched.list);
+            installer.install(&fetched.sources()).unwrap();
+            use_it(&machine);
+            installer.uninstall(false, false).unwrap();
+            let text = fs::read(machine.at(INSTALLED)).unwrap();
+            let mut record = Record::parse(&text).unwrap();
+            record.list = other;
+            fs::write(machine.at(INSTALLED), record.text()).unwrap();
+            let more = killed(&at, &fetched, "remove", step);
+            if more {
+                assert!(!killed(&at, &fetched, "remove", usize::MAX - 1));
+            }
+            assert_eq!(machine.picture(), before, "{step}");
+            fs::remove_dir_all(at).unwrap();
+            more
+        });
+    }
+}
+
+/// Its service may still run and write. So this run's data stays, and both are named.
+#[test]
+fn a_changed_unit_after_a_killed_installation_keeps_the_data() {
+    let fetched = fetched("unit");
+    let unit = "/etc/systemd/system/zcage-audit.service";
+    let mut tried = 0;
+    for step in 100.. {
+        let (machine, at) = Machine::new("unit");
+        if !killed(&at, &fetched, "install", step) || !machine.at(BEGUN).exists() {
+            break;
+        }
+        // Before the units are started the data folders are empty.
+        if !machine.at("/var/lib/zcage/audit/store").exists() {
+            continue;
+        }
+        tried += 1;
+        fs::write(machine.at(unit), "changed").unwrap();
+        let was = machine.picture();
+        for second in [3, 12, 40] {
+            killed(&at, &fetched, "uninstall", second);
+        }
+        let left = machine
+            .installer(&fetched.list)
+            .uninstall(false, false)
+            .unwrap();
+        assert!(
+            left.data.contains(&"/var/lib/zcage/audit".to_owned()),
+            "{left:?}"
+        );
+        let now = machine.picture();
+        for path in ["/var/lib/zcage/audit", "/var/lib/zcage/audit/store", unit] {
+            assert_eq!(now.get(path), was.get(path), "{path}");
+        }
+        assert!(!machine.has("active"));
+        // Named by the command that met it. Here an earlier one may have been killed.
+        let (machine, at) = Machine::new("unit");
+        killed(&at, &fetched, "install", step);
+        fs::write(machine.at(unit), "changed").unwrap();
+        let left = machine
+            .installer(&fetched.list)
+            .uninstall(false, false)
+            .unwrap();
+        assert!(left.other.iter().any(|l| l.starts_with(unit)), "{left:?}");
+        assert!(machine.read("stopped").contains("zcage-audit.service"));
+        assert!(
+            left.data.contains(&"/var/lib/zcage/audit".to_owned()),
+            "{left:?}"
         );
     }
-    assert_eq!(after, before);
+    assert!(tried > 0);
+}
+
+/// Root would wait for ever for somebody who writes to a pipe.
+#[test]
+fn sums_is_only_read_from_a_plain_file() {
+    let fetched = fetched("pipe");
+    let at = fetched.folder.join("sums");
+    let real = fetched.folder.join("real");
+    fs::rename(&at, &real).unwrap();
+    for kind in ["pipe", "link", "folder"] {
+        match kind {
+            "pipe" => mknodat(CWD, &at, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap(),
+            "link" => symlink(&real, &at).unwrap(),
+            _ => fs::create_dir(&at).unwrap(),
+        }
+        let (say, said) = std::sync::mpsc::channel();
+        let folder = fetched.folder.clone();
+        // It is left behind if it waits.
+        std::thread::spawn(move || {
+            let fetched = Fetched::open(folder);
+            let (machine, _) = Machine::new("pipe");
+            let before = machine.picture();
+            // Without the wait for the others, which would then wait for this one.
+            let seen = machine
+                .installer(&fetched.list)
+                .0
+                .install(&fetched.sources());
+            let _ = say.send((seen, machine.picture() == before));
+        });
+        let seen = said.recv_timeout(std::time::Duration::from_secs(10));
+        assert!(
+            matches!(seen, Ok((Err(Stop::Refused(_)), true))),
+            "{kind}: {seen:?}"
+        );
+        if kind == "folder" {
+            fs::remove_dir(&at).unwrap();
+        } else {
+            fs::remove_file(&at).unwrap();
+        }
+    }
 }
 
 #[test]

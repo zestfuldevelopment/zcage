@@ -144,6 +144,25 @@ fn setting(path: &str, text: &[u8]) -> bool {
     }
 }
 
+/// Another list has other digests and folders, so nothing would look like ours.
+fn same_list(record: &Record) -> Result<(), Stop> {
+    match record.list {
+        NUMBER => Ok(()),
+        list => refused(format!(
+            "this program has list {NUMBER}. Only the one with list {list} can go on"
+        )),
+    }
+}
+
+fn may_go_on(running: &[String], end: bool) -> Result<(), Stop> {
+    if running.is_empty() || end {
+        return Ok(());
+    }
+    let names = running.iter();
+    let running = names.map(|name| format!("the launch {name} is running"));
+    Err(Stop::Refused(running.collect()))
+}
+
 impl<S: System> Installer<'_, S> {
     /// Installs everything on the list. If it returns an error, nothing of it is there,
     /// or the error names what is.
@@ -213,11 +232,14 @@ impl<S: System> Installer<'_, S> {
             if record.doing == Doing::Remove && !data {
                 return refused("half of the data may be gone, so only --remove-data goes on");
             }
-            self.may_go_on(&record, &running, launches)?;
+            // Also a killed uninstall can have left programs, with the digests of its list.
+            same_list(&record)?;
+            may_go_on(&running, launches)?;
             let doing = record.doing;
             left = self.clean(record).map_err(Stop::Stuck)?;
             let gone = self.facts(PLACE).map_err(Stop::Stuck)?.is_none();
-            if gone || doing == Doing::Remove {
+            let waits = self.facts(BEGUN).map_err(Stop::Stuck)?.is_some();
+            if gone || waits || doing == Doing::Remove {
                 return Ok(left);
             }
         }
@@ -235,7 +257,13 @@ impl<S: System> Installer<'_, S> {
             left.data = self.data().or_else(refused)?;
             return Ok(left);
         }
-        self.may_go_on(&record, &running, launches)?;
+        match record.doing {
+            // Only data is left, and that has no digests. From here on it is this list's
+            // removal, so that this program can go on with it after a kill.
+            Doing::Uninstall => record.list = NUMBER,
+            _ => same_list(&record)?,
+        }
+        may_go_on(&running, launches)?;
         record.doing = if data {
             Doing::Remove
         } else {
@@ -246,23 +274,6 @@ impl<S: System> Installer<'_, S> {
         left.other.extend(more.other);
         left.data = more.data;
         Ok(left)
-    }
-
-    fn may_go_on(&self, record: &Record, running: &[String], end: bool) -> Result<(), Stop> {
-        // Another list has other digests, so nothing would look like ours.
-        if record.list != NUMBER && record.doing != Doing::Uninstall {
-            let list = record.list;
-            return refused(format!(
-                "it was installed with list {list}, and this is {NUMBER}"
-            ));
-        }
-        if !running.is_empty() && !end {
-            let running = running
-                .iter()
-                .map(|name| format!("the launch {name} is running"));
-            return Err(Stop::Refused(running.collect()));
-        }
-        Ok(())
     }
 
     /// What is not as the list and the record say. Nothing is changed.
@@ -327,7 +338,7 @@ impl<S: System> Installer<'_, S> {
 
     fn source_sums(&self, from: &Sources) -> Done<(Vec<u8>, Sums)> {
         let mut text = Vec::new();
-        let file = File::open(from.build.join("sums")).map_err(why("sums"))?;
+        let file = unpack::plain(&from.build.join("sums")).map_err(why("sums"))?;
         let read = file.take(SUMS_MOST).read_to_end(&mut text);
         read.map_err(why("sums"))?;
         if unpack::digest(&text[..]).map_err(why("sums"))? != from.sums {
@@ -764,6 +775,11 @@ impl<S: System> Installer<'_, S> {
     fn clean(&self, mut record: Record) -> Done<Left> {
         let mut left = Left::default();
         let sums = self.sums_there(&record);
+        // Every unit was in its place before one was started. So from then on one that is
+        // something else was ours, and before that it can be somebody else's.
+        let mut started = record.made.iter();
+        let started = started.any(|thing| matches!(thing, Thing::Path(path) if of_units(path)));
+        let mut changed = false;
         // Nothing of a launch or of the collector may work while files go.
         let mut units = Vec::new();
         for line in ENTRIES {
@@ -771,13 +787,12 @@ impl<S: System> Installer<'_, S> {
             if let (Kind::Unit { .. }, true) = (line.1, begun)
                 && let Some(facts) = self.facts(line.0)?
             {
-                // An unfinished installation could have met somebody else's. A finished
-                // one put it there, also if somebody has changed it since.
                 let what = What::Ours(line.1);
                 let ours = self.is_ours(&record, sums.as_ref(), line.0, what, &facts);
-                if ours.is_ok() || record.doing != Doing::Install {
+                if ours.is_ok() || started || record.doing != Doing::Install {
                     units.push(&line.0[UNITS.len()..]);
                 }
+                changed |= ours.is_err() && started;
             }
         }
         if !units.is_empty() {
@@ -785,7 +800,9 @@ impl<S: System> Installer<'_, S> {
             self.system.stop(&units).map_err(why("the units"))?;
         }
         // The collector and the helper may have worked before the end of an installation.
-        if record.doing == Doing::Install && self.launched(&record)? {
+        // What a changed unit started may even work now.
+        let ours = record.made.contains(&Thing::Path(LAUNCHES));
+        if record.doing == Doing::Install && ours && (changed || self.launched()?) {
             record.doing = Doing::Uninstall;
             self.begin(&record)?;
         }
@@ -836,7 +853,7 @@ impl<S: System> Installer<'_, S> {
             self.system.before();
             self.system.reload().map_err(why("the units"))?;
         }
-        self.take_accounts(&going, &mut left)?;
+        let waits = self.take_accounts(&record, &going, &mut left)?;
 
         if record.doing == Doing::Uninstall {
             left.data = self.data()?;
@@ -846,20 +863,20 @@ impl<S: System> Installer<'_, S> {
         if record.doing == Doing::Remove {
             self.take_file(INSTALLED)?;
         }
-        self.take_file(BEGUN)?;
-        match record.doing == Doing::Install && !record.kept.is_empty() {
-            true => left.data = self.data()?,
-            false => {
-                self.last(&mut left)?;
-            }
+        if !waits {
+            self.take_file(BEGUN)?;
+        }
+        if record.doing == Doing::Install && !record.kept.is_empty() {
+            left.data = self.data()?;
+        } else if !waits {
+            self.last(&mut left)?;
         }
         Ok(left)
     }
 
-    /// Whether this run's own data has a launch in it.
-    fn launched(&self, record: &Record) -> Done<bool> {
-        let ours = record.made.contains(&Thing::Path(LAUNCHES));
-        if !ours || self.facts(LAUNCHES)?.is_none() {
+    /// Whether the data has a launch in it.
+    fn launched(&self) -> Done<bool> {
+        if self.facts(LAUNCHES)?.is_none() {
             return Ok(false);
         }
         let mut launches = fs::read_dir(self.at(LAUNCHES)).map_err(why(LAUNCHES))?;
@@ -925,8 +942,10 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// Each by itself, because a kill can come between any two of them. A user has to go
-    /// before its group.
-    fn take_accounts(&self, going: &[Thing], left: &mut Left) -> Done {
+    /// before its group. If it returns true, some have to wait for processes to end. Then
+    /// the record stays, or nobody would know later whose they are.
+    fn take_accounts(&self, record: &Record, going: &[Thing], left: &mut Left) -> Done<bool> {
+        let mut waits = false;
         let survivors = self.system.survivors().map_err(why("the processes"))?;
         for (kind, name) in record::accounts().into_iter().rev() {
             let number = going.iter().find_map(|thing| match *thing {
@@ -949,9 +968,15 @@ impl<S: System> Installer<'_, S> {
                     .push(format!("{name} has the number {there} and not {number}"));
             } else if name == TASKS && !survivors.is_empty() {
                 // Nobody else may get numbers that are still in use.
-                let survivors = survivors.join(", ");
-                left.other
-                    .push(format!("{name} is still used by {survivors}"));
+                let mut why = format!("{name} is still used by {}", survivors.join(", "));
+                if record.doing != Doing::Uninstall {
+                    waits = true;
+                    why += ". Run the same command again when that has ended";
+                }
+                // Once is enough for the account, its group and both ranges.
+                if !left.other.contains(&why) {
+                    left.other.push(why);
+                }
             } else if user {
                 // The system removes no group that a user has.
                 left.other
@@ -961,7 +986,7 @@ impl<S: System> Installer<'_, S> {
                 self.system.remove(kind, name).map_err(why(name))?;
             }
         }
-        Ok(())
+        Ok(waits)
     }
 
     fn take_file(&self, path: &str) -> Done {

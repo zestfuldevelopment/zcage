@@ -299,12 +299,12 @@ Without a trace, a killed `install` would leave files that the next one takes fo
 
 1. **It only selects from the list that is compiled in.** A line with anything else is refused and named, and nothing is removed. A last line that was cut short is ignored, because its step was never taken.
 2. **Only what looks as we would have made it is removed:** the kind, the owner and the mode, for a file its digest, for an account or group its number. Everything else stays and is named. If one of our folders is a link or a file by now, nothing is looked up through it. So a number is chosen and written down before the account is made. **The system's tools change several files one after another,** so each group, each account and each of the two ID ranges is a step of its own, and the clean-up looks at each by itself. A group stays as long as a user of that name does, because the system wouldn't remove it.
-3. **What was kept from an earlier installation is marked first,** before anything is made. Cleaning up after a killed or failed `install` never removes these records, evidence, keys, `launches` or `usage`. **Data that this run made** can already hold a first record, because the collector starts before the end. The units are stopped first. If `launches` is empty then, this data goes with its contents. If a launch was recorded, all data stays and is named, as after an uninstall that keeps it.
+3. **What was kept from an earlier installation is marked first,** before anything is made. Cleaning up after a killed or failed `install` never removes these records, evidence, keys, `launches` or `usage`. **Data that this run made** can already hold a first record, because the collector starts before the end. The units are stopped first. If `launches` is empty then, this data goes with its contents. If a launch was recorded, all data stays and is named, as after an uninstall that keeps it. The same goes if a unit has changed since it was started, because its service may still write. The unit is stopped, and stays and is named too.
 4. **Its own place comes first and goes last.** If `/var/lib/zcage` wasn't there, making it is the first step. A kill right after it, or right before its removal, leaves an empty folder. `uninstall` removes that if owner and mode are ours, and an empty folder is all that this can remove.
 
 **Nothing is ever half there under its real name.** A file or folder is made beside its place, as `.zcage-` with the random number, synced, and renamed only when it is whole. This rename never replaces anything. `/opt/zcage` is one such folder, so it appears as a whole. A kill can leave something half-made under that other name only, and nobody else has that name. The number has to be 32 hexadecimal digits before it becomes part of a path. Such a leftover is removed without following a link and without entering another mount.
 
-**The end is one step too:** `begun` is renamed to `installed`. This is the only rename that may replace something: an older `installed` of kept data. Killed right before it, both are there, and `uninstall` cleans up and leaves the older one. Killed right after it, the installation is complete. So `installed` has the same lines: the number of the newest list that was ever installed here, the numbers of the accounts, and whether we made `multi-user.target.wants`. Without that an uninstall couldn't know whose folder it is. An uninstall that keeps the data ends in the same way, and its `installed` says that only data is left.
+**The end is one step too:** `begun` is renamed to `installed`. It may replace an older `installed` of kept data. Killed right before it, both are there, and `uninstall` cleans up and leaves the older one. Killed right after it, the installation is complete. So `installed` has the same lines: the number of the newest list that was ever installed here, the numbers of the accounts, and whether we made `multi-user.target.wants`. Without that an uninstall couldn't know whose folder it is. An uninstall that keeps the data ends in the same way, and its `installed` says that only data is left.
 
 | Killed in | What the next command does |
 | --- | --- |
@@ -314,13 +314,19 @@ Without a trace, a killed `install` would leave files that the next one takes fo
 
 `uninstall --remove-data` after a killed `install` first cleans up as above. Then it begins as an ordinary one and says what will be lost.
 
+**Two renames may replace something,** both inside `/var/lib/zcage` and both only a record of ours: this one, and a new beginning of `begun`. That one is written as `.begun` first. It replaces `begun` when the cleaning up finds a recorded launch or a changed unit, and so goes on as an uninstall that keeps the data.
+
+**Only a program with the same list goes on with `begun`.** Another one refuses and names the list that is needed. Its digests are others, so it would take our own programs for somebody else's. Data that an uninstall kept has no digests, so any program can remove it.
+
+**If a process of a launch survived,** `zcage-tasks` and its ranges stay, or somebody else could get numbers that are in use. `begun` stays with them, and the answer says to run the same command again when the process has ended. An uninstall that keeps the data writes them into `installed` instead.
+
 **Two at once:** `/var/lib/zcage` is locked while a command works. A killed command loses the lock by itself, and a second one refuses and changes nothing. `install` also ends only when `zcage-recover.service` has finished and every entry of the list is there.
 
 **Built, without root:** the steps run against [real files in an ordinary folder](../../crates/zcage-install/tests/steps.rs). Each kill is a process of its own that ends at one step, so nothing of it can clean up.
 
 - **`install` and `uninstall`, with and without `--remove-data`, are ended at every step.** Afterwards everything is as it was before, or that and the kept data. For every seventh step of `install`, the cleaning up is ended at each of its own steps too.
 - **Kept data has a test of its own.** It ends `install` at every step, and then `uninstall` at one more, and compares every byte, owner and mode.
-- **A launch that was recorded** before the kill keeps all data.
+- **A launch that was recorded** before the kill keeps all data, and so does a changed unit.
 - **Things of somebody else** under each of our names, before and during an installation, stay as they are and are named.
 
 **What this can't show:** a real power cut, because no test here takes the power away. The tests check only that each line is synced before its step. Also not shown: the system's own tools for accounts and systemd, and a second command that starts in the moment between opening `/var/lib/zcage` and locking it. The code looks for that, but no test can hit the moment.

@@ -125,6 +125,19 @@ pub fn listed(source: &Path, to: &Path, digest: &str) -> Result<(), Wrong> {
     Ok(())
 }
 
+/// Opens a file in a folder that isn't root's. A pipe in its place would otherwise wait
+/// for somebody who writes to it.
+pub fn plain(source: &Path) -> io::Result<File> {
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let mut old = OpenOptions::new();
+    let old = old.read(true).custom_flags(flags.bits().cast_signed());
+    let file = old.open(source)?;
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::Error::other("it is no plain file")),
+    }
+}
+
 /// Every mode is set as it has to be, whatever the caller's `umask` is.
 fn mode(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(mode))
@@ -225,14 +238,7 @@ impl Copy {
         let name = source.file_name().unwrap_or_default().to_string_lossy();
         let missing = |e| Wrong::Missing(name.clone().into_owned(), e);
         let failed = |e| Wrong::Write(path.to_owned(), e);
-        // A pipe in its place would otherwise wait for somebody who writes to it.
-        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-        let mut old = OpenOptions::new();
-        let old = old.read(true).custom_flags(flags.bits().cast_signed());
-        let from = old.open(source).map_err(missing)?;
-        if !from.metadata().map_err(missing)?.is_file() {
-            return Err(missing(io::Error::other("it is no plain file")));
-        }
+        let from = plain(source).map_err(missing)?;
         let mut new = OpenOptions::new();
         let new = new.read(true).write(true).create_new(true).mode(0o600);
         let file = new.open(path).map_err(failed)?;
