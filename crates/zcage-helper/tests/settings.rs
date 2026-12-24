@@ -94,6 +94,7 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
         ("--host-uds=none", "GV15"),
         ("--host-fifo=none", "GV15"),
         ("--character-device-policy=emulated-only", "other"),
+        ("--host-settings=check", "GV23"),
         ("--sidecar-release-enforcement-policy=ALWAYS", "GV18"),
     ];
     for (flag, name) in known {
@@ -521,6 +522,20 @@ fn gv20_the_environment_is_exact() {
         "/process/env",
         json!(["PATH=/", "HOME=/", "TOKEN=x"]),
     );
+}
+
+#[test]
+fn gv23_runsc_changes_no_setting_of_the_host() {
+    drop_flag("GV23", "--host-settings");
+    for other in ["adjust", "enforce", "ignore"] {
+        takes("GV23", |t| {
+            let flag = t
+                .create
+                .iter_mut()
+                .find(|a| a.starts_with("--host-settings"));
+            *flag.unwrap() = format!("--host-settings={other}");
+        });
+    }
 }
 
 #[test]

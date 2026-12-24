@@ -25,25 +25,28 @@ The installer starts these in this order, and later the boot does. A connection 
 | `zcage.slice` | Everything of zcage. It stays active after the last launch (seen) |
 | `zcage-audit.service` | The collector. `Restart=no`, and `Sockets=` with both of its sockets |
 | Two socket units of the collector, one for the helper and one for the launcher | Each has `BindsTo=zcage-audit.service`, so it ends whenever the collector does |
-| `zcage-recover.service` | Runs after the collector and before the socket. It settles what a restart interrupted and delivers records that were not acknowledged |
-| `zcage-helper.socket` | `/run/zcage/helper.sock`, `root:zcage`, mode 0660, `Accept=yes`, `MaxConnections=64`, `TriggerLimitIntervalSec=0`, `DefaultDependencies=no`, wanted by `multi-user.target` |
+| `zcage-recover.service` | Runs after the collector and before the helper's sockets. It settles what a restart interrupted and delivers records that were not acknowledged |
+| `zcage-sockets.service` | Makes a socket for each member: the helper with the one word `sockets`. `oneshot` with `RemainAfterExit=yes`, 60 seconds at most, wanted by `multi-user.target`. A reload follows the group, and a stop stops every socket |
+| `zcage-helper@<number>.socket` | `/run/zcage/helper/<number>.sock` with the member's user number. It is theirs, mode 0600. `Accept=yes`, `RemoveOnStop=yes`, `PartOf=zcage-sockets.service`, `DefaultDependencies=no`, and the limits below |
 | `zcage-helper@.service` | One for each connection |
 
 **No launch starts the collector.** A helper that cannot reach it refuses. A collector that has stopped for good, for example after a failed sync, must not come back because somebody connects.
 
 - With `BindsTo=`, the collector's sockets end together with it, also while a connection is waiting. With a client that connected all the time, there was one start in each of 72 runs that ended in three ways, and five starts without the setting (seen).
 - The service has to name both sockets in `Sockets=`. Otherwise it started with only one of them (seen).
-- **Starting one of these sockets starts the collector** (seen). So no other unit may want or require them or the collector: not the helper's socket, not `zcage-recover.service` and no launch. These have only an order, `After=`. Only the installer and the boot start the collector, or an administrator.
+- **Starting one of these sockets starts the collector** (seen). So no other unit may want or require them or the collector: not the helper's sockets, not `zcage-recover.service` and no launch. These have only an order, `After=`. Only the installer and the boot start the collector, or an administrator.
 
-**`zcage-recover.service` runs at every start of the collector.** The collector's unit wants it, and it is a `oneshot` without `RemainAfterExit=yes`. With that setting it would count as running, and a second start would do nothing. Seen: it ran again when the collector was started again. The socket requires it, so it also runs at each start of the socket, and the socket did not start after it had failed (both seen). Running it twice changes nothing.
+**`zcage-recover.service` runs at every start of the collector.** The collector's unit wants it, and it is a `oneshot` without `RemainAfterExit=yes`. With that setting it would count as running, and a second start would do nothing. Seen: it ran again when the collector was started again. `zcage-sockets.service` requires it, so it also runs at each start of that unit, and the unit does not start after it has failed (seen with the one socket that there was before). Running it twice changes nothing. One socket alone only has an order after it. So an administrator who starts one by hand after a failed recovery passes it over.
 
-**The socket has no default dependencies.** By default a socket comes before `sockets.target`, and a service after it. Our socket comes after a service, so each would wait for the other, and systemd would leave something out at boot, perhaps every socket of the computer. `systemd-analyze verify` found this cycle, and finds none in the units as they are now. A test asks it both. So the socket names what it still needs itself: `sysinit.target` before it, and its end at a shutdown.
+**It does not run again at each launch.** An instance has only an order after its socket and pulls nothing in, and a reload for a changed group doesn't either. Seen: 12 launches, one run. [`tests/user_units.rs`](../../crates/zcage-helper/tests/user_units.rs) counts it, so that a changed setting is noticed.
 
-`TriggerLimitIntervalSec=0`: by default, 200 starts in 2 seconds make the socket fail for good (read). One member could then stop zcage for everybody.
+**The sockets have no default dependencies.** By default a socket comes before `sockets.target`, and a service after it. Ours come after a service, so each would wait for the other, and systemd would leave something out at boot, perhaps every socket of the computer. `systemd-analyze verify` found this cycle, and finds none in the units as they are now. A test asks it both. So each socket names what it still needs itself: `sysinit.target` before it, and its end at a shutdown.
+
+**Limits of each socket.** With `TriggerLimitIntervalSec=0` it never fails for good. By default, 200 starts in 2 seconds do that (read). `MaxConnections=24` leaves room for 16 launches and 8 questions. `PollLimitBurst=20` in 2 seconds lets one member cause 10 starts a second, and more wait.
 
 ### Settings of an instance
 
-**Built without root in P5-2a, and not installed anywhere:** [`units.rs`](../../crates/zcage-helper/src/units.rs) makes the unit files of the slice, the socket and the instance, and [`packaging/units`](../../packaging/units) holds them. A test compares each setting with a second list. systemd only logs a setting that is in the wrong section and passes over it (seen with `CollectMode=`, which belongs to `[Unit]`), so the test compares sections too.
+**Built without root in P5-2a, and not installed anywhere:** [`units.rs`](../../crates/zcage-helper/src/units.rs) makes the unit files of the slice, the sockets and the instance, and [`packaging/units`](../../packaging/units) holds them. A test compares each setting with a second list. systemd only logs a setting that is in the wrong section and passes over it (seen with `CollectMode=`, which belongs to `[Unit]`), so the test compares sections too.
 
 | Setting | Why |
 | --- | --- |
@@ -51,32 +54,59 @@ The installer starts these in this order, and later the boot does. A connection 
 | `RuntimeMaxSec=20min` | Stands behind the watchdog. See [time limits](#time-limits) |
 | `KillSignal=SIGKILL`, `KillMode=control-group` | One road for every end that is not clean: kill, then settle. With SIGTERM, a process that ignores it held everything up for the full time-out (seen) |
 | `ExecStopPost=` the helper with the one word `settle` | Runs after a kill of the helper, a time-out, a missed watchdog and a stop of the unit or the slice (seen for each) |
-| `Delegate=cpu memory pids io`, `OOMPolicy=continue`, `Slice=zcage.slice` | Own groups below the unit, with only the controllers that we use. `runsc` needs `io`, although no I/O limit is set yet. P5-2 checks whether that is still so. `Delegate=yes` would turn on all that systemd supports. A task that reaches its memory limit must not end its helper |
+| `Delegate=cpu cpuset io memory pids`, `OOMPolicy=continue`, `Slice=zcage.slice` | Own groups below the unit, with only the controllers that we use or that `runsc` insists on. We set no value for `cpuset` and `io`: `runsc` doesn't start without them (the second real run ended there). While a launch runs, systemd turns these five on for the whole machine too, if they weren't. `Delegate=yes` would turn on all that systemd supports. A task that reaches its memory limit must not end its helper |
 | `CollectMode=inactive-or-failed` | No failed units pile up |
 | `NotifyAccess=main` | No program that the helper starts can report in its place |
-| `StandardInput=socket`, output to the journal | The connection is the only handle that comes from outside. systemd gives it no name this way (seen). So the helper checks the address of the socket that it came in on. That path is fixed in the program, and only a test build can name another. It refuses if anything else than the standard three handles is open |
+| `StandardInput=socket`, output to the journal | The connection is the only handle that comes from outside. systemd gives it no name this way (seen). So the helper checks the address of the socket that it came in on. The folder and the form of the name are fixed in the program, and only a test build can name another. It refuses if anything else than the standard three handles is open. **Then it puts `/dev/null` in the place of its standard input,** so no program that it starts can hold the connection open or read from it |
 
 The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper moves itself to `helper/` first, because a group that holds processes cannot hand out limits. [`unit_group.rs`](../../crates/zcage-helper/src/unit_group.rs) makes these paths. It refuses if the helper is not directly in an instance of its own unit in `zcage.slice`, or if systemd made that instance for another user than the one who connected. systemd writes the user at the end of the instance's name. The rest of the name is longer from v258 on (read in v252 and v255 to v263). The helper takes exactly these forms, so a systemd that names them in another way starts nothing.
 
-**What systemd does at a stop** (read and seen). It sends SIGKILL to the main process and then to each process of the group and of the groups below. It looks again until it finds no new process, and it never sends it twice to one that survives. So `settle` has to repeat it. The group was empty when the stop command began, but with a harmless process and not with gVisor under load. The stop command runs in `<unit>/.control`, so `settle` ends the four named groups and never the whole unit, or it would end itself. If the stop command is killed too, systemd still ended the rest and removed the groups. Stopping the socket does not stop running launches. Stopping the slice does.
+**What systemd does at a stop** (read and seen). It sends SIGKILL to the main process and then to each process of the group and of the groups below. It looks again until it finds no new process, and it never sends it twice to one that survives. So `settle` has to repeat it. The group was empty when the stop command began, but with a harmless process and not with gVisor under load. The stop command runs in `<unit>/.control`, so `settle` ends the four named groups and never the whole unit, or it would end itself. If the stop command is killed too, systemd still ended the rest and removed the groups. Stopping a socket does not stop running launches (seen again with a member's own). Stopping the slice does.
 
-**Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The planned answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. P5-2 tries this first. If it fails, work stops, and what changed on the machine is reported before anything else is built.
+**A stop takes 300 seconds at most** (read). systemd goes through five stages and gives each the 60 seconds of `TimeoutStopSec=`: two signals, the stop command and two more signals. Each signal is SIGKILL here, so an ordinary stop takes as long as `settle` does, which is 60 seconds at most. Only a process that the kernel can't end makes it longer. A test compares this number with the unit.
+
+**What the helper sees of the machine.** `PrivateMounts=yes` gives the unit mounts of its own. In them the helper mounts its own control group in the place of all of them, and an empty filesystem in memory at `/run/zcage/work` for the files of this launch. It unmounts both before it answers. After a crash they are gone with the last process. It refuses if its mounts are those of the first process, or if it cannot tell, because these mounts would then change the whole machine.
+
+**The helper and `runsc`.** The helper stays in `<unit>/helper`. A new process is where its parent is, so the helper goes to `setup` for as long as it takes to start a `runsc`, and back.
+
+**Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. [`own_view.rs`](../../crates/zcage-helper/src/own_view.rs) makes it. The kernel has one filesystem for all control groups, also in such a namespace, and refuses to mount one at a place where it already is (`do_add_mount`, read at Linux 7.0; the first real run was refused there). So the helper mounts it in its own folder and moves it to `/sys/fs/cgroup`. At the end it takes it away and looks whether the machine's own is there again. `runsc` makes its group in this namespace. **Seen** in the sandbox tests on both CPUs: every task ran in it, the machine's own mounts stayed as they were, and no controller stayed on that was off before. All five were on already on GitHub's machines, so a machine that has one off is not tested.
+
+**A possible later step:** the helper makes the group `sandbox` and sets its limits before `runsc` starts, so they hold before any process is there, and `cpuset` isn't needed. From its source, `runsc` accepts a group that exists and sets only its swap limit; it has to be tried that every limit then still holds, and that the group is removed at the end.
 
 ## Who may ask
 
 | Caller | Gets |
 | --- | --- |
 | Not a member of `zcage` | The kernel refuses the connection. No code of ours runs |
-| A member | The kernel gives the user ID. The helper also looks for the user in the group as it is now, so somebody who was removed is refused, although their old session still has the group |
+| A member, at another member's socket | The kernel refuses the connection |
+| A member, at their own | The kernel gives the user ID, and the socket's name counts for nothing. If the two differ, the helper refuses. The helper also looks for the user in the group as it is now, so somebody who was removed is refused, although their old session still has the group |
 | Root | Refused, because zcage would read task files with root's rights |
 | `zcage-audit`, `zcage-tasks` and every ID of the reserved range | Refused by number, whatever the group says |
 | The workload | Has no path to the socket, no network and no host sockets |
 
-**Built in P5-2a, not used yet:** [`caller.rs`](../../crates/zcage-helper/src/caller.rs) decides this from `/etc/passwd` and `/etc/group`. Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
+**Built:** [`members.rs`](../../crates/zcage-protocol/src/members.rs) decides this for the helper and for the collector, from `/etc/passwd` and `/etc/group`. Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
 
-**Members without a new login.** A session gets its groups at login. A user who was just added would have to log out and in once. The plan is a POSIX access list on both sockets that names each member. The kernel checks it at each connection, also for old sessions. The group stays the list of members. The access list disappears whenever a socket is made again (seen), so a command of the socket's unit sets it at each start. Until then the socket is only stricter. It uses the system call and not the `setfacl` program, which may not be installed. P5-2 tries it first: a member without a new login gets in, and a stranger does not. If that fails, each new member has to log in again.
+**A user can put bytes that are no text into these lists and into the table of mounts:** into their own line of `/etc/passwd`, and into the path of a mount of their own. [`text.rs`](../../crates/zcage-protocol/src/text.rs) replaces them, so they cost only the line that they are in, and no line is left out. A name with such a byte is nobody's. Of a mount, only its place is compared.
 
-**Limits for connections.** The greeting has 5 seconds, so idle connections do not fill the 64 places for long. One user gets at most 16 at a time (`busy`). The unit's name contains the user ID, so counting needs no other state. Four such users can still take all 64 places. After that systemd closes a connection without a word (seen), and the launcher says that no helper answered. **[P10's design](zb-m1-users.md#7-one-socket-for-each-member) gives each member a socket instead,** because one that floods the common socket holds up everybody (measured). It is to come with P5-2b.
+**One socket for each member.** With one for all, a member who connects all the time held up everybody. Tried with systemd 255 without root: during such a flood, an answer on the same socket took 8 to 12 seconds, and then systemd closed it without a word. On a second socket it took 6 to 33 ms. systemd can count the users of a local socket itself only since version 256.
+
+- **It is theirs, so nobody has to log in again** after they were added to the group. Root can connect too, and the helper refuses.
+- [`sockets.rs`](../../crates/zcage-helper/src/sockets.rs) starts the units of all members and stops those of everybody else. It calls `/usr/bin/systemctl` with fixed words and numbers, and with an empty environment. A socket that fails is named in the log and keeps nobody else out.
+- **After a change of the group, an administrator runs `systemctl reload zcage-sockets.service`.** Until then a new member has no socket. A removed one still has theirs, and the helper closes each new connection without a word, because it reads the group each time. A reload while `zcage-recover.service` runs waits for it and can run out of its own 60 seconds. It then says that it failed, and nobody new gets in at the collector until the next reload.
+- Launches that run go on, and so do the sockets of the others (seen without root).
+
+**The collector's socket is still one for all,** `root:zcage` with mode 0660. The collector takes the connections itself and refuses at once. A session gets its groups at login, so a user who was just added could not connect yet. A POSIX access list on it names each member, and the kernel checks that at each connection, also for old sessions.
+
+- **It names only members who have a socket at the helper,** and others have no rights. So nobody gets further at the collector than at the helper, except that a stop of `zcage-sockets.service` leaves the list as it was, and the collector then checks each member itself. A member who cannot be resolved is left out and named in the unit's log, and the others get in.
+- The list disappears whenever the socket is made again (seen). So the collector's unit sets it at each start: `ExecStartPost=`, the helper with the one word `members`. At boot the collector comes first and nobody has a socket yet, so the list is empty until `zcage-sockets.service` has made them. **`members` starts no unit,** because the helper's sockets wait for the collector.
+- Before anything else, a change takes everybody off the list. Somebody who left is not on it whatever fails afterwards.
+- It uses the system call and not the `setfacl` program, which may not be installed. [`access.rs`](../../crates/zcage-helper/src/access.rs) sets it and reads it back. The mode that is shown stays 0660 (seen).
+- An old session of a removed member still has the group, so the kernel lets it in here. The collector closes it without a word or a record. A connection that is open already goes on until it ends.
+- If the collector cannot read the two files, it refuses every launcher and says so in its log. If the helper's program is broken, the collector's socket doesn't start either. Nothing could start or be settled then anyway.
+
+**Not tried yet,** because it needs other users: a member without a new login gets in at both, and nobody else does.
+
+**Limits for connections.** The greeting has 5 seconds, so idle connections do not fill the 24 places of a member for long. After those, systemd closes a connection without a word (seen), and the launcher says that no helper answered. The unit's name contains the user ID, so counting needs no other state. **There is no limit for all members together yet.** Until P10 sets one, each member can start 24 launches.
 
 ## Messages
 
@@ -93,33 +123,38 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | Built in P5-1 | Seconds | Inside it |
 | --- | --- | --- |
 | Launcher: the helper's greeting | 15 | The greeting (5) |
-| Launcher: from the order to the request for the input | 120 | Message 10, small steps 30, cleanup 60 |
-| Launcher: until everything is ready | 300 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, cleanup 60, three records at 10 each |
-| Launcher: after the task's own time | 120 | The word of the start 1, end of the sandbox 5, or ending it 10, small steps 30, cleanup 60, the last records 10 |
+| Launcher: from the order to the request for the input | 210 | Message 10, small steps 30, cleanup 60, a helper that hangs 90 |
+| Launcher: until everything is ready | 420 | Settling launches of others 30 (10 to begin with one, 10 to end it, 10 for the collector), copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, three records at 10 each, cleanup 60, a helper that hangs 90 |
+| Launcher: after the task's own time | 240 | The word of the start 1, end of the sandbox 5, or ending it 10, small steps 30, the last records 10, cleanup 60, a helper that hangs 90 |
 | Launcher: rest of the output after the answer or a loss | 5 | Nothing |
 | Cleanup | 60 | Ending the sandbox 10, `delete` 30, ending the writer 10, two unmounts of 1 |
 
+**A helper that hangs** (since P5-2b) is within the launcher's limits: 30 seconds until systemd kills it, and 60 for the stop command. systemd holds the connection until then. So the launcher hears that the helper is lost and doesn't give up first. The limits also have room for the records that P5-4 delivers in between, up to three before the task and one after it, with 10 seconds each.
+
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
-**One of these waits can reach a grant (a known limit).** While a task runs, the helper waits for the disk up to three times: twice after the start, and once before it ends the task at its time limit. Nothing looks at the deadline meanwhile. **So on a slow disk a task can run past its time limit, and past its grant's expiry, by as long as these take.** A review tried the helper's calls without a sandbox, with 1.5 s for each sync: 3.2 s after the expiry. ZCAG-96 fixes it, before anybody can use zcage. Until then SEC-AUTH-004 isn't fully met here. What is written before the start can't do this: it comes out of the task's own time. **The task's time is also counted on a clock that stops while the computer sleeps,** so a sleep during a task adds to it, and the recorded end is early by as much.
+**One of these waits can reach a grant (a known limit).** While a task runs, the helper waits for the disk up to three times: twice after the start, and once before it ends the task at its time limit. Nothing looks at the deadline meanwhile. **So on a slow disk a task can run past its time limit, and past its grant's expiry, by as long as these take.** A review tried the helper's calls without a sandbox, with 1.5 s for each sync: 3.2 s after the expiry. **The watchdog gives this an end:** a write that hangs sends it no report, and 30 seconds after the last one systemd ends the helper with all that runs in its unit. The two writes after the start are one such stretch and the one at the time limit is another, so it is about a minute at most. That hasn't been tried with a slow disk. ZCAG-96 fixes it, before anybody can use zcage. Until then SEC-AUTH-004 isn't fully met here. What is written before the start can't do this: it comes out of the task's own time. **The task's time is also counted on a clock that stops while the computer sleeps,** so a sleep during a task adds to it, and the recorded end is early by as much.
 
 **The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether all of the output was read and taken. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
 
-**Planned with the units.** These are in the table and its test since P5-2a, except the launcher's. They change with the part that uses the units.
+**Planned with the units.** These are in the table and its test since P5-2a.
 
 | Limit | Planned | Has to be larger than |
 | --- | --- | --- |
 | `WatchdogSec` | 30 | The time between two reports |
 | `TimeoutStopSec` | 60 | `settle` with its delivery: ending the groups 10, delivery 10, small steps 30 |
-| `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 16 minutes together, so 15 minutes would be too few |
-| The launcher's limits | Larger than today by watchdog and stop | A helper that hangs at the last moment, the watchdog, the kill and `settle` |
+| `zcage-sockets.service` | 60 | Nothing of ours. systemd makes the sockets, and by default such a unit has no limit |
+| `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 17 minutes together |
+| `recover` at the start of the machine: beginning with one more launch | 120 | Nothing. After it, those that are left are named |
+| `TimeoutStartSec` of `zcage-recover.service` | 180 | The 120, and one launch that it began right before: ending the groups 10, delivery 10, small steps 30 |
+| A new launch: beginning with one more launch of others | 10 | Nothing. The one that it has begun is finished, so all together take 30 at most, without small steps |
 | Looking for an answer about one's launches | 5 | Nothing. After it, a list says that it is not whole |
 | A caller that waits for such an answer | 20 | Message 10, looking for the answer 5 |
 | Between two looks for a stop | 1 | Nothing |
 
 **Every wait inside a step reports to the watchdog,** because steps may take 60 seconds and the watchdog ends the helper after 30. It reports only while it really checks something, such as whether a child has ended. A thread that reports by itself would hide a hanging helper.
 
-**Built in P5-2a, not used yet:** [`watchdog.rs`](../../crates/zcage-helper/src/watchdog.rs). Only its one waiting loop can report, after it has looked at what it waits for, and it cannot be given to another thread. The helper does not start if the unit has another limit than the table.
+**Built in P5-2a:** [`watchdog.rs`](../../crates/zcage-helper/src/watchdog.rs). Only its one waiting loop can report, after it has looked at what it waits for, and it cannot be given to another thread. The helper does not start if the unit has another limit than the table.
 
 ## User IDs
 
@@ -135,7 +170,7 @@ If no slot is free, the launch is refused with `no_identity`. A user can also ha
 
 ## The launch's file
 
-**Built without root in P5-3a:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. [`delivery.rs`](../../crates/zcage-helper/src/delivery.rs) writes each message to it and sends it to the collector. Since P4d the test-only helper writes one for each launch ([`audit.rs`](../../crates/zcage-helper/src/audit.rs)). It settles only its own launch, and nothing settles another's yet. It has no unit, so `opened` names the task's own group and is written after the slot is taken and that group is made.
+**Built without root in P5-3a:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. [`delivery.rs`](../../crates/zcage-helper/src/delivery.rs) writes each message to it and sends it to the collector. Since P4d the test-only helper writes one for each launch ([`audit.rs`](../../crates/zcage-helper/src/audit.rs)). `opened` has the number of the slot and is written before the slot is made.
 
 `/var/lib/zcage/launches/<user>-<request ID>`, for root only. It starts with the version of its format. Each entry has its length and a SHA-256 and is synced before the step that it announces. A cut last entry is ignored, because its step was never taken. Everything else that is not as written is damage. Each sum also covers the one before. Otherwise a file without its `starting` entry would still read well, and would say that the task never ran.
 
@@ -162,11 +197,11 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 
 ### `settle`
 
-**Built without root in P5-3b (a), and not used yet:** [`settle.rs`](../../crates/zcage-helper/src/settle.rs) has all rules of `settle` and `recover`. What touches the machine is behind an interface: the boot ID, the control group, the slot and the collector. So far only a test fills it. In that test the helper dies after each entry of its file, and then `settle` dies at each of its own steps.
+**Built without root in P5-3b (a):** [`settle.rs`](../../crates/zcage-helper/src/settle.rs) has all rules of `settle` and `recover`. What touches the machine is behind an interface: the boot ID, the control group, the slot and the collector. In a test the helper dies after each entry of its file, and then `settle` dies at each of its own steps.
 
 1. Take the lock and read the file. An unknown version: change nothing, say so and fail.
 2. **Compare the boot ID and the inode number of the unit's group.** The counter in a unit's name starts again after a restart, so another launch can have the same name. If either differs, the old group is gone, and nothing is killed.
-3. End `sandbox`, `writer`, `setup` and `helper` of that unit through a handle on the group that was compared. Repeat until each is empty, for at most 10 seconds.
+3. End `helper`, `setup`, `writer` and `sandbox` of that unit through a handle on the group that was compared. Repeat until each is empty, for at most 10 seconds. The first two come first, because only they can start something in another group or move something there.
 4. Write the outcome into the file.
 5. Remove the slot if it names this launch. Write `settled`. Take away the mark of a stop.
 6. Write the end of the session. Send what waits, for at most 10 seconds, and note `delivered`. If the collector is away, the records wait in the file.
@@ -180,7 +215,17 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 
 The unit's stop command knows no request ID. It finds the launch by the unit's name, the boot ID and the inode number of the group, among the files of the user in the unit's name. If one of these files cannot be read, it does not say that there is no launch.
 
-If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
+If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. **A gap until ZCAG-93:** the helper answers its launcher after it has given up the launch's file, so another launch can begin to settle this one and end the helper before the answer is out. The records are right, and only the launcher is not told what is left. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
+
+**Built without root in P5-3b (b):** [`machine.rs`](../../crates/zcage-helper/src/machine.rs) is the real side of that interface. The words `settle` and `recover` use it, and so does the helper before its own launch. **It has run with real groups,** in the sandbox tests on both CPUs: a helper was killed while its task ran, and once the stop command ended and recorded the launch, once the next launch did.
+
+- It holds the root of the control groups open, and takes it only if it is the root of the whole machine. In any other view no unit of ours would be found, and each launch would be taken for one that is gone.
+- The root is known by having no `cgroup.events`. A group that was removed while it is held answers `ENOENT` for a file in it, and `ENODEV` for one that was opened before. Both were seen on Linux 7.0.
+- From there it opens the slice, the unit and each of the four groups one after the other, and follows no link. The inode number is read from the handle that is then used to end the group.
+- Only a name that isn't there counts as an empty group. Every other error is one, and the other groups are ended all the same.
+- If a group is not empty at the end and no process of it can be found, that is an error too, and not "nobody".
+
+**What its tests show, and what not.** The groups are ordinary files in a folder that the test makes, and a thread of the test takes the place of the kernel. That shows the rules and the order. It does not show that the kernel behaves in this way. The cases with real groups come with the units.
 
 ### `recover`
 
@@ -191,7 +236,9 @@ If a process survives, or the group cannot be looked at, the outcome is `unresol
 - A file of an unknown version stops everything. No file is changed, and no launch is accepted. If one appears while others are being settled, it stops there and says what it had done before.
 - The next launch begins after its own name in the order of the names and goes round. Otherwise four launches that cannot be settled would always take the four places.
 - A collector that did not answer once is not asked again for the other launches. Their records wait.
-- At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds. How long the next launch may spend on others is decided when the helper uses it.
+- At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds.
+- A new launch settles 4 of others at most, and begins with none after 10 seconds. So one that cannot be ended costs each new launch 10 seconds, and all together 30 at most. **It reports to the watchdog before each of them.** It does this while it still sees the whole machine, and before anything of its own launch exists. If a file has another version, or the folder cannot be read, the launch is refused with `host_failure`.
+- The boot unit also makes `/run/zcage/ids`, `stop`, `work` and `helper`. If it fails, no member gets a socket. It does not fail because of one launch that cannot be ended: that one is named, and keeps its slot.
 
 ### It cannot touch what is not ours
 
@@ -221,13 +268,23 @@ A: connected, no file yet. B: file open, copies being made. C: intent written. D
 
 A simulated restart stops everything without its stop command, deletes `/run/zcage` and starts the units in the boot's order.
 
+**The rows of the [verification matrix](../verification-matrix.md)** that P5 belongs to, with the names of their cases. None of these exists yet, unless [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) has it.
+
+| Row | Cases |
+| --- | --- |
+| SEC-ISO-005 | `caller.*`, `message.*`, `installed.not-writable`, `input.readable`, `input.unreadable`, `trace.opens` in both and in a later failure, `trace.rights` |
+| SEC-AUTH-002 | `session.same-name` |
+| SEC-FS-002 | `killed.<part>.<step>`, `restart.simulated`, `restart.next-task-finds-nothing` |
+| SEC-AUD-005 | `collector.lost-after-start`: the task is stopped anyway, unresolved until it is delivered, then exactly one outcome |
+| The rest of P5 | `request-id.used`, `list.after-parent-gone`, `stop.after-parent-gone`, `stop.other-user`, `stop.no-record`, `stop.twice`, `launcher.time-limit` |
+
 ## The installer
 
 [Preflight, checked files, the root image and the installation](zb-m1-artifacts.md) is the design of P6. It has the full list of what lies where, and says where it differs from this section.
 
 A Rust program of its own, `zcage-install`, with `install`, `uninstall` and `check`. It needs no network and refuses if it is not root.
 
-**[One list](zb-m1-artifacts.md#the-installations-own-list)** is compiled into it, and `packaging/admin-install.toml` is written from it. It has every path, link, download with its address and SHA-256, account, group, ID range and unit. So the list and what is done cannot differ.
+**[One list](zb-m1-artifacts.md#the-installations-own-list)** is compiled into it, and `packaging/admin-install.toml` is written from it. It has every file and folder, link with its target, socket with its type and the collector's access list, download with its address and SHA-256, account, group, ID range and unit. The links that enable units are on it too. So the list and what is done cannot differ.
 
 | Installed | Where |
 | --- | --- |
@@ -244,9 +301,11 @@ No program is ever in a data folder. If a path on the list already exists, the i
 
 gVisor's digests are compiled in. zcage's own are in a file `sums`, and the administrator gives its digest as an argument until P6 can check the publisher. **The digest must come from another place than the download,** for example the release page, and not from a file in the same folder. Whoever can change the installer that an administrator runs has already won. This cannot be closed here.
 
-**Uninstall** refuses while launches run and names them, unless it is told to stop them. It removes exactly what is on the list. It keeps the records and `zcage-audit`, because its number could otherwise go to a new account, which would then own them. An option removes both. If a process survives the kill, the uninstall says so and keeps `zcage-tasks` and its range, so that nobody else gets IDs that are still in use.
+**Uninstall** refuses while launches run and names them, unless it is told to stop them. It stops the sockets, `zcage.slice` and the collector, and then removes exactly what is on the list. One stop of `zcage-sockets.service` stops every member's socket, and systemd removes the file of each (`RemoveOnStop=`, seen).
 
-**Install after an uninstall that kept records.** The kept folder and account are accepted only with exactly the expected owner, mode and format. **A new store is never made where one should be:** an account without its store is refused and named. There is no update in place at first. It is an uninstall that keeps the records and then an install.
+**It keeps the records and the launch files,** because a launch file can hold records that the collector never got. Before it stops the collector, it tries to deliver them for a limited time, and it says how many are left. It also keeps `zcage-audit`, because its number could otherwise go to a new account, which would then own them. An option removes everything. It says before what will be lost, with the number of records that were not delivered. If a process survives the kill, the uninstall says so and keeps `zcage-tasks` and its range, so that nobody else gets IDs that are still in use.
+
+**Install after an uninstall that kept records.** The kept folders and the account are accepted only with exactly the expected owner, mode and format. For launch files the same rules count as for records. **A new store is never made where one should be:** an account without its store is refused and named. There is no update in place at first. It is an uninstall that keeps the records and then an install.
 
 **The test compares pictures of the machine** before the install, after it, after launches and after the uninstall. What was added must equal the list in both directions. A made-up extra file and a missing one must fail it.
 
@@ -272,7 +331,7 @@ The unit also takes away the network, homes, writing outside `/run/zcage` and th
 
 ## What leaves the program
 
-The trial switches move to a program of the test crate that is never installed. The installed helper takes no argument, or the one word `settle`. A test searches the installed file for the names of the switches and test steps. The guard that refuses any machine but a disposable one leaves last, in a pull request of its own, after the security review.
+The trial switches move to a program of the test crate that is never installed. The installed helper takes no argument, or one word: `settle`, `recover`, `sockets` or `members`. A test searches the installed file for the names of the switches and test steps. The guard that refuses any machine but a disposable one leaves last, in a pull request of its own, after the security review. **Until then the installed helper refuses every launch,** also on a GitHub machine, unless its unit has GitHub's two variables. systemd gives a service none of them, so the tests add them to the unit. A test of the helper as anybody would install it is possible only after P5-8.
 
 ## Request IDs, list and stop
 
@@ -319,7 +378,7 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 
 | # | Way in | What they control | What stops them | Test |
 | --- | --- | --- | --- | --- |
-| T1 | The socket | U, W: nothing but the attempt | Mode and access list. Reserved IDs refused by number. No path into the sandbox | Refused for a stranger, for 65534, for a reserved ID and from the workload |
+| T1 | The sockets | U, W: nothing but the attempt. M: another member's | Owner, mode and the collector's access list. Reserved IDs refused by number. No path into the sandbox | Refused for a stranger, for 65534, for a reserved ID, from the workload, and for a member at another one's |
 | T2 | Greeting and messages | M: every byte, the timing, a cut at any point | Version first, fixed fields, lengths checked, one deadline for each whole message, no `unsafe` code | Built for the messages, an unknown version and a missing greeting. The rest with the unit |
 | T3 | Handles sent along | M: up to the kernel's limit | None is used, all are closed | A message with handles leaves none open |
 | T4 | The input stream | M: names, sizes, order | Written without rights, into a filesystem with a fixed size and no programs or devices, then sealed | Built. Again with the installed helper |
@@ -344,7 +403,7 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 
 1. A fault in the helper or in `runsc` gives root on the host, less the rights that the unit takes away. `CAP_SYS_ADMIN` alone is nearly root. The shorter list makes a mistake less harmful and is no second wall.
 2. Any program of a member can ask for a sandbox without a decision. It gets nothing that it could not already read.
-3. Being in the group is the right to use zcage. A member can start 16 launches at a time and slow the machine within the limits. Four members can take all places, until [P10](zb-m1-users.md#2-the-parts) gives each an equal part.
+3. Being in the group is the right to use zcage. A member can start 24 launches at a time and slow the machine within the limits, until [P10](zb-m1-users.md#2-the-parts) gives each an equal part and sets a limit for all together.
 4. All Sentries share a host user (T15).
 5. The collector's own integrity is assumed (T19).
 
@@ -356,10 +415,10 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | --- | --- | --- |
 | **P5-1** | Version, what was left, time limits. **Built** | Nothing |
 | P5-2a | The connection, who may ask, the watchdog, the paths of the groups, and the text of the units. **Built, not used yet** | Nothing |
-| P5-2b | The helper in a unit: its use of P5-2a, access list, mount namespace | Units, group, test users |
+| P5-2b | The helper in a unit: its use of P5-2a, a socket for each member, the collector's access list, mount namespace | Units, group, test users |
 | P5-3a | The launch's file, its lock, and what is still to do after a death. **Built, not used yet** | Nothing |
-| P5-3b (a) | The rules of `settle` and `recover`. **Built, not used yet** | Nothing |
-| P5-3b (b) | ID range and slots, `settle` in the unit, `zcage-recover.service` | `zcage-tasks` with its range |
+| P5-3b (a) | The rules of `settle` and `recover`. **Built** | Nothing |
+| P5-3b (b) | Slots, `settle` in the unit, `zcage-recover.service`. **Built, and has run in the sandbox tests.** The ID range is still to come | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
 | P5-5a | Used IDs, `list`, `stop` and `ended`: messages, answers and the mark. **Built, not used yet** | Nothing |
 | P5-5b | Their use in the helper and in `settle`, two sessions | Nothing new |
@@ -380,14 +439,14 @@ The plan's text changes with the part that each of these belongs to.
 
 ## What has not been tried
 
-- The helper, gVisor and the collector in any unit, and any system unit of ours.
-- `runsc` in a control group namespace, and `runsc` with fewer rights.
-- A connection through the access list. That the kernel accepts one on a socket is seen, and that it is gone when the socket is made again.
+- The units anywhere but on GitHub's machines, which have Ubuntu 24.04 and Linux 7.0. There the sandbox tests run them on both CPUs, with gVisor and two test users.
+- `runsc` with fewer rights.
+- A process that survives the first kill, and a kill at each single step with real groups.
 - `useradd` with a set count of IDs.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
-- The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it, with a stand-in for `zcage-recover.service`.
-- The unit files as system units. With a user's systemd they were tried with a stand-in for the helper that starts one `sleep`: a clean end, a kill, a helper that hangs, and two connections at once. For that, the owner of the socket, `zcage-recover.service` and `sysinit.target` were taken out, and the watchdog's time was 2 seconds.
+- The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it.
+- A real helper that hangs, so that the watchdog ends it. That was tried only with a user's systemd, a stand-in for the helper that starts one `sleep`, and a time of 2 seconds.
 - The numbers in the table of planned limits.
 
 **A limit of every such file:** after a failed sync, `settle` may read an entry from memory that never reached the disk. If the machine then dies too, the file can be damaged, or another last word can follow under the same number. Nothing can rule that out.

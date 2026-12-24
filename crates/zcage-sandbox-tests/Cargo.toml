@@ -34,6 +34,11 @@ required-features = ["test-only"]
 name = "zcage-seal-test"
 required-features = ["test-only"]
 
+# Runs as a test user, on a GitHub-hosted machine only.
+[[bin]]
+name = "zcage-caller-test"
+required-features = ["test-only"]
+
 # The same. It is the helper with one of two changes, and is never installed with it.
 [[bin]]
 name = "zcage-helper-for-tests"

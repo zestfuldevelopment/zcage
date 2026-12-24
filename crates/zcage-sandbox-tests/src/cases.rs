@@ -4,7 +4,8 @@ use crate::machine::{
     Asked, Helper, Host, INSTALLED, LIMITS, Machine, Mark, Outcome, Ran as Launched, STORE, at,
     field, group, host, launchers, processes, snapshot, store, task, want,
 };
-use serde_json::Value;
+use crate::settling::outcome_of;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
@@ -93,6 +94,9 @@ pub fn run_all() -> Outcome<bool> {
     all.failures()?;
     all.traces()?;
     all.guards(plain)?;
+    all.users()?;
+    all.settling()?;
+    all.units();
     all.records_valid(checker);
     all.left.sort();
     all.left.dedup();
@@ -306,8 +310,9 @@ impl All {
         let folder = self.folder("host")?;
         let seen = RefCell::new(Err("nobody looked".to_owned()));
         let command = ["/probe", LAST];
+        let root = self.machine.another();
         self.launch(&Asked::new(&folder, &command), || {
-            *seen.borrow_mut() = host("sandbox");
+            *seen.borrow_mut() = host(&root, "sandbox");
         })?;
         let seen: Outcome<Host> = seen.into_inner();
         let limits = seen.clone().and_then(|h| {
@@ -420,8 +425,9 @@ impl All {
         let command = ["/probe", LAST];
         let mut asked = Asked::new(&folder, &command);
         asked.limits.input_entries = CAPS.input_entries;
+        let root = self.machine.another();
         let ran = self.launch(&asked, || {
-            if let Ok(host) = host("sandbox") {
+            if let Ok(host) = host(&root, "sandbox") {
                 *mount.borrow_mut() = host.mount;
             }
         })?;
@@ -442,7 +448,7 @@ impl All {
         let helper = self.machine.helper(&[])?;
         let input = helper.ask(order)?;
         // It has had no input yet.
-        let seen = host("writer");
+        let seen = host(&self.machine, "writer");
         drop(input);
         let (_, status, records) = helper.finish()?;
         self.after(&records, status)?;
@@ -545,12 +551,7 @@ impl All {
 
         // Not the machine's first user namespace, but all of its users.
         let mut asked = Asked::new(&folder, &command);
-        asked.before = &[
-            "sh",
-            "-c",
-            include_str!("in-user-namespace.sh"),
-            "/run/zcage-tests/wait",
-        ];
+        asked.before = &["/bin/sh", "/run/zcage-tests/in-user-namespace.sh"];
         let noswap = self.refused(&asked, Reason::Noswap);
         self.case("deny.noswap", noswap);
 
@@ -875,7 +876,7 @@ impl All {
     fn sink_lost(&mut self, folder: &Path) -> Outcome<String> {
         let command = ["/probe", "ids", "wait=10", "exit=7"];
         let mut asked = Asked::new(folder, &command);
-        asked.left = Left::RECORDS;
+        asked.left = Some(Left::RECORDS);
         let other = self.machine.another();
         let stopped = Mutex::new(Err("the task wrote nothing".to_owned()));
         let ran = self.machine.launch_and_watch(
@@ -887,7 +888,10 @@ impl All {
                 }
             },
         );
+        let mark = self.machine.mark();
         self.machine.collector("start")?;
+        // The recovery has ended by now.
+        let late = self.machine.since(&mark?)?;
         let left = self.machine.left()?;
         self.left.extend(left);
         let ran = ran?;
@@ -900,7 +904,10 @@ impl All {
         let begun = seen.starts_with(&["producer.epoch_started", "launch.intent"]);
         let ended = seen.contains(&"execution.outcome");
         want(begun && !ended, format!("{seen:?}"))?;
-        Ok("exit code 7, and the launcher is told that records are left".to_owned())
+        let body = &outcome_of(&late, &ran.records)?["body"];
+        let code = json!({ "kind": "exit_code", "code": 7 });
+        want(body["exit_status"]["value"] == code, body)?;
+        Ok("exit code 7, and the launcher is told that records are left. With the collector's next start the recovery delivers the outcome, with this code".to_owned())
     }
 
     fn failures(&mut self) -> Outcome<()> {
@@ -1190,9 +1197,10 @@ impl All {
     ) -> Outcome<Seen> {
         let tracing = self.machine.trace(name)?;
         let device = RefCell::new(None);
+        let root = self.machine.another();
         let mut look = || {
             // While the writer waits for its input, there is no sandbox yet.
-            let seen = host("sandbox").or_else(|_| host("writer"));
+            let seen = host(&root, "sandbox").or_else(|_| host(&root, "writer"));
             *device.borrow_mut() = seen.ok().and_then(|h| h.device);
         };
         let launched = launch(self, folder, &mut look);
@@ -1225,7 +1233,7 @@ impl All {
         ] {
             let mut words = vec!["env", "-i"];
             words.extend(variables);
-            words.extend([&helper, "/run/zcage-tests/never"]);
+            words.push(&helper);
             let seen = self.machine.root_status(Path::new("/"), words);
             let seen = seen.and_then(|(status, said)| {
                 let named = said.trim_end() == "helper: refused: not_disposable";
@@ -1298,8 +1306,8 @@ impl All {
         ))
     }
 
-    /// The store's own check of a copy: nothing is missing or in conflict, and one
-    /// intent has no outcome, that of `fail.sink-lost`. The collector is stopped
+    /// The store's own check of a copy: nothing is missing or in conflict, and every
+    /// intent has its outcome. `fail.sink-lost` looks for its own. The collector is stopped
     /// for the copy, because records of a session without its end count as not
     /// covered.
     fn check_store(&self) -> Outcome<String> {
@@ -1317,10 +1325,10 @@ impl All {
             && report.short_segments.is_empty()
             && report.uncovered.is_empty();
         want(
-            whole && report.open_intents.len() == 1,
+            whole && report.open_intents.is_empty(),
             format!("{report:?}"),
         )?;
-        Ok("the store has no gap or conflict, and one open intent".to_owned())
+        Ok("the store has no gap or conflict, and no open intent".to_owned())
     }
 
     fn copy_store(&self, to: &Path) -> Outcome<()> {

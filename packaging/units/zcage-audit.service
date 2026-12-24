@@ -6,6 +6,9 @@ Description=zcage audit collector
 # Without both sockets it does not run.
 Requires=zcage-audit-helper.socket zcage-audit-launcher.socket
 After=zcage-audit-helper.socket zcage-audit-launcher.socket
+# Each start of the collector also sends it the records that wait. It has an order after
+# this one, and does not start it.
+Wants=zcage-recover.service
 
 [Service]
 User=zcage-audit

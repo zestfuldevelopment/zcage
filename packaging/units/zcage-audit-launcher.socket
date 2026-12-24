@@ -13,4 +13,7 @@ FileDescriptorName=launcher
 SocketUser=root
 SocketGroup=zcage
 SocketMode=0660
+# Each member who has a socket at the helper by name, so that nobody has to log in
+# again. At boot nobody has one yet, and `zcage-sockets.service` names them later.
+ExecStartPost=/opt/zcage/zcage-helper members
 RemoveOnStop=yes

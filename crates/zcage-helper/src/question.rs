@@ -12,12 +12,13 @@
 //! The Sentry is not trusted here. Every answer that is not exactly as expected is
 //! no status.
 
+use crate::watchdog::Watchdog;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Instant;
-use zcage_protocol::time::left;
+use zcage_protocol::time::{MESSAGE, left};
 
 /// `ContMgrWait` in `runsc/boot/sentryapi/controller.go`.
 const METHOD: &str = "containerManager.Wait";
@@ -68,7 +69,12 @@ pub struct Question {
 impl Question {
     /// Connects before the start. The Sentry has to refuse the question now, which
     /// shows that it serves this connection.
-    pub fn open(socket: &Path, id: &str, deadline: Instant) -> io::Result<Question> {
+    pub fn open(
+        socket: &Path,
+        id: &str,
+        deadline: Instant,
+        watch: &mut Watchdog,
+    ) -> io::Result<Question> {
         let mut question = Question {
             stream: UnixStream::connect(socket)?,
             id: id.to_owned(),
@@ -78,7 +84,7 @@ impl Question {
             "err": format!("container \"{id}\" not started"),
             "result": null,
         });
-        match question.ask(deadline)? {
+        match question.ask(deadline, watch)? {
             Some(answer) if answer == expected => Ok(question),
             Some(answer) => Err(io::Error::other(format!("it said {}", short(&answer)))),
             None => Err(io::ErrorKind::TimedOut.into()),
@@ -87,7 +93,7 @@ impl Question {
 
     /// Asks and waits until `deadline`. The connection stays open until this is
     /// dropped, and the Sentry stays with it, for as long as its time-out says.
-    pub fn status(&mut self, deadline: Instant) -> Answer {
+    pub fn status(&mut self, deadline: Instant, watch: &mut Watchdog) -> Answer {
         // What came unasked would count as the answer.
         match self.unasked() {
             Ok(None) => {}
@@ -95,7 +101,7 @@ impl Question {
             Ok(Some(_)) => return Answer::Unknown("it spoke unasked".to_owned()),
             Err(e) => return Answer::Unknown(e.to_string()),
         }
-        let answer = match self.ask(deadline) {
+        let answer = match self.ask(deadline, watch) {
             Ok(Some(answer)) => answer,
             Ok(None) => return Answer::TooLate,
             Err(e) => return Answer::Unknown(e.to_string()),
@@ -127,20 +133,25 @@ impl Question {
     }
 
     /// One question and its answer. `None` if there is no whole answer in time.
-    fn ask(&mut self, deadline: Instant) -> io::Result<Option<Value>> {
+    fn ask(&mut self, deadline: Instant, watch: &mut Watchdog) -> io::Result<Option<Value>> {
         let question = json!({ "method": METHOD, "arg": self.id }).to_string();
         let Some(time) = left(deadline) else {
             return Ok(None);
         };
-        self.stream.set_write_timeout(Some(time))?;
+        // Short, so that it fits at once unless nobody ever reads there.
+        self.stream.set_write_timeout(Some(time.min(MESSAGE)))?;
         self.stream.write_all(question.as_bytes())?;
+        self.stream.set_nonblocking(true)?;
         let mut said = Vec::new();
+        let answer = watch.until(deadline, || self.hear(&mut said));
+        self.stream.set_nonblocking(false)?;
+        answer
+    }
+
+    /// Takes what is there now. `None` as long as the answer in `said` is not whole.
+    fn hear(&mut self, said: &mut Vec<u8>) -> io::Result<Option<Value>> {
         let mut part = [0; 4096];
         loop {
-            let Some(time) = left(deadline) else {
-                return Ok(None);
-            };
-            self.stream.set_read_timeout(Some(time))?;
             // Handles that come with it are never taken, so the kernel drops them.
             let read = match self.stream.read(&mut part) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -153,7 +164,7 @@ impl Question {
             if said.len() > LONGEST {
                 return Err(io::Error::other("the answer is too long"));
             }
-            match serde_json::from_slice(&said) {
+            match serde_json::from_slice(said) {
                 Ok(answer) => return Ok(Some(answer)),
                 Err(e) if e.is_eof() => {}
                 Err(e) => return Err(e.into()),
@@ -162,7 +173,6 @@ impl Question {
     }
 }
 
-/// The beginning of an answer, for the log.
 fn short(answer: &Value) -> String {
     let text = answer.to_string();
     text.chars().take(200).collect::<String>()
@@ -216,7 +226,9 @@ mod tests {
 
     fn answer(name: &str, said: &str) -> Answer {
         let (path, served) = sentry(name, &[REFUSED, said], Duration::ZERO);
-        let answer = Question::open(&path, "abc", soon()).unwrap().status(soon());
+        let answer = Question::open(&path, "abc", soon(), &mut Watchdog::unheard())
+            .unwrap()
+            .status(soon(), &mut Watchdog::unheard());
         let questions = served.join().unwrap();
         let wanted: Value = json!({"method": "containerManager.Wait", "arg": "abc"});
         for question in &questions {
@@ -256,9 +268,10 @@ mod tests {
                 sleep(Duration::from_secs(1));
                 drop(kept);
             });
-            let mut question = Question::open(&path, "abc", soon()).unwrap();
+            let mut question =
+                Question::open(&path, "abc", soon(), &mut Watchdog::unheard()).unwrap();
             wait.recv().unwrap();
-            let answer = question.status(soon());
+            let answer = question.status(soon(), &mut Watchdog::unheard());
             assert!(matches!(answer, Answer::Unknown(_)), "{name}: {answer:?}");
             served.join().unwrap();
         }
@@ -328,9 +341,9 @@ mod tests {
     #[test]
     fn silence_ends_at_the_deadline() {
         let (path, _) = sentry("silent", &[REFUSED], Duration::from_secs(60));
-        let mut question = Question::open(&path, "abc", soon()).unwrap();
+        let mut question = Question::open(&path, "abc", soon(), &mut Watchdog::unheard()).unwrap();
         let begin = Instant::now();
-        let answer = question.status(begin + Duration::from_millis(200));
+        let answer = question.status(begin + Duration::from_millis(200), &mut Watchdog::unheard());
         assert_eq!(answer, Answer::TooLate);
         assert!(begin.elapsed() < Duration::from_secs(5));
     }
@@ -347,8 +360,19 @@ mod tests {
         .enumerate()
         {
             let (path, _) = sentry(&format!("open-{n}"), &[said], Duration::ZERO);
-            assert!(Question::open(&path, "abc", soon()).is_err(), "{said}");
+            assert!(
+                Question::open(&path, "abc", soon(), &mut Watchdog::unheard()).is_err(),
+                "{said}"
+            );
         }
-        assert!(Question::open(Path::new("/nonexistent"), "abc", soon()).is_err());
+        assert!(
+            Question::open(
+                Path::new("/nonexistent"),
+                "abc",
+                soon(),
+                &mut Watchdog::unheard()
+            )
+            .is_err()
+        );
     }
 }

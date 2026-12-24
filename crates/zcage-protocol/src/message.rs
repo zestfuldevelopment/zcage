@@ -24,7 +24,7 @@ mod redact;
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
@@ -369,6 +369,9 @@ reasons! {
     NoMemoryLeft = 31 "no_memory_left",
     /// Others are in the way. It can be tried again.
     Busy = 32 "busy",
+    /// The file with the limits is missing or cannot be used. Only an administrator can
+    /// change that, and the helper's log says what is wrong.
+    SettingsUnusable = 33 "settings_unusable",
 }
 
 /// Why no message was read.

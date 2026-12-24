@@ -89,6 +89,17 @@ impl Watchdog {
         })
     }
 
+    /// For a test of something that waits. Nobody hears its reports.
+    #[cfg(test)]
+    pub(crate) fn unheard() -> Watchdog {
+        Watchdog {
+            to: UnixDatagram::unbound().unwrap(),
+            every: REPORT,
+            last: Instant::now(),
+            here: PhantomData,
+        }
+    }
+
     /// Says that the helper is ready. Without it, systemd ends the unit.
     pub fn ready(&self) -> io::Result<()> {
         self.to.send(b"READY=1").map(drop)

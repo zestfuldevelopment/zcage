@@ -7,7 +7,8 @@
 use crate::cases::{All, outcome};
 use crate::inputs::of_step;
 use crate::machine::{
-    Asked, Instead, LIMITS, Machine, Outcome, Ran, at, field, fresh_id, groups, processes_in, want,
+    Asked, Instead, LIMITS, Machine, Outcome, Ran, at, copies_of, field, fresh_id, processes_in,
+    units, want,
 };
 use crate::stores::{as_ordered, ran_well};
 use serde_json::Value;
@@ -173,20 +174,18 @@ const NAMESPACES: [&str; 7] = ["cgroup", "ipc", "mnt", "net", "pid", "user", "ut
 #[derive(Clone)]
 struct Side {
     group: PathBuf,
-    /// The lines of its mounts.
-    mounts: Vec<String>,
+    /// The filesystems of its copies, by their devices. Both are at the same path, each in
+    /// its own helper's mounts.
+    copies: Vec<String>,
     /// Each process, with its namespaces in the order of `NAMESPACES`.
     processes: Vec<(Process, Vec<String>)>,
 }
 
 /// Reads one side. The namespaces of another user's process can be read by root only.
 fn side(machine: &Machine, group: &Path) -> Outcome<Side> {
-    let id = group
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("a group")?;
-    let mounts = at("the mounts", fs::read_to_string("/proc/self/mountinfo"))?;
-    let mounts = mounts.lines().filter(|l| l.contains(id)).map(str::to_owned);
+    let device = |mount: &String| mount.split(' ').nth(2).map(str::to_owned);
+    let copies: Option<Vec<String>> = copies_of(machine, group)?.iter().map(device).collect();
+    let copies = copies.ok_or("a mount without a device")?;
     let mut why = String::new();
     // Systrap may end a process for a thread at any time.
     'again: for _ in 0..10 {
@@ -209,7 +208,7 @@ fn side(machine: &Machine, group: &Path) -> Outcome<Side> {
         }
         return Ok(Side {
             group: group.to_owned(),
-            mounts: mounts.collect(),
+            copies,
             processes,
         });
     }
@@ -267,7 +266,7 @@ fn apart(one: &Side, other: &Side, host: &[String]) -> Outcome<String> {
             return Err(format!("the file servers: {servers:?}"));
         };
         files.push(server);
-        want(!side.mounts.is_empty(), "no copies")?;
+        want(!side.copies.is_empty(), "no copies")?;
         let all: Vec<Process> = side.processes.iter().map(|p| p.0.clone()).collect();
         want(only_loopback(&all), "a network with more than loopback")?;
     }
@@ -276,8 +275,8 @@ fn apart(one: &Side, other: &Side, host: &[String]) -> Outcome<String> {
         format!("one file server's user: {files:?}"),
     )?;
     want(one.group != other.group, "one group")?;
-    let same = one.mounts.iter().find(|m| other.mounts.contains(m));
-    want(same.is_none(), format!("one mount: {same:?}"))?;
+    let same = one.copies.iter().find(|m| other.copies.contains(m));
+    want(same.is_none(), format!("one filesystem: {same:?}"))?;
     Ok(format!(
         "two groups, two filesystems of copies, file servers {} and {}, and {} and {} processes \
          without a common namespace of the kinds {}. The file servers: mnt, net, pid and user",
@@ -290,8 +289,8 @@ fn apart(one: &Side, other: &Side, host: &[String]) -> Outcome<String> {
 }
 
 /// The records of the helper's session that names a decision of `order`, and all others.
-/// Both launches write into one store at the same time.
-fn split(records: &[Value], order: &Launch) -> (Vec<Value>, Vec<Value>) {
+/// Several launches write into one store.
+pub fn split(records: &[Value], order: &Launch) -> (Vec<Value>, Vec<Value>) {
     let ours: Vec<String> = order.granted.iter().map(|g| uuid(g.event_id)).collect();
     let names = |record: &&Value| {
         let named = record["body"]["authorization_event_ids"]["value"].as_array();
@@ -343,7 +342,7 @@ impl All {
             *started.0.lock().unwrap() += 1;
             started.1.notify_all();
         };
-        let [mut one, mut two] = self.machine.two();
+        let [mut one, mut two] = self.machine.two()?;
         let (first, second) = scope(|threads| {
             let first = threads.spawn(|| {
                 let asked = Asked {
@@ -678,7 +677,7 @@ fn looks(all: &str, own: &str, other: &str) -> Vec<String> {
 }
 
 fn both_sides(machine: &Machine) -> Outcome<String> {
-    let groups = groups()?;
+    let groups = units();
     let [one, two] = &groups[..] else {
         return Err(format!("{} tasks", groups.len()));
     };
@@ -825,10 +824,8 @@ mod tests {
     fn a_side(n: u32) -> Side {
         let own = |of: u32| NAMESPACES.map(|k| format!("{k}:[{n}{of}]")).to_vec();
         Side {
-            group: format!("/sys/fs/cgroup/zcage/{n}").into(),
-            mounts: vec![format!(
-                "9 9 0:{n} / /run/zcage/tasks/{n}/copies ro - tmpfs x"
-            )],
+            group: format!("/sys/fs/cgroup/zcage.slice/{n}").into(),
+            copies: vec![format!("0:{n}")],
             processes: vec![
                 (process(900_001 + 3 * n, n * 100, 1), own(1)),
                 (process(SENTRY, n * 100 + 1, 1), own(2)),
@@ -904,8 +901,8 @@ mod tests {
             differs(&|side| side.processes[0].1[n] = host[n].clone());
         }
         differs(&|side| side.group = one.group.clone());
-        differs(&|side| side.mounts = one.mounts.clone());
-        differs(&|side| side.mounts.clear());
+        differs(&|side| side.copies = one.copies.clone());
+        differs(&|side| side.copies.clear());
         differs(&|side| side.processes[0].0 = one.processes[0].0.clone());
         differs(&|side| side.processes[1].0 = process(SENTRY, 201, 5));
         differs(&|side| drop(side.processes.remove(0)));
