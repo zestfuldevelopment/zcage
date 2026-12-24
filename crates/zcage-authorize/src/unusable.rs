@@ -97,6 +97,8 @@ impl fmt::Display for Fault {
             Fault::UnknownFormat => {
                 write!(f, "has a format that this version of zcage does not know")
             }
+            // The place of the document itself is empty.
+            Fault::Wrong { at, what } if at.is_empty() => write!(f, "{what}"),
             Fault::Wrong { at, what } => write!(f, "{at:?} {what}"),
         }
     }
