@@ -19,6 +19,8 @@ use zcage_protocol::message::{Label, Launch};
 
 /// The collector's socket for the helper, as its unit makes it.
 pub const SOCKET: &str = "/run/zcage/audit/helper.sock";
+/// The launches' files, which only root can read.
+pub const LAUNCHES: &str = "/var/lib/zcage/launches";
 
 /// A new random ID.
 pub(crate) fn fresh_id() -> io::Result<u128> {

@@ -6,7 +6,7 @@
 //! so that [`Task::clean`] can remove it after any failure. If the helper itself
 //! dies, nothing is removed.
 
-use crate::audit::{self, Audit, fresh_id, now};
+use crate::audit::{self, Audit, LAUNCHES, fresh_id, now};
 use crate::channel::Channel;
 use crate::delivery::{Collector, NotSaid};
 use crate::group::{self, Group};
@@ -36,8 +36,6 @@ use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, NOTE, QUESTION, READY, RE
 pub const INSTALLED: &str = "/opt/zcage";
 /// What exists only while a task runs.
 pub const RUNNING: &str = "/run/zcage";
-/// The launches' files, which only root can read.
-pub const LAUNCHES: &str = "/var/lib/zcage/launches";
 /// zcage's own control group, below the top.
 const GROUP: &str = "zcage";
 /// The first host user for tasks, and how many tasks may run at once.

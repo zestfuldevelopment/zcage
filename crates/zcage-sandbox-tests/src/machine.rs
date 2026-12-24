@@ -20,8 +20,10 @@ use std::time::{Duration, Instant};
 use zcage_authorize::{Profile, Resource, Store, authorize};
 use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
+use zcage_launcher::records::{NotRecorded, Records};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::{Ask, Launch, Left, Limits, Reply, write_ask};
+use zcage_protocol::time::RECORD;
 use zcage_sandbox_tests::running::{Process, is_zombie};
 use zcage_sandbox_tests::trace::{Controls, Task, Trace};
 
@@ -34,6 +36,12 @@ pub const MEETING: &str = "/run/zcage-tests";
 const GROUPS: &str = "/sys/fs/cgroup/zcage";
 /// The trace covers files in memory, so the originals are there as well.
 const MEMORY: &str = "/dev/shm";
+/// The collector's store, which only its own account can open.
+pub const STORE: &str = "/var/lib/zcage/audit";
+/// Every command to systemd about the collector names this one unit in full.
+const COLLECTOR: &str = "zcage-audit.service";
+/// The length of a segment's header, before its first record.
+const SEGMENT_HEADER: u64 = 92;
 const PATIENCE: Duration = Duration::from_secs(90);
 
 pub const LIMITS: Limits = Limits {
@@ -63,6 +71,41 @@ pub struct Machine {
     /// Changes in how the helper asks for the status (`task::Trial`).
     pub trial: Vec<&'static str>,
     count: u32,
+}
+
+/// A place in the collector's store.
+pub struct Mark {
+    segment: String,
+    length: u64,
+}
+
+impl Mark {
+    /// Before the first record.
+    pub fn beginning() -> Mark {
+        Mark {
+            segment: String::new(),
+            length: SEGMENT_HEADER,
+        }
+    }
+}
+
+/// The records in `rest`. Each has its length twice and its sender in front of it,
+/// and a sum behind it.
+fn frames(mut rest: &[u8]) -> Outcome<Vec<Value>> {
+    let mut records = Vec::new();
+    while !rest.is_empty() {
+        let length = rest.first_chunk().ok_or("a cut record")?;
+        let end = 12 + u32::from_be_bytes(*length) as usize;
+        let record = rest.get(12..end).ok_or("a cut record")?;
+        records.push(at("a record", serde_json::from_slice(record))?);
+        rest = rest.get(end + 32..).ok_or("a cut record")?;
+    }
+    Ok(records)
+}
+
+/// The launcher's records, which this program keeps as the launcher would.
+pub fn launchers() -> Result<Records, NotRecorded> {
+    Records::new(PathBuf::from(zcage_launcher::records::SOCKET), RECORD)
 }
 
 /// What one launch left behind.
@@ -133,11 +176,57 @@ impl Machine {
 
     /// Runs one command as root and wants it to succeed.
     pub fn root(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outcome<String> {
+        let said = self.root_bytes(arguments)?;
+        Ok(String::from_utf8_lossy(&said).into_owned())
+    }
+
+    /// As `root`, with what it printed as it is.
+    pub fn root_bytes(
+        &self,
+        arguments: impl IntoIterator<Item = impl AsRef<OsStr>>,
+    ) -> Outcome<Vec<u8>> {
         let mut command = self.as_root(arguments)?;
         let done = at("sudo", command.stdin(Stdio::null()).output())?;
         let said = String::from_utf8_lossy(&done.stderr);
         want(done.status.success(), format!("{command:?}: {said}"))?;
-        Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+        Ok(done.stdout)
+    }
+
+    /// The store's segments, the oldest first.
+    pub fn segments(&self) -> Outcome<Vec<String>> {
+        let found = self.root(["find", STORE, "-name", "segment-*"])?;
+        let mut found: Vec<String> = found.lines().map(str::to_owned).collect();
+        found.sort();
+        Ok(found)
+    }
+
+    /// Where the store ends now.
+    pub fn mark(&self) -> Outcome<Mark> {
+        let segment = self.segments()?.pop().ok_or("the store has no segment")?;
+        let length = self.root(["stat", "-c", "%s", &segment])?;
+        let length = at("the store's length", length.trim().parse())?;
+        Ok(Mark { segment, length })
+    }
+
+    /// The records that the store has taken since `mark`.
+    pub fn since(&self, mark: &Mark) -> Outcome<Vec<Value>> {
+        let mut records = Vec::new();
+        for segment in self.segments()? {
+            if segment < mark.segment {
+                continue;
+            }
+            let same = segment == mark.segment;
+            let from = if same { mark.length } else { SEGMENT_HEADER };
+            // `tail` counts from 1.
+            let from = format!("+{}", from + 1);
+            records.extend(frames(&self.root_bytes(["tail", "-c", &from, &segment])?)?);
+        }
+        Ok(records)
+    }
+
+    /// `start` or `stop` of the collector.
+    pub fn collector(&self, word: &str) -> Outcome<()> {
+        self.root(["systemctl", word, COLLECTOR]).map(drop)
     }
 
     /// Runs one command as root and gives its exit status and what it said.
@@ -157,6 +246,8 @@ impl Machine {
     pub fn helper(&mut self, before: &[&str]) -> Outcome<Helper> {
         self.count += 1;
         let socket = format!("{MEETING}/{}", self.count);
+        // The helper has said nothing yet.
+        let mark = self.mark()?;
         let log = self.out.join(format!("helper-{}.txt", self.count));
         let [hosted, actions] = hosted();
         let mut words = before.to_vec();
@@ -173,7 +264,13 @@ impl Machine {
         loop {
             // It removes the socket as soon as somebody has connected.
             if let Ok(stream) = UnixStream::connect(&socket) {
-                return Ok(Helper { stream, child, log });
+                return Ok(Helper {
+                    stream,
+                    child,
+                    log,
+                    store: self.another(),
+                    mark,
+                });
             }
             let ended = at("the helper", child.try_wait())?;
             if ended.is_some() || Instant::now() > deadline {
@@ -191,7 +288,16 @@ impl Machine {
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
         let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
-        let mut asks = message(&order, fresh_id()?, command, asked.limits)
+        // As the launcher does: the decision is with the collector before the
+        // helper is asked for anything.
+        let mut ours = launchers().map_err(|why| format!("the launcher: {why:?}"))?;
+        let recorded = ours.ordered(&order).and_then(|ids| {
+            ours.close()?;
+            Ok(ids)
+        });
+        let ids = recorded.map_err(|why| format!("not recorded: {why:?}"))?;
+        let decided = *ids.first().ok_or("no decision")?;
+        let mut asks = message(&order, decided, command, asked.limits)
             .map_err(|why| format!("not asked: {why:?}"))?;
         (asked.change)(&mut asks);
         (asked.meanwhile)()?;
@@ -240,9 +346,9 @@ impl Machine {
         let (log, status, records) = helper.finish()?;
         want(output_whole, "the output was not read to its end")?;
         // `All::after` looks for itself.
-        let nothing = left == Some(Left::NOTHING);
+        let expected = left == Some(asked.left);
         want(
-            nothing,
+            expected,
             format!("{end:?}, and it was told {left:?} is left"),
         )?;
         let ran = Ran {
@@ -349,7 +455,16 @@ impl Machine {
         for line in mounts.lines().filter(|l| l.contains("/run/zcage/")) {
             left.push(format!("a mount: {line}"));
         }
-        let files = self.root(["find", "/run/zcage", "-mindepth", "2"])?;
+        // The collector's sockets are its own.
+        let files = self.root([
+            "find",
+            "/run/zcage",
+            "-mindepth",
+            "2",
+            "-not",
+            "-path",
+            "/run/zcage/audit/*",
+        ])?;
         left.extend(files.lines().map(|f| format!("a file: {f}")));
         for entry in at("the processes", fs::read_dir("/proc"))?.flatten() {
             let name = fs::read_to_string(entry.path().join("comm")).unwrap_or_default();
@@ -369,6 +484,8 @@ pub struct Asked<'a> {
     pub limits: Limits,
     /// Goes in front of the helper's own command.
     pub before: &'a [&'a str],
+    /// What the launcher is to be told is left.
+    pub left: Left,
     pub change: fn(&mut Launch),
     /// Done after the folder was authorized and before anything in it is read.
     pub meanwhile: &'a dyn Fn() -> Outcome<()>,
@@ -381,6 +498,7 @@ impl<'a> Asked<'a> {
             command,
             limits: LIMITS,
             before: &[],
+            left: Left::NOTHING,
             change: |_| (),
             meanwhile: &|| Ok(()),
         }
@@ -428,6 +546,9 @@ pub struct Helper {
     pub stream: UnixStream,
     child: Child,
     log: PathBuf,
+    store: Machine,
+    /// Where the store ended before this helper.
+    mark: Mark,
 }
 
 impl Helper {
@@ -461,16 +582,9 @@ impl Helper {
         drop(self.stream);
         let status = finish(&mut self.child)?;
         let log = at("the helper's log", fs::read_to_string(&self.log))?;
-        let mut records = Vec::new();
-        let path = log
-            .lines()
-            .find_map(|l| l.strip_prefix("helper: records: "));
-        if let Some(path) = path {
-            let text = at("the records", fs::read_to_string(path))?;
-            for line in text.lines() {
-                records.push(at("a record", serde_json::from_str(line))?);
-            }
-        }
+        // The helper's own, which root's socket makes a supervisor's.
+        let mut records = self.store.since(&self.mark)?;
+        records.retain(|r| r["producer"]["role"] == "supervisor");
         Ok((log, status, records))
     }
 }
@@ -670,11 +784,4 @@ pub fn hosted() -> [String; 2] {
         let value = std::env::var(name).unwrap_or_default();
         format!("{name}={value}")
     })
-}
-
-pub fn fresh_id() -> Outcome<u128> {
-    let mut bytes = [0u8; 16];
-    let read = |mut f: File| io::Read::read_exact(&mut f, &mut bytes);
-    at("an ID", File::open("/dev/urandom").and_then(read))?;
-    Ok(u128::from_ne_bytes(bytes))
 }

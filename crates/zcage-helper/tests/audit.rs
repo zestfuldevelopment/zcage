@@ -248,6 +248,29 @@ fn the_word_of_the_start_waits_no_longer_than_it_is_given() {
     drop(silent);
 }
 
+/// What the sandbox tests ask of the store after `fail.sink-lost`.
+#[test]
+fn a_collector_stopped_and_started_again_leaves_no_gap_and_one_open_intent() {
+    let launch = Launching::new();
+    let running = launch.ground.collector();
+    launch.ground.decide();
+    let mut audit = launch.audit(PATIENT);
+    audit.intend().unwrap();
+    audit.starting(now()).unwrap();
+    running.stop().unwrap();
+    assert!(audit.end(exited()).is_err());
+    launch.ground.collector().stop().unwrap();
+
+    let report = launch.ground.report();
+    assert_eq!(report.open_intents.len(), 1, "{report:?}");
+    assert!(report.conflicts.is_empty(), "{report:?}");
+    assert!(report.missing.is_empty(), "{report:?}");
+    assert!(report.misplaced.is_empty(), "{report:?}");
+    assert!(report.missing_segments.is_empty(), "{report:?}");
+    assert!(report.short_segments.is_empty(), "{report:?}");
+    assert!(report.uncovered.is_empty(), "{report:?}");
+}
+
 #[test]
 fn the_socket_is_the_one_that_the_unit_makes() {
     let unit = concat!(

@@ -56,7 +56,8 @@ host.writer-limits          the writer is in its control group with its limits b
 host.identities             each process has the user and rights that were planned
 host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace and call filter
 host.groups-empty           no process of the launch has a supplementary group
-host.records-valid          the audit check accepts every record, in order, for each ending
+host.records-valid          the audit check accepts every record in the collector's store, in order, for each ending. The store's own check finds no gap or conflict
+host.store-closed-to-owner  the user who starts the tasks cannot read or change the store, list the launch files, or connect to the helper's socket
 
 # What starts nothing (SEC-POL-001, SEC-GOV-005, SEC-ISO-002)
 deny.policy                 a policy without the right gives no order
@@ -75,12 +76,15 @@ deny.stream-absolute-name   input_refused, for a name that starts with `/`
 deny.stream-through-link    input_refused, for a file sent through a link, and nothing is written behind the link
 deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
+deny.intent-not-decided     audit_unavailable, when the collector has no decision for the intent
+deny.sink-away              with the collector stopped, the launcher records nothing and the helper says audit_unavailable. Only records are left
 deny.version-unknown        the helper says its own version, reads nothing more and ends
 deny.no-greeting            half a greeting: the helper ends by itself, although the other side stays connected
 
 # What fails after it began (SEC-RES-002)
 fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
+fail.sink-lost              the collector is stopped while the task runs: its exit status arrives, and the launcher is told that records are left
 
 # Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.
 # A lost event, a cut-off name or a tracer that ended early fails the case.

@@ -1,25 +1,28 @@
 //! The cases of `sandbox-cases.txt`. Each says what it saw, or fails.
 
 use crate::machine::{
-    Asked, Host, INSTALLED, LIMITS, Machine, Outcome, Ran as Launched, at, field, group, host,
-    processes, snapshot, store, task, want,
+    Asked, Helper, Host, INSTALLED, LIMITS, Machine, Mark, Outcome, Ran as Launched, STORE, at,
+    field, group, host, launchers, processes, snapshot, store, task, want,
 };
 use serde_json::Value;
 use std::cell::RefCell;
-use std::fs::{self, Permissions};
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_authorize::authorize;
+use zcage_audit_store::check;
+use zcage_authorize::{LaunchOrder, authorize};
+use zcage_helper::audit::{LAUNCHES, SOCKET};
 use zcage_helper::order::CAPS;
 use zcage_helper::spec::WORKLOAD;
 use zcage_launcher::helper::End;
 use zcage_launcher::inputs::Why;
-use zcage_protocol::message::{Ending, Left, Reason, Reply, VERSION, write_greeting};
+use zcage_protocol::message::{Ending, Launch, Left, Reason, Reply, VERSION, write_greeting};
 use zcage_protocol::stream::{Name, Sender, Target};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
 use zcage_sandbox_tests::running::{facts, has_environment, judge as judge_running};
@@ -349,6 +352,8 @@ impl All {
         self.case("host.copies-bounded", bounded);
         let writer = self.writer_limits();
         self.case("host.writer-limits", writer);
+        let closed = self.closed_to_owner();
+        self.case("host.store-closed-to-owner", closed);
         Ok(())
     }
 
@@ -459,6 +464,30 @@ impl All {
         Ok(reason.name().to_owned())
     }
 
+    /// The user who starts the tasks can neither read nor change the collector's
+    /// store, nor speak as the helper.
+    fn closed_to_owner(&self) -> Outcome<String> {
+        let store = Path::new(STORE);
+        let format = store.join("format");
+        let added = store.join("segment-9999999999999999");
+        let write = OpenOptions::new().write(true).open(&format).map(drop);
+        let tries = [
+            ("list the store", fs::read_dir(store).map(drop)),
+            ("write into it", write),
+            ("add to it", File::create_new(added).map(drop)),
+            ("remove from it", fs::remove_file(&format)),
+            ("speak as the helper", UnixStream::connect(SOCKET).map(drop)),
+            ("list the launches", fs::read_dir(LAUNCHES).map(drop)),
+        ];
+        let mut refused = Vec::new();
+        for (what, tried) in tries {
+            let denied = matches!(&tried, Err(e) if e.kind() == ErrorKind::PermissionDenied);
+            want(denied, format!("to {what}: {tried:?}"))?;
+            refused.push(what);
+        }
+        Ok(format!("refused to {}", refused.join(", ")))
+    }
+
     fn denied(&mut self) -> Outcome<()> {
         let folder = self.folder("denied")?;
         let policy = match authorize(&store(&folder, false)?, &["source"]) {
@@ -468,6 +497,12 @@ impl All {
         self.case("deny.policy", policy);
 
         let command = ["/probe", LAST];
+        let mut asked = Asked::new(&folder, &command);
+        // The collector takes an intent only for a decision that it has.
+        asked.change = |order| order.granted.event_id ^= 1;
+        let unknown = self.refused(&asked, Reason::AuditUnavailable);
+        self.case("deny.intent-not-decided", unknown);
+
         let mut asked = Asked::new(&folder, &command);
         asked.change = |order| {
             let g = &mut order.granted;
@@ -654,6 +689,9 @@ impl All {
         let gone = self.launcher_gone(&whole);
         self.case("deny.launcher-gone", gone);
 
+        let seen = self.sink_away(&whole);
+        self.case("deny.sink-away", seen);
+
         let other = (VERSION + 1).to_be_bytes();
         let seen = self.not_greeted(
             &[&b"zcage:"[..], &other].concat(),
@@ -732,6 +770,80 @@ impl All {
         Ok("launcher_gone".to_owned())
     }
 
+    /// The collector is away: the launcher cannot record, and a helper that is
+    /// asked all the same starts nothing.
+    fn sink_away(&mut self, stream: &[u8]) -> Outcome<String> {
+        let folder = self.machine.base.join("denied");
+        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let another = authorize(&store(&folder, true)?, &["source"])
+            .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
+        self.machine.collector("stop")?;
+        let helper = self.machine.helper(&[]);
+        let seen =
+            helper.and_then(|helper| self.without_collector(helper, order, &another, stream));
+        // Started again whatever was seen, for the cases that follow.
+        self.machine.collector("start")?;
+        seen
+    }
+
+    fn without_collector(
+        &mut self,
+        helper: Helper,
+        order: Launch,
+        another: &LaunchOrder,
+        stream: &[u8],
+    ) -> Outcome<String> {
+        let recorded = launchers().and_then(|mut ours| ours.ordered(another));
+        want(recorded.is_err(), "the launcher recorded it")?;
+        let mut input = helper.ask(order)?;
+        at("the input", input.write_all(stream))?;
+        drop(input);
+        let (reply, _) = helper.hear()?;
+        let (log, status, records) = helper.finish()?;
+        let left = self.machine.left()?;
+        self.left.extend(left);
+        want(
+            reply == Reply::Refused(Reason::AuditUnavailable, Left::RECORDS),
+            format!("{reply:?}"),
+        )?;
+        want(status != Some(0), "the helper ended well")?;
+        want(records.is_empty(), "records arrived")?;
+        nothing_started(&log, &records)?;
+        Ok("audit_unavailable, and only records are left".to_owned())
+    }
+
+    /// The collector goes away while the task runs.
+    fn sink_lost(&mut self, folder: &Path) -> Outcome<String> {
+        let command = ["/probe", "ids", "wait=10", "exit=7"];
+        let mut asked = Asked::new(folder, &command);
+        asked.left = Left::RECORDS;
+        let other = self.machine.another();
+        let stopped = Mutex::new(Err("the task wrote nothing".to_owned()));
+        let ran = self.machine.launch_and_watch(
+            &asked,
+            || (),
+            || {
+                if let Ok(mut stopped) = stopped.lock() {
+                    *stopped = other.collector("stop");
+                }
+            },
+        );
+        self.machine.collector("start")?;
+        let left = self.machine.left()?;
+        self.left.extend(left);
+        let ran = ran?;
+        stopped.into_inner().map_err(|e| e.to_string())??;
+        let ended = matches!(ran.end, End::Ended(Ending::Exited(7)));
+        want(ended, format!("{:?}", ran.end))?;
+        want(ran.helper != Some(0), "the helper ended well")?;
+        // The word of the start may have come too late as well.
+        let seen = kinds(&ran.records);
+        let begun = seen.starts_with(&["producer.epoch_started", "launch.intent"]);
+        let ended = seen.contains(&"execution.outcome");
+        want(begun && !ended, format!("{seen:?}"))?;
+        Ok("exit code 7, and the launcher is told that records are left".to_owned())
+    }
+
     fn failures(&mut self) -> Outcome<()> {
         let folder = self.folder("fails")?;
         let ran = self.launch(&Asked::new(&folder, &["/missing"]), || ())?;
@@ -760,6 +872,9 @@ impl All {
             ))
         });
         self.case("fail.time-limit", limit);
+
+        let lost = self.sink_lost(&folder);
+        self.case("fail.sink-lost", lost);
         Ok(())
     }
 
@@ -908,21 +1023,12 @@ impl All {
     }
 
     fn check_records(&self, checker: &Path) -> Outcome<String> {
-        let folder = self.machine.out.join("records");
-        at("the records", fs::create_dir(&folder))?;
-        let mut files = Vec::new();
         let mut endings = Vec::new();
         for (run, records) in self.records.iter().enumerate() {
-            let kinds: Vec<&str> = records
-                .iter()
-                .filter_map(|r| r["event_type"].as_str())
-                .collect();
+            let kinds = kinds(records);
             for (n, record) in records.iter().enumerate() {
                 let in_order = record["producer"]["sequence"] == n + 1;
                 want(in_order, format!("launch {run} is out of order: {kinds:?}"))?;
-                let path = folder.join(format!("{run}-{n}.json"));
-                at("a record", fs::write(&path, record.to_string()))?;
-                files.push(path);
             }
             if records.iter().any(|r| r["phase"] == "intent") {
                 let last = outcome(records).ok_or(format!("launch {run} has no outcome"))?;
@@ -943,18 +1049,60 @@ impl All {
                 format!("no {wanted}: {endings:?}"),
             )?;
         }
+        // Every record in the store: the helper's, the launcher's and the
+        // collector's own.
+        let folder = self.machine.out.join("records");
+        at("the records", fs::create_dir(&folder))?;
+        let mut files = Vec::new();
+        for (n, record) in self.machine.since(&Mark::beginning())?.iter().enumerate() {
+            let path = folder.join(format!("{n}.json"));
+            at("a record", fs::write(&path, record.to_string()))?;
+            files.push(path);
+        }
         let checked = at(
             "the audit check",
             Command::new(checker).args(&files).output(),
         )?;
         let said = String::from_utf8_lossy(&checked.stdout);
         want(checked.status.success(), format!("rejected: {said}"))?;
+        let store = self.check_store()?;
         Ok(format!(
-            "{} records accepted: {}",
+            "{} records accepted: {}. {store}",
             files.len(),
             endings.join(", ")
         ))
     }
+
+    /// The store's own check of a copy: nothing is missing or in conflict, and one
+    /// intent has no outcome, that of `fail.sink-lost`.
+    fn check_store(&self) -> Outcome<String> {
+        let copy = self.machine.out.join("store");
+        at("the copy", fs::create_dir(&copy))?;
+        let mut paths = self.machine.segments()?;
+        paths.push(format!("{STORE}/format"));
+        for path in paths {
+            let bytes = self.machine.root_bytes(["cat", &path])?;
+            let name = Path::new(&path).file_name().ok_or("a name")?;
+            at("the copy", fs::write(copy.join(name), bytes))?;
+        }
+        let report = check(&copy).map_err(|e| format!("the store: {e:?}"))?;
+        let whole = report.conflicts.is_empty()
+            && report.missing.is_empty()
+            && report.misplaced.is_empty()
+            && report.missing_segments.is_empty()
+            && report.short_segments.is_empty()
+            && report.uncovered.is_empty();
+        want(
+            whole && report.open_intents.len() == 1,
+            format!("{report:?}"),
+        )?;
+        Ok("the store has no gap or conflict, and one open intent".to_owned())
+    }
+}
+
+fn kinds(records: &[Value]) -> Vec<&str> {
+    let kinds = records.iter().filter_map(|r| r["event_type"].as_str());
+    kinds.collect()
 }
 
 pub fn outcome(records: &[Value]) -> Option<&Value> {
