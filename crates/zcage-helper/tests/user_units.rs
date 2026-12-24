@@ -358,11 +358,12 @@ mod linux {
                 *text = text.replace(from, to);
             }
         }
-        let recover = format!("[Service]\nType=oneshot\nExecStart={me} recover {at}\n");
-        fs::write(installed.units.join(RECOVER), recover).unwrap();
         for (name, text) in texts {
             fs::write(installed.units.join(name), text).unwrap();
         }
+        // After them, because the real unit of this name is among them.
+        let recover = format!("[Service]\nType=oneshot\nExecStart={me} recover {at}\n");
+        fs::write(installed.units.join(RECOVER), recover).unwrap();
         systemctl(&["daemon-reload"]);
         // The collector's is there first, as at boot.
         drop(UnixListener::bind(installed.folder.join("c")).unwrap());
