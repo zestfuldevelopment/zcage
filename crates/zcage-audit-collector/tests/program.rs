@@ -475,3 +475,86 @@ fn count_refuses_at_once_while_the_collector_runs() {
     assert!(output.status.success(), "{output:?}");
     folder.counts(Ok((4, 0)));
 }
+
+/// Stores so many old intents, each with a file of evidence, as a collector that
+/// ran in January 2026 would have.
+fn old_evidence(folder: &Folder, count: u64) {
+    let fixture = include_str!("../../../fixtures/audit/accept/helper-intent.json");
+    let first: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    let (mut store, _) = zcage_audit_store::Store::open(&folder.path.join("s")).unwrap();
+    for n in 1..=count {
+        let content = format!("made up {n}");
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&content);
+        let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let object = format!("{n:032x}");
+        let path = folder.path.join("ev").join(&object);
+        fs::write(&path, &content).unwrap();
+        let mut record = first.clone();
+        record["event_id"] = format!("00000000-0000-4000-8000-{n:012x}").into();
+        record["producer"]["sequence"] = n.into();
+        record["ingestion"]["log_position"] = store.next_position().into();
+        record["body"]["command"] = serde_json::json!({
+            "status": "present",
+            "source": "host_observed",
+            "value": {
+                "store": "0".repeat(32),
+                "object": object,
+                "digest": format!("sha256:{digest}"),
+                "size_bytes": content.len(),
+                "omissions": [],
+            },
+        });
+        store.append(0, &record).unwrap();
+    }
+}
+
+/// SEC-AUD-006: killed at any moment among old files, the program never leaves a
+/// file gone without its record, and the runs after it write no second one.
+#[test]
+fn a_kill_while_evidence_expires_loses_none_and_records_none_twice() {
+    const MANY: u64 = 60;
+    let folder = Folder::new();
+    old_evidence(&folder, MANY);
+    let held = || {
+        let found =
+            zcage_audit_store::check_evidence(&folder.path.join("s"), &folder.path.join("ev"));
+        let (report, held) = found.unwrap();
+        assert!(held.intact(), "{held:?}");
+        // What came after the kill does not hide it: it had its record first.
+        assert!(held.unfinished.len() <= 1, "{held:?}");
+        assert!(held.unnamed.is_empty(), "{held:?}");
+        (report, held)
+    };
+    let mut kills = 0;
+    let left = || fs::read_dir(folder.path.join("ev")).unwrap().count();
+    for round in 0u64.. {
+        let before = left();
+        let mut running = folder.run(folder.both(), "helper:launcher", "");
+        let until = Instant::now() + Duration::from_secs(30);
+        while left() == before {
+            assert!(Instant::now() < until, "nothing expired");
+            thread::yield_now();
+        }
+        // At another moment each time, among writes that each take a sync.
+        thread::sleep(Duration::from_micros(round % 8 * 900));
+        let child = running.0.as_mut().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        kills += u32::from(left() > 0);
+        let (_, held) = held();
+        assert_eq!(
+            held.kept + held.expired + held.unfinished.len() as u64,
+            MANY
+        );
+        if left() == 0 {
+            break;
+        }
+    }
+    assert!(kills > 3, "only {kills} kills met a round");
+    let (report, held) = held();
+    assert_eq!((held.kept, held.expired), (0, MANY));
+    // The starts of the collector's sessions and one record for each file.
+    let starts = report.sessions.iter().filter(|s| s.role == "collector");
+    let own: u64 = starts.clone().map(|s| s.last).sum();
+    assert_eq!(own, starts.count() as u64 + MANY, "{report}");
+}

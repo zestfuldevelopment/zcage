@@ -92,8 +92,12 @@ mod program {
 
     fn say(found: &Compared) {
         match found {
-            Compared::Done { held, expired } => {
-                for (what, all) in [("lost", &held.lost), ("damaged", &held.damaged)] {
+            Compared::Done(held) => {
+                for (what, all) in [
+                    ("lost", &held.lost),
+                    ("damaged", &held.damaged),
+                    ("recorded as expired before its time", &held.early),
+                ] {
                     for named in all {
                         eprintln!("evidence {} is {what}", named.object);
                     }
@@ -103,12 +107,14 @@ mod program {
                 }
                 eprintln!(
                     "the evidence was checked: {} there and right, {} lost, {} damaged, \
-                     {} that cannot be read, {expired} expired, and {} files that no record \
-                     names",
+                     {} that cannot be read, {} expired, {} expired and still to be \
+                     deleted, and {} files that no record names",
                     held.kept,
                     held.lost.len(),
                     held.damaged.len(),
                     held.unread.len(),
+                    held.expired,
+                    held.unfinished.len(),
                     held.unnamed.len()
                 );
             }

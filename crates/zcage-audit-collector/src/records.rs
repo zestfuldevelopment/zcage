@@ -441,6 +441,18 @@ impl Own {
             .around("requests.counted", "standalone", body)
     }
 
+    /// The collector is about to delete the evidence `object` of `store`, which
+    /// the intent `intent` names, because it is older than `days` days.
+    pub fn expired(&self, store: u128, object: u128, intent: u128, days: u32) -> Value {
+        let body = json!({
+            "evidence": seen(json!({ "store": id(store), "object": id(object) })),
+            "referring_event_id": seen(uuid(intent)),
+            "retention_days": seen(days),
+        });
+        self.envelope()
+            .around("evidence.expired", "standalone", body)
+    }
+
     pub fn closed(&self) -> Value {
         let (kind, phase, body) = closed();
         self.envelope().around(kind, phase, body)

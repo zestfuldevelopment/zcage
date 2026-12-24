@@ -8,10 +8,11 @@ use crate::format::FORMAT_FILE;
 use crate::scan;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::Path;
+use std::time::Duration;
 
 /// Longer than any evidence file is.
 const LONGEST_FILE: u64 = 2 << 20;
@@ -62,6 +63,79 @@ fn hex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// What a store says of evidence that expired. Records are noted in the order in
+/// which they are stored, so an intent comes before the expiry of what it names.
+#[derive(Clone, Debug, Default)]
+pub struct Expiries {
+    /// When the collector got the latest intent that names each piece.
+    got: HashMap<String, Duration>,
+    /// The pieces whose expiry is recorded, and whether that was too early: the
+    /// evidence was younger than the time that the record states.
+    stated: HashMap<String, bool>,
+}
+
+impl Expiries {
+    pub fn note(&mut self, record: &Value) {
+        let at = || moment(record["ingestion"]["ingested_at"].as_str()?);
+        if let Some(says) = referred(record) {
+            if let Some(at) = at() {
+                self.got.insert(says.object, at);
+            }
+            return;
+        }
+        if record["event_type"] != "evidence.expired" {
+            return;
+        }
+        let body = &record["body"];
+        let Some(object) = body["evidence"]["value"]["object"].as_str() else {
+            return;
+        };
+        let kept = || {
+            let days = body["retention_days"]["value"].as_u64()?;
+            Some(Duration::from_secs(days.checked_mul(86_400)?))
+        };
+        // Without one of the three nobody can say that it was too early.
+        let due = || self.got.get(object)?.checked_add(kept()?);
+        let early = due().zip(at()).is_some_and(|(due, at)| at < due);
+        *self.stated.entry(object.to_owned()).or_default() |= early;
+    }
+}
+
+/// A time as the collector writes it, in UTC with up to nine digits after the
+/// point, since 1970. The days are Howard Hinnant's `days_from_civil`.
+fn moment(text: &str) -> Option<Duration> {
+    let (whole, part) = match text.strip_suffix('Z')?.split_once('.') {
+        Some((whole, part)) => (whole, part),
+        None => (text.strip_suffix('Z')?, "0"),
+    };
+    let shape = b"0000-00-00T00:00:00";
+    let digit = |c: u8| c.is_ascii_digit();
+    let fits = |(&c, &s): (&u8, &u8)| if s == b'0' { digit(c) } else { c == s };
+    let is_time = whole.len() == shape.len() && whole.as_bytes().iter().zip(shape).all(fits);
+    let is_part = (1..=9).contains(&part.len()) && part.bytes().all(digit);
+    if !is_time || !is_part {
+        return None;
+    }
+    let number = |from: usize, to: usize| whole[from..to].parse::<u64>().ok();
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    let in_range = (1..=12).contains(&month)
+        && (1..=31).contains(&day)
+        && hour < 24
+        && minute < 60
+        && second < 60;
+    if year < 1970 || !in_range {
+        return None;
+    }
+    let year = year - u64::from(month <= 2);
+    let (era, year) = (year / 400, year % 400);
+    let day = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + year * 365 + year / 4 - year / 100 + day - 719_468;
+    let nanos = format!("{part:0<9}").parse().ok()?;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Some(Duration::new(seconds, nanos))
+}
+
 /// An intent that names evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Named {
@@ -78,10 +152,17 @@ pub struct Named {
 pub struct Held {
     /// Files that are what their records say.
     pub kept: u64,
-    /// No file is there.
+    /// No file is there, and it is recorded that it expired.
+    pub expired: u64,
+    /// No file is there, and nothing says why.
     pub lost: Vec<Named>,
-    /// The file is not the one that the record says.
+    /// The file is not the one that the record says, also if it expired.
     pub damaged: Vec<Named>,
+    /// It is recorded that it expired, and the file is still there.
+    pub unfinished: Vec<Named>,
+    /// It is recorded that it expired when it was younger than the time that the
+    /// same record states.
+    pub early: Vec<Named>,
     /// Names in the folder that no record holds, such as what a crash left.
     pub unnamed: Vec<String>,
     /// The file could not be looked at, with the error.
@@ -89,9 +170,13 @@ pub struct Held {
 }
 
 impl Held {
-    /// Every file that a record names is there and right.
+    /// Every file that a record names is there and right, or expired when it was
+    /// old enough.
     pub fn intact(&self) -> bool {
-        self.lost.is_empty() && self.damaged.is_empty() && self.unread.is_empty()
+        self.lost.is_empty()
+            && self.damaged.is_empty()
+            && self.early.is_empty()
+            && self.unread.is_empty()
     }
 }
 
@@ -103,13 +188,15 @@ pub fn names(folder: &Path) -> io::Result<Vec<String>> {
 }
 
 /// Reads the folder of evidence and changes nothing in it. `intents` are each
-/// intent's sender and event ID, with what it names.
+/// intent's sender and event ID, with what it names. `expiries` has noted the
+/// same records.
 pub fn compare(
     folder: &Path,
     intents: impl IntoIterator<Item = (u32, String, Referred)>,
+    expiries: &Expiries,
 ) -> io::Result<Held> {
     let listed = names(folder)?;
-    let held = compare_listed(folder, listed, intents, || true)?;
+    let held = compare_listed(folder, listed, intents, expiries, || true)?;
     Ok(held.expect("nothing stops it"))
 }
 
@@ -121,6 +208,7 @@ pub fn compare_listed(
     folder: &Path,
     listed: Vec<String>,
     intents: impl IntoIterator<Item = (u32, String, Referred)>,
+    expiries: &Expiries,
     mut go_on: impl FnMut() -> bool,
 ) -> io::Result<Option<Held>> {
     let mut named: BTreeMap<String, Vec<(u32, String, Referred)>> = BTreeMap::new();
@@ -145,18 +233,24 @@ pub fn compare_listed(
         }
         // An error with one file never ends the check.
         let found = digest(&folder.join(&object));
+        let expired = expiries.stated.get(&object);
         for (sender, event_id, says) in intents {
             let of = Named {
                 sender,
                 event_id,
                 object: object.clone(),
             };
+            if expired == Some(&true) {
+                held.early.push(of.clone());
+            }
             match &found {
                 Err(e) => held.unread.push((of, e.to_string())),
+                Ok(None) if expired.is_some() => held.expired += 1,
                 Ok(None) => held.lost.push(of),
                 Ok(Some(found)) if *found != Some((says.digest, says.size)) => {
                     held.damaged.push(of);
                 }
+                Ok(Some(_)) if expired.is_some() => held.unfinished.push(of),
                 Ok(Some(_)) => held.kept += 1,
             }
         }
@@ -206,17 +300,22 @@ fn there<T>(found: io::Result<T>) -> io::Result<Option<T>> {
 /// Checks a store, or a copy of one, and its folder of evidence.
 pub fn check_evidence(store: &Path, evidence: &Path) -> Result<(crate::Report, Held), Error> {
     let mut intents = Vec::new();
+    let mut expiries = Expiries::default();
     let mut note = |sender, record: &[u8]| {
         // It was read as a record, so it is JSON.
         let Ok(record) = serde_json::from_slice::<Value>(record) else {
             return;
         };
+        expiries.note(&record);
         if let (Some(says), Some(event_id)) = (referred(&record), record["event_id"].as_str()) {
             intents.push((sender, event_id.to_owned(), says));
         }
     };
     let scanned = scan::scan_with(store, &mut note)?;
-    Ok((crate::check::report(&scanned), compare(evidence, intents)?))
+    Ok((
+        crate::check::report(&scanned),
+        compare(evidence, intents, &expiries)?,
+    ))
 }
 
 /// How many records a store has, and how many pieces of evidence are in its
@@ -313,10 +412,16 @@ mod tests {
             (0, object.to_owned(), says)
         };
         let all = [named("a"), named("b")];
-        let held = compare_listed(&folder, listed.clone(), all.clone(), || true);
+        let held = compare_listed(
+            &folder,
+            listed.clone(),
+            all.clone(),
+            &Expiries::default(),
+            || true,
+        );
         assert_eq!(held.unwrap().unwrap().unnamed, ["before"]);
         let mut asked = 0;
-        let held = compare_listed(&folder, listed, all, || {
+        let held = compare_listed(&folder, listed, all, &Expiries::default(), || {
             asked += 1;
             asked < 2
         });
@@ -349,13 +454,101 @@ mod tests {
             named("folder", 3),
             named("gone", 3),
         ];
-        let held = compare(&folder, all).unwrap();
+        let held = compare(&folder, all, &Expiries::default()).unwrap();
         fs::remove_dir_all(&folder).unwrap();
         let ids = |all: &[Named]| all.iter().map(|n| n.object.clone()).collect::<Vec<_>>();
         assert_eq!(held.kept, 2);
         assert_eq!(ids(&held.damaged), ["changed", "folder", "length"]);
         assert_eq!(ids(&held.lost), ["gone"]);
         assert!(held.unnamed.is_empty() && !held.intact());
+    }
+
+    fn expiry(object: &str, at: &str, days: u64) -> Value {
+        json!({
+            "event_type": "evidence.expired",
+            "ingestion": { "ingested_at": at },
+            "body": {
+                "evidence": { "value": { "object": object } },
+                "retention_days": { "value": days },
+            },
+        })
+    }
+
+    /// The table of the design: what the file is, against what the store says.
+    #[test]
+    fn expired_lost_damaged_and_unfinished_are_told_apart() {
+        let folder = std::env::temp_dir().join(format!("zc-x-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let ids: Vec<_> = (0..6).map(|n| format!("{n:032x}")).collect();
+        let [kept, gone, lost, still, changed, early] = &ids[..] else {
+            unreachable!()
+        };
+        let sum = Sha256::digest(b"abc");
+        let digest: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut expiries = Expiries::default();
+        let mut intents = Vec::new();
+        for id in &ids {
+            let mut record = intent(id, &format!("sha256:{digest}"));
+            record["ingestion"] = json!({ "ingested_at": "2026-01-01T00:00:00.5Z" });
+            expiries.note(&record);
+            intents.push((0, id.clone(), referred(&record).unwrap()));
+        }
+        for id in [gone, still, changed] {
+            expiries.note(&expiry(id, "2026-01-02T00:00:00.500000000Z", 1));
+        }
+        expiries.note(&expiry(early, "2026-01-02T00:00:00.499999999Z", 1));
+        for (id, content) in [(kept, "abc"), (still, "abc"), (changed, "abd")] {
+            fs::write(folder.join(id), content).unwrap();
+        }
+        let held = compare(&folder, intents.clone(), &expiries).unwrap();
+        let named = |all: &[Named]| all.iter().map(|n| n.object.clone()).collect::<Vec<_>>();
+        assert_eq!((held.kept, held.expired), (1, 2));
+        assert_eq!(named(&held.lost), std::slice::from_ref(lost));
+        assert_eq!(named(&held.unfinished), std::slice::from_ref(still));
+        assert_eq!(named(&held.damaged), std::slice::from_ref(changed));
+        assert_eq!(named(&held.early), std::slice::from_ref(early));
+
+        // What expired when it should, or is about to be deleted, is no fault.
+        // What went too early is.
+        let only = |ids: &[&String]| {
+            let some = intents.iter().filter(|(_, id, _)| ids.contains(&id));
+            compare(&folder, some.cloned(), &expiries).unwrap().intact()
+        };
+        assert!(only(&[kept, gone, still]));
+        for wrong in [lost, changed, early] {
+            assert!(!only(&[wrong]), "{wrong}");
+        }
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_time_is_read_as_it_was_written_and_nothing_else_is() {
+        for (text, seconds, nanos) in [
+            ("1970-01-01T00:00:00Z", 0, 0),
+            ("2000-02-29T23:59:59.000000001Z", 951_868_799, 1),
+            ("2026-01-01T00:00:00.5Z", 1_767_225_600, 500_000_000),
+            ("2100-03-01T00:00:00.000Z", 4_107_542_400, 0),
+        ] {
+            assert_eq!(moment(text), Some(Duration::new(seconds, nanos)), "{text}");
+        }
+        for wrong in [
+            "",
+            "Z",
+            "2026-01-01T00:00:00",
+            "2026-01-01 00:00:00Z",
+            "2026-01-01T00:00:00.Z",
+            "2026-01-01T00:00:00.0000000001Z",
+            "2026-01-01T00:00:00.+1Z",
+            "2026-13-01T00:00:00Z",
+            "2026-00-01T00:00:00Z",
+            "2026-01-00T00:00:00Z",
+            "2026-01-01T24:00:00Z",
+            "1969-12-31T23:59:59Z",
+            "+026-01-01T00:00:00Z",
+        ] {
+            assert_eq!(moment(wrong), None, "{wrong}");
+        }
     }
 
     #[test]
@@ -386,7 +579,12 @@ mod tests {
         fs::write(folder.join("b"), "abc").unwrap();
         // The tests do not run as root, which could read it.
         fs::set_permissions(folder.join("a"), fs::Permissions::from_mode(0o000)).unwrap();
-        let held = compare(&folder, [named("a"), named("b"), named("c")]).unwrap();
+        let held = compare(
+            &folder,
+            [named("a"), named("b"), named("c")],
+            &Expiries::default(),
+        )
+        .unwrap();
         fs::remove_dir_all(&folder).unwrap();
         let unread: Vec<_> = held.unread.iter().map(|(n, _)| n.object.as_str()).collect();
         assert_eq!(unread, ["a"]);

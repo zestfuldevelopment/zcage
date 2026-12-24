@@ -23,7 +23,8 @@ mod store;
 
 pub use check::{Conflict, Intent, Report, Session, check};
 pub use evidence::{
-    Held, Named, Referred, check_evidence, compare, compare_listed, count, names, referred,
+    Expiries, Held, Named, Referred, check_evidence, compare, compare_listed, count, names,
+    referred,
 };
 pub use format::{MAX_RECORD, RECORD_SCHEMA};
 pub use scan::{Interrupted, Short};

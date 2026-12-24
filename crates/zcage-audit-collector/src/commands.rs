@@ -3,6 +3,7 @@
 //! stored, so it says the same after a restart.
 
 use crate::evidence::{Bound, Evidence};
+use crate::expiry::{Due, Piece};
 use crate::records::{self, Shown};
 use crate::setting;
 use serde_json::Value;
@@ -23,6 +24,32 @@ pub(crate) struct Intent {
     got: String,
     /// The record's reference to the evidence.
     pub(crate) command: Value,
+}
+
+impl Intent {
+    /// The evidence of its command, if one was kept.
+    fn object(&self) -> Option<u128> {
+        let object = self.command["value"]["object"].as_str();
+        let object = object.filter(|_| self.command["status"] == "present");
+        object.and_then(number)
+    }
+
+    /// Whether the collector got it before `oldest`, a time as records have it.
+    /// Both are written the same way, so their order is that of the times.
+    fn is_older(&self, oldest: Option<&str>) -> bool {
+        // One without a time is no record of the collector's.
+        oldest.is_some_and(|oldest| !self.got.is_empty() && *self.got < *oldest)
+    }
+}
+
+/// The time that evidence has to be older than at `now`, if it is kept for
+/// `days`. `None` if there is none since 1970.
+pub(crate) fn oldest(now: Duration, days: u32) -> Option<String> {
+    now.checked_sub(kept(days)).map(records::utc)
+}
+
+pub(crate) fn kept(days: u32) -> Duration {
+    Duration::from_secs(u64::from(days) * 86_400)
 }
 
 #[derive(Default)]
@@ -74,9 +101,37 @@ impl Commands {
         self.by_request.entry((user, request)).or_default().push(at);
     }
 
-    /// Whether the expiry of the evidence `object` is recorded.
-    pub(crate) fn expired(&self, object: &str) -> bool {
-        number(object).is_some_and(|object| self.expired.contains(&object))
+    /// Which of `files` are due if evidence from before `oldest` is not kept. One
+    /// that several intents name is kept until all of them are old enough.
+    pub(crate) fn due(&self, files: &[u128], oldest: Option<&str>) -> Due {
+        // The latest intent of each, and whether all are old enough.
+        let mut named: HashMap<u128, Option<(&Intent, bool)>> =
+            files.iter().map(|&file| (file, None)).collect();
+        for intent in &self.stored {
+            let place = intent.object().and_then(|object| named.get_mut(&object));
+            let Some(place) = place else {
+                continue;
+            };
+            let old = intent.is_older(oldest);
+            *place = Some(match *place {
+                Some((latest, all)) if latest.got > intent.got => (latest, all && old),
+                Some((_, all)) => (intent, all && old),
+                None => (intent, old),
+            });
+        }
+        let mut due = Due::default();
+        for (object, intent) in named {
+            match intent {
+                _ if self.expired.contains(&object) => due.recorded.push(object),
+                Some((intent, true)) => due.expired.push(Piece {
+                    object,
+                    intent: intent.event_id,
+                }),
+                Some((_, false)) => {}
+                None => due.unnamed.push(object),
+            }
+        }
+        due
     }
 
     /// Those stored under this sender and event ID.
@@ -123,10 +178,7 @@ impl Commands {
         let (Some(days), Some(now)) = (days, now) else {
             return unavailable;
         };
-        // Both are written the same way, so their order is that of the times.
-        let kept = Duration::from_secs(u64::from(days) * 86_400);
-        let oldest = now.checked_sub(kept).map(records::utc);
-        if oldest.is_some_and(|oldest| intent.got < oldest) {
+        if intent.is_older(oldest(now, days).as_deref()) {
             return expired;
         }
         let bound = Bound {
@@ -354,6 +406,53 @@ mod tests {
         assert_eq!(stored.read(None), UNAVAILABLE);
         fs::write(&stored.evidence.setting, "{}").unwrap();
         assert_eq!(at(tick), UNAVAILABLE);
+    }
+
+    /// As [`read`](Commands::read) judges it, to the same moment.
+    #[test]
+    fn evidence_is_due_once_every_intent_that_names_it_is_older() {
+        let mut stored = Stored::new("due");
+        let object = stored.object;
+        let tick = Duration::from_nanos(1);
+        let files = [object, 5];
+        let due = |commands: &Commands, now| {
+            let mut due = commands.due(&files, oldest(now, 1).as_deref());
+            assert_eq!(mem::take(&mut due.unnamed), [5]);
+            due
+        };
+        let expired = |intent| Due {
+            expired: vec![Piece { object, intent }],
+            ..Due::default()
+        };
+        assert_eq!(due(&stored.commands, GOT + DAY), Due::default());
+        assert_eq!(due(&stored.commands, GOT + DAY + tick), expired(INTENT_ID));
+        // A clock that was set back, and one before all time.
+        assert_eq!(due(&stored.commands, Duration::ZERO), Due::default());
+
+        // A second record that names the same piece, a second later.
+        let mut second = intent(stored.commands.stored[0].command.clone());
+        second["event_id"] = records::uuid(INTENT_ID + 1).into();
+        let later = GOT + Duration::from_secs(1);
+        second["ingestion"]["ingested_at"] = records::utc(later).into();
+        stored.commands.note(0, &second);
+        assert_eq!(due(&stored.commands, later + DAY), Due::default());
+        let both = due(&stored.commands, later + DAY + tick);
+        assert_eq!(both, expired(INTENT_ID + 1));
+
+        // One without a time is no record of the collector's, and says nothing.
+        let mut timeless = second;
+        timeless["ingestion"] = json!({});
+        stored.commands.note(0, &timeless);
+        assert_eq!(due(&stored.commands, later + 100 * DAY), Due::default());
+
+        stored.commands.expired.insert(object);
+        let recorded = Due {
+            recorded: vec![object],
+            ..Due::default()
+        };
+        assert_eq!(due(&stored.commands, GOT), recorded);
+        // Only what has a file is due.
+        assert_eq!(stored.commands.due(&[], None), Due::default());
     }
 
     #[test]

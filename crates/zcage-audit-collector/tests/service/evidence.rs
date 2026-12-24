@@ -11,6 +11,9 @@ use zcage_audit_collector::evidence::Bound;
 use zcage_audit_collector::records;
 use zcage_audit_store::{Held, check_evidence};
 
+#[path = "expiry.rs"]
+mod expiry;
+
 const COMMAND: &[&str] = &["/made-up-program", "made-up-argument"];
 const ANOTHER: &[&str] = &["/made-up-program", "another-argument"];
 const OTHER: u32 = 1002;
@@ -353,7 +356,7 @@ fn another_users_launch_has_evidence_of_its_own() {
 /// expired.
 fn checked(collector: &Collector) -> (Held, u64) {
     match collector.running.compared.as_ref().unwrap().wait() {
-        Compared::Done { held, expired } => (held.clone(), *expired),
+        Compared::Done(held) => (held.clone(), held.expired),
         other => panic!("{other:?}"),
     }
 }
