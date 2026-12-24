@@ -87,6 +87,11 @@ impl Unit {
         &self.0
     }
 
+    /// The same group as [`Unit::group`] for a helper that sees nothing above its unit.
+    pub fn seen_from_inside(&self, part: Part) -> PathBuf {
+        Path::new(ROOT).join(part.name())
+    }
+
     pub fn group(&self, part: Part) -> PathBuf {
         self.0.join(part.name())
     }

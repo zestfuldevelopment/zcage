@@ -1,5 +1,8 @@
-//! `zcage-helper SOCKET [CHANGE...]`: waits for one launcher on SOCKET, serves it
-//! and ends. The tests of the exit status give changes, as in `task::Trial`.
+//! `zcage-helper [CHANGE...]`: serves the one launcher whose connection systemd gave it
+//! as its standard input, and ends. The tests of the exit status give changes, as in
+//! `task::Trial`.
+//!
+//! `zcage-helper members`: names each member on the socket. The socket's unit runs it.
 //!
 //! **Test-only.** It is built only with the feature `test-only`, which no release
 //! build can have, and it runs only on a GitHub-hosted machine.
@@ -22,15 +25,21 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use rustix::fs::Mode;
-    use std::fs::{self, Permissions};
+    use std::fs;
     use std::io;
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
     use std::path::Path;
     use std::process::ExitCode;
     use std::time::Duration;
+    use zcage_helper::caller::{self, Accounts, Caller};
     use zcage_helper::channel::Channel;
-    use zcage_helper::{guard, release, task};
+    use zcage_helper::connection::{self, SOCKET};
+    use zcage_helper::unit_group::{SLICE, Unit};
+    use zcage_helper::watchdog::Watchdog;
+    use zcage_helper::{access, guard, task};
+    use zcage_protocol::time::WATCHDOG;
+
+    /// The collector's account. It never asks for a sandbox.
+    const COLLECTOR: &str = "zcage-audit";
 
     pub fn main() -> ExitCode {
         let image = Path::new(guard::IMAGE_DATA);
@@ -49,6 +58,8 @@ mod linux {
     }
 
     fn run() -> io::Result<()> {
+        // Before this program opens anything itself.
+        let open = connection::open_handles()?;
         if !rustix::process::geteuid().is_root() || !rustix::process::getuid().is_root() {
             return Err(io::Error::other("it has to be root"));
         }
@@ -60,23 +71,48 @@ mod linux {
         rustix::process::umask(Mode::from(0o022));
         std::env::set_current_dir("/")?;
 
-        let mut arguments = std::env::args_os().skip(1);
-        let socket = arguments.next();
-        let socket = socket.ok_or_else(|| io::Error::other("it needs a socket"))?;
-        let rest: Option<Vec<String>> = arguments.map(|a| a.into_string().ok()).collect();
-        let trial = trial(&rest.unwrap_or_else(|| vec![String::new()]))
-            .ok_or_else(|| io::Error::other("these arguments mean nothing"))?;
-        let socket = Path::new(&socket);
-        let folder = socket.parent().unwrap_or(Path::new(""));
-        release::only_root_can_replace(folder)
-            .map_err(|_| io::Error::other("others can change the socket's folder"))?;
-        let listener = UnixListener::bind(socket)?;
-        // Anybody may ask. S1 authenticates nobody and runs on machines that
-        // have nobody else.
-        fs::set_permissions(socket, Permissions::from_mode(0o666))?;
-        let accepted = listener.accept();
-        fs::remove_file(socket)?;
-        task::serve(Channel::new(accepted?.0)?, trial)
+        let words: Option<Vec<String>> = std::env::args_os()
+            .skip(1)
+            .map(|a| a.into_string().ok())
+            .collect();
+        let words = words.unwrap_or_else(|| vec![String::new()]);
+        let users = fs::read_to_string("/etc/passwd")?;
+        let groups = fs::read_to_string("/etc/group")?;
+        let mut reserved = caller::numbers_of(COLLECTOR, &users);
+        reserved.push(task::RESERVED);
+        let accounts = Accounts {
+            users: &users,
+            groups: &groups,
+            reserved: &reserved,
+        };
+        if words == ["members"] {
+            let members = caller::members(&accounts).map_err(|why| refused(why.name()))?;
+            eprintln!("helper: members: {members:?}");
+            return access::set(Path::new(SOCKET), &members);
+        }
+        let trial = trial(&words).ok_or_else(|| refused("these arguments mean nothing"))?;
+        serve(&open, &accounts, trial)
+    }
+
+    fn refused(why: &str) -> io::Error {
+        io::Error::other(why.to_owned())
+    }
+
+    /// Whoever is refused in here has not been listened to, and hears nothing.
+    fn serve(open: &[i32], accounts: &Accounts, trial: task::Trial) -> io::Result<()> {
+        let variable = |name: &str| std::env::var_os(name);
+        let stream = connection::take(variable, open).map_err(|why| refused(why.name()))?;
+        let caller = Caller::of(&stream)?;
+        let group = fs::read_to_string("/proc/self/cgroup")?;
+        let unit = Unit::find(&group, SLICE, caller.user).map_err(|why| refused(why.name()))?;
+        let mut watch = Watchdog::new(variable, std::process::id(), WATCHDOG)
+            .map_err(|why| refused(why.name()))?;
+        watch.ready()?;
+        if let Err(why) = caller::may_ask(caller, accounts) {
+            eprintln!("helper: refused: {} for user {}", why.name(), caller.user);
+            return Ok(());
+        }
+        task::serve(Channel::new(stream)?, trial, &unit, &mut watch)
     }
 
     fn trial(arguments: &[String]) -> Option<task::Trial> {

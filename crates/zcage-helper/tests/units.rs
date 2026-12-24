@@ -45,6 +45,7 @@ const SERVICE: &[(&str, &str, &str)] = &[
     ("Service", "ExecStart", "/opt/zcage/zcage-helper"),
     ("Service", "ExecStopPost", "/opt/zcage/zcage-helper settle"),
     ("Service", "Slice", "zcage.slice"),
+    ("Service", "PrivateMounts", "yes"),
     ("Service", "StandardInput", "socket"),
     ("Service", "StandardOutput", "journal"),
     ("Service", "StandardError", "journal"),

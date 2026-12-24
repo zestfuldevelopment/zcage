@@ -83,6 +83,8 @@ ExecStart={PROGRAM}
 ExecStopPost={PROGRAM} settle
 Slice=zcage.slice
 
+# What it mounts is gone with its last process, and nobody else sees it.
+PrivateMounts=yes
 # The connection is the only handle that comes from outside.
 StandardInput=socket
 StandardOutput=journal

@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 
 use std::os::unix::net::UnixStream;
-use zcage_helper::caller::{Accounts, Caller, Refused, may_ask, members};
+use zcage_helper::caller::{Accounts, Caller, Refused, may_ask, members, numbers_of};
 
 const USERS: &str = "\
 root:x:0:0:root:/root:/bin/bash
@@ -33,6 +33,15 @@ fn asks(user: u32, group: u32, users: &str, groups: &str) -> &'static str {
         reserved: &[990..=990, 200_000..=203_071],
     };
     may_ask(Caller { user, group }, &accounts).map_or_else(|refused| refused.name(), |()| "yes")
+}
+
+/// The collector's own numbers are looked up, because the system hands them out.
+#[test]
+fn the_numbers_of_an_account_are_its_user_and_its_group() {
+    let users = USERS.replace("zcage-audit:x:990:990", "zcage-audit:x:990:991");
+    assert_eq!(numbers_of("zcage-audit", &users), [990..=990, 991..=991]);
+    assert_eq!(numbers_of("zcage-aud", &users), []);
+    assert_eq!(numbers_of("short", &users), []);
 }
 
 /// The access list of the socket names these.

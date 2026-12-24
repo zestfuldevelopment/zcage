@@ -70,6 +70,13 @@ impl Refused {
     }
 }
 
+/// The user and group number of the account `name`, for the reserved ones.
+pub fn numbers_of(name: &str, users: &str) -> Vec<RangeInclusive<u32>> {
+    let named = lines::<7>(users).filter(|line| line[0] == name);
+    let numbers = named.flat_map(|line| [line[2].parse(), line[3].parse()]);
+    numbers.flatten().map(|number| number..=number).collect()
+}
+
 /// Every user that may ask, in the order of their numbers.
 pub fn members(accounts: &Accounts) -> Result<Vec<u32>, Refused> {
     let mut members = Vec::new();

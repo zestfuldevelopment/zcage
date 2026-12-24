@@ -64,7 +64,11 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 **A stop takes 300 seconds at most** (read). systemd goes through five stages and gives each the 60 seconds of `TimeoutStopSec=`: two signals, the stop command and two more signals. Each signal is SIGKILL here, so an ordinary stop takes as long as `settle` does, which is 60 seconds at most. Only a process that the kernel can't end makes it longer. A test compares this number with the unit.
 
-**Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The planned answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. P5-2 tries this first. If it fails, work stops, and what changed on the machine is reported before anything else is built.
+**What the helper sees of the machine.** `PrivateMounts=yes` gives the unit mounts of its own. In them the helper mounts its own control group in the place of all of them, and an empty filesystem in memory at `/run/zcage/work` for the files of this launch. It unmounts both before it answers. After a crash they are gone with the last process. It refuses if its mounts are those of the first process, or if it cannot tell, because these mounts would then change the whole machine.
+
+**The helper and `runsc`.** The helper stays in `<unit>/helper`. A new process is where its parent is, so the helper goes to `setup` for as long as it takes to start a `runsc`, and back.
+
+**Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. [`own_view.rs`](../../crates/zcage-helper/src/own_view.rs) makes it. **It has not run yet.** If it fails, work stops, and what changed on the machine is reported before anything else is built.
 
 ## Who may ask
 
@@ -76,9 +80,9 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | `zcage-audit`, `zcage-tasks` and every ID of the reserved range | Refused by number, whatever the group says |
 | The workload | Has no path to the socket, no network and no host sockets |
 
-**Built in P5-2a, not used yet:** [`caller.rs`](../../crates/zcage-helper/src/caller.rs) decides this from `/etc/passwd` and `/etc/group`. Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
+**Built in P5-2a:** [`caller.rs`](../../crates/zcage-helper/src/caller.rs) decides this from `/etc/passwd` and `/etc/group`. Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
 
-**Members without a new login.** A session gets its groups at login. A user who was just added would have to log out and in once. The plan is a POSIX access list on both sockets that names each member. The kernel checks it at each connection, also for old sessions. The group stays the list of members. The access list disappears whenever a socket is made again (seen), so a command of the socket's unit sets it at each start: `ExecStartPost=`, the helper with the one word `members`. Until then the socket is only stricter. It uses the system call and not the `setfacl` program, which may not be installed. [`access.rs`](../../crates/zcage-helper/src/access.rs) sets it and reads it back, but the program doesn't know that word yet. The mode that is shown stays 0660 (seen). If somebody leaves the group, the list is out of date until it is set again, and the helper still refuses them. **Not tried yet,** because it needs other users: a member without a new login gets in, and a stranger does not. If that fails, each new member has to log in again.
+**Members without a new login.** A session gets its groups at login. A user who was just added would have to log out and in once. The plan is a POSIX access list on both sockets that names each member. The kernel checks it at each connection, also for old sessions. The group stays the list of members. The access list disappears whenever a socket is made again (seen), so a command of the socket's unit sets it at each start: `ExecStartPost=`, the helper with the one word `members`. Until then the socket is only stricter. It uses the system call and not the `setfacl` program, which may not be installed. [`access.rs`](../../crates/zcage-helper/src/access.rs) sets it and reads it back. The mode that is shown stays 0660 (seen). If somebody leaves the group, the list is out of date until it is set again, and the helper still refuses them. **Not tried yet,** because it needs other users: a member without a new login gets in, and a stranger does not. If that fails, each new member has to log in again.
 
 **Limits for connections.** The greeting has 5 seconds, so idle connections do not fill the 64 places for long. One user gets at most 16 at a time (`busy`). The unit's name contains the user ID, so counting needs no other state. Four such users can still take all 64 places. After that systemd closes a connection without a word (seen), and the launcher says that no helper answered.
 
@@ -122,7 +126,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 
 **Every wait inside a step reports to the watchdog,** because steps may take 60 seconds and the watchdog ends the helper after 30. It reports only while it really checks something, such as whether a child has ended. A thread that reports by itself would hide a hanging helper.
 
-**Built in P5-2a, not used yet:** [`watchdog.rs`](../../crates/zcage-helper/src/watchdog.rs). Only its one waiting loop can report, after it has looked at what it waits for, and it cannot be given to another thread. The helper does not start if the unit has another limit than the table.
+**Built in P5-2a:** [`watchdog.rs`](../../crates/zcage-helper/src/watchdog.rs). Only its one waiting loop can report, after it has looked at what it waits for, and it cannot be given to another thread. The helper does not start if the unit has another limit than the table.
 
 ## User IDs
 

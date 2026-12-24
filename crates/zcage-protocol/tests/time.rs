@@ -30,6 +30,9 @@ fn each_limit_is_longer_than_everything_inside_it() {
         ("AFTER_TASK", AFTER_TASK, &[FINISH, LOST].concat()),
         // The longest waits in which the helper cannot report.
         ("WATCHDOG", WATCHDOG, &[REPORT, MESSAGE, ANSWER]),
+        ("WATCHDOG", WATCHDOG, &[REPORT, GREETING, MESSAGE]),
+        // The last words, and then the answer to the launcher.
+        ("WATCHDOG", WATCHDOG, &[REPORT, RECORD, MESSAGE]),
         ("TO_ANSWER", TO_ANSWER, &[MESSAGE, ANSWER]),
         // `settle` ends the groups and hands over the last record.
         ("STOP", STOP, &[EMPTY, RECORD, OTHER]),
