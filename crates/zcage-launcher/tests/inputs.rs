@@ -6,10 +6,14 @@ use std::convert::Infallible;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use zcage_authorize::{Others, Profile, Resource, Store, authorize};
 use zcage_launcher::inputs::{Unsent, Why, send};
+use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
+use zcage_protocol::message::Limits;
 use zcage_protocol::stream::{Caps, Name, Refused, Sender, Sink, Target, receive};
 
 const CAPS: Caps = Caps {
@@ -32,6 +36,7 @@ fn sent_to<W: Write>(at: &Path, caps: Caps, to: W) -> Result<W, Unsent> {
     let mut left = caps;
     send(
         folder.as_fd(),
+        &Others::none(),
         Name::new(b"source").unwrap(),
         &mut left,
         &mut sender,
@@ -421,4 +426,71 @@ fn one_name_that_moves_is_not_counted_twice() {
     };
     let unsent = sent_to(&at, CAPS, to).err().unwrap();
     assert_eq!((unsent.entry, unsent.why), (b"d/x".to_vec(), Why::Changed));
+}
+
+/// The owner's resources `source` and `notes` in `base`. `notes` may have been moved
+/// into the other one, and be `later` seconds younger than the store says.
+fn two_resources(base: &Path, later: u64) -> Store {
+    let moved = base.join("source/deep/notes");
+    let resource = |name: &str, key, later| {
+        let path = base.join(name);
+        let facts = fs::metadata(&path).or_else(|_| fs::metadata(&moved));
+        let facts = facts.unwrap();
+        let made = facts.created().map_or(0, |at| {
+            at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+        });
+        Resource {
+            name: name.into(),
+            key: ResourceKey::new(key),
+            path,
+            device: facts.dev(),
+            inode: facts.ino(),
+            created: made + later,
+        }
+    };
+    let policy = r#"{"format":"zcage.policy/v1alpha1","rules":[{"id":"a","subject":"explorer","resource":{"kind":"file_tree","name":"source"},"allow":["read"]}]}"#;
+    let profile = Profile {
+        name: "explorer".into(),
+        subject: SubjectId::new(1),
+        lifetime: Duration::from_secs(60),
+        rights: RightSet::none().with(Right::Read),
+        required: Vec::new(),
+        limits: Limits {
+            cpu_thousandths: 1,
+            memory_bytes: 1,
+            processes: 1,
+            scratch_bytes: 1,
+            wall_ms: 1,
+            input_bytes: 1,
+            input_entries: 1,
+        },
+    };
+    let resources = vec![resource("source", 1, 0), resource("notes", 2, later)];
+    Store::fixture(policy.into(), profile, resources)
+}
+
+/// Another resource of the owner's that was moved into the input is not at its own
+/// path any more. Only its numbers tell.
+#[test]
+fn another_resource_that_was_moved_into_the_input_is_refused() {
+    let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+    let base = base.join(format!("zcage-moved-{}", std::process::id()));
+    for folder in ["source/deep", "notes/more"] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    let walk = |later| {
+        let order = authorize(&two_resources(&base, later), &["source"]).unwrap();
+        let input = &order.inputs()[0];
+        let (mut left, mut to) = (CAPS, Sender::new(Vec::new()));
+        let name = Name::new(b"source").unwrap();
+        send(input.directory(), input.others(), name, &mut left, &mut to)
+    };
+    walk(0).unwrap();
+    fs::rename(base.join("notes"), base.join("source/deep/notes")).unwrap();
+    let unsent = walk(0).unwrap_err();
+    assert_eq!(unsent.entry, b"deep/notes");
+    assert_eq!(unsent.why, Why::Another("notes".into()));
+    // A folder that only got the numbers of a deleted one is another folder.
+    walk(1).unwrap();
+    fs::remove_dir_all(base).unwrap();
 }

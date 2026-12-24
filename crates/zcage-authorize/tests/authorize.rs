@@ -12,6 +12,15 @@ fn another_host_refuses_to_launch() {
         lifetime: Duration::from_secs(60),
         rights: zcage_policy::RightSet::none(),
         required: Vec::new(),
+        limits: zcage_protocol::message::Limits {
+            cpu_thousandths: 1,
+            memory_bytes: 1,
+            processes: 1,
+            scratch_bytes: 1,
+            wall_ms: 1,
+            input_bytes: 1,
+            input_entries: 1,
+        },
     };
     let store = Store::fixture(Vec::new(), profile, Vec::new());
     let refusal = authorize(&store, &["project"]).unwrap_err();
@@ -25,9 +34,10 @@ mod linux {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, symlink};
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
     use zcage_authorize::*;
     use zcage_policy::{Reason, ResourceKey, Right, RightSet, SubjectId};
+    use zcage_protocol::message::Limits;
 
     /// A fresh folder holding `project/marker` and `notes/marker`, removed
     /// afterwards.
@@ -79,7 +89,13 @@ mod linux {
             path: path.to_owned(),
             device: found.dev(),
             inode: found.ino(),
+            created: made(&found),
         }
+    }
+
+    fn made(found: &fs::Metadata) -> u64 {
+        let made = found.created().ok();
+        made.map_or(0, |at| at.duration_since(UNIX_EPOCH).unwrap().as_secs())
     }
 
     fn read() -> RightSet {
@@ -109,6 +125,15 @@ mod linux {
                 lifetime: Duration::from_secs(60),
                 rights: read(),
                 required: vec!["project".into()],
+                limits: Limits {
+                    cpu_thousandths: 1000,
+                    memory_bytes: 1 << 28,
+                    processes: 16,
+                    scratch_bytes: 1 << 20,
+                    wall_ms: 60_000,
+                    input_bytes: 1 << 20,
+                    input_entries: 100,
+                },
             },
             resources: vec![resource("project", 7, &scratch.project())],
         }
@@ -141,7 +166,7 @@ mod linux {
             panic!("one decision")
         };
         match decided.answer {
-            Answer::Denied(reason) => (reason, decided.unresolved),
+            Answer::Denied(reason) => (reason, decided.unresolved.clone()),
             Answer::Granted { .. } => panic!("granted"),
         }
     }
@@ -410,7 +435,8 @@ mod linux {
     fn a_replaced_directory_gives_no_order() {
         let scratch = Scratch::new("replaced");
         let store = one(&scratch).store();
-        // Kept, so the new directory cannot get the old inode.
+        // Kept, so the new directory cannot get the old inode. `stores.rs` tests one
+        // that does get it.
         fs::rename(scratch.project(), scratch.0.join("moved")).unwrap();
         fs::create_dir(scratch.project()).unwrap();
         assert_eq!(unresolved(&store, "project"), Unresolved::Replaced);

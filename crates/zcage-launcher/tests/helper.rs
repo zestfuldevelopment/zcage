@@ -13,6 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
+use zcage_authorize::Others;
 use zcage_launcher::helper::{End, Output, WAITS, Waits, launch};
 use zcage_launcher::inputs::Why;
 use zcage_protocol::message::{
@@ -148,14 +149,22 @@ fn waiting(
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        launch(ours, waits, order(), input.as_fd(), output, || {
-            announced = true;
-            if announce {
-                Ok(())
-            } else {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-        })
+        launch(
+            ours,
+            waits,
+            order(),
+            input.as_fd(),
+            &Others::none(),
+            output,
+            || {
+                announced = true;
+                if announce {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::BrokenPipe.into())
+                }
+            },
+        )
     });
     Seen {
         end: told.end,
@@ -550,7 +559,15 @@ fn output_that_nobody_takes_is_said_to_be_missing() {
             stdout: Closed,
             stderr: io::sink(),
         };
-        launch(ours, WAITS, order(), input.as_fd(), output, || Ok(()))
+        launch(
+            ours,
+            WAITS,
+            order(),
+            input.as_fd(),
+            &Others::none(),
+            output,
+            || Ok(()),
+        )
     });
     assert!(matches!(told.end, End::Ended(Ending::Exited(0))));
     assert!(!told.output_whole);
@@ -590,7 +607,15 @@ fn a_slow_taker_loses_nothing() {
             after_task: IN_TIME,
             ..SHORT
         };
-        launch(ours, waits, order(), input.as_fd(), output, || Ok(()))
+        launch(
+            ours,
+            waits,
+            order(),
+            input.as_fd(),
+            &Others::none(),
+            output,
+            || Ok(()),
+        )
     });
     assert!(matches!(told.end, End::Ended(Ending::Exited(0))));
     assert!(told.output_whole);

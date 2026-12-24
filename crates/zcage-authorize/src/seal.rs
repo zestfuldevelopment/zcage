@@ -41,7 +41,7 @@
 //! use zcage_authorize::Input;
 //! use zcage_policy::Authority;
 //! fn construct(name: String, authority: Authority) -> Input {
-//!     Input { name, authority, directory: todo!() }
+//!     Input { name, authority, directory: todo!(), others: todo!() }
 //! }
 //! ```
 //! Widen:
@@ -76,12 +76,12 @@
 //! use zcage_authorize::Decided;
 //! use zcage_policy::*;
 //! struct Order { request_id: u128, profile: String, policy_revision: PolicyRevision, expires_at: Timestamp, inputs: Vec<Input>, decisions: Vec<Decided> }
-//! struct Input { name: String, authority: Authority, directory: std::fs::File }
+//! struct Input { name: String, authority: Authority, directory: std::fs::File, others: () }
 //! fn order(profile: String, policy_revision: PolicyRevision, expires_at: Timestamp) -> Order {
 //!     Order { request_id: 1, profile, policy_revision, expires_at, inputs: Vec::new(), decisions: Vec::new() }
 //! }
 //! fn input(name: String, authority: Authority) -> Input {
-//!     Input { name, authority, directory: todo!() }
+//!     Input { name, authority, directory: todo!(), others: todo!() }
 //! }
 //! fn widen(input: &mut Input) { input.authority.held = HeldRights(RightSet::none().with(Right::Write)); }
 //! fn redirect(input: &mut Input, other: std::fs::File) { input.directory = other.into(); }
@@ -95,7 +95,9 @@
 //! ```compile_fail,E0451
 //! use zcage_authorize::*;
 //! fn construct(policy: Vec<u8>, profile: Profile) -> Store {
-//!     Store { policy, profile, resources: Vec::new() }
+//!     let (others, resources) = (Vec::new(), Vec::new());
+//!     let (settings, own) = (todo!(), todo!());
+//!     Store { policy, profile, others, resources, settings, own }
 //! }
 //! ```
 //! Change:
@@ -105,14 +107,31 @@
 //! The twins:
 //! ```
 //! use zcage_authorize::{Profile, Resource};
-//! struct Store { policy: Vec<u8>, profile: Profile, resources: Vec<Resource> }
+//! struct Store {
+//!     policy: Vec<u8>,
+//!     profile: Profile,
+//!     others: Vec<Profile>,
+//!     resources: Vec<Resource>,
+//!     settings: zcage_authorize::Settings,
+//!     own: (),
+//! }
 //! fn construct(policy: Vec<u8>, profile: Profile) -> Store {
-//!     Store { policy, profile, resources: Vec::new() }
+//!     let (others, resources) = (Vec::new(), Vec::new());
+//!     let (settings, own) = (todo!(), todo!());
+//!     Store { policy, profile, others, resources, settings, own }
 //! }
 //! fn widen(store: &mut Store, policy: Vec<u8>) { store.policy = policy; }
 //! ```
-//! These tests build with the `fixtures` feature on. Without it there is no way
-//! to make a store at all.
+//! Choose where a store is read from:
+//! ```compile_fail,E0061
+//! fn choose() { let _ = zcage_authorize::Store::load("/tmp"); }
+//! ```
+//! Its twin:
+//! ```
+//! fn choose() { let _ = zcage_authorize::Store::load(); }
+//! ```
+//! These tests build with the `fixtures` feature on. Without it, `Store::load` is the
+//! only way to make a store.
 //!
 //! # No trait makes one
 //!
