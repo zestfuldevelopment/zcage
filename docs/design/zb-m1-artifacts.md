@@ -264,7 +264,28 @@ What isn't there can't be started. This is from reading, so the first run with f
 5. It starts the standing units, and says in one sentence what the group `zcage` allows: its members can start sandboxes and read their own records.
 6. **The administrator adds the members.** The installer never does, and says how.
 
-**Reading archives.** Ubuntu's packages and gVisor's archive are compressed with Zstandard. The installer needs a reader for it, which is a **new package and needs approval:** `ruzstd` 0.9.1, MIT, written in Rust, without its optional parts and so without further packages. The two simple formats inside (`ar` and `tar`) are read by our own code, which takes only regular files with listed names. All input has passed its digest before, so a mistake in these readers can't be used by whoever sends a file. It could only make an installation fail. The helper gets neither reader.
+### Reading archives
+
+**Built** in [`unpack.rs`](../../crates/zcage-install/src/unpack.rs) (ZCAG-86), and not used by anything yet. Ubuntu's packages and gVisor's archive are compressed with Zstandard. The formats around and inside that, `ar` and `tar`, are read by our own code, which takes only regular files with listed names.
+
+- **The digest comes first.** The download is opened once, without following a link, and copied. Only a copy with the listed digest is read. So whoever can change the downloads can only make an installation fail.
+- **Our own limits:** a window of 8 MiB for a package and 128 MiB for gVisor's archive, which is what these files need. At most 64 and 256 MiB may come out. More is an error, and never looks like the end.
+- **Nothing half-made stays.** A new folder gets the files, and each is compared with its digest. Then the whole folder has to pass the check of a launch. If anything fails, the folder and the copy are gone.
+- **It writes in small parts,** so the largest archive needs little more memory than its window.
+
+**The outside package is `ruzstd` 0.9.1,** and only the installer has it. A test refuses it in any other program, and any other version or option of it. What we know of it from reading its source:
+
+| | |
+| --- | --- |
+| Licence, other packages | MIT, written in Rust. None, because its optional parts are off |
+| `unsafe` | 31 blocks in two files. They reserve memory for a ring of bytes and copy in it. We found no way past its checks, which is no proof |
+| Maintainer | One person publishes it, with a release every three to six months |
+| Known security report | GHSA-x3f4-45xf-rjm7, reads outside of the buffer, from 0.7.0 to before 0.7.3. This version isn't affected |
+| Output | It has no limit, so ours is around it. It can be up to 1 MiB further than what it gave out |
+| Damaged input | It can end the program with a panic. For an installation that is the same as being killed |
+| Checksum in the archive | It isn't compared. Our digests are |
+
+All input has passed its digest before, so a mistake in these readers can't be used by whoever sends a file. The helper gets none of them.
 
 *Left out:* the system's `tar`, `zstd` and `dpkg-deb`, run as root. They aren't on every system, and each would be one more program that root starts. Unpacked files from the user: it works, but the user's folder would then have to match the list by hand.
 
@@ -369,5 +390,5 @@ P6-1 and the first halves of P6-2 and P6-4 need only `main`. The others wait for
 
 ## What is still open
 
-1. **`ruzstd`.** Approved in principle, for the installer only. The final approval comes with P5-6, after its code was read and its `unsafe` parts were counted.
+1. **`ruzstd`.** Approved for the installer only, in exactly this version, after its code was read ([what we know of it](#reading-archives)).
 2. **For the project owner to know:** zcage refuses every system that wasn't tested, and the first image has no `git`, Python or Node. Both hold unless the project owner decides otherwise.

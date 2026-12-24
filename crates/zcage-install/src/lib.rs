@@ -3,10 +3,13 @@
 //!
 //! There is one list. [`all`] has every file, folder, link and socket of it for one CPU,
 //! and [`toml`] writes it for people and for other programs. So what is done and what is
-//! said cannot differ. The design is in `docs/design/zb-m1-artifacts.md`.
+//! said cannot differ. [`unpack`] checks and unpacks what an administrator fetched. The
+//! design is in `docs/design/zb-m1-artifacts.md`.
 #![forbid(unsafe_code)]
 
 pub mod entries;
+#[cfg(target_os = "linux")]
+pub mod unpack;
 
 use entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, IDS, MEMBERS, THERE_BEFORE};
 use std::collections::BTreeMap;

@@ -4,15 +4,15 @@
 //! exactly once, as a plain file. Every other entry is only looked at: a path that leads
 //! outside, or a kind that is not known here, refuses the whole archive.
 //!
-//! It reads the format that Ubuntu's packages have, without the additions for long
-//! names. An archive that needs them is refused.
+//! It reads the two forms of a header that Ubuntu's packages and gVisor's archive have,
+//! without the additions for long names. An archive that needs them is refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, ErrorKind, Read};
 
 const BLOCK: usize = 512;
-/// More than any file of the image has.
+/// More than any file of the image or of gVisor has.
 const FILE_MAX: u64 = 64 << 20;
 
 /// One file that was taken out.
@@ -66,6 +66,26 @@ impl fmt::Display for Refused {
 /// Reads `from` to its end and returns each file of `wanted` by its path.
 pub fn take(from: &mut impl Read, wanted: &[&str]) -> Result<BTreeMap<String, Taken>, Refused> {
     let mut taken = BTreeMap::new();
+    each(from, wanted, |path, program, from| {
+        let mut content = Vec::new();
+        let read = from.read_to_end(&mut content);
+        read.map_err(|e| Refused::Unread(e.kind()))?;
+        taken.insert(path.to_owned(), Taken { content, program });
+        Ok(())
+    })?;
+    Ok(taken)
+}
+
+/// Reads `from` to its end and gives each file of `wanted` to `give` when it comes to it:
+/// the path, whether its owner may run it, and the content, which `give` has to read to
+/// its end. **Whether the whole archive is right is known only at the end,** so nothing
+/// that `give` made may be used before.
+pub fn each<E: From<Refused>>(
+    from: &mut impl Read,
+    wanted: &[&str],
+    mut give: impl FnMut(&str, bool, &mut dyn Read) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut taken = BTreeSet::new();
     let mut header = [0; BLOCK];
     loop {
         read(from, &mut header)?;
@@ -75,7 +95,7 @@ pub fn take(from: &mut impl Read, wanted: &[&str]) -> Result<BTreeMap<String, Ta
         let entry = Entry::of(&header)?;
         let listed = wanted.contains(&entry.path.as_str());
         if listed && entry.kind != b'0' {
-            return Err(Refused::NotAFile(entry.path));
+            return Err(Refused::NotAFile(entry.path).into());
         }
         // What follows a header is as long as whole blocks.
         let padded = entry.size.next_multiple_of(BLOCK as u64);
@@ -86,20 +106,22 @@ pub fn take(from: &mut impl Read, wanted: &[&str]) -> Result<BTreeMap<String, Ta
             continue;
         }
         if entry.mode & 0o7000 != 0 {
-            return Err(Refused::SetId(entry.path));
+            return Err(Refused::SetId(entry.path).into());
         }
         if entry.size > FILE_MAX {
-            return Err(Refused::TooLarge(entry.path));
+            return Err(Refused::TooLarge(entry.path).into());
         }
-        // Both fit, because the size is below the most.
-        let mut content = vec![0; padded as usize];
-        read(from, &mut content)?;
-        content.truncate(entry.size as usize);
-        let program = entry.mode & 0o100 != 0;
-        let file = Taken { content, program };
-        if taken.insert(entry.path.clone(), file).is_some() {
-            return Err(Refused::Twice(entry.path));
+        if !taken.insert(entry.path.clone()) {
+            return Err(Refused::Twice(entry.path).into());
         }
+        let mut content = from.by_ref().take(entry.size);
+        give(&entry.path, entry.mode & 0o100 != 0, &mut content)?;
+        // It ended before, or `give` left something.
+        if content.limit() != 0 {
+            return Err(Refused::CutShort.into());
+        }
+        // Less than a block.
+        read(from, &mut header[..(padded - entry.size) as usize])?;
     }
     // The end mark is two empty blocks, and more of them may follow.
     read(from, &mut header)?;
@@ -107,11 +129,11 @@ pub fn take(from: &mut impl Read, wanted: &[&str]) -> Result<BTreeMap<String, Ta
     from.read_to_end(&mut rest)
         .map_err(|e| Refused::Unread(e.kind()))?;
     if rest.iter().any(|&b| b != 0) {
-        return Err(Refused::Damaged("what follows the end"));
+        return Err(Refused::Damaged("what follows the end").into());
     }
-    match wanted.iter().find(|path| !taken.contains_key(**path)) {
-        Some(path) => Err(Refused::Missing((*path).to_owned())),
-        None => Ok(taken),
+    match wanted.iter().find(|path| !taken.contains(**path)) {
+        Some(path) => Err(Refused::Missing((*path).to_owned()).into()),
+        None => Ok(()),
     }
 }
 
@@ -138,7 +160,9 @@ impl Entry {
         if number(&header[148..156]) != Some(sum - own + 8 * u64::from(b' ')) {
             return Err(Refused::Damaged("a header's sum"));
         }
-        if header[257..265] != *b"ustar  \0" {
+        // In the second form, a long path has its beginning in another field.
+        let whole = header[345..500].iter().all(|&b| b == 0);
+        if header[257..265] != *b"ustar  \0" && !(header[257..265] == *b"ustar\x0000" && whole) {
             return Err(Refused::Damaged("a header's format"));
         }
         let path = path(&header[..100])?;
