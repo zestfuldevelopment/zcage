@@ -14,8 +14,9 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zcage_protocol::message::{Limits, Reason};
+use zcage_protocol::time::UNMOUNT;
 
 /// What the filesystem may hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,14 +87,11 @@ pub fn seal(at: &Path) -> Result<(), Reason> {
 
 /// Unmounts it, which deletes the copies. It never leaves one behind unseen.
 pub fn remove(at: &Path) -> Result<(), Errno> {
-    let mut tries = 0;
+    let deadline = Instant::now() + UNMOUNT;
     loop {
         match unmount(at, UnmountFlags::NOFOLLOW) {
             // A process that just ended can still hold it for a moment.
-            Err(Errno::BUSY) if tries < 200 => {
-                tries += 1;
-                sleep(Duration::from_millis(5));
-            }
+            Err(Errno::BUSY) if Instant::now() < deadline => sleep(Duration::from_millis(5)),
             other => return other,
         }
     }

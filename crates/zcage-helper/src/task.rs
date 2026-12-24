@@ -25,7 +25,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zcage_protocol::message::{Ask, Ending, Label, Launch, Reason, Reply, Unread};
+use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
+use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, QUESTION, READY};
 
 /// Everything that root or the sandbox runs. Only root can change any of it.
 pub const INSTALLED: &str = "/opt/zcage";
@@ -38,12 +39,6 @@ const GROUP: &str = "zcage";
 /// The first host user for tasks, and how many tasks may run at once.
 const FIRST_USER: u32 = 900_000;
 const TASKS: u32 = 10_000;
-/// How long the copies may take, and each step of `runsc`.
-const COPY_WITHIN: Duration = Duration::from_secs(60);
-const STEP_WITHIN: Duration = Duration::from_secs(60);
-/// How long a sandbox has to end by itself after its task. Less than the 15
-/// seconds that the Sentry waits for an open connection.
-const GONE_WITHIN: Duration = Duration::from_secs(5);
 
 /// Prints what the helper did. The caller of the helper sees it, never the
 /// workload or the launcher.
@@ -171,22 +166,37 @@ impl Audit<'_> {
 }
 
 /// Serves one launcher and removes everything. `Err` means that something may be
-/// left on this machine.
+/// left on this machine, or that a record was not kept.
 pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     let caller = channel.caller()?;
+    // Nothing exists yet, so nothing is left if this ends here.
+    let refuse = |channel: &Channel, reason: Reason| {
+        note("refused", reason.name());
+        channel.reply(Reply::Refused(reason, Left::NOTHING), &[])
+    };
+    match channel.greet() {
+        Ok(()) => {}
+        // It was told our version, and may not understand anything else.
+        Err(Unread::Version(theirs)) => {
+            note("refused", Reason::VersionUnknown.name());
+            note("the launcher's version", theirs);
+            return Ok(());
+        }
+        Err(why) => {
+            note("no greeting", format!("{why:?}"));
+            return Ok(());
+        }
+    }
     let launch = match channel.ask() {
         Ok(Ask::Launch(launch)) => launch,
         Err(Unread::Closed) => return Ok(()),
-        _ => return channel.reply(Reply::Refused(Reason::InvalidOrder), &[]),
+        _ => return refuse(&channel, Reason::InvalidOrder),
     };
     let checked = now_ms().and_then(|now| order::check(&launch, now));
     let ready = checked.and_then(|()| check_installed());
     let mut task = match ready.and_then(|()| Task::prepare()) {
         Ok(task) => task,
-        Err(reason) => {
-            note("refused", reason.name());
-            return channel.reply(Reply::Refused(reason), &[]);
-        }
+        Err(reason) => return refuse(&channel, reason),
     };
 
     task.trial = trial;
@@ -195,7 +205,7 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     let result = task
         .open_records(&launch, caller)
         .and_then(|opened| task.run(&mut channel, &launch, audit.insert(opened)));
-    let clean = task.clean();
+    let mut left = task.clean();
     let gone = !task.sandbox.exists();
     let result = match result {
         // Without this, a sandbox that is still there would count as ended.
@@ -215,30 +225,34 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
         });
         if kept.is_err() {
             note("the outcome", "is not in the records");
+            left = left.and(Left::RECORDS);
         }
     }
     let reply = match result {
-        Ok(outcome) => reply_for(outcome),
-        Err(reason) => Reply::Refused(reason),
+        Ok(outcome) => reply_for(outcome, left),
+        Err(reason) => Reply::Refused(reason, left),
     };
     note("result", format!("{reply:?}"));
     // The launcher may be gone. The task has ended all the same.
     if let Err(e) = channel.reply(reply, &[]) {
         note("the launcher was not told", e);
     }
-    clean
+    (left == Left::NOTHING)
+        .then_some(())
+        .ok_or_else(|| io::Error::other(format!("left behind: {}", left.names().join(", "))))
 }
 
 /// What the launcher is told about a launch that was recorded.
-fn reply_for(outcome: Outcome) -> Reply {
-    Reply::Ended(match outcome {
-        Outcome::NotStarted => return Reply::Refused(Reason::HostFailure),
+fn reply_for(outcome: Outcome, left: Left) -> Reply {
+    let ending = match outcome {
+        Outcome::NotStarted => return Reply::Refused(Reason::HostFailure, left),
         Outcome::Exited { code, .. } => Ending::Exited(code),
         Outcome::Signalled { signal, .. } => Ending::Signalled(signal),
         Outcome::TimeLimit { .. } => Ending::TimeLimit,
         Outcome::Unknown { .. } => Ending::Unknown,
         Outcome::Unresolved { .. } => Ending::Unresolved,
-    })
+    };
+    Reply::Ended(ending, left)
 }
 
 /// The same launch, if its sandbox may still be there.
@@ -543,7 +557,7 @@ impl Task {
         // It holds the writing ends of the output.
         drop(command);
         let mut child = child.map_err(host("runsc create"))?;
-        let status = finish(&mut child, STEP_WITHIN).map_err(host("runsc create"))?;
+        let status = finish(&mut child, CREATE).map_err(host("runsc create"))?;
         // `runsc create` shares these two with the workload, which has not run
         // yet. So all that is in them now is from `runsc`, and it has ended.
         let mut output = [output, errors];
@@ -578,7 +592,7 @@ impl Task {
         let since = Instant::now();
         let (mut again, mut zombies) = (0, 0);
         loop {
-            let late = since.elapsed() >= STEP_WITHIN;
+            let late = since.elapsed() >= READY;
             let processes = self.sandbox.processes().map_err(host("the processes"))?;
             let mut facts = Vec::new();
             let seen = identity::look(&processes, self.ids, |process, status| {
@@ -617,7 +631,7 @@ impl Task {
     ) -> Result<Outcome, Reason> {
         // Before the task can run, so that the Sentry cannot end unasked (GV12).
         let socket = self.runsc().control_socket(&self.id);
-        let within = Instant::now() + STEP_WITHIN;
+        let within = Instant::now() + QUESTION;
         let mut question = match self.trial.old_way {
             true => None,
             false => Some(Question::open(&socket, &self.id, within).map_err(|e| {
@@ -633,8 +647,8 @@ impl Task {
         drop((output, errors));
         match channel.ask() {
             Ok(Ask::Go) => {}
-            Ok(Ask::Launch(_)) | Err(Unread::Invalid) => return Err(Reason::InvalidOrder),
             Err(Unread::Closed | Unread::Broken) => return Err(Reason::LauncherGone),
+            Ok(Ask::Launch(_)) | Err(_) => return Err(Reason::InvalidOrder),
         }
         order::check(launch, now_ms()?)?;
 
@@ -682,7 +696,7 @@ impl Task {
         };
         // `clean` ends what is still there.
         let since = Instant::now();
-        let gone = self.sandbox.empties(GONE_WITHIN);
+        let gone = self.sandbox.empties(GONE);
         let gone = if matches!(gone, Ok(true)) {
             "gone"
         } else {
@@ -720,22 +734,23 @@ impl Task {
     }
 
     /// Step 14: ends and removes everything, in the opposite order. It goes on
-    /// after a failure, and reports one at the end.
-    fn clean(&self) -> io::Result<()> {
-        let mut left = Vec::new();
-        let mut did = |what: &'static str, result: io::Result<()>| {
+    /// after a failure, and says at the end what is left.
+    fn clean(&self) -> Left {
+        let mut left = Left::NOTHING;
+        let mut did = |what: &'static str, part: Left, result: io::Result<()>| {
             if let Err(e) = result {
                 note(what, e);
-                left.push(what);
+                left = left.and(part);
             }
         };
-        did("end the sandbox", self.sandbox.end_all());
+        did("end the sandbox", Left::PROCESSES, self.sandbox.end_all());
         if self.created {
-            let deadline = Instant::now() + STEP_WITHIN;
+            let deadline = Instant::now() + DELETE;
             let deleted = step(self.runsc().delete(&self.id), deadline, "runsc delete");
             let ok = matches!(deleted, Some((true, _)));
             did(
                 "delete the sandbox",
+                Left::FILES,
                 ok.then_some(()).ok_or(io::ErrorKind::Other.into()),
             );
         }
@@ -745,17 +760,31 @@ impl Task {
         let network = state.join("null-netns");
         did(
             "unmount runsc's namespace",
+            Left::MOUNTS,
             mount::remove_all(&network).map_err(Into::into),
         );
-        did("remove it", gone(fs::remove_file(&network)));
+        did("remove it", Left::FILES, gone(fs::remove_file(&network)));
         // Anything else in there would be news, and this then fails.
-        did("remove runsc's state", gone(fs::remove_dir(&state)));
-        did("remove the sandbox's group", self.sandbox.remove());
-        did("end the writer", self.writer.end_all());
-        did("remove the writer's group", self.writer.remove());
+        did(
+            "remove runsc's state",
+            Left::FILES,
+            gone(fs::remove_dir(&state)),
+        );
+        did(
+            "remove the sandbox's group",
+            Left::GROUPS,
+            self.sandbox.remove(),
+        );
+        did("end the writer", Left::PROCESSES, self.writer.end_all());
+        did(
+            "remove the writer's group",
+            Left::GROUPS,
+            self.writer.remove(),
+        );
         if self.mounted {
             did(
                 "unmount the copies",
+                Left::MOUNTS,
                 mount::remove(&self.copies()).map_err(Into::into),
             );
         }
@@ -763,37 +792,50 @@ impl Task {
         // walk through them.
         did(
             "remove the mount point",
+            Left::FILES,
             gone(fs::remove_dir(self.copies())),
         );
         did(
             "remove the specification",
+            Left::FILES,
             gone(fs::remove_file(self.folder.join("config.json"))),
         );
         did(
             "remove the task's folder",
+            Left::FILES,
             gone(fs::remove_dir(&self.folder)),
         );
         did(
             "go back",
+            Left::GROUPS,
             Group::at(self.home.clone()).add(std::process::id()),
         );
-        did("remove the setup group", self.setup.remove());
-        did("remove the task's group", self.parent.remove());
+        did("remove the setup group", Left::GROUPS, self.setup.remove());
+        did(
+            "remove the task's group",
+            Left::GROUPS,
+            self.parent.remove(),
+        );
         // Another task may still be using this one.
         let _ = fs::remove_dir(Path::new(group::ROOT).join(GROUP));
         // Looked up and not only assumed, because other programs mount as well.
-        match fs::read_to_string("/proc/self/mountinfo") {
-            Ok(mounts) if !mount::any_left(&mounts, &self.id) => {}
-            Ok(_) => left.push("a mount of this task"),
-            Err(_) => left.push("the mounts cannot be read"),
-        }
-        if !left.is_empty() {
-            return Err(io::Error::other(format!("left after: {}", left.join(", "))));
-        }
+        let mounts = fs::read_to_string("/proc/self/mountinfo").and_then(|mounts| {
+            let any = mount::any_left(&mounts, &self.id);
+            (!any)
+                .then_some(())
+                .ok_or_else(|| io::Error::other("one of this task is still there"))
+        });
+        did("look at the mounts", Left::MOUNTS, mounts);
         // Last, so that no other task gets these users while any of it is left.
-        fs::remove_dir(&self.users)?;
+        if left != Left::NOTHING {
+            return left.and(Left::USERS);
+        }
+        if let Err(e) = fs::remove_dir(&self.users) {
+            note("give the users back", e);
+            return Left::USERS;
+        }
         note("clean", "nothing is left");
-        Ok(())
+        Left::NOTHING
     }
 }
 
@@ -824,7 +866,7 @@ fn attend<E>(
         let sent = send(&to_writer);
         drop(to_writer);
         match sent {
-            Ok(()) => finish(&mut writer, COPY_WITHIN).map_err(host("the writer")),
+            Ok(()) => finish(&mut writer, COPY).map_err(host("the writer")),
             Err(_) => Err(Reason::LauncherGone),
         }
     } else {
@@ -974,6 +1016,41 @@ mod tests {
         }
     }
 
+    /// Needs no root: there is only a folder with a file that nobody expects, which
+    /// cannot be removed as empty.
+    #[test]
+    fn what_stays_is_said_and_keeps_the_users() {
+        let base = std::env::temp_dir().join(format!("zcage-clean-{}", std::process::id()));
+        let (folder, users) = (base.join("task"), base.join("users"));
+        fs::create_dir_all(&users).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("unexpected"), "").unwrap();
+        let nowhere = || Group::at("/nonexistent/zcage".into());
+        let task = Task {
+            id: "a-test".to_owned(),
+            users: users.clone(),
+            ids: Ids {
+                writer: 1,
+                files: 2,
+                workload: 3,
+            },
+            folder,
+            home: "/nonexistent/zcage".into(),
+            parent: nowhere(),
+            setup: nowhere(),
+            writer: nowhere(),
+            sandbox: nowhere(),
+            mounted: false,
+            created: false,
+            trial: Trial::default(),
+        };
+        let left = task.clean();
+        assert!(left.has(Left::FILES.and(Left::USERS)), "{left:?}");
+        assert!(!left.has(Left::PROCESSES), "{left:?}");
+        assert!(users.exists(), "another task could get the users");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn no_event_gets_the_launchers_id() {
         let mut ids = [7, 7, 8].into_iter();
@@ -1038,16 +1115,18 @@ mod tests {
             (time_limit, Ending::TimeLimit),
             (unknown, Ending::Unknown),
         ] {
-            assert_eq!(reply_for(outcome), Reply::Ended(before));
-            let after = reply_for(unresolved(outcome));
-            assert_eq!(after, Reply::Ended(Ending::Unresolved));
+            let left = Left::GROUPS;
+            assert_eq!(reply_for(outcome, left), Reply::Ended(before, left));
+            let after = reply_for(unresolved(outcome), left);
+            assert_eq!(after, Reply::Ended(Ending::Unresolved, left));
         }
         // Its time limit stays on record.
         let Outcome::Unresolved { cancellation, .. } = unresolved(time_limit) else {
             panic!("it is unresolved");
         };
         assert_eq!(cancellation, Some(1));
-        let refused = Reply::Refused(Reason::HostFailure);
-        assert_eq!(reply_for(unresolved(Outcome::NotStarted)), refused);
+        let refused = Reply::Refused(Reason::HostFailure, Left::NOTHING);
+        let not_started = unresolved(Outcome::NotStarted);
+        assert_eq!(reply_for(not_started, Left::NOTHING), refused);
     }
 }
