@@ -7,7 +7,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use zcage_authorize::{
-    Asked, LaunchOrder, Profile, Resource, SomeLimits, Store, authorize, authorize_as,
+    Asked, BACKEND, LaunchOrder, Profile, Resource, SomeLimits, Store, authorize, authorize_as,
 };
 use zcage_launcher::order::{NotAsked, message, unsupported};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
@@ -62,6 +62,7 @@ fn store(test: &str, asked: &[&str], profile: &str, rights: RightSet) -> Store {
         lifetime: Duration::from_secs(60),
         rights,
         required: vec![],
+        backend: BACKEND.to_owned(),
         limits: LIMITS,
     };
     Store::fixture(policy.into_bytes(), profile, resources)

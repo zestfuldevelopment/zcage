@@ -18,7 +18,7 @@ use zcage_helper::launch_file::{
 use zcage_helper::launch_state::{Entry, Kind, Message, Opened, UnitGroup};
 use zcage_helper::settle::{End, Halted, Host, Recovered, Settler};
 use zcage_helper::stops::Stops;
-use zcage_protocol::message::audit::{self, Event, Launched, Outcome, Said};
+use zcage_protocol::message::audit::{self, Event, Launched, Outcome, Redacted, Said};
 use zcage_protocol::message::own::Fate;
 use zcage_protocol::message::{Command, Ending, Label};
 use zcage_protocol::time::RECORD;
@@ -81,7 +81,7 @@ fn life() -> Vec<Entry> {
         launch: launched(),
         profile: Label::new("explorer").unwrap(),
         decisions: vec![1],
-        command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
     };
     let started = Event::WorkloadStarted {
         launch: launched(),

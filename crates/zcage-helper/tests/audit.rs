@@ -206,6 +206,31 @@ fn the_intent_says_what_the_order_says() {
     assert_ne!(built["event_id"], built["caused_by"]["value"]);
 }
 
+/// SEC-AUD-006: what runs gets the arguments of the order, and the collector
+/// gets them only after the credential rules.
+#[test]
+fn an_argument_that_looks_like_a_credential_never_reaches_the_collector() {
+    let mut launch = Launching::new();
+    launch.order.command = common::command(&["/probe", "--token", "made-up-value", "kept"]);
+    let running = launch.ground.collector();
+    launch.ground.decide();
+    let mut audit = launch.audit(PATIENT);
+    audit.intend().unwrap();
+    running.stop().unwrap();
+
+    let intent = launch.ground.stored()[1].clone();
+    let vector = &intent["body"]["arguments"]["value"]["vector"];
+    let withheld = json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" });
+    assert_eq!(vector[2], withheld);
+    assert_eq!(vector[3], json!({ "encoding": "utf8", "data": "kept" }));
+    assert!(!intent.to_string().contains("made-up-value"));
+    // Nor is it in the helper's own file of the launch.
+    for entry in fs::read_dir(launch.ground.0.join("launches")).unwrap() {
+        let held = fs::read(entry.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&held).contains("made-up-value"));
+    }
+}
+
 #[test]
 fn without_a_collector_no_start_can_be_noted() {
     let launch = Launching::new();

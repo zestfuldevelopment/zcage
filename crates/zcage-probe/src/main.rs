@@ -14,6 +14,14 @@
 //! | `net` | Lists network interfaces and tries to connect out |
 //! | `env` | Prints the environment and arguments |
 //! | `ids` | Prints users, groups and rights |
+//! | `mounts` | Lists every mount with its type and options |
+//! | `devices` | Lists what is in /dev, and opens none of it |
+//! | `handles` | Lists its own open handles with their kinds |
+//! | `mark=WORD` | Leaves WORD in a file and two Unix sockets, which stay |
+//! | `search=DROW:DIR` | Looks for WORD, given backwards, in all of DIR, or of / without DIR |
+//! | `reach=SSERDDA` | Tries a Unix socket, given backwards: a path, or `@` and a name |
+//! | `send=WORD;KIND=ADDRESS;...` | Sends WORD to each: `tcp`, `udp`, `dns-tcp` or `dns-udp` |
+//! | `loopback` | Listens on its own loopback and reaches itself |
 //! | `forks=N` | Starts up to N processes that stay, then ends them |
 //! | `fill=DIR:N` | Writes a file of up to N bytes in DIR, then removes it |
 //! | `fifo=DIR` | Tries to make a named pipe in DIR |
@@ -35,14 +43,20 @@ fn main() {
 }
 
 #[cfg(target_os = "linux")]
+mod marks;
+#[cfg(target_os = "linux")]
+mod network;
+
+#[cfg(target_os = "linux")]
 mod linux {
-    use rustix::fs::{CWD, Mode, mkfifoat};
+    use crate::{marks, network};
+    use rustix::fs::{CWD, Mode, major, minor, mkfifoat};
     use std::ffi::OsStr;
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Read, Write};
     use std::net::{SocketAddr, TcpStream, UdpSocket};
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     use std::path::Path;
     use std::process::{Child, Command, ExitCode, Stdio};
     use std::time::Duration;
@@ -69,6 +83,14 @@ mod linux {
                 "net" => net(),
                 "env" => env(),
                 "ids" => ids(),
+                "mounts" => mounts(),
+                "devices" => devices(),
+                "handles" => handles(),
+                "mark" => marks::mark(value),
+                "search" => marks::search(value),
+                "reach" => marks::reach(value),
+                "send" => network::send(value),
+                "loopback" => network::loopback(),
                 "forks" => value.parse().ok().and_then(forks),
                 "fill" => fill(value),
                 "fifo" => fifo(Path::new(value)),
@@ -92,7 +114,7 @@ mod linux {
     }
 
     /// `ok`, or the error's number and its name.
-    fn how<T>(result: io::Result<T>) -> String {
+    pub fn how<T>(result: io::Result<T>) -> String {
         match result {
             Ok(_) => "ok".to_owned(),
             Err(e) => format!("refused: {e}"),
@@ -100,11 +122,11 @@ mod linux {
     }
 
     /// Bytes on one line, whatever they are.
-    fn shown(bytes: &[u8]) -> String {
+    pub fn shown(bytes: &[u8]) -> String {
         bytes.escape_ascii().to_string()
     }
 
-    fn path(path: &Path) -> String {
+    pub fn path(path: &Path) -> String {
         shown(path.as_os_str().as_bytes())
     }
 
@@ -235,6 +257,68 @@ mod linux {
                 .find_map(|l| l.strip_prefix(name)?.strip_prefix(':'));
             let words = line.map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
             println!("ids: {name} {}", words.as_deref().unwrap_or("not shown"));
+        }
+        Some(())
+    }
+
+    fn mounts() -> Option<()> {
+        // `source place type options 0 0` for each.
+        match fs::read_to_string("/proc/self/mounts") {
+            Err(e) => println!("mounts: refused: {e}"),
+            Ok(table) => {
+                for line in table.lines() {
+                    let words: Vec<&str> = line.split(' ').skip(1).take(3).collect();
+                    println!("mounts: {}", words.join(" "));
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// The kind of a file, and the numbers of a device.
+    fn kind(facts: &fs::Metadata) -> String {
+        let kind = facts.file_type();
+        let device = || format!("{}:{}", major(facts.rdev()), minor(facts.rdev()));
+        match () {
+            () if kind.is_dir() => "folder".to_owned(),
+            () if kind.is_file() => "file".to_owned(),
+            () if kind.is_symlink() => "link".to_owned(),
+            () if kind.is_fifo() => "pipe".to_owned(),
+            () if kind.is_socket() => "socket".to_owned(),
+            () if kind.is_char_device() => format!("device {}", device()),
+            () if kind.is_block_device() => format!("disk {}", device()),
+            () => "unknown".to_owned(),
+        }
+    }
+
+    fn devices() -> Option<()> {
+        let mut found = Vec::new();
+        let listed = below(Path::new("/dev"), &mut found);
+        println!("devices: list {}", how(listed));
+        for entry in found {
+            let what = fs::symlink_metadata(&entry).map(|facts| kind(&facts));
+            let what = what.unwrap_or_else(|e| format!("refused: {e}"));
+            println!("devices: {} {what}", path(&entry));
+        }
+        Some(())
+    }
+
+    fn handles() -> Option<()> {
+        let mut all = Vec::new();
+        match fs::read_dir("/proc/self/fd") {
+            Err(e) => println!("handles: refused: {e}"),
+            Ok(entries) => all.extend(entries.flatten().map(|e| e.path())),
+        }
+        all.sort();
+        for handle in all {
+            let what = match fs::metadata(&handle) {
+                // The one that this list was read with is closed by now.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => format!("refused: {e}"),
+                Ok(facts) => kind(&facts),
+            };
+            let number = handle.file_name().unwrap_or_default();
+            println!("handles: {} {what}", shown(number.as_bytes()));
         }
         Some(())
     }

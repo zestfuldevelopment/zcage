@@ -40,6 +40,7 @@ fn run(
             lifetime: Duration::from_millis(100),
             rights: RightSet::none().with(Right::Read),
             required: vec!["a".into()],
+            backend: BACKEND.to_owned(),
             limits: Limits {
                 cpu_thousandths: 1000,
                 memory_bytes: 1 << 28,

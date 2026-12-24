@@ -7,6 +7,9 @@ use zcage_protocol::message::{self, Command, Granted, Label, Launch, Rights};
 
 /// The only profile that this version can enforce.
 const PROFILE: &str = "explorer";
+/// What a record says is missing for a profile with another backend. It does not hold
+/// the name, and `zcage settings` does.
+pub(crate) const GVISOR: &str = "gvisor_backend";
 
 /// Why the helper cannot be asked for this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +27,9 @@ pub enum NotAsked {
 /// `launch.refused`. Nothing may be asked of the core while there is something.
 pub fn unsupported(store: &Store) -> Vec<String> {
     let mut unmet = Vec::new();
+    if store.other_backend().is_some() {
+        unmet.push(GVISOR.to_owned());
+    }
     if store.profile() != PROFILE {
         unmet.push("explorer_profile".to_owned());
     }

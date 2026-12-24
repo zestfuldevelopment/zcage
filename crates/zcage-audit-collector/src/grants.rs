@@ -172,7 +172,7 @@ impl Grants {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcage_protocol::message::audit::{Correlation, Decision, Launched};
+    use zcage_protocol::message::audit::{Correlation, Decision, Launched, Redacted};
     use zcage_protocol::message::{Command, Rights};
 
     fn said(event_id: u128, expires_at_ms: u64) -> Said {
@@ -248,7 +248,7 @@ mod tests {
             },
             profile: Label::new("explorer").unwrap(),
             decisions: vec![decision],
-            command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+            command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
         };
         grants.allow(&intent, now_ms, at, |_, _| false)
     }

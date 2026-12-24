@@ -1,0 +1,59 @@
+# first control: 1
+TRY at=495832498692 tid=10835 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10087 comm=cat name=control-time-limit-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=495832515749 tid=10835 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 24
+TRY at=496334674147 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10085 comm=zcage-sandbox-t name=time-limit|
+RET at=496334691956 tid=6865 ret=0|
+TRY at=496502443991 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10085 comm=zcage-sandbox-t name=time-limit|
+RET at=496502457480 tid=6865 ret=0|
+TRY at=496502479544 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10085 comm=zcage-sandbox-t name=time-limit|
+RET at=496502480904 tid=6865 ret=0|
+TRY at=496502521649 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10086 comm=zcage-sandbox-t name=only-time-limit.txt|
+RET at=496502522761 tid=6865 ret=0|
+TRY at=496502528329 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10086 comm=zcage-sandbox-t name=only-time-limit.txt|
+RET at=496502529353 tid=6865 ret=0|
+TRY at=496502610660 tid=10838 uid=909561 gid=909561 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=496502612556 tid=10838 ret=0|
+TRY at=496502618724 tid=10838 uid=909561 gid=909561 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=496502619604 tid=10838 ret=0|
+TRY at=496502673149 tid=10838 uid=909561 gid=909561 group0=0 caps=0 userns=4026531837 dev=0:51 ino=2 comm=zcage-copy-writ name=source|
+RET at=496502688462 tid=10838 ret=0|
+TRY at=496502695734 tid=10838 uid=909561 gid=909561 group0=0 caps=0 userns=4026531837 dev=0:51 ino=3 comm=zcage-copy-writ name=only-time-limit.txt|
+RET at=496502696590 tid=10838 ret=0|
+TRY at=496523618029 tid=10846 uid=909562 gid=909562 group0=0 caps=1ffffffffff userns=4026532264 dev=0:51 ino=1 comm=exe name=/|
+RET at=496523628037 tid=10846 ret=0|
+TRY at=496544442521 tid=10846 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=1 comm=exe name=/|
+RET at=496544456482 tid=10846 ret=0|
+TRY at=496545158004 tid=10874 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=1 comm=exe name=/|
+RET at=496545169109 tid=10874 ret=0|
+TRY at=496549909793 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=1 comm=exe name=/|
+RET at=496549919138 tid=10877 ret=0|
+TRY at=496550445032 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=2 comm=exe name=source|
+RET at=496550453080 tid=10877 ret=0|
+TRY at=496550586675 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=2 comm=exe name=source|
+RET at=496550591147 tid=10877 ret=0|
+TRY at=496550624628 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=2 comm=exe name=source|
+RET at=496550629076 tid=10877 ret=0|
+TRY at=496551050720 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=2 comm=exe name=source|
+RET at=496551055592 tid=10877 ret=0|
+TRY at=496551087216 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=3 comm=exe name=only-time-limit.txt|
+RET at=496551094217 tid=10877 ret=0|
+TRY at=496551192539 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=2 comm=exe name=source|
+RET at=496551202428 tid=10877 ret=0|
+TRY at=496551260197 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=2 comm=exe name=source|
+RET at=496551268605 tid=10877 ret=0|
+TRY at=496551272949 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=3 comm=exe name=only-time-limit.txt|
+RET at=496551273885 tid=10877 ret=0|
+TRY at=496551312638 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=2 comm=exe name=source|
+RET at=496551320495 tid=10877 ret=0|
+TRY at=496551337983 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=3 comm=exe name=only-time-limit.txt|
+RET at=496551345303 tid=10877 ret=0|
+TRY at=496551375928 tid=10877 uid=909562 gid=909562 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=3 comm=exe name=only-time-limit.txt|
+RET at=496551383536 tid=10877 ret=0|
+# last control: 1
+TRY at=512023124831 tid=10894 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10088 comm=cat name=control-time-limit-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=512023140184 tid=10894 ret=0|
+# other opens, left out: 87
+# lines printed late: 3, within one thread: 0
+# opens after the last control without a result: 0

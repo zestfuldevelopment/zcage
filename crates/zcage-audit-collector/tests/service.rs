@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Error, Report, Store, check};
 use zcage_protocol::message::audit::{
-    Answer, Correlation, Decision, Event, Launched, Outcome, Said, Verdict, Why, encode,
+    Answer, Correlation, Decision, Event, Launched, Outcome, Redacted, Said, Verdict, Why, encode,
     read_answer,
 };
 use zcage_protocol::message::{
@@ -650,6 +650,18 @@ fn intent(helper: &mut UnixStream, n: u64, decisions: &[u128]) -> Answer {
 
 /// The same, naming `parent`.
 fn intent_of(helper: &mut UnixStream, n: u64, parent: Option<u128>, decisions: &[u128]) -> Answer {
+    intent_to_run(helper, n, parent, decisions, &["/probe"])
+}
+
+/// The same, to run `command`.
+fn intent_to_run(
+    helper: &mut UnixStream,
+    n: u64,
+    parent: Option<u128>,
+    decisions: &[u128],
+    command: &[&str],
+) -> Answer {
+    let command = command.iter().map(|a| (*a).to_owned()).collect();
     let Event::Outcome { launch, .. } = outcome(n, 0) else {
         unreachable!()
     };
@@ -661,7 +673,7 @@ fn intent_of(helper: &mut UnixStream, n: u64, parent: Option<u128>, decisions: &
         },
         profile: Label::new("explorer").unwrap(),
         decisions: decisions.to_vec(),
-        command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        command: Redacted::of(&Command::new(command).unwrap()),
     };
     tell(helper, &said(u128::from(n) << 32, n, event)).unwrap()
 }
@@ -672,6 +684,30 @@ fn started_helper(collector: &Collector) -> UnixStream {
     let started = said(1, 1, Event::SessionStarted);
     assert_eq!(tell(&mut helper, &started).unwrap(), KEPT);
     helper
+}
+
+/// SEC-AUD-006: the token is made up, and put together here.
+#[test]
+fn a_credential_on_a_command_line_is_in_no_file_of_the_store() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = started_helper(&collector);
+    let (mut mine, _) = collector.launcher(USER);
+    assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    let command = ["/probe", token.as_str(), "kept-argument"];
+    let answer = intent_to_run(&mut helper, 2, Some(0x301), &[id(USER, 2)], &command);
+    assert_eq!(answer, KEPT);
+    drop((helper, mine));
+    collector.stop();
+
+    let mut held = Vec::new();
+    for entry in fs::read_dir(folder.store()).unwrap() {
+        held.extend(fs::read(entry.unwrap().path()).unwrap());
+    }
+    let has = |text: &str| held.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(has("kept-argument"));
+    assert!(!has(&token));
 }
 
 #[test]

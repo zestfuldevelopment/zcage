@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use zcage_authorize::Others;
 use zcage_launcher::helper::{End, Output, WAITS, Waits, launch};
 use zcage_launcher::inputs::Why;
+use zcage_protocol::message::needs::{Condition, Found, State};
 use zcage_protocol::message::{
     Ask, Command, Ending, Granted, Holder, Label, Launch, Left, Limits, Reason, Reply, Rights,
     Unread, VERSION, encode_reply, read_ask, read_greeting, write_greeting,
@@ -256,6 +257,27 @@ fn an_input_that_cannot_be_sent_is_named_and_left_unfinished() {
     });
     assert!(matches!(seen.end, End::Lost { started: false }));
     assert!(!seen.announced);
+}
+
+/// SEC-PLAT-002: everything that is missing arrives, and no input was asked for.
+#[test]
+fn the_caller_gets_all_that_is_missing() {
+    let lacks = Found::NOTHING_CHECKED
+        .with(Condition::Gvisor, State::Fails(Reason::BackendMissing))
+        .with(Condition::Noswap, State::Fails(Reason::Noswap))
+        .with(Condition::OwnFiles, State::Holds);
+    let seen = with(&folder("lacks"), true, |mut h| {
+        h.ask().unwrap();
+        h.say(Reply::NotReady(lacks), &[]);
+    });
+    assert!(matches!(seen.end, End::NotReady(found) if found == lacks));
+    assert!(!seen.announced);
+    // Later it makes no sense, and then nobody knows what the helper did.
+    let seen = with(&folder("lacks"), true, |mut h| {
+        h.take_input();
+        h.say(Reply::NotReady(lacks), &[]);
+    });
+    assert!(matches!(seen.end, End::Lost { started: false }));
 }
 
 /// SEC-PLAT-006: only the helper knows why its writer stopped.

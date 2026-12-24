@@ -1,0 +1,35 @@
+# first control: 1
+TRY at=475322073419 tid=10620 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10068 comm=cat name=control-fails-late-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=475322082723 tid=10620 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 12
+TRY at=475823261920 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10066 comm=zcage-sandbox-t name=fails-late|
+RET at=475823280136 tid=6865 ret=0|
+TRY at=475985355887 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10066 comm=zcage-sandbox-t name=fails-late|
+RET at=475985358343 tid=6865 ret=0|
+TRY at=475985378592 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10066 comm=zcage-sandbox-t name=fails-late|
+RET at=475985379664 tid=6865 ret=0|
+TRY at=475985418913 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10067 comm=zcage-sandbox-t name=only-fails-late.txt|
+RET at=475985419857 tid=6865 ret=0|
+TRY at=475985425697 tid=6865 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10067 comm=zcage-sandbox-t name=only-fails-late.txt|
+RET at=475985426825 tid=6865 ret=0|
+TRY at=475985516179 tid=10623 uid=904470 gid=904470 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=475985517923 tid=10623 ret=0|
+TRY at=475985523595 tid=10623 uid=904470 gid=904470 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=475985524259 tid=10623 ret=0|
+TRY at=475985579213 tid=10623 uid=904470 gid=904470 group0=0 caps=0 userns=4026531837 dev=0:51 ino=2 comm=zcage-copy-writ name=source|
+RET at=475985580037 tid=10623 ret=0|
+TRY at=475985586613 tid=10623 uid=904470 gid=904470 group0=0 caps=0 userns=4026531837 dev=0:51 ino=3 comm=zcage-copy-writ name=only-fails-late.txt|
+RET at=475985587445 tid=10623 ret=0|
+TRY at=476001806467 tid=10631 uid=904471 gid=904471 group0=0 caps=1ffffffffff userns=4026532264 dev=0:51 ino=1 comm=exe name=/|
+RET at=476001815923 tid=10631 ret=0|
+TRY at=476021043329 tid=10634 uid=904471 gid=904471 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=1 comm=exe name=/|
+RET at=476021055313 tid=10634 ret=0|
+TRY at=476021652680 tid=10633 uid=904471 gid=904471 group0=0 caps=4001f userns=4026532264 dev=0:51 ino=1 comm=exe name=/|
+RET at=476021663392 tid=10633 ret=0|
+# last control: 1
+TRY at=476078863583 tid=10674 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10069 comm=cat name=control-fails-late-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=476078883719 tid=10674 ret=0|
+# other opens, left out: 83
+# lines printed late: 0, within one thread: 0
+# opens after the last control without a result: 0

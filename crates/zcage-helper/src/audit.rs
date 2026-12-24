@@ -17,7 +17,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use zcage_protocol::message::audit::{Event, Launched, Outcome};
+use zcage_protocol::message::audit::{Event, Launched, Outcome, Redacted};
 use zcage_protocol::message::{Label, Launch, Reason};
 
 /// The collector's socket for the helper, as its unit makes it.
@@ -126,7 +126,8 @@ impl<'a, D: Disk> Audit<'a, D> {
             launch: self.launch.clone(),
             profile: self.order.profile.clone(),
             decisions: decisions(self.order),
-            command: self.order.command.clone(),
+            // What runs gets the real arguments. The collector never does.
+            command: Redacted::of(&self.order.command),
         };
         let at = now().map_err(NotSaid::File)?;
         self.collector

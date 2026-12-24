@@ -7,10 +7,10 @@
 
 use crate::answers::Answers;
 use crate::grants::Grants;
+use crate::random;
 use crate::records::{Own, Received, Socket, admit, record, uuid};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::VecDeque;
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::num::NonZeroU64;
@@ -544,7 +544,7 @@ fn uptime() -> Duration {
 
 fn random() -> io::Result<u128> {
     let mut bytes = [0; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    random::fill(&mut bytes)?;
     Ok(u128::from_be_bytes(bytes))
 }
 

@@ -19,9 +19,17 @@ mod inputs;
 #[cfg(target_os = "linux")]
 mod machine;
 #[cfg(target_os = "linux")]
+mod network;
+#[cfg(target_os = "linux")]
+mod peers;
+#[cfg(target_os = "linux")]
 mod several;
 #[cfg(target_os = "linux")]
 mod statuses;
+#[cfg(target_os = "linux")]
+mod stores;
+#[cfg(target_os = "linux")]
+mod system;
 #[cfg(target_os = "linux")]
 mod tools;
 

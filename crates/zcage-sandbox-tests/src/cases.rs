@@ -19,7 +19,9 @@ use std::time::{Duration, Instant};
 use zcage_audit_store::check;
 use zcage_authorize::{LaunchOrder, authorize};
 use zcage_helper::audit::{LAUNCHES, SOCKET};
+use zcage_helper::evaluated::SYSTEMS;
 use zcage_helper::order::CAPS;
+use zcage_helper::preflight::Facts;
 use zcage_helper::spec::WORKLOAD;
 use zcage_launcher::helper::End;
 use zcage_launcher::inputs::{Source, Unsent, Why, send};
@@ -40,7 +42,7 @@ pub struct All {
     pub machine: Machine,
     ran: Vec<Ran>,
     /// Every launch's records, for the audit check.
-    records: Vec<Vec<Value>>,
+    pub records: Vec<Vec<Value>>,
     /// What was still there after some launch.
     pub left: Vec<String>,
 }
@@ -70,6 +72,9 @@ pub fn run_all() -> Outcome<bool> {
         [plain, checker, out] => (plain, checker, out),
         _ => return Err("it takes three arguments".to_owned()),
     };
+    crate::peers::with_a_marked_variable()?;
+    let system = crate::system::lines(&Facts::of_system("explorer"), SYSTEMS);
+    eprint!("{system}");
     let listed = parse(LIST)?;
     let mut all = new(out)?;
     all.statuses()?;
@@ -77,6 +82,10 @@ pub fn run_all() -> Outcome<bool> {
     all.tools()?;
     all.inputs()?;
     all.several()?;
+    all.stores()?;
+    all.network()?;
+    all.peers()?;
+    all.markers()?;
     all.host_side()?;
     all.denied()?;
     all.changed_files()?;
@@ -94,7 +103,7 @@ pub fn run_all() -> Outcome<bool> {
     };
     all.case("teardown.nothing-left", left);
 
-    let mut table = String::new();
+    let mut table = system;
     for case in &all.ran {
         let wanted = listed.get(case.name).unwrap_or(&"not listed");
         let (verdict, seen) = match &case.observed {
@@ -429,7 +438,7 @@ impl All {
 
     fn writer_limits(&mut self) -> Outcome<String> {
         let folder = self.folder("writer")?;
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         let input = helper.ask(order)?;
         // It has had no input yet.
@@ -460,10 +469,13 @@ impl All {
     /// Launches and wants exactly this refusal, with nothing started.
     fn refused(&mut self, asked: &Asked, reason: Reason) -> Outcome<String> {
         let ran = self.launch(asked, || ())?;
-        want(
-            matches!(ran.end, End::Refused(r) if r == reason),
-            format!("{:?} and not {}", ran.end, reason.name()),
-        )?;
+        // Of the machine's conditions it has to be the only one that fails.
+        let same = match &ran.end {
+            End::Refused(r) => *r == reason,
+            End::NotReady(found) => found.failed().map(|(_, r)| r).eq([reason]),
+            _ => false,
+        };
+        want(same, format!("{:?} and not {}", ran.end, reason.name()))?;
         nothing_started(&ran.log, &ran.records)?;
         Ok(reason.name().to_owned())
     }
@@ -650,7 +662,7 @@ impl All {
     /// Sends `stream` as the input and wants it refused.
     fn stream_refused(&mut self, stream: &[u8], reason: Reason) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         let mut input = helper.ask(order)?;
         // The writer may refuse it before it has read all of it.
@@ -771,7 +783,7 @@ impl All {
 
     fn launcher_gone(&mut self, stream: &[u8]) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         let mut input = helper.ask(order)?;
         at("the input", input.write_all(stream))?;
@@ -792,7 +804,7 @@ impl All {
     /// asked all the same refuses before it makes anything.
     fn sink_away(&mut self) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let another = authorize(&store(&folder, true, LIMITS)?, &["source"])
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         self.machine.collector("stop")?;
@@ -825,7 +837,7 @@ impl All {
     /// intent: the copies are removed again, and only records are left.
     fn sink_lost_before_intent(&mut self, stream: &[u8]) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         // The input is asked for, and nothing is said to the collector yet.
         let input = helper.ask(order)?;
@@ -928,7 +940,7 @@ impl All {
     fn traces(&mut self) -> Outcome<()> {
         let success = self.trace_success();
         let refused = self.traced("refused", |all, folder, look| {
-            let (order, _) = all.machine.order(&Asked::new(folder, &["/probe"]))?;
+            let (order, ..) = Machine::order(&Asked::new(folder, &["/probe"]))?;
             let helper = all.machine.helper(&[])?;
             let mut input = helper.ask(order)?;
             look();
@@ -1132,7 +1144,7 @@ impl All {
         folder: &Path,
         look: &mut dyn FnMut(),
     ) -> Outcome<(Helper, Result<(), Unsent>)> {
-        let (order, folders) = self.machine.order(&Asked::new(folder, &["/probe"]))?;
+        let (order, folders) = Machine::order(&Asked::new(folder, &["/probe"]))?;
         let names: Vec<_> = order.granted.iter().map(|g| g.input.clone()).collect();
         let helper = self.machine.helper(&[])?;
         let mut to = Sender::new(helper.ask(order)?);

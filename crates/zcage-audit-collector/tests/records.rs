@@ -15,8 +15,8 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 use zcage_audit_collector::records::{Own, Received, Socket, record};
 use zcage_protocol::message::audit::{
-    Answer, Correlation, Decision, Denial, Event, Launched, Outcome, Refusal, Refused, Said,
-    Verdict, Why, encode, encode_answer, read, read_answer,
+    Answer, Correlation, Decision, Denial, Event, Launched, Outcome, Redacted, Refusal, Refused,
+    Said, Verdict, Why, encode, encode_answer, read, read_answer,
 };
 use zcage_protocol::message::{Command, Holder, Label, Rights};
 
@@ -85,7 +85,7 @@ fn intent(decisions: Vec<u128>) -> Event {
         launch: launch(),
         profile: label("explorer"),
         decisions,
-        command: Command::new(arguments.to_vec()).unwrap(),
+        command: Redacted::of(&Command::new(arguments.to_vec()).unwrap()),
     }
 }
 
@@ -333,6 +333,40 @@ fn from<'a>(sender: u32, host: &'a Label) -> Received<'a> {
         host,
         arch: "x86_64",
     }
+}
+
+/// SEC-AUD-006: what the helper withheld stays withheld, in the schema's form.
+#[test]
+fn a_withheld_argument_keeps_its_place_and_nothing_else() {
+    let arguments = ["/probe", "--token", "made-up-value", "kept"].map(String::from);
+    let Event::Intent {
+        launch,
+        profile,
+        decisions,
+        ..
+    } = intent(vec![DECIDED])
+    else {
+        unreachable!()
+    };
+    let command = Command::new(arguments.to_vec()).unwrap();
+    let event = Event::Intent {
+        launch,
+        profile,
+        decisions,
+        command: Redacted::of(&command),
+    };
+    let sent = said(INTENT, 2, 2, event);
+    let message = encode(&sent).unwrap();
+    assert!(!message.windows(13).any(|part| part == b"made-up-value"));
+    assert_eq!(read(&mut &message[..]).unwrap(), sent);
+
+    let host = label("host");
+    let built = record(&sent, &from(0, &host)).unwrap();
+    let vector = &built["body"]["arguments"]["value"]["vector"];
+    let withheld = json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" });
+    assert_eq!(vector[2], withheld);
+    assert_eq!(vector[3], json!({ "encoding": "utf8", "data": "kept" }));
+    assert!(!built.to_string().contains("made-up-value"));
 }
 
 fn fixture(name: &str) -> Value {
@@ -843,7 +877,7 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
             },
             profile: label("explorer"),
             decisions: vec![DECIDED],
-            command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+            command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
         },
         // It names itself.
         refused(refusal(Refused::OrderRefused { after: 1 })),
@@ -859,7 +893,7 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
             },
             profile: label("explorer"),
             decisions: vec![DECIDED],
-            command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+            command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
         },
     ];
     for event in wrong {

@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::AtomicBool;
 use zcage_protocol::message::Unread;
 use zcage_protocol::message::audit::{
-    Checked, Connection, Found, LISTED_MAX, Listed, Refusal, Refused, Standing, State,
+    Checked, Connection, Found, LISTED_MAX, Listed, Redacted, Refusal, Refused, Standing, State,
     encode_check, encode_question, read_checked, read_reply,
 };
 
@@ -111,7 +111,7 @@ fn intended(user: u32, decision: u128) -> Event {
         launch: launched(user),
         profile: Label::new("explorer").unwrap(),
         decisions: vec![decision],
-        command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
     }
 }
 
@@ -735,6 +735,69 @@ fn a_reader_that_stops_reading_holds_up_no_write() {
     assert!(slowest < limits.message / 2, "{slowest:?}");
     drop(deaf);
     collector.stop();
+}
+
+/// SEC-AUD-004: one connection asks again as soon as it has a reply, and a
+/// writer is served meanwhile. This notices a collector that does not let a
+/// writer in between two questions, or that pauses after an answered one. Its
+/// bounds are wide, so it shows no more than that.
+#[test]
+fn answered_questions_on_one_connection_hold_up_no_write() {
+    const ENOUGH: usize = 20;
+    const WITHIN: Duration = Duration::from_secs(20);
+    let folder = Folder::new();
+    // A pause this long after each answer leaves no time for enough of them.
+    let limits = Limits {
+        refused: Duration::from_secs(2),
+        ..roomy()
+    };
+    let collector = try_start(&folder, limits).unwrap();
+    let mut helper = Producer::start(&collector, ROOT, 1);
+    for run in 0..LISTED_MAX as u64 {
+        Producer::start(&collector, USER, run);
+    }
+    let mut asker = collector.asker(USER);
+    let done = AtomicBool::new(false);
+    let answered = std::sync::atomic::AtomicUsize::new(0);
+    let begun = Instant::now();
+    let (slowest, written) = thread::scope(|scope| {
+        let (done, answered) = (&done, &answered);
+        let (asked, first) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            while !done.load(Ordering::SeqCst) && begun.elapsed() < WITHIN {
+                asker.check().unwrap().unwrap();
+                if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    asked.send(()).unwrap();
+                }
+            }
+        });
+        // The writer begins when the questions have.
+        first
+            .recv_timeout(WITHIN)
+            .expect("no question was answered");
+        let (mut slowest, mut written) = (Duration::ZERO, 0);
+        // Until both sides have done their part.
+        while (written < ENOUGH || answered.load(Ordering::SeqCst) <= ENOUGH)
+            && begun.elapsed() < WITHIN
+        {
+            written += 1;
+            let at = Instant::now();
+            helper.keep(written as u64 + 1, exited(USER, 0x55, 0));
+            slowest = slowest.max(at.elapsed());
+            thread::sleep(Duration::from_millis(20));
+        }
+        done.store(true, Ordering::SeqCst);
+        (slowest, written)
+    });
+    let answered = answered.into_inner();
+    assert!(
+        written >= ENOUGH && answered > ENOUGH,
+        "only {written} records and {answered} answers within {WITHIN:?}"
+    );
+    assert!(slowest < limits.message, "{slowest:?}");
+    collector.stop();
+    // An answered question writes nothing. Only a refused read is recorded.
+    assert!(reads(&folder).is_empty());
 }
 
 /// Asks for a request that there is none of, and takes whatever comes of it, or

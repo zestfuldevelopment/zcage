@@ -17,13 +17,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Store as AuditStore, check};
 use zcage_authorize::{
-    Asked, LaunchOrder, Profile, Refusal, Resource, SomeLimits, Store, authorize, authorize_as,
+    Asked, BACKEND, LaunchOrder, Profile, Refusal, Resource, SomeLimits, Store, authorize,
+    authorize_as,
 };
 use zcage_launcher::order;
 use zcage_launcher::records::{NotRecorded, Records, SOCKET, Stopped};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
-    Answer, Connection, Event, Launched, Said, Why, encode_answer,
+    Answer, Connection, Event, Launched, Redacted, Said, Why, encode_answer,
 };
 use zcage_protocol::message::{Command, Label, read_greeting, write_greeting};
 
@@ -124,6 +125,17 @@ impl Ground {
         write: &[&str],
         required: &[&str],
     ) -> Store {
+        self.store_with(BACKEND, folders, allowed, write, required)
+    }
+
+    fn store_with(
+        &self,
+        backend: &str,
+        folders: [&str; 2],
+        allowed: &[&str],
+        write: &[&str],
+        required: &[&str],
+    ) -> Store {
         let mut resources = Vec::new();
         let mut rules = Vec::new();
         for (key, name) in (7..).zip(["source", "notes"]) {
@@ -162,6 +174,7 @@ impl Ground {
                 false => RightSet::none().with(Right::Read).with(Right::Write),
             },
             required: required.iter().map(|r| (*r).to_owned()).collect(),
+            backend: backend.to_owned(),
             limits: zcage_protocol::message::Limits {
                 cpu_thousandths: 1000,
                 memory_bytes: 1 << 28,
@@ -242,7 +255,7 @@ fn the_collector_takes_an_intent_for_the_decision_that_the_launcher_recorded() {
         },
         profile: launch.profile.clone(),
         decisions: vec![granted.event_id],
-        command: launch.command.clone(),
+        command: Redacted::of(&launch.command),
     };
     assert_eq!(helper.tell(&said(2, 2, intent)).unwrap(), Answer::Kept);
     records.close().unwrap();
@@ -287,7 +300,7 @@ fn the_collector_takes_an_intent_for_the_decisions_of_two_inputs() {
         },
         profile: launch.profile.clone(),
         decisions: granted.iter().map(|g| g.event_id).collect(),
-        command: launch.command.clone(),
+        command: Redacted::of(&launch.command),
     };
     assert_eq!(helper.tell(&said(2, 2, intent)).unwrap(), Answer::Kept);
     records.close().unwrap();
@@ -451,6 +464,29 @@ fn a_profile_that_this_version_cannot_enforce_is_recorded_with_what_is_missing()
     assert_eq!(stored[1]["body"]["profile"]["value"], "builder");
     let said = &stored[1]["body"]["unmet"];
     assert_eq!(*said.get("value").unwrap_or(said), Value::from(unmet));
+}
+
+/// SEC-ISO-001: whether the launcher asked for an order or not, the record says the same.
+#[test]
+fn a_profile_with_another_backend_is_recorded_as_unsupported() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    let store = ground.store_with("runc", ["source", "notes"], &["source"], &[], &[]);
+    let unmet = order::unsupported(&store);
+    assert_eq!(unmet, ["gvisor_backend"]);
+    let refusal = authorize(&store, &["source"]).unwrap_err();
+    records.refused(&refusal, "explorer").unwrap();
+    records.unsupported("explorer", unmet.clone()).unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    let refused = "launch.refused profile_unsupported";
+    assert_eq!(told(&stored), [STARTED, refused, refused]);
+    for record in &stored[1..] {
+        let said = &record["body"]["unmet"];
+        let said = said.get("value").unwrap_or(said);
+        assert_eq!(*said, Value::from(unmet.clone()));
+    }
 }
 
 /// SEC-POL-004: a mistake in the owner's store, so no decision is recorded, and the

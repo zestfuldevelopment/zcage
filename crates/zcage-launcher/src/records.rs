@@ -228,6 +228,10 @@ impl Records {
                     None,
                 )))
             }
+            NoOrder::Backend(_) => {
+                let unmet = vec![crate::order::GVISOR.to_owned()];
+                Ok(Some((Refused::ProfileUnsupported { unmet }, None)))
+            }
             NoOrder::NoId => unmet("fresh_id", last()),
             NoOrder::TooManyInputs(_) | NoOrder::TooManyRequired(_) => {
                 unmet("inputs_within_limit", None)

@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_authorize::{Others, Profile, Resource, Store, authorize};
+use zcage_authorize::{
+    BACKEND, LaunchOrder, Others, Profile, Resource, Store, authorize, authorize_as,
+};
 use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
 use zcage_launcher::records::{NotRecorded, Records};
@@ -31,6 +33,8 @@ pub type Outcome<T> = Result<T, String>;
 
 pub const INSTALLED: &str = "/opt/zcage";
 const HELPER: &str = zcage_helper::units::PROGRAM;
+/// The helper with one change, in a folder of the tests' own.
+pub const FOR_TESTS: &str = "/opt/zcage-tests/zcage-helper-for-tests";
 /// Only root can change this folder, as the helper asks.
 pub const MEETING: &str = "/run/zcage-tests";
 const GROUPS: &str = "/sys/fs/cgroup/zcage";
@@ -71,6 +75,8 @@ pub struct Machine {
     pub out: PathBuf,
     /// Changes in how the helper asks for the status (`task::Trial`).
     pub trial: Vec<&'static str>,
+    /// Starts the tests' own helper, and not the installed one.
+    pub instead: Option<Instead>,
     count: u32,
 }
 
@@ -109,8 +115,18 @@ pub fn launchers() -> Result<Records, NotRecorded> {
     Records::new(PathBuf::from(zcage_launcher::records::SOCKET), RECORD)
 }
 
+/// See `zcage-helper-for-tests`.
+#[derive(Clone)]
+pub struct Instead {
+    pub word: &'static str,
+    /// More variables for it, as `NAME=value`.
+    pub variables: Vec<String>,
+}
+
 /// What one launch left behind.
 pub struct Ran {
+    /// What the helper was asked for.
+    pub order: Launch,
     pub end: End,
     pub stdout: String,
     pub stderr: String,
@@ -141,6 +157,7 @@ impl Machine {
             base,
             out,
             trial: Vec::new(),
+            instead: None,
             count: 0,
         };
         machine.root(["install", "-d", "-m", "0755", MEETING])?;
@@ -153,8 +170,19 @@ impl Machine {
             base: self.base.clone(),
             out: self.out.clone(),
             trial: Vec::new(),
+            instead: None,
             count: 0,
         }
+    }
+
+    /// Two more for the same machine, for launches at the same time. Their files have
+    /// numbers that no other launch has.
+    pub fn two(&mut self) -> [Machine; 2] {
+        self.count += 1;
+        [1000, 2000].map(|from| Machine {
+            count: self.count + from,
+            ..self.another()
+        })
     }
 
     /// A command that will run as root. It is written down first.
@@ -168,10 +196,9 @@ impl Machine {
             "the log",
             OpenOptions::new().create(true).append(true).open(log),
         )?;
-        at(
-            "the log",
-            writeln!(log, "{}", line.display().to_string().replace('\n', "\\n")),
-        )?;
+        // In one piece, because two launches may write at the same time.
+        let line = line.display().to_string().replace('\n', "\\n") + "\n";
+        at("the log", log.write_all(line.as_bytes()))?;
         Ok(command)
     }
 
@@ -257,8 +284,14 @@ impl Machine {
         let log = self.out.join(format!("helper-{}.txt", self.count));
         let [hosted, actions] = hosted();
         let mut words = before.to_vec();
-        words.extend(["env", "-i", &hosted, &actions, HELPER, &socket]);
-        words.extend(&self.trial);
+        words.extend(["env", "-i", &hosted, &actions]);
+        if let Some(instead) = &self.instead {
+            words.extend(instead.variables.iter().map(String::as_str));
+            words.extend([FOR_TESTS, instead.word, &socket]);
+        } else {
+            words.extend([HELPER, &socket]);
+            words.extend(&self.trial);
+        }
         let mut command = self.as_root(words)?;
         let file = at("the helper's log", File::create(&log))?;
         command
@@ -291,22 +324,30 @@ impl Machine {
     /// `several` says, changed by `change` afterwards. The core decided everything that
     /// `change` leaves. With it come the folder of each input and the resources that
     /// must not lie in it.
-    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
+    pub fn order(asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
+        // As the launcher does: the decision is with the collector before the
+        // helper is asked for anything.
+        Machine::order_after(asked, |order| {
+            let mut ours = launchers()?;
+            let ids = ours.ordered(order)?;
+            ours.close()?;
+            Ok(ids)
+        })
+    }
+
+    /// As `order`, with another way to record it, which gives the decisions' IDs.
+    pub fn order_after(
+        asked: &Asked,
+        record: impl FnOnce(&LaunchOrder) -> Result<Vec<u128>, NotRecorded>,
+    ) -> Outcome<(Launch, Vec<(File, Others)>)> {
         let order = match asked.several {
-            Some((store, inputs)) => authorize(store, inputs),
+            Some((store, wanted)) => authorize_as(store, &wanted).0,
             None => authorize(&store(asked.folder, true, asked.limits)?, &["source"]),
         };
         let order = order.map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
         let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
-        // As the launcher does: the decision is with the collector before the
-        // helper is asked for anything.
-        let mut ours = launchers().map_err(|why| format!("the launcher: {why:?}"))?;
-        let recorded = ours.ordered(&order).and_then(|ids| {
-            ours.close()?;
-            Ok(ids)
-        });
-        let ids = recorded.map_err(|why| format!("not recorded: {why:?}"))?;
+        let ids = record(&order).map_err(|why| format!("not recorded: {why:?}"))?;
         let mut asks =
             message(&order, &ids, command).map_err(|why| format!("not asked: {why:?}"))?;
         (asked.change)(&mut asks);
@@ -334,7 +375,7 @@ impl Machine {
         running: impl FnOnce() + Send,
     ) -> Outcome<Ran> {
         // First, because the helper waits only a short time for a greeting.
-        let (order, folders) = self.order(asked)?;
+        let (order, folders) = Machine::order(asked)?;
         let folders: Vec<_> = folders.iter().map(|(f, o)| (f.as_fd(), o)).collect();
         let helper = self.helper(asked.before)?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -346,6 +387,7 @@ impl Machine {
             stderr: &mut stderr,
         };
         let stream = at("the socket", helper.stream.try_clone())?;
+        let sent = order.clone();
         let Told {
             end,
             left,
@@ -363,6 +405,7 @@ impl Machine {
             format!("{end:?}, and it was told {left:?} is left"),
         )?;
         let ran = Ran {
+            order: sent,
             end,
             stdout: String::from_utf8_lossy(&stdout).into_owned(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
@@ -497,8 +540,8 @@ pub struct Asked<'a> {
     pub before: &'a [&'a str],
     /// What the launcher is to be told is left.
     pub left: Left,
-    /// Asks this store for these inputs, and not for `folder`.
-    pub several: Option<(&'a Store, &'a [&'a str])>,
+    /// Asks this store for this, and not for `folder`.
+    pub several: Option<(&'a Store, zcage_authorize::Asked<'a>)>,
     pub change: fn(&mut Launch),
     /// Done after the folder was authorized and before anything in it is read.
     pub meanwhile: &'a dyn Fn() -> Outcome<()>,
@@ -553,6 +596,7 @@ pub fn store(folder: &Path, allowed: bool, limits: Limits) -> Outcome<Store> {
         lifetime: Duration::from_secs(300),
         rights: RightSet::none().with(Right::Read),
         required: vec!["source".to_owned()],
+        backend: BACKEND.to_owned(),
         limits,
     };
     Ok(Store::fixture(policy.into_bytes(), profile, resources))
@@ -635,13 +679,15 @@ fn finish(child: &mut Child) -> Outcome<Option<i32>> {
     }
 }
 
+/// The control group of each task that runs.
+pub fn groups() -> Outcome<Vec<PathBuf>> {
+    let all = at("the control groups", fs::read_dir(GROUPS))?.flatten();
+    Ok(all.map(|e| e.path()).filter(|p| p.is_dir()).collect())
+}
+
 /// The control group `part` of the one task that runs.
 pub fn group(part: &str) -> Outcome<PathBuf> {
-    let tasks: Vec<PathBuf> = at("the control groups", fs::read_dir(GROUPS))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
+    let tasks = groups()?;
     let [only] = &tasks[..] else {
         return Err(format!("{} tasks", tasks.len()));
     };
@@ -702,10 +748,15 @@ impl<F: FnOnce()> Write for Watched<'_, F> {
     }
 }
 
-/// Every process in the sandbox's group, with every thread of it. The list has to
-/// be the same before and after, or it is read again.
+/// Every process in the group of the only sandbox.
 pub fn processes() -> Outcome<Vec<Process>> {
-    let list = group("sandbox")?.join("cgroup.procs");
+    processes_in(&group("sandbox")?)
+}
+
+/// Every process in `group`, with every thread of it. The list has to be the same
+/// before and after, or it is read again.
+pub fn processes_in(group: &Path) -> Outcome<Vec<Process>> {
+    let list = group.join("cgroup.procs");
     let mut why = String::new();
     for _ in 0..50 {
         let before = at("the processes", fs::read_to_string(&list))?;
@@ -811,6 +862,13 @@ pub fn hosted() -> [String; 2] {
         let value = std::env::var(name).unwrap_or_default();
         format!("{name}={value}")
     })
+}
+
+pub fn fresh_id() -> Outcome<u128> {
+    let mut bytes = [0u8; 16];
+    let read = |mut f: File| io::Read::read_exact(&mut f, &mut bytes);
+    at("an ID", File::open("/dev/urandom").and_then(read))?;
+    Ok(u128::from_ne_bytes(bytes))
 }
 
 #[cfg(test)]

@@ -1,0 +1,397 @@
+//! Protected evidence (SEC-AUD-006): a folder of keys, and a folder of files,
+//! one for each piece of evidence, each encrypted and bound to its record. The
+//! formats and the reasons for them are in
+//! [the design](../../../docs/design/zb-m1-evidence.md).
+//!
+//! **The service does not use this yet.**
+
+use crate::random;
+use chacha20poly1305::aead::{Aead, Payload};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
+use rustix::fs::OFlags;
+use sha2::{Digest, Sha256};
+use std::fmt;
+use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use zeroize::Zeroizing;
+
+/// The most bytes of content in one file.
+pub const CONTENT_MAX: usize = 1 << 20;
+
+const LABEL: &[u8; 16] = b"zcage.evidence/1";
+const KEY_MAGIC: &[u8; 8] = b"zcagekey";
+const FILE_MAGIC: &[u8; 8] = b"zcageevd";
+const FORMAT: u32 = 1;
+/// Magic, format, ID, key and sum.
+const KEY_FILE: usize = 8 + 4 + 16 + 32 + 32;
+/// Magic, format, key ID and nonce. The encrypted content and its tag follow.
+const HEADER: usize = 8 + 4 + 16 + 24;
+const TAG: usize = 16;
+/// The file that names the key for new evidence.
+const CURRENT: &str = "current";
+
+#[derive(Debug)]
+pub enum Error {
+    /// There is no such folder or file.
+    Missing,
+    /// It is there and cannot be used.
+    Unusable(&'static str),
+    Io(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Missing => f.write_str("it is missing"),
+            Error::Unusable(why) => f.write_str(why),
+            Error::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Error {
+        match e.kind() {
+            io::ErrorKind::NotFound => Error::Missing,
+            _ => Error::Io(e),
+        }
+    }
+}
+
+/// What a file is bound to. **All of it comes from the audit record**, so a file
+/// that was moved to another record, store or user does not open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bound {
+    pub store: u128,
+    pub evidence: u128,
+    /// The event ID of the intent.
+    pub intent: u128,
+    /// The launch's user, as the record names it. It is not the sender of the
+    /// record, which is root for every intent.
+    pub user: u32,
+}
+
+impl Bound {
+    /// The authenticated data. Each part has a fixed length.
+    fn data(&self, key: u128) -> Vec<u8> {
+        [
+            &LABEL[..],
+            &self.store.to_be_bytes(),
+            &self.evidence.to_be_bytes(),
+            &self.intent.to_be_bytes(),
+            &self.user.to_be_bytes(),
+            &key.to_be_bytes(),
+        ]
+        .concat()
+    }
+}
+
+/// One key. It is wiped when it is dropped.
+pub struct Key {
+    id: u128,
+    bytes: Zeroizing<[u8; 32]>,
+}
+
+impl fmt::Debug for Key {
+    /// The ID and never the key.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Key({:032x})", self.id)
+    }
+}
+
+impl Key {
+    pub fn id(&self) -> u128 {
+        self.id
+    }
+
+    fn cipher(&self) -> Result<XChaCha20Poly1305, Error> {
+        XChaCha20Poly1305::new_from_slice(&self.bytes[..])
+            .map_err(|_| Error::Unusable("the key has the wrong length"))
+    }
+
+    /// A file that holds `content`, encrypted with a new nonce.
+    pub fn seal(&self, bound: &Bound, content: &[u8]) -> Result<Vec<u8>, Error> {
+        if content.len() > CONTENT_MAX {
+            return Err(Error::Unusable("the content is too long"));
+        }
+        let mut nonce = [0; 24];
+        random::fill(&mut nonce)?;
+        let payload = Payload {
+            msg: content,
+            aad: &bound.data(self.id),
+        };
+        let sealed = self
+            .cipher()?
+            .encrypt(&XNonce::from(nonce), payload)
+            .map_err(|_| Error::Unusable("the content could not be encrypted"))?;
+        Ok([
+            &FILE_MAGIC[..],
+            &FORMAT.to_be_bytes(),
+            &self.id.to_be_bytes(),
+            &nonce,
+            &sealed,
+        ]
+        .concat())
+    }
+}
+
+/// The folder of keys. Nothing is read until it is used, so a change needs no
+/// restart, and the loss of one key leaves the others usable.
+#[derive(Clone, Debug)]
+pub struct Keys {
+    folder: PathBuf,
+}
+
+impl Keys {
+    pub fn at(folder: &Path) -> Keys {
+        Keys {
+            folder: folder.to_owned(),
+        }
+    }
+
+    /// Makes the folder, which must be absent or empty, and the first key. Only
+    /// an installation does this.
+    pub fn init(folder: &Path) -> Result<Keys, Error> {
+        make_folder(folder)?;
+        let keys = Keys::at(folder);
+        keys.new_key()?;
+        Ok(keys)
+    }
+
+    /// Writes a new key and then names it as the current one. Whoever reads
+    /// meanwhile finds the old name or the new one, each with its key. Old keys
+    /// stay. A folder that is missing is made.
+    pub fn new_key(&self) -> Result<u128, Error> {
+        if matches!(private_folder(&self.folder), Err(Error::Missing)) {
+            make_folder(&self.folder)?;
+        }
+        private_folder(&self.folder)?;
+        let mut id = [0; 16];
+        random::fill(&mut id)?;
+        let mut bytes = Zeroizing::new([0; 32]);
+        random::fill(&mut bytes[..])?;
+        let id = u128::from_be_bytes(id);
+        let mut content = Zeroizing::new(Vec::with_capacity(KEY_FILE));
+        content.extend_from_slice(KEY_MAGIC);
+        content.extend_from_slice(&FORMAT.to_be_bytes());
+        content.extend_from_slice(&id.to_be_bytes());
+        content.extend_from_slice(&bytes[..]);
+        let sum = Sha256::digest(&content[..]);
+        content.extend_from_slice(&sum);
+        put(&self.folder, &key_name(id), &content, Over::Never)?;
+        let current = format!("{id:032x}\n");
+        put(&self.folder, CURRENT, current.as_bytes(), Over::Replace)?;
+        Ok(id)
+    }
+
+    /// The key for new evidence.
+    pub fn current(&self) -> Result<Key, Error> {
+        private_folder(&self.folder)?;
+        let name = private_file(&self.folder.join(CURRENT), 33)?;
+        let id = std::str::from_utf8(&name)
+            .ok()
+            .and_then(|text| text.strip_suffix('\n'))
+            .filter(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u128::from_str_radix(hex, 16).ok());
+        self.get(id.ok_or(Error::Unusable("`current` names no key"))?)
+    }
+
+    pub fn get(&self, id: u128) -> Result<Key, Error> {
+        private_folder(&self.folder)?;
+        let content = private_file(&self.folder.join(key_name(id)), KEY_FILE)?;
+        let damaged = Error::Unusable("the key file is damaged or of another format");
+        if content.len() != KEY_FILE {
+            return Err(damaged);
+        }
+        let (held, sum) = content.split_at(KEY_FILE - 32);
+        let head = [&KEY_MAGIC[..], &FORMAT.to_be_bytes(), &id.to_be_bytes()].concat();
+        if Sha256::digest(held)[..] != *sum || held[..head.len()] != head {
+            return Err(damaged);
+        }
+        let mut bytes = Zeroizing::new([0; 32]);
+        bytes.copy_from_slice(&held[head.len()..]);
+        Ok(Key { id, bytes })
+    }
+
+    /// The content of a file, if it is bound to `bound`. The file says which
+    /// key to read, and that is authenticated too.
+    pub fn open(&self, bound: &Bound, file: &[u8]) -> Result<Vec<u8>, Error> {
+        let damaged = || Error::Unusable("the file is damaged, moved or of another format");
+        if file.len() < HEADER + TAG || file.len() > HEADER + CONTENT_MAX + TAG {
+            return Err(damaged());
+        }
+        let (header, sealed) = file.split_at(HEADER);
+        let start = [&FILE_MAGIC[..], &FORMAT.to_be_bytes()].concat();
+        if header[..start.len()] != start {
+            return Err(damaged());
+        }
+        let (id, nonce) = header[start.len()..].split_at(16);
+        let id = u128::from_be_bytes(id.try_into().map_err(|_| damaged())?);
+        let nonce: [u8; 24] = nonce.try_into().map_err(|_| damaged())?;
+        let payload = Payload {
+            msg: sealed,
+            aad: &bound.data(id),
+        };
+        let cipher = self.get(id)?.cipher()?;
+        cipher
+            .decrypt(&XNonce::from(nonce), payload)
+            .map_err(|_| damaged())
+    }
+}
+
+/// The folder of evidence files, each under its evidence ID.
+#[derive(Clone, Debug)]
+pub struct Files {
+    folder: PathBuf,
+}
+
+impl Files {
+    pub fn at(folder: &Path) -> Files {
+        Files {
+            folder: folder.to_owned(),
+        }
+    }
+
+    /// Makes the folder, which must be absent or empty.
+    pub fn init(folder: &Path) -> Result<Files, Error> {
+        make_folder(folder)?;
+        Ok(Files::at(folder))
+    }
+
+    /// Writes a file whole and syncs it before it gets its name. An ID that has
+    /// a file is refused.
+    pub fn write(&self, evidence: u128, content: &[u8]) -> Result<(), Error> {
+        private_folder(&self.folder)?;
+        put(
+            &self.folder,
+            &format!("{evidence:032x}"),
+            content,
+            Over::Never,
+        )
+    }
+
+    pub fn read(&self, evidence: u128) -> Result<Vec<u8>, Error> {
+        private_folder(&self.folder)?;
+        let path = self.folder.join(format!("{evidence:032x}"));
+        let content = private_file(&path, HEADER + CONTENT_MAX + TAG)?;
+        Ok(content.to_vec())
+    }
+}
+
+fn key_name(id: u128) -> String {
+    format!("key-{id:032x}")
+}
+
+/// Whether `folder` holds nothing, or is not there. An installation asks this
+/// of all its folders before it makes any.
+pub fn unused(folder: &Path) -> Result<bool, Error> {
+    match fs::read_dir(folder) {
+        Ok(mut held) => Ok(held.next().is_none()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn make_folder(folder: &Path) -> Result<(), Error> {
+    if !unused(folder)? {
+        return Err(Error::Unusable("the folder is not empty"));
+    }
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Ok(()) => {
+            let parent = folder.parent().filter(|p| !p.as_os_str().is_empty());
+            File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            fs::set_permissions(folder, Permissions::from_mode(0o700))?;
+        }
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+/// Whether only this user can reach what is in `folder`.
+fn private_folder(folder: &Path) -> Result<(), Error> {
+    let found = fs::symlink_metadata(folder)?;
+    if !found.is_dir() {
+        return Err(Error::Unusable("it is not a folder"));
+    }
+    only_ours(&found)
+}
+
+fn only_ours(found: &fs::Metadata) -> Result<(), Error> {
+    if found.uid() != rustix::process::geteuid().as_raw() {
+        return Err(Error::Unusable("it belongs to another user"));
+    }
+    if found.mode() & 0o077 != 0 {
+        return Err(Error::Unusable("it is open to others"));
+    }
+    Ok(())
+}
+
+/// The content of a file that only this user can reach, of at most `most`
+/// bytes. A link is not followed.
+fn private_file(path: &Path, most: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let follow_no_link = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(follow_no_link.bits().cast_signed())
+        .open(path)?;
+    let found = file.metadata()?;
+    if !found.is_file() {
+        return Err(Error::Unusable("it is not a file"));
+    }
+    only_ours(&found)?;
+    // One more than is allowed, to see that there is no more.
+    let limit = most as u64 + 1;
+    let mut content = Zeroizing::new(Vec::with_capacity(found.len().min(limit) as usize));
+    file.take(limit).read_to_end(&mut content)?;
+    if content.len() > most {
+        return Err(Error::Unusable("it is too long"));
+    }
+    Ok(content)
+}
+
+/// Whether [`put`] may give a name that is taken.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Over {
+    Never,
+    Replace,
+}
+
+/// Writes `content` under a temporary name, syncs it, gives it `name` and syncs
+/// the folder. So nobody finds a part of it under `name`.
+///
+/// One writes to a folder at a time, so that nobody removes or renames what
+/// another is still writing. The lock ends with its holder, so what a crash
+/// left under the temporary name is written over.
+fn put(folder: &Path, name: &str, content: &[u8], over: Over) -> Result<(), Error> {
+    let held = File::open(folder)?;
+    held.lock()?;
+    let path = folder.join(name);
+    if over == Over::Never && fs::symlink_metadata(&path).is_ok() {
+        return Err(Error::Unusable("the name is taken"));
+    }
+    let new = folder.join(format!("{name}.new"));
+    match fs::remove_file(&new) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o400)
+        .open(&new)?;
+    let written = file
+        .set_permissions(Permissions::from_mode(0o400))
+        .and_then(|()| file.write_all(content))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&new, &path));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&new);
+        return Err(e.into());
+    }
+    held.sync_all()?;
+    Ok(())
+}

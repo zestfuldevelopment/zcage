@@ -7,9 +7,13 @@
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
-#[cfg(unix)]
 mod answers;
+#[cfg(unix)]
+pub mod evidence;
+#[cfg(unix)]
 mod grants;
+#[cfg(unix)]
+mod random;
 pub mod records;
 #[cfg(unix)]
 pub mod service;

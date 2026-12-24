@@ -2,8 +2,11 @@
 //!
 //! ```text
 //! zcage-audit-collector <store folder> <helper's socket> <launcher's socket>
-//! zcage-audit-collector init <store folder>
+//! zcage-audit-collector init <store folder> <evidence folder> <key folder>
+//! zcage-audit-collector new-key <key folder>
 //! ```
+//!
+//! The service does not use evidence or keys yet.
 //!
 //! It runs until SIGTERM or SIGINT, or until the store takes nothing more. A
 //! store that is missing or not understood is left as it is, and every message
@@ -24,6 +27,7 @@ mod program {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
+    use zcage_audit_collector::evidence::{Files, Keys, unused};
     use zcage_audit_collector::service::{Limits, start, user_of};
     use zcage_audit_store::Store;
     use zcage_protocol::message::Label;
@@ -34,14 +38,33 @@ mod program {
             return Err("the collector does not run as root".into());
         }
         match arguments {
-            [word, store] if word == "init" => {
-                Store::init(Path::new(store)).map_err(|e| format!("the store: {e}"))
+            [word, store, evidence, keys] if word == "init" => {
+                init(store.as_ref(), evidence.as_ref(), keys.as_ref())
+            }
+            [word, keys] if word == "new-key" => {
+                let made = Keys::at(Path::new(keys)).new_key();
+                made.map(drop).map_err(|e| format!("the keys: {e}"))
             }
             [store, helper, launcher] => serve(store.as_ref(), helper.as_ref(), launcher.as_ref()),
-            _ => Err(
-                "arguments: <store> <helper's socket> <launcher's socket>, or: init <store>".into(),
-            ),
+            _ => Err("arguments: <store> <helper's socket> <launcher's socket>, \
+                      or: init <store> <evidence> <keys>, or: new-key <keys>"
+                .into()),
         }
+    }
+
+    /// Makes the three folders of an installation. **A key is made only with a
+    /// new store**: over one that is there, evidence would become unreadable
+    /// without anybody asking for that.
+    fn init(store: &Path, evidence: &Path, keys: &Path) -> Result<(), String> {
+        for folder in [store, evidence, keys] {
+            if !unused(folder).map_err(|e| format!("{folder:?}: {e}"))? {
+                return Err(format!("{folder:?} is not empty"));
+            }
+        }
+        Store::init(store).map_err(|e| format!("the store: {e}"))?;
+        Files::init(evidence).map_err(|e| format!("the evidence: {e}"))?;
+        Keys::init(keys).map_err(|e| format!("the keys: {e}"))?;
+        Ok(())
     }
 
     fn serve(store: &Path, helper: &Path, launcher: &Path) -> Result<(), String> {

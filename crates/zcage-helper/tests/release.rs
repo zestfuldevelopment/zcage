@@ -8,7 +8,8 @@ use common::folder;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use zcage_helper::release::{GVISOR_FILES, check, only_root_can_replace};
+use zcage_artifacts::{Artifact, Cpu, List, Publisher, State};
+use zcage_helper::release::{check, check_artifact, only_root_can_replace};
 use zcage_protocol::message::Reason;
 
 /// `sha256sum` of "abc" and of nothing.
@@ -119,12 +120,96 @@ fn only_a_place_that_is_roots_all_the_way_up_counts() {
     );
 }
 
-#[test]
-fn the_pinned_list_names_runsc_and_its_companions() {
-    assert_eq!(GVISOR_FILES.len(), 9);
-    for name in ["runsc", "gvisor-bin/gvisor_sentry"] {
-        assert!(GVISOR_FILES.iter().any(|f| f.0 == name), "{name}");
+const X: &str = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+const Y: &str = "a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa";
+const Z: &str = "594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06";
+const OTHER_CPU: Cpu = match Cpu::HERE {
+    Cpu::Arm64 => Cpu::X86_64,
+    Cpu::X86_64 => Cpu::Arm64,
+};
+
+const fn made_up(
+    version: &'static str,
+    cpu: Cpu,
+    state: State,
+    files: &'static [(&'static str, &'static str)],
+) -> Artifact {
+    Artifact {
+        name: "gvisor",
+        version,
+        cpu,
+        publisher: "nobody",
+        state,
+        archive: ("https://example.org/archive", ABC),
+        files,
     }
-    let hex = |d: &str| d.len() == 64 && d.bytes().all(|b| b"0123456789abcdef".contains(&b));
-    assert!(GVISOR_FILES.iter().all(|f| hex(f.1)));
+}
+
+/// `sha256sum` of "x" is withdrawn, of "y" too old and of "z" the other CPU's.
+/// The other file is the same in all but the withdrawn one.
+const MADE_UP: List = List {
+    publishers: &[Publisher {
+        name: "nobody",
+        from: "https://example.org/",
+    }],
+    minimum: &[("gvisor", "release-3")],
+    artifacts: &[
+        made_up(
+            "release-1",
+            Cpu::HERE,
+            State::Listed,
+            &[("runsc", Y), ("gvisor-bin/sentry", NOTHING)],
+        ),
+        made_up("release-3", Cpu::HERE, State::Listed, &FILES),
+        made_up(
+            "release-3",
+            OTHER_CPU,
+            State::Listed,
+            &[("runsc", Z), ("gvisor-bin/sentry", NOTHING)],
+        ),
+        made_up(
+            "release-4",
+            Cpu::HERE,
+            State::Withdrawn { why: "made up" },
+            &[("runsc", X)],
+        ),
+    ],
+};
+
+#[test]
+fn a_file_of_another_listed_version_is_refused_by_that_name() {
+    assert_eq!(MADE_UP.contradiction(), None);
+    let checked = |folder: &Path| {
+        let owner = fs::metadata(folder).unwrap().uid();
+        check_artifact(folder, owner, &MADE_UP, "gvisor")
+    };
+    assert_eq!(checked(&release("listed")), Ok(()));
+    for (content, reason) in [
+        ("x", Reason::ReleaseWithdrawn),
+        ("y", Reason::ReleaseTooOld),
+        ("z", Reason::ReleaseWrongCpu),
+        ("w", Reason::ReleaseChanged),
+    ] {
+        let folder = release("listed-other");
+        fs::write(folder.join("runsc"), content).unwrap();
+        assert_eq!(checked(&folder), Err(reason), "{content}");
+        // The same as a file that the accepted version does not have.
+        let folder = release("listed-more");
+        fs::write(folder.join("gvisor-bin/more"), content).unwrap();
+        mode(&folder.join("gvisor-bin/more"), 0o755);
+        assert_eq!(checked(&folder), Err(reason), "{content}, one more");
+        // Who can write a file comes first, whatever it is.
+        mode(&folder.join("gvisor-bin/more"), 0o757);
+        assert_eq!(checked(&folder), Err(Reason::ReleaseChanged), "{content}");
+    }
+    // A listed file in the place of another.
+    let folder = release("listed-swapped");
+    fs::write(folder.join("gvisor-bin/sentry"), "abc").unwrap();
+    assert_eq!(checked(&folder), Err(Reason::ReleaseChanged));
+    let folder = release("listed-unknown-name");
+    let owner = fs::metadata(&folder).unwrap().uid();
+    assert_eq!(
+        check_artifact(&folder, owner, &MADE_UP, "something"),
+        Err(Reason::ReleaseMissing)
+    );
 }

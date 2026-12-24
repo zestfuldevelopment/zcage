@@ -11,8 +11,8 @@ mod common;
 use common::filter::{Answer, TABLE, answer, known};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use zcage_artifacts::list::GVISOR;
 use zcage_helper::calls::{Calls, Cpu, ENOSYS, EPERM, filter, of};
-use zcage_helper::release::GVISOR;
 
 const DESIGN: &str = include_str!("../../../docs/design/zb-m1-calls.md");
 const MEASURED: &str = include_str!("../../zcage-sandbox-tests/tools/measured-calls.txt");

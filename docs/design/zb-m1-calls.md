@@ -1,6 +1,6 @@
 # System calls of the profile `explorer`
 
-**Status:** the first part of P11 (SEC-ISO-003). The list is in the unfinished helper, and the sandbox tests run with it. The requirement stays Pending until P13. The two other parts of P11 are not built: isolation between tasks, and the network checks.
+**Status:** the first part of P11 (SEC-ISO-003). The list is in the unfinished helper, and the sandbox tests run with it. The requirement stays Pending until P13. The two other parts of P11 have [a page of their own](zb-m1-peers.md): isolation between tasks, and the network checks.
 
 A task gets the calls on the list below. Every other call fails with an error that is chosen here. gVisor answers all calls itself, so this is a second line: it makes the part of gVisor smaller that a task can reach. It does not replace the [sandbox's own limits](zb-m1-plan.md#gvisor-settings).
 
@@ -95,7 +95,7 @@ The filter refuses IPv4 and IPv6 before gVisor looks at them. So a refused conne
 
 The case `run.no-network` then expects `EAFNOSUPPORT` for IPv4 and IPv6, and says that the filter refuses them.
 
-**This is not enough for SEC-NET-001,** and the row stays Pending. It asks for receivers for IPv4, IPv6 and DNS on the machine that see nothing arrive. The run above tried one IPv4 address and had no receiver. The later network part of P11 (ZCAG-74) still has to run them twice:
+**This is not enough for SEC-NET-001,** and the row stays Pending. It asks for receivers for IPv4, IPv6 and DNS on the machine that see nothing arrive. The run above tried one IPv4 address and had no receiver. The [network part of P11](zb-m1-peers.md#network-sec-net-001) (ZCAG-74) runs them twice:
 
 1. With the real `explorer` sandbox.
 2. With a filter that allows IPv4 and IPv6, in the tests only. It must never be a switch in the helper. So `--network=none` and the network namespace are tested by themselves too.
@@ -148,6 +148,10 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 - **`run.tools`:** each tool named above prints exactly its normal output.
 - **`trace.tool`:** a launch of Python with its libraries has a trace of opens, like the [other traces](../decisions/0001-linux-backend.md#what-is-shown-so-far) (SEC-ISO-005).
 - **`host.while-running`:** from outside, each process of the sandbox has a network with loopback only.
+
+### What a run has shown
+
+[Run 51509507629 on `main`](https://github.com/zestfuldevelopment/zcage/actions/runs/51509507629) at `182f75a` passed all 78 cases on both CPUs, those above among them. This is what the case tables of the two artifacts say. Nobody else has judged the run. Its case tables and traces are [kept in this repository](../evidence/zb-m1/README.md). The requirement stays Pending until P13.
 
 ### The image with the tools
 

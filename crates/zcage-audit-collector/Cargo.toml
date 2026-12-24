@@ -8,7 +8,8 @@ license = "Apache-2.0"
 publish = false
 
 # The one user that can alter the store runs this, so it has few dependencies.
-# The outside ones were already in the workspace.
+# The outside ones were already in the workspace, except the cipher of protected
+# evidence and what wipes its keys (docs/design/zb-m1-evidence.md).
 [dependencies]
 zcage-protocol = { path = "../zcage-protocol" }
 serde_json = "1"
@@ -17,7 +18,11 @@ serde_json = "1"
 zcage-audit-store = { path = "../zcage-audit-store" }
 # The kernel's word for a peer's user, and waiting on two sockets, without
 # unsafe code here.
-rustix = { version = "1.1", features = ["event", "net", "process", "system", "time"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "rand", "system", "time"] }
+# Protected evidence (SEC-AUD-006).
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
+sha2 = "0.11"
+zeroize = "1.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Sets a flag on SIGTERM, so that the program ends its session when it is

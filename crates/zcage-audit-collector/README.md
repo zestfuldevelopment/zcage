@@ -10,7 +10,8 @@ protected evidence, is not built (the plan's P12).
 
 ```text
 zcage-audit-collector <store folder> <helper's socket> <launcher's socket>
-zcage-audit-collector init <store folder>
+zcage-audit-collector init <store folder> <evidence folder> <key folder>
+zcage-audit-collector new-key <key folder>
 ```
 
 It runs on Linux, as the user that owns the store, and refuses to run as root.
@@ -22,8 +23,14 @@ after the record that is being written, and it ends its session.
 A later limit on the program's system calls has to allow `pidfd_open` and
 `pidfd_getfd`. It takes its sockets with them, and does not start without.
 
-`init` makes an empty store. Only an installation does that, so a deleted store
-does not come back empty.
+`init` makes an empty store, an empty evidence folder and the first key. Only an
+installation does that, so a deleted store does not come back empty. It refuses
+if any of the three holds something, so it makes no key over a store that is
+there. `new-key` writes a new key for later evidence and keeps the old ones.
+
+**The service does not use evidence or keys yet.** [`evidence`](src/evidence.rs)
+is built and tested, and [the design](../../docs/design/zb-m1-evidence.md) says
+what comes next.
 
 ## Who starts it
 
