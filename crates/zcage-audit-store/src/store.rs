@@ -37,6 +37,9 @@ pub enum Appended {
 /// A record's digest without `ingestion`, and its log position.
 type Held = ([u8; 32], u64);
 
+/// As many records go between two tries for a next segment that could not be had.
+const AGAIN: u32 = 256;
+
 pub struct Store {
     dir: PathBuf,
     /// Held so that one process writes the store.
@@ -55,6 +58,11 @@ pub struct Store {
     aside: u64,
     /// The filesystem cannot allocate, so there is no promise to keep.
     cannot: bool,
+    /// How many records still go into the segment before a next one is tried for
+    /// again, after a try that found no space.
+    wait: u32,
+    /// What `wait` starts at.
+    again: u32,
     #[cfg(test)]
     fault: Option<tests::Fault>,
 }
@@ -169,6 +177,8 @@ impl Store {
             ready: None,
             aside: 0,
             cannot: false,
+            wait: 0,
+            again: AGAIN,
             #[cfg(test)]
             fault: None,
         };
@@ -354,7 +364,7 @@ impl Store {
             },
         };
         self.segment = Some(segment);
-        self.prepare();
+        self.prepare_later();
         result
     }
 
@@ -373,10 +383,9 @@ impl Store {
             return Err(Error::Record("no segment number is left".into()));
         }
         self.prepare();
-        // What is set aside stays behind the records of a segment that is
-        // allocated, and no other record moves on to one that is not.
-        let reserved = aside > 0 && before.is_some_and(|before| !before.cut);
-        if self.ready.is_none() && !self.cannot && reserved {
+        // With something set aside, only what may use it moves on to a segment
+        // that is not allocated, also after a write that failed.
+        if self.ready.is_none() && !self.cannot && aside > 0 {
             return Err(Error::Io(io::ErrorKind::StorageFull.into()));
         }
         let previous_length = match before {
@@ -431,12 +440,23 @@ impl Store {
         }
     }
 
+    /// After a record that went into the segment, a next one that could not be
+    /// had is tried for only now and then. On a disk that is nearly full, one try
+    /// can take all that is left for a moment, from every other program too.
+    fn prepare_later(&mut self) {
+        match self.wait {
+            0 => self.prepare(),
+            _ => self.wait -= 1,
+        }
+    }
+
     /// Makes the next segment ready, if it is not and the disk allows.
     fn prepare(&mut self) {
         if self.ready.is_some() || self.cannot || self.stopped {
             return;
         }
         let Ok(file) = new_file(&self.dir) else {
+            self.wait = self.again;
             return;
         };
         match self.take(&file) {
@@ -448,7 +468,7 @@ impl Store {
                 return;
             }
             Space::Cannot => self.cannot = true,
-            Space::Full => {}
+            Space::Full => self.wait = self.again,
         }
         // Part of the space may be taken, and goes with the file.
         let _ = fs::remove_file(self.dir.join(NEW_FILE));
@@ -1047,12 +1067,51 @@ mod tests {
             }
             assert_eq!(current(&store).0, 3);
             nothing_wrong(&dir, 3);
-            // Any write takes the next one again once the disk allows.
-            store.fault = None;
-            store.limit = WHOLE;
-            keep(&mut store, 4).unwrap();
-            assert_eq!(current(&store).0, 3);
+        }
+
+        #[test]
+        fn a_full_disk_is_tried_again_only_now_and_then() {
+            let (dir, mut store) = made();
+            store.again = 3;
+            keep(&mut store, 1).unwrap();
+            let next = dir.0.join(NEW_FILE);
+            let full = |store: &mut Store| {
+                store.ready = None;
+                store.fault = Some(Fault::NoSpace);
+                assert!(!store.room() && !next.exists());
+                store.fault = None;
+            };
+            // The disk has room again at once, and three records do not ask it.
+            full(&mut store);
+            for event in 2..=4 {
+                keep(&mut store, event).unwrap();
+                assert!(!next.exists(), "{event}");
+            }
+            keep(&mut store, 5).unwrap();
             assert!(taken(&dir, NEW_FILE) >= WHOLE);
+            // `room` asks every time.
+            full(&mut store);
+            assert!(store.room() && next.exists());
+        }
+
+        /// What is left in a segment with a broken end is lost, and what was set
+        /// aside with it.
+        #[test]
+        fn after_a_write_that_failed_on_a_full_disk_only_an_end_goes_on() {
+            let (dir, mut store) = made();
+            keep(&mut store, 1).unwrap();
+            store.set_aside(100);
+            store.fault = Some(Fault::HalfWritten);
+            assert!(keep(&mut store, 2).is_err());
+            store.ready = None;
+            store.fault = Some(Fault::NoSpace);
+            let next = store.next_position();
+            no_space(keep(&mut store, 2));
+            assert_eq!((store.next_position(), current(&store).0), (next, 1));
+            assert!(!dir.0.join(format::segment_name(2)).exists());
+            store.append_end(1, &record(2, next)).unwrap();
+            assert_eq!(current(&store).0, 2);
+            assert_eq!(crate::check(&dir.0).unwrap().records, 2);
         }
 
         #[test]
