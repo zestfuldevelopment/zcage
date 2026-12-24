@@ -205,6 +205,7 @@ An expiry record for evidence younger than the time that it states is reported t
 3. A new schema for the evidence itself: the program and the arguments, in the forms that records use now. The checker's rules on arguments move to it, and still apply to `working_directory` in the record.
 4. `audit.read`: the target of a `read` is the request ID, and also the evidence ID when content was given. A new member says `given`, `expired`, `unavailable` or `nothing_recorded`, and is `not_applicable` when denied.
 5. A new event type, `evidence.expired`, from the collector. A new type alone would not need a new version.
+6. `cancellation.request`: the trigger `caller_gone`, for ZB-M3. The messages get it when something sends it.
 
 The other changes that the plan names are in the schema already: the trigger `launcher_gone` and an intent that names several decisions. So are stop requests and the cancellation triggers for output, resources and audit quota. P10's count of requests that change nothing can be a new type, which leaves the version as it is. **Before the pull request merges, cage-lead asks whether another part needs to change an existing type.**
 

@@ -1045,7 +1045,8 @@
                 "parent_terminated",
                 "audit_failure",
                 "audit_quota",
-                "launcher_gone"
+                "launcher_gone",
+                "caller_gone"
               ]
             },
             "reason": { "enum": ["unknown"] }
@@ -1190,6 +1191,7 @@
             },
             "input_tokens": {
               "$ref": "#/$defs/fact",
+              "description": "All input: new, read from a cache and written to a cache.",
               "properties": {
                 "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
                 "reason": { "enum": ["not_applicable", "not_observed", "not_observable", "unknown"] }

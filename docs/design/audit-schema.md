@@ -60,6 +60,10 @@ Workload statements appear only under `workload_statements`, and caller statemen
 
 A host-triggered cancellation has no `requested_by` either. If the trigger is unknown, these fields may be unknown too.
 
+Two triggers name a process that is gone. With `launcher_gone` it is zcage's own launcher. With `caller_gone` it is the program that asked for the launch: from ZB-M3 on, zcage stops a program that has a budget or credentials when that happens. Nothing writes `caller_gone` before ZB-M3.
+
+`input_tokens` in the cost of an outcome counts all input: new, read from a cache and written to a cache.
+
 **Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
 
 ## Event types and mandatory fields
