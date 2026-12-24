@@ -2,8 +2,9 @@
 //! is made up, and is put together when the test runs, so that no file holds a
 //! text in the shape of a token.
 
-use zcage_protocol::message::audit::{Argument, Redacted};
-use zcage_protocol::message::{ARGUMENTS_MAX, Command};
+use std::time::Duration;
+use zcage_protocol::message::audit::{self, Argument, Event, Launched, Redacted, Said};
+use zcage_protocol::message::{ARGUMENTS_MAX, Command, Label};
 
 /// Which of `arguments`, after the program, are withheld.
 fn withheld(arguments: &[&str]) -> Vec<usize> {
@@ -79,6 +80,7 @@ fn a_secret_s_name_withholds_its_value() {
         "--api-key=x",
         "AWS_SECRET_ACCESS_KEY=x",
         "private_key: x",
+        "db_credential=x",
         "Credentials:x",
         "\"password\": \"x\"",
         "Authorization: Basic abc",
@@ -105,6 +107,10 @@ fn the_value_after_a_secret_option_is_withheld() {
     }
     // Two of them in a row: the second is the first one's value.
     assert_eq!(withheld(&["--token", "--password", "x"]), [1, 2]);
+    // An option that has its value says nothing about the next argument.
+    assert_eq!(withheld(&["--token=x", "after"]), [0]);
+    // Even if that value ends as a secret's name does.
+    assert_eq!(withheld(&["--from=password", "after"]), [0_usize; 0]);
     // With nothing after it, there is nothing to withhold.
     assert_eq!(withheld(&["--token"]), [0_usize; 0]);
 }
@@ -157,6 +163,15 @@ fn ordinary_arguments_stay() {
     for argument in ordinary {
         assert_eq!(withheld(&[argument]), [0_usize; 0], "{argument}");
     }
+    // A web token with one part too short.
+    let part = letters(12);
+    for argument in [
+        format!("eyJab.{part}.{part}"),
+        format!("eyJ{part}.ab.{part}"),
+        format!("eyJ{part}.{part}.ab"),
+    ] {
+        assert_eq!(withheld(&[&argument]), [0_usize; 0], "{argument}");
+    }
     // Too short for a token.
     for argument in [short("sk-", 19), short("ghp_", 19), short("xoxb-", 9)] {
         assert_eq!(withheld(&[&argument]), [0_usize; 0], "{argument}");
@@ -172,6 +187,51 @@ fn the_program_is_looked_at_too() {
         redacted.arguments(),
         [Argument::Withheld, Argument::Given("x".to_owned())]
     );
+}
+
+#[test]
+fn a_message_s_command_is_checked_when_it_is_read() {
+    let token = format!("sk-{}", letters(24));
+    let command = Command::new(vec!["/probe".to_owned(), "kept".to_owned(), token]).unwrap();
+    let launch = Launched {
+        request_id: 1,
+        caller: 1000,
+        parent: Some(2),
+        workload: 3,
+        sandbox: 4,
+        gvisor: Label::new("release-fixture").unwrap(),
+        policy_revision: [5; 32],
+        rules: vec![Label::new("rule-read").unwrap()],
+    };
+    let said = Said {
+        event_id: 6,
+        epoch: 7,
+        sequence: 8,
+        at: Duration::from_secs(9),
+        event: Event::Intent {
+            launch,
+            profile: Label::new("explorer").unwrap(),
+            decisions: vec![10],
+            command: Redacted::of(&command),
+        },
+    };
+    let bytes = audit::encode(&said).unwrap();
+    let read = |bytes: &[u8]| audit::read(&mut &bytes[..]);
+    assert_eq!(read(&bytes).unwrap(), said);
+
+    let at = |text: &[u8]| bytes.windows(text.len()).position(|w| w == text).unwrap();
+    let with = |place: usize, byte: u8| {
+        let mut changed = bytes.clone();
+        changed[place] = byte;
+        changed
+    };
+    // A program that is no full path, and a NUL in an argument.
+    assert!(read(&with(at(b"/probe"), b'x')).is_err());
+    assert!(read(&with(at(b"kept"), 0)).is_err());
+    // The command ends the message, and its last argument is withheld: one
+    // byte that says so. No other byte means anything.
+    assert_eq!(bytes.last(), Some(&1));
+    assert!(read(&with(bytes.len() - 1, 2)).is_err());
 }
 
 #[test]
