@@ -3,8 +3,8 @@
 //!
 //! There is one list. [`all`] has every file, folder, link and socket of it for one CPU,
 //! and [`toml`] writes it for people and for other programs. So what is done and what is
-//! said cannot differ. [`steps`] installs and
-//! uninstalls, and [`unpack`] checks what an administrator fetched. The design is in `docs/design/zb-m1-artifacts.md`.
+//! said cannot differ. [`steps`] installs and uninstalls, and [`unpack`] checks what an
+//! administrator fetched. The design is in `docs/design/zb-m1-artifacts.md`.
 #![forbid(unsafe_code)]
 
 pub mod entries;

@@ -277,7 +277,7 @@ impl Drop for Copy {
 }
 
 /// The files of a package, still compressed. A package has exactly three parts, and this
-/// is the last.
+/// is the last. **If it is cut short or something follows it, its end is an error.**
 pub fn data(mut from: impl Read) -> io::Result<impl Read> {
     let odd = || io::Error::new(ErrorKind::InvalidData, "no package of a known form");
     let mut start = [0; 8];
@@ -297,7 +297,11 @@ pub fn data(mut from: impl Read) -> io::Result<impl Read> {
             return Err(odd());
         }
         if name == "data.tar.zst" {
-            return Ok(from.take(size));
+            return Ok(Last {
+                from,
+                left: size,
+                padded: size % 2 == 1,
+            });
         }
         // Each part begins at an even place.
         let mut part = Vec::new();
@@ -308,6 +312,41 @@ pub fn data(mut from: impl Read) -> io::Result<impl Read> {
         }
     }
     Err(odd())
+}
+
+/// The last part of a package.
+struct Last<R> {
+    from: R,
+    left: u64,
+    /// An odd part has one more byte behind it, which is not looked at yet.
+    padded: bool,
+}
+
+impl<R: Read> Read for Last<R> {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        if to.is_empty() {
+            return Ok(0);
+        }
+        if self.left > 0 {
+            let read = self.from.by_ref().take(self.left).read(to)?;
+            self.left -= read as u64;
+            return match read {
+                0 => Err(ErrorKind::UnexpectedEof.into()),
+                read => Ok(read),
+            };
+        }
+        let mut behind = Vec::new();
+        self.from.by_ref().take(2).read_to_end(&mut behind)?;
+        let right: &[u8] = if self.padded { b"\n" } else { b"" };
+        if behind != right {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "not the end of the package",
+            ));
+        }
+        self.padded = false;
+        Ok(0)
+    }
 }
 
 /// What is in one Zstandard frame. **More than `most` is an error, and not an end,** and so

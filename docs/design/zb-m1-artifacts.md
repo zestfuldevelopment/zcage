@@ -266,11 +266,12 @@ What isn't there can't be started. This is from reading, so the first run with f
 
 ### Reading archives
 
-**Built** in [`unpack.rs`](../../crates/zcage-install/src/unpack.rs) (ZCAG-86), and not used by anything yet. Ubuntu's packages and gVisor's archive are compressed with Zstandard. The formats around and inside that, `ar` and `tar`, are read by our own code, which takes only regular files with listed names.
+**Built** in [`unpack.rs`](../../crates/zcage-install/src/unpack.rs) (ZCAG-86). The steps of an installation use it, and no program calls them yet. Ubuntu's packages and gVisor's archive are compressed with Zstandard. The formats around and inside that, `ar` and `tar`, are read by our own code, which takes only regular files with listed names.
 
 - **The digest comes first.** The download is opened once, without following a link, and copied. Only a copy with the listed digest is read. So whoever can change the downloads can only make an installation fail.
 - **Our own limits:** a window of 8 MiB for a package and 128 MiB for gVisor's archive, which is what these files need. At most 64 and 256 MiB may come out. More is an error, and never looks like the end.
 - **Nothing half-made stays.** A new folder gets the files, and each is compared with its digest. Then the whole folder has to pass the check of a launch. If anything fails, the folder and the copy are gone.
+- **A package ends with its third part.** One that is cut short, or that has anything behind it, is refused.
 - **It writes in small parts,** so the largest archive needs little more memory than its window.
 
 **The outside package is `ruzstd` 0.9.1,** and only the installer has it. A test refuses it in any other program, and any other version or option of it. What we know of it from reading its source:
