@@ -8,7 +8,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Barrier;
@@ -18,6 +18,7 @@ use zcage_helper::launch_file::Name;
 use zcage_helper::order::CAPS;
 use zcage_helper::places::{Held, OF_ONE, Places, SLOTS, Shares, needs};
 use zcage_protocol::message::{Limits, Reason};
+use zcage_protocol::setting;
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -49,6 +50,75 @@ fn name(user: u32, request_id: u128) -> Name {
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(20)
+}
+
+/// SEC-CFG-002: the settings of the machine give the same parts as the page.
+#[test]
+fn the_settings_say_how_much_there_is() {
+    let normal = setting::Limits::NORMAL;
+    assert_eq!(Shares::of(&normal, 3, 16 * GIB, 4096), shares(3));
+    let own = setting::Limits {
+        launches: 5,
+        memory_bytes: Some(3 * GIB),
+        ..normal
+    };
+    let of = |own: &setting::Limits, page| Shares::of(own, 2, 16 * GIB, page);
+    assert_eq!(
+        (of(&own, 4096).launches, of(&own, 4096).memory),
+        (5, 3 * GIB)
+    );
+    assert_eq!(of(&own, 65536).largest, needs(&CAPS, 65536));
+    // Never more than the machine has, whatever the setting says.
+    let more = setting::Limits {
+        memory_bytes: Some(17 * GIB),
+        ..normal
+    };
+    assert_eq!(of(&more, 4096).memory, 16 * GIB);
+}
+
+/// SEC-CFG-002: without settings that can be used, nobody knows how much there is.
+#[test]
+fn no_default_takes_the_place_of_a_bad_setting() {
+    let folder = common::folder("places-settings");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    let (file, proc) = (folder.join("limits.json"), folder.join("proc"));
+    let us = rustix::process::geteuid().as_raw();
+    let read = |owner| Shares::read(&file, owner, &proc, 3);
+    let refused = |what: &str| {
+        let why = read(us).unwrap_err();
+        assert!(why.contains(what), "{why}");
+    };
+    fs::create_dir(&proc).unwrap();
+    fs::write(proc.join("meminfo"), "MemTotal: 16777216 kB\n").unwrap();
+    refused("limits.json: not there");
+
+    let normal = setting::Limits::NORMAL;
+    fs::write(&file, normal.text()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let page = rustix::param::page_size() as u64;
+    assert_eq!(read(us), Ok(Shares::of(&normal, 3, 16 * GIB, page)));
+    // It has to be root's, or here the test's own.
+    assert!(read(us + 1).is_err());
+
+    for bad in ["", "{}", "{\"format\": 1, \"launches\": 64}"] {
+        fs::write(&file, bad).unwrap();
+        refused("limits.json: not understood");
+    }
+    fs::write(&file, normal.text()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
+    refused("limits.json: somebody else could change it");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+
+    // Also with a setting for the memory, which could promise more than there is.
+    let own = setting::Limits {
+        memory_bytes: Some(GIB),
+        ..normal
+    };
+    for limits in [normal, own] {
+        fs::write(&file, limits.text()).unwrap();
+        fs::write(proc.join("meminfo"), "MemFree: 1 kB\n").unwrap();
+        refused("the machine's memory cannot be read");
+    }
 }
 
 /// The numbers of the design's page.

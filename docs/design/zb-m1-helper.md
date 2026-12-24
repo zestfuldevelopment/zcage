@@ -276,7 +276,7 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 
 A Rust program of its own, `zcage-install`, with `install`, `uninstall` and `check`. It needs no network and refuses if it is not root.
 
-**One list,** `packaging/admin-install.toml`, is compiled into it. It has every file and folder, link with its target, socket with its type and the collector's access list, download with its address and SHA-256, account, group, ID range and unit. The links that enable units are on it too. So the list and what is done cannot differ.
+**[One list](zb-m1-artifacts.md#the-installations-own-list)** is compiled into it, and `packaging/admin-install.toml` is written from it. It has every file and folder, link with its target, socket with its type and the collector's access list, download with its address and SHA-256, account, group, ID range and unit. The links that enable units are on it too. So the list and what is done cannot differ.
 
 | Installed | Where |
 | --- | --- |
