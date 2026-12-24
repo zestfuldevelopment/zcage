@@ -34,7 +34,7 @@ mod linux {
     use std::thread::sleep;
     use std::time::{Duration, Instant};
     use zcage_helper::access;
-    use zcage_helper::caller::{Accounts, Caller, may_ask, members};
+    use zcage_helper::caller::{self, Accounts, may_ask, members};
     use zcage_helper::connection::{open_handles, take_from};
     use zcage_helper::group::{self, Group};
     use zcage_helper::unit_group::{Part, Unit};
@@ -126,7 +126,7 @@ mod linux {
         let open = open_handles()?;
         let mut connection =
             take_from(&folder.join("s"), variable, &open).map_err(|e| refused(e.name()))?;
-        let caller = Caller::of(&connection)?;
+        let caller = caller::of(&connection)?;
         as_only_member(caller.user, |accounts| may_ask(caller, accounts))
             .map_err(|e| refused(e.name()))?;
         let unit = Unit::find(&own_group()?, slice, caller.user).map_err(|e| refused(e.name()))?;
@@ -189,7 +189,7 @@ mod linux {
         let members = as_only_member(me, members);
         access::set(
             &folder.join("s"),
-            &members.map_err(|e| io::Error::other(e.name()))?,
+            &members.map_err(|e| io::Error::other(e.name()))?.users,
         )
     }
 

@@ -84,19 +84,22 @@ fn each_socket_ends_with_the_service_and_is_the_one_that_the_program_expects() {
         ),
     ] {
         let description = format!("zcage audit collector, {description}");
-        holds(
-            &format!("zcage-audit-{role}.socket"),
-            &[
-                ("Unit", "Description", &description),
-                ("Unit", "BindsTo", "zcage-audit.service"),
-                ("Socket", "ListenStream", path),
-                ("Socket", "Service", "zcage-audit.service"),
-                ("Socket", "FileDescriptorName", role),
-                ("Socket", "SocketUser", "root"),
-                ("Socket", "SocketGroup", group),
-                ("Socket", "SocketMode", mode),
-                ("Socket", "RemoveOnStop", "yes"),
-            ],
-        );
+        let mut wanted = vec![
+            ("Unit", "Description", description.as_str()),
+            ("Unit", "BindsTo", "zcage-audit.service"),
+            ("Socket", "ListenStream", path),
+            ("Socket", "Service", "zcage-audit.service"),
+            ("Socket", "FileDescriptorName", role),
+            ("Socket", "SocketUser", "root"),
+            ("Socket", "SocketGroup", group),
+            ("Socket", "SocketMode", mode),
+        ];
+        // Only this one has members to name.
+        if role == "launcher" {
+            let names = "/opt/zcage/zcage-helper members";
+            wanted.push(("Socket", "ExecStartPost", names));
+        }
+        wanted.push(("Socket", "RemoveOnStop", "yes"));
+        holds(&format!("zcage-audit-{role}.socket"), &wanted);
     }
 }

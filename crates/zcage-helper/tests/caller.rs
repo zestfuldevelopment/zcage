@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 
 use std::os::unix::net::UnixStream;
-use zcage_helper::caller::{Accounts, Caller, Refused, may_ask, members, numbers_of};
+use zcage_helper::caller::{self, Accounts, Caller, Refused, may_ask, members, numbers_of};
 
 const USERS: &str = "\
 root:x:0:0:root:/root:/bin/bash
@@ -44,15 +44,47 @@ fn the_numbers_of_an_account_are_its_user_and_its_group() {
     assert_eq!(numbers_of("short", &users), []);
 }
 
+/// One name that this computer cannot resolve takes the socket away from nobody else.
+#[test]
+fn a_member_who_cannot_be_resolved_is_left_out_by_name() {
+    let accounts = Accounts {
+        users: USERS,
+        groups: GROUPS,
+        reserved: &[990..=990, 200_000..=203_071],
+    };
+    let all = members(&accounts).unwrap();
+    assert_eq!(all.users, [1000]);
+    let left_out = all.left_out.iter();
+    let left_out: Vec<_> = left_out
+        .map(|(name, why)| (&name[..], why.name()))
+        .collect();
+    assert_eq!(
+        left_out,
+        [
+            ("root", "caller_is_root"),
+            ("second-root", "caller_is_root"),
+            ("nobody", "caller_is_reserved"),
+            ("zcage-audit", "caller_is_reserved"),
+            ("twin-a", "caller_unknown"),
+            ("twin-b", "caller_unknown"),
+            ("short", "caller_unknown"),
+            ("far", "caller_unknown"),
+            ("task", "caller_is_reserved"),
+            ("gone", "caller_unknown"),
+        ]
+    );
+}
+
 /// The access list of the socket names these.
 #[test]
 fn the_members_are_those_that_may_ask() {
     let of = |users: &str, groups: &str| {
-        members(&Accounts {
+        let all = members(&Accounts {
             users,
             groups,
             reserved: &[990..=990, 200_000..=203_071],
-        })
+        });
+        all.map(|all| all.users)
     };
     assert_eq!(of(USERS, GROUPS), Ok(vec![1000]));
     let more = GROUPS.replace("ann,twin-a", "carl,bob,ann,twin-a");
@@ -118,5 +150,5 @@ fn the_kernel_says_who_connected() {
         user: rustix::process::geteuid().as_raw(),
         group: rustix::process::getegid().as_raw(),
     };
-    assert_eq!(Caller::of(&ours).unwrap(), wanted);
+    assert_eq!(caller::of(&ours).unwrap(), wanted);
 }

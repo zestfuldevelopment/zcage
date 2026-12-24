@@ -24,7 +24,6 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use serde_json::Value;
 use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
-use std::ops::RangeInclusive;
 use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
@@ -43,8 +42,11 @@ pub const RUNNING: &str = "/run/zcage";
 const FIRST_USER: u32 = 900_000;
 const TASKS: u32 = 10_000;
 
-/// Every number that a task can run as.
-pub const RESERVED: RangeInclusive<u32> = FIRST_USER..=FIRST_USER + 3 * TASKS - 1;
+// Neither the helper nor the collector listens to any of them.
+const _: () = {
+    let all = zcage_protocol::members::TASKS;
+    assert!(*all.start() == FIRST_USER && *all.end() == FIRST_USER + 3 * TASKS - 1);
+};
 
 /// Prints what the helper did. The caller of the helper sees it, never the
 /// workload or the launcher.

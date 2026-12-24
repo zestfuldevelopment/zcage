@@ -190,6 +190,11 @@ jobs:
           sudo install -m 0644 packaging/units/zcage-audit.service \
             packaging/units/zcage-audit-helper.socket \
             packaging/units/zcage-audit-launcher.socket /etc/systemd/system/
+          # Its unit starts the helper's program, whose guard asks for these.
+          printf '[Socket]\nEnvironment=GITHUB_ACTIONS=%s RUNNER_ENVIRONMENT=%s\n' \
+            "$GITHUB_ACTIONS" "$RUNNER_ENVIRONMENT" > "$WORK/socket-tests.conf"
+          sudo install -D -m 0644 "$WORK/socket-tests.conf" \
+            /etc/systemd/system/zcage-audit-launcher.socket.d/tests.conf
           sudo systemctl daemon-reload
           sudo systemctl start zcage-audit.service
 
@@ -211,7 +216,6 @@ jobs:
           tests=crates/zcage-sandbox-tests/units
           guard="Environment=GITHUB_ACTIONS=$GITHUB_ACTIONS RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT"
           { cat "$tests/helper-tests.conf"; echo "$guard"; } > "$WORK/service-tests.conf"
-          { echo '[Socket]'; echo "$guard"; } > "$WORK/socket-tests.conf"
           cd /etc/systemd/system
           units="$GITHUB_WORKSPACE/packaging/units"
           sudo install -m 0644 "$units/zcage.slice" "$units/zcage-helper.socket" \
@@ -323,6 +327,7 @@ jobs:
           sudo rm /etc/systemd/system/zcage-audit.service \
             /etc/systemd/system/zcage-audit-helper.socket \
             /etc/systemd/system/zcage-audit-launcher.socket || failed=1
+          sudo rm -rf /etc/systemd/system/zcage-audit-launcher.socket.d || failed=1
           sudo systemctl daemon-reload || failed=1
           exit "$failed"
 

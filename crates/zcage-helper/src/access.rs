@@ -48,6 +48,26 @@ pub fn set(socket: &Path, users: &[u32]) -> io::Result<()> {
     Ok(())
 }
 
+/// Lets `users` connect to both sockets, as [`set`] does. A socket that is not there now
+/// gets its list when it is made, but one of them has to be there.
+///
+/// **The collector's never has more than the helper's.** So it has nobody by name while the
+/// helper's changes, and also afterwards if that fails.
+pub fn set_both(helper: &Path, collector: &Path, users: &[u32]) -> io::Result<()> {
+    let there = |socket, users: &[u32]| match set(socket, users) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        done => done.map(|()| true),
+    };
+    let collectors = there(collector, &[])?;
+    if !there(helper, users)? && !collectors {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    if collectors {
+        set(collector, users)?;
+    }
+    Ok(())
+}
+
 /// The list as the kernel takes it: a version, and then each entry's kind, rights and
 /// number, the lowest byte first.
 fn encode(users: &[u32]) -> Vec<u8> {

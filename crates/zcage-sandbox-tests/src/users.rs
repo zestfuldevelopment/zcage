@@ -24,25 +24,66 @@ const CONTROLLERS: [&str; 4] = ["cpu", "io", "memory", "pids"];
 /// The platform's limit for the end of a clean launch.
 const LONGEST_END: u128 = 10_000;
 
-fn number_of(name: &str) -> Outcome<u32> {
-    let users = at("the users", fs::read_to_string("/etc/passwd"))?;
-    let line = users
-        .lines()
-        .find_map(|l| l.strip_prefix(name)?.strip_prefix(":x:"));
+/// A user with no group but their own.
+const NO_GROUP: &str = "--clear-groups";
+
+/// The number of an account, or of a group.
+fn number_in(file: &str, name: &str) -> Outcome<u32> {
+    let all = at(file, fs::read_to_string(file))?;
+    let mut lines = all.lines();
+    let line = lines.find_map(|l| l.strip_prefix(name)?.strip_prefix(":x:"));
     let number = line.and_then(|l| l.split(':').next()?.parse().ok());
-    number.ok_or(format!("there is no user {name}"))
+    number.ok_or(format!("{file} has no {name}"))
 }
 
-/// What the test program says as `user`, who has no group but their own. So a member is
-/// one who has not logged in again since they were added.
-fn as_user(machine: &Machine, user: u32, words: &[&str]) -> Outcome<String> {
+fn group_number(name: &str) -> Outcome<u32> {
+    number_in("/etc/group", name)
+}
+
+fn number_of(name: &str) -> Outcome<u32> {
+    number_in("/etc/passwd", name)
+}
+
+/// What the test program says as `user`. Without `groups`, a member is one who has not
+/// logged in again since they were added. With zcage's group, it is a session from before
+/// they were taken out.
+fn as_user(machine: &Machine, user: u32, groups: &str, words: &[&str]) -> Outcome<String> {
     let program = format!("{INSTALLED}/zcage-caller-test");
     let [hosted, actions] = hosted();
     let (own, group) = (format!("--reuid={user}"), format!("--regid={user}"));
-    let mut command = vec!["setpriv", &own, &group, "--clear-groups", "env", "-i"];
+    let mut command = vec!["setpriv", &own, &group, groups, "env", "-i"];
     command.extend([hosted.as_str(), actions.as_str(), program.as_str()]);
     command.extend(words);
     machine.root(command)
+}
+
+/// The users that the access list of `socket` names. Each may read and write, and so may
+/// the mask. Everybody else has nothing.
+fn named(socket: &str) -> Outcome<BTreeSet<u32>> {
+    let mut list = vec![0; 4096];
+    let length = lgetxattr(socket, "system.posix_acl_access", &mut list[..]);
+    let length = at("the access list", length)?;
+    // A version, and then the kind, the rights and the number of each entry.
+    let list = list.get(4..length).ok_or("the access list is short")?;
+    let mut users = BTreeSet::new();
+    let (mut mask, mut others) = (None, None);
+    for entry in list.as_chunks::<8>().0 {
+        let kind = u16::from_le_bytes([entry[0], entry[1]]);
+        let rights = u16::from_le_bytes([entry[2], entry[3]]);
+        let number = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        match kind {
+            0x02 => {
+                want(rights == 6, format!("{number} has {rights}"))?;
+                users.insert(number);
+            }
+            0x10 => mask = Some(rights),
+            0x20 => others = Some(rights),
+            _ => {}
+        }
+    }
+    let seen = format!("{socket}: mask {mask:?}, others {others:?}");
+    want(mask == Some(6) && others == Some(0), seen)?;
+    Ok(users)
 }
 
 fn controllers(file: &Path) -> Outcome<BTreeSet<String>> {
@@ -97,37 +138,22 @@ impl All {
                 format!("{socket}: {mode:o}"),
             )?;
         }
-        let mut list = vec![0; 4096];
-        let length = lgetxattr(SOCKET, "system.posix_acl_access", &mut list[..]);
-        let length = at("the access list", length)?;
-        // A version, and then the kind, the rights and the number of each entry.
-        let list = list.get(4..length).ok_or("the access list is short")?;
-        let mut users = BTreeSet::new();
-        let mut mask = None;
-        for entry in list.as_chunks::<8>().0 {
-            let kind = u16::from_le_bytes([entry[0], entry[1]]);
-            let rights = u16::from_le_bytes([entry[2], entry[3]]);
-            let number = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
-            match kind {
-                0x02 => {
-                    want(rights == 6, format!("{number} has {rights}"))?;
-                    users.insert(number);
-                }
-                0x10 => mask = Some(rights),
-                _ => {}
-            }
-        }
-        want(mask == Some(6), format!("the mask is {mask:?}"))?;
         let own = rustix::process::getuid().as_raw();
         let members = BTreeSet::from([own, number_of(MEMBER)?]);
-        want(users == members, format!("{users:?}, not {members:?}"))?;
-        Ok("root 0660, the mask rw, and exactly the two members by name".to_owned())
+        for socket in [SOCKET, launchers_socket()] {
+            let users = named(socket)?;
+            want(
+                users == members,
+                format!("{socket}: {users:?}, not {members:?}"),
+            )?;
+        }
+        Ok("root 0660, the masks rw, and exactly the two members by name on both".to_owned())
     }
 
     fn member(&mut self) -> Outcome<String> {
         let member = number_of(MEMBER)?;
         let before = unit_logs("")?;
-        let said = as_user(&self.machine, member, &["connect", SOCKET])?;
+        let said = as_user(&self.machine, member, NO_GROUP, &["connect", SOCKET])?;
         want(said == "connected: greeted\n", &said)?;
         let new = unit_logs("")?;
         let [name] = &new.difference(&before).collect::<Vec<_>>()[..] else {
@@ -135,7 +161,13 @@ impl All {
         };
         unit_ended(name)?;
         want(name.ends_with(&format!("-{member}")), name)?;
-        Ok("connected and greeted, without the group".to_owned())
+        let words = ["connect", launchers_socket()];
+        let said = as_user(&self.machine, member, NO_GROUP, &words)?;
+        want(
+            said == "connected: greeted\n",
+            format!("the collector: {said}"),
+        )?;
+        Ok("both sockets connect and greet, without the group".to_owned())
     }
 
     /// The kernel refuses them, so no helper starts.
@@ -143,7 +175,7 @@ impl All {
         let before = unit_logs("")?;
         for user in [number_of(OTHER)?].into_iter().chain(NOT_CALLERS) {
             for socket in [SOCKET, launchers_socket()] {
-                let said = as_user(&self.machine, user, &["connect", socket])?;
+                let said = as_user(&self.machine, user, NO_GROUP, &["connect", socket])?;
                 let refused = said == "no connection: PermissionDenied\n";
                 want(refused, format!("{user} at {socket}: {said}"))?;
             }
@@ -152,17 +184,30 @@ impl All {
         Ok("four users at both sockets, and no helper started".to_owned())
     }
 
-    /// The access list still has them until the socket starts again.
+    /// The kernel still lets them in at both sockets: by the access list, until a socket
+    /// starts again, and by the group of an old session. Neither program listens.
     fn removed(&mut self) -> Outcome<String> {
-        let member = number_of(MEMBER)?;
         self.machine
             .root(["gpasswd", "--delete", MEMBER, "zcage"])?;
-        let seen = self.unheard("caller_not_a_member", |machine| {
-            as_user(machine, member, &["connect", SOCKET])
-        });
+        let seen = self.after_removal();
         // Whatever was seen, for what follows.
         self.machine.root(["usermod", "-aG", "zcage", MEMBER])?;
         seen
+    }
+
+    fn after_removal(&mut self) -> Outcome<String> {
+        let member = number_of(MEMBER)?;
+        let old_session = format!("--groups={}", group_number("zcage")?);
+        for groups in [NO_GROUP, &old_session] {
+            self.unheard("caller_not_a_member", |machine| {
+                as_user(machine, member, groups, &["connect", SOCKET])
+            })?;
+            let words = ["connect", launchers_socket()];
+            let said = as_user(&self.machine, member, groups, &words)?;
+            let refused = said == "connected: no word\n";
+            want(refused, format!("the collector, {groups}: {said}"))?;
+        }
+        Ok("no word from the helper or the collector, also with an old session".to_owned())
     }
 
     /// Somebody whom the kernel lets in, and the helper refuses for `reason` without a
@@ -203,7 +248,7 @@ impl All {
         for user in [number_of(OTHER)?, number_of(MEMBER)?] {
             let mut words = vec!["change", place];
             words.extend(names.iter().map(String::as_str));
-            let said = as_user(&self.machine, user, &words)?;
+            let said = as_user(&self.machine, user, NO_GROUP, &words)?;
             let tried: Vec<&str> = said.lines().filter(|l| !l.starts_with("own: ")).collect();
             // Its own file is made and removed, so only the owner's folder refuses it.
             want(said.matches("own: done\n").count() == 2, &said)?;

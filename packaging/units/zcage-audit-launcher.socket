@@ -13,4 +13,7 @@ FileDescriptorName=launcher
 SocketUser=root
 SocketGroup=zcage
 SocketMode=0660
+# Each member by name, so that nobody has to log in again. The helper's socket does the
+# same, so both always name the same members.
+ExecStartPost=/opt/zcage/zcage-helper members
 RemoveOnStop=yes

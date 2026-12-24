@@ -6,6 +6,7 @@
 //! This crate opens nothing and decides nothing. It is outside the proof.
 #![forbid(unsafe_code)]
 
+pub mod members;
 pub mod message;
 pub mod stream;
 pub mod time;

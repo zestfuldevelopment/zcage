@@ -2,7 +2,7 @@
 //! as its standard input, and ends. The tests of the exit status give changes, as in
 //! `task::Trial`.
 //!
-//! `zcage-helper members`: names each member on the socket. The socket's unit runs it.
+//! `zcage-helper members`: names each member on both sockets. Each socket's unit runs it.
 //!
 //! **Test-only.** It is built only with the feature `test-only`, which no release
 //! build can have, and it runs only on a GitHub-hosted machine.
@@ -30,7 +30,7 @@ mod linux {
     use std::path::Path;
     use std::process::ExitCode;
     use std::time::Duration;
-    use zcage_helper::caller::{self, Accounts, Caller};
+    use zcage_helper::caller::{self, Accounts, COLLECTOR};
     use zcage_helper::channel::Channel;
     use zcage_helper::connection::{self, SOCKET};
     use zcage_helper::unit_group::{SLICE, Unit};
@@ -38,8 +38,8 @@ mod linux {
     use zcage_helper::{access, guard, task};
     use zcage_protocol::time::WATCHDOG;
 
-    /// The collector's account. It never asks for a sandbox.
-    const COLLECTOR: &str = "zcage-audit";
+    /// Where the collector listens for launchers.
+    const COLLECTORS: &str = "/run/zcage/audit/launcher.sock";
 
     pub fn main() -> ExitCode {
         let image = Path::new(guard::IMAGE_DATA);
@@ -79,7 +79,7 @@ mod linux {
         let users = fs::read_to_string("/etc/passwd")?;
         let groups = fs::read_to_string("/etc/group")?;
         let mut reserved = caller::numbers_of(COLLECTOR, &users);
-        reserved.push(task::RESERVED);
+        reserved.push(caller::TASKS);
         let accounts = Accounts {
             users: &users,
             groups: &groups,
@@ -87,8 +87,11 @@ mod linux {
         };
         if words == ["members"] {
             let members = caller::members(&accounts).map_err(|why| refused(why.name()))?;
-            eprintln!("helper: members: {members:?}");
-            return access::set(Path::new(SOCKET), &members);
+            eprintln!("helper: members: {:?}", members.users);
+            for (name, why) in &members.left_out {
+                eprintln!("helper: left out: {name:?}: {}", why.name());
+            }
+            return access::set_both(Path::new(SOCKET), Path::new(COLLECTORS), &members.users);
         }
         let trial = trial(&words).ok_or_else(|| refused("these arguments mean nothing"))?;
         serve(&open, &accounts, trial)
@@ -102,7 +105,7 @@ mod linux {
     fn serve(open: &[i32], accounts: &Accounts, trial: task::Trial) -> io::Result<()> {
         let variable = |name: &str| std::env::var_os(name);
         let stream = connection::take(variable, open).map_err(|why| refused(why.name()))?;
-        let caller = Caller::of(&stream)?;
+        let caller = caller::of(&stream)?;
         let group = fs::read_to_string("/proc/self/cgroup")?;
         let unit = Unit::find(&group, SLICE, caller.user).map_err(|why| refused(why.name()))?;
         let mut watch = Watchdog::new(variable, std::process::id(), WATCHDOG)

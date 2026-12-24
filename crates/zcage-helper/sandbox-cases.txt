@@ -137,10 +137,10 @@ trace.tool                  the same, for Python with its libraries, from the im
 
 # Other users at the helper's socket, and at the owner's files (SEC-AUTH-002,
 # SEC-CFG-002). One of the two test users is a member of the group.
-user.sockets-shown          both sockets belong to root with mode 0660. The access list of the helper's names exactly the members, and its mask is rw
-user.member-before-new-login  a member whose session does not have the group yet connects, and the helper greets
+user.sockets-shown          both sockets belong to root with mode 0660. The access lists of both name exactly the members, the masks are rw, and others have nothing
+user.member-before-new-login  a member whose session does not have the group yet connects to both sockets, and the helper and the collector greet
 user.stranger-refused       the kernel refuses a user outside the group, the Sentries' user and two reserved ones at both sockets. No helper starts
-user.removed-member-refused  the access list still lets them in, and the helper ends without a word
+user.removed-member-refused  the kernel still lets them in at both sockets, by the access list and with an old session that has the group. The helper and the collector close without a word
 user.root-refused           the same for root
 user.stores-of-another      neither test user can write, replace or remove one of the owner's four files, or add one. No byte changes
 
