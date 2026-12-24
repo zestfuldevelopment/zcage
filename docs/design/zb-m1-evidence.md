@@ -165,6 +165,8 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 - **Root** is refused on this socket, so it cannot read through the collector. Root can read the key and the files, and we publish that.
 - `zcage audit read` shows the arguments through `zcage-display`, so they cannot act on the terminal ([SEC-OUT-002](../requirements.md#sec-out-002)). `--json` gives them as data.
 
+**What is wiped from memory, and what is not.** The collector wipes the text that it encrypts, the text that it decrypts for a read or to compare an intent that is sent again, the arguments that it takes for an answer, and the answer itself. **It does not wipe** the message that brought a command and what was read from it, the values that the encrypted text is built from, or what its JSON parser used on the way. `zcage` wipes nothing: it shows the command and ends.
+
 **Left out.** Reading by event ID, which a user does not know. A list or a dump of all of one's evidence. A tool that decrypts a copy for an administrator.
 
 ## 6. Retention

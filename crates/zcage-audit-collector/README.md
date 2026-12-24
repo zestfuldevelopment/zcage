@@ -135,9 +135,8 @@ cannot be recorded, the answer is `NotKept` and nothing else. The record names t
 evidence only when its content was given. An ID that is another user's takes the
 same steps as one that nobody has used, and is answered and recorded like it.
 Each read ends its connection, after the same 100 ms as a refused `result`. The
-collector wipes the command from the memory that it holds it in for the answer;
-what its parser used on the way is not wiped, and neither is what `zcage` holds
-before it ends.
+collector wipes some of the memory that held a command and not all of it
+([which](../../docs/design/zb-m1-evidence.md#5-reads)).
 
 **A refused `result` is recorded as `audit.read`.** An ID that is another
 user's is answered as one that nobody has used: `NoResult`, with the same

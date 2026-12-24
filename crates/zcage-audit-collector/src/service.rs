@@ -475,7 +475,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
             intent: said.event_id,
             user: launch.caller,
         };
-        let content = records::evidence(command).to_string();
+        let content = Zeroizing::new(records::evidence(command).to_string());
         let earlier = commands.of_intent(sender, said.event_id);
         let member = match as_before(&shared.evidence, &earlier, of, &content) {
             Some(member) => member,
@@ -548,10 +548,10 @@ fn as_before(evidence: &Evidence, stored: &[&Intent], of: Bound, content: &str) 
         let id = object.and_then(number);
         let held = id.and_then(|id| {
             let bound = Bound { evidence: id, ..of };
-            evidence.read(&bound).ok()
+            evidence.read(&bound).ok().map(Zeroizing::new)
         });
         match held {
-            Some(held) if held == content.as_bytes() => return Some(member.clone()),
+            Some(held) if held.as_slice() == content.as_bytes() => return Some(member.clone()),
             Some(_) => {}
             None => unread = Some(member),
         }

@@ -277,9 +277,9 @@ mod tests {
         let stored = Stored::new("age");
         let tick = Duration::from_nanos(1);
         let at = |age| stored.read(Some(GOT + age));
-        // Without the file it is 30 days.
-        assert_eq!(at(30 * DAY), stored.given());
-        assert_eq!(at(30 * DAY + tick), EXPIRED);
+        // Without the file it is the default.
+        assert_eq!(at(setting::DAYS * DAY), stored.given());
+        assert_eq!(at(setting::DAYS * DAY + tick), EXPIRED);
         stored.keeps(1);
         assert_eq!(at(DAY), stored.given());
         assert_eq!(at(DAY + tick), EXPIRED);
