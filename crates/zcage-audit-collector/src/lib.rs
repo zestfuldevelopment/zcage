@@ -7,6 +7,9 @@
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
+#[allow(dead_code)]
+mod allowance;
+#[cfg(unix)]
 mod answers;
 #[cfg(unix)]
 mod commands;
