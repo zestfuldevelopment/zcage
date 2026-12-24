@@ -6,7 +6,7 @@
 //! each user has a share of their own.
 
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use zcage_protocol::message::audit::{Event, Said, Verdict};
 use zcage_protocol::message::{Holder, Label};
 
@@ -23,8 +23,9 @@ struct Grant {
     policy_revision: [u8; 32],
     expires_at_ms: u64,
     /// When the collector got it, and how long it then had, both on a clock
-    /// that nobody sets. So setting the host's clock back revives nothing.
-    since: Instant,
+    /// that nobody sets. So setting the host's clock back does not make a kept
+    /// grant last longer.
+    since: Duration,
     left: Duration,
 }
 
@@ -62,7 +63,7 @@ impl Grants {
         &self,
         event: &Event,
         now_ms: Option<u64>,
-        at: Instant,
+        at: Duration,
         disputed: impl Fn(u32, u128) -> bool,
     ) -> bool {
         let Event::Intent {
@@ -89,7 +90,7 @@ impl Grants {
                     && grant.recipient == recipient
                     && grant.policy_revision == launch.policy_revision
                     && now_ms < grant.expires_at_ms
-                    && at.saturating_duration_since(grant.since) < grant.left
+                    && at.saturating_sub(grant.since) < grant.left
             }) && !disputed(launch.caller, decision)
         })
     }
@@ -97,7 +98,7 @@ impl Grants {
     /// `said` is durable. If there is no room for its grant, the oldest one
     /// goes: of the sender's own if their share is full, and else of whoever
     /// holds the most.
-    pub(crate) fn kept(&mut self, sender: u32, said: &Said, now_ms: Option<u64>, at: Instant) {
+    pub(crate) fn kept(&mut self, sender: u32, said: &Said, now_ms: Option<u64>, at: Duration) {
         let Event::Decision(decision) = &said.event else {
             return;
         };
@@ -207,10 +208,9 @@ mod tests {
         allows_at(grants, caller, decision, Some(100), start())
     }
 
-    /// One instant for a whole test run.
-    fn start() -> Instant {
-        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        *START.get_or_init(Instant::now)
+    /// Some time on the collector's own clock.
+    fn start() -> Duration {
+        Duration::from_secs(1000)
     }
 
     fn keep(grants: &mut Grants, sender: u32, said: &Said) {
@@ -222,7 +222,7 @@ mod tests {
         caller: u32,
         decision: u128,
         now_ms: Option<u64>,
-        at: Instant,
+        at: Duration,
     ) -> bool {
         let intent = Event::Intent {
             launch: Launched {
@@ -285,8 +285,8 @@ mod tests {
         assert_eq!(grants.held, 4);
     }
 
-    /// SEC-AUTH-004: a clock that is set back, or gives no time, revives
-    /// nothing.
+    /// SEC-AUTH-004: a clock that is set back does not make a kept grant last
+    /// longer, and one that gives no time allows none.
     #[test]
     fn a_grant_ends_however_the_clock_is_set() {
         let after = |ms| start() + Duration::from_millis(ms);

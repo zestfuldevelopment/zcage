@@ -341,11 +341,11 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
     let Writer { store, grants, .. } = writer;
     let allowed = |store: &Store| {
         let disputed = |user, decision| store.disputed(user, &uuid(decision));
-        grants.allow(&said.event, now_ms, Instant::now(), disputed)
+        grants.allow(&said.event, now_ms, uptime(), disputed)
     };
     match store.append_if(sender, &record, allowed) {
         Ok(Appended::Stored(_) | Appended::Again(_)) => {
-            grants.kept(sender, said, now_ms, Instant::now());
+            grants.kept(sender, said, now_ms, uptime());
             Answer::Kept
         }
         Ok(Appended::Conflicting(_)) => Answer::Conflicting,
@@ -388,6 +388,23 @@ fn now() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
+}
+
+/// The time on a clock that nobody sets, which also runs while the computer
+/// sleeps.
+#[cfg(target_os = "linux")]
+fn uptime() -> Duration {
+    let at = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    // This clock starts at zero and counts up.
+    Duration::new(at.tv_sec.unsigned_abs(), at.tv_nsec.unsigned_abs() as u32)
+}
+
+/// Elsewhere it stands still during sleep. The collector knows no peer's user
+/// there.
+#[cfg(not(target_os = "linux"))]
+fn uptime() -> Duration {
+    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    FIRST.get_or_init(Instant::now).elapsed()
 }
 
 fn random() -> io::Result<u128> {
