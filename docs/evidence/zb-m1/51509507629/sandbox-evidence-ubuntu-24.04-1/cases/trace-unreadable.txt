@@ -1,0 +1,25 @@
+# first control: 1
+TRY at=625302688514 tid=10930 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:30 ino=10078 comm=cat name=control-unreadable-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=625302692939 tid=10930 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 7
+TRY at=625803682419 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10075 comm=zcage-sandbox-t name=unreadable|
+RET at=625803689817 tid=6969 ret=0|
+TRY at=625956455825 tid=10933 uid=908166 gid=908166 group0=0 caps=0 userns=4026531837 dev=0:46 ino=1 comm=zcage-copy-writ name=/|
+RET at=625956459624 tid=10933 ret=0|
+TRY at=625956466216 tid=10933 uid=908166 gid=908166 group0=0 caps=0 userns=4026531837 dev=0:46 ino=1 comm=zcage-copy-writ name=/|
+RET at=625956466777 tid=10933 ret=0|
+TRY at=625957298880 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10075 comm=zcage-sandbox-t name=unreadable|
+RET at=625957302283 tid=6969 ret=0|
+TRY at=625957320430 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10075 comm=zcage-sandbox-t name=unreadable|
+RET at=625957321076 tid=6969 ret=0|
+TRY at=625957344738 tid=10933 uid=908166 gid=908166 group0=0 caps=0 userns=4026531837 dev=0:46 ino=2 comm=zcage-copy-writ name=source|
+RET at=625957345532 tid=10933 ret=0|
+TRY at=625957351186 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10077 comm=zcage-sandbox-t name=only-root-group.txt|
+RET at=625957352049 tid=6969 ret=0|
+# last control: 1
+TRY at=625995272082 tid=10937 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:30 ino=10079 comm=cat name=control-unreadable-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=625995275523 tid=10937 ret=0|
+# other opens, left out: 56
+# lines printed late: 8, within one thread: 0
+# opens after the last control without a result: 0
