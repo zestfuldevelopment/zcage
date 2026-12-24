@@ -1,0 +1,462 @@
+//! SEC-GOV-005, SEC-PLAT-003: `packaging/admin-install.toml` has everything that an
+//! installation adds and nothing else. It is compared here with what it was made from:
+//! the reviewed list of files, the units themselves and the programs that we build.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use zcage_artifacts::{Artifact, Cpu, LIST, List};
+use zcage_install::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, MEMBERS};
+use zcage_install::{CPUS, Kept, Kind, Line, What, all, downloads, problems, toml};
+
+fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn file() -> String {
+    let text = fs::read_to_string(repository().join("packaging/admin-install.toml")).unwrap();
+    text.replace("\r\n", "\n")
+}
+
+/// The kind of each table and what it says, read without the code that wrote it.
+fn tables(text: &str) -> Vec<(String, BTreeMap<String, String>)> {
+    let mut tables = Vec::new();
+    for line in text
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        if let Some(kind) = line.strip_prefix("[[").and_then(|l| l.strip_suffix("]]")) {
+            tables.push((kind.to_owned(), BTreeMap::new()));
+            continue;
+        }
+        let (key, value) = line.split_once(" = ").unwrap();
+        let value = value.trim_matches(['[', ']']);
+        let bare = value.trim_matches('"');
+        assert!(
+            !bare.contains(['"', '\\']) && !bare.chars().any(char::is_control),
+            "{line}"
+        );
+        let table = &mut tables.last_mut().unwrap().1;
+        assert!(
+            table.insert(key.to_owned(), bare.to_owned()).is_none(),
+            "{line}"
+        );
+    }
+    tables
+}
+
+/// One value of each table of this kind.
+fn each(kind: &str, key: &str) -> Vec<String> {
+    let tables = tables(&file());
+    let of_kind = tables.iter().filter(|(k, _)| k == kind);
+    of_kind.map(|(_, table)| table[key].clone()).collect()
+}
+
+fn set<T: Ord>(items: impl IntoIterator<Item = T>) -> BTreeSet<T> {
+    items.into_iter().collect()
+}
+
+#[test]
+fn the_file_is_what_the_program_prints() {
+    let same = file() == toml(&LIST).unwrap();
+    assert!(same, "write it again, as its first lines say");
+}
+
+#[test]
+fn the_list_keeps_its_own_rules() {
+    assert_eq!(problems(ENTRIES), Vec::<String>::new());
+    // Nothing is there twice, also not together with the files of others.
+    for cpu in CPUS {
+        all(ENTRIES, &LIST, cpu).unwrap();
+    }
+}
+
+/// Both directions: every file of the reviewed list, with its digest and its download,
+/// and no other.
+#[test]
+fn it_has_exactly_the_accepted_files_of_others() {
+    let mut wanted = BTreeSet::new();
+    let mut folders = BTreeSet::new();
+    for (cpu, target) in [(Cpu::Arm64, "linux-arm64"), (Cpu::X86_64, "linux-x86_64")] {
+        for (name, top) in [
+            ("gvisor", "/opt/zcage/gvisor"),
+            ("image", "/opt/zcage/image/preview-1"),
+        ] {
+            let artifact: &Artifact = LIST.accepted(name, cpu).unwrap();
+            folders.insert(top.to_owned());
+            folders.extend(artifact.all_folders().iter().map(|f| format!("{top}/{f}")));
+            for a in artifact.archives {
+                let from = [target, a.from, a.sha256].map(str::to_owned);
+                for (path, digest, _) in a.files {
+                    wanted.insert((from.clone(), format!("{top}/{path}"), digest.to_string()));
+                }
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    let mut from = None;
+    let mut names = Vec::new();
+    for (kind, table) in tables(&file()) {
+        match kind.as_str() {
+            "download" => {
+                let name = table["name"].clone();
+                assert!(table["url"].ends_with(&format!("/{name}")));
+                names.push(name);
+                from = Some(["targets", "url", "sha256"].map(|key| table[key].clone()));
+            }
+            "download.file" => {
+                let from = from.clone().unwrap();
+                let new = found.insert((from, table["path"].clone(), table["sha256"].clone()));
+                assert!(new, "{table:?}");
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(found, wanted);
+    assert!(found.len() > 100);
+    assert_eq!(
+        set(&names).len(),
+        names.len(),
+        "two downloads have one name"
+    );
+
+    let ours = ENTRIES.iter().filter(|line| line.1 == Kind::Folder);
+    folders.extend(ours.map(|line| line.0.to_owned()));
+    let listed = each("folder", "path");
+    assert_eq!(set(listed.clone()), folders);
+    assert_eq!(listed.len(), folders.len());
+}
+
+/// What the units name is on the list, and each unit is there.
+#[test]
+fn it_agrees_with_the_units() {
+    let folder = repository().join("packaging/units");
+    let mut units = BTreeMap::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let text = fs::read_to_string(entry.path()).unwrap();
+        units.insert(entry.file_name().into_string().unwrap(), text);
+    }
+    let names: BTreeSet<String> = units.keys().cloned().collect();
+    assert_eq!(set(each("unit", "name")), names);
+
+    let (mut links, mut sockets) = (BTreeSet::new(), BTreeSet::new());
+    let mut mentioned = BTreeSet::new();
+    let programs = set(ENTRIES.iter().filter(|l| l.1 == Kind::Program).map(|l| l.0));
+    let kind_of = |path: &str| ENTRIES.iter().find(|l| l.0 == path).map(|l| l.1);
+    for (name, text) in &units {
+        let place = format!("/etc/systemd/system/{name}");
+        let settings: Vec<_> = text.lines().filter_map(|l| l.split_once('=')).collect();
+        let of = |key: &str| settings.iter().find(|s| s.0 == key).map(|s| s.1);
+        // One that somebody else starts for each connection stands for no installation.
+        let standing = !name.contains('@');
+        assert_eq!(kind_of(&place), Some(Kind::Unit { standing }), "{name}");
+        for (key, value) in &settings {
+            let mut words = value.split(' ');
+            match *key {
+                "WantedBy" => {
+                    links.insert((
+                        format!("/etc/systemd/system/{value}.wants/{name}"),
+                        place.clone(),
+                    ));
+                }
+                "ListenStream" => {
+                    let who = ["SocketUser", "SocketGroup", "SocketMode"]
+                        .map(|k| of(k).unwrap().to_owned());
+                    sockets.insert((value.to_string(), who));
+                }
+                "ExecStart" | "ExecStopPost" | "ExecStartPost" | "ExecReload" => {
+                    assert!(programs.contains(words.next().unwrap()), "{name}: {value}");
+                    for path in words.filter(|w| w.starts_with('/')) {
+                        let known = matches!(kind_of(path), Some(Kind::Data | Kind::Socket));
+                        assert!(known, "{name}: {path}");
+                    }
+                }
+                "ReadWritePaths" => {
+                    assert!(
+                        words.all(|w| kind_of(w) == Some(Kind::Data)),
+                        "{name}: {value}"
+                    );
+                }
+                "User" | "Group" => assert!(ACCOUNTS.contains(value), "{name}: {value}"),
+                "SocketUser" => assert_eq!(*value, "root"),
+                "SocketGroup" => assert!(["root", MEMBERS].contains(value), "{name}: {value}"),
+                "Requires" | "Wants" | "After" | "BindsTo" | "Slice" | "Sockets" | "Service" => {
+                    let ours = words.filter(|w| w.starts_with("zcage"));
+                    mentioned.extend(ours.map(str::to_owned));
+                }
+                _ => {}
+            }
+        }
+    }
+    let links_of_units = links
+        .iter()
+        .map(|(path, target)| (path.clone(), target.clone()));
+    let of_program = (
+        "/usr/local/bin/zcage".to_owned(),
+        "/opt/zcage/zcage".to_owned(),
+    );
+    let listed = each("link", "path").into_iter().zip(each("link", "target"));
+    assert_eq!(set(listed), set(links_of_units.chain([of_program])));
+    let found = tables(&file())
+        .into_iter()
+        .filter(|(kind, _)| kind == "socket");
+    let found = found.map(|(_, t)| {
+        (
+            t["path"].clone(),
+            ["owner", "group", "mode"].map(|k| t[k].clone()),
+        )
+    });
+    assert_eq!(set(found), sockets);
+    // It comes with ZCAG-71. Then it has to be on the list, and this line goes.
+    let not_yet: Vec<&String> = mentioned.difference(&names).collect();
+    assert_eq!(not_yet, ["zcage-recover.service"]);
+}
+
+#[test]
+fn each_program_is_one_that_we_build() {
+    let mut built = BTreeSet::new();
+    for entry in fs::read_dir(repository().join("crates")).unwrap() {
+        let folder = entry.unwrap().path();
+        let text = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
+        // The program of a crate has its name, and the others say theirs.
+        if folder.join("src/main.rs").is_file() {
+            built.insert(folder.file_name().unwrap().to_str().unwrap().to_owned());
+        }
+        let mut lines = text.lines();
+        while let Some(line) = lines.next() {
+            if line == "[[bin]]" {
+                let name = lines.next().unwrap().strip_prefix("name = ").unwrap();
+                built.insert(name.trim_matches('"').to_owned());
+            }
+        }
+        let more = fs::read_dir(folder.join("src/bin"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        built.extend(more.map(|f| f.path().file_stem().unwrap().to_str().unwrap().to_owned()));
+    }
+    for line in ENTRIES.iter().filter(|line| line.1 == Kind::Program) {
+        let name = line.0.strip_prefix("/opt/zcage/").unwrap();
+        assert!(built.contains(name), "{name}: {built:?}");
+        assert!(!name.contains("test") && !name.contains("probe"));
+    }
+}
+
+/// The table of the design's page was written by hand, with each path, owner and mode.
+#[test]
+fn it_agrees_with_the_table_of_the_design() {
+    let page = repository().join("docs/design/zb-m1-artifacts.md");
+    let page = fs::read_to_string(page).unwrap();
+    let (_, part) = page.split_once("\n## 6. ").unwrap();
+    let rows = part.lines().skip_while(|l| !l.starts_with("| Path |"));
+    let mut written = BTreeSet::new();
+    for row in rows.skip(2).take_while(|l| l.starts_with('|')) {
+        let cells: Vec<&str> = row.trim_matches('|').split('|').map(str::trim).collect();
+        // A name without the folder is beside the first path.
+        let names: Vec<&str> = cells[0].split('`').skip(1).step_by(2).collect();
+        let beside = names[0].rsplit_once('/').unwrap().0;
+        // Links have no owner there.
+        let (owner, mode) = cells[2].split_once(", ").unwrap_or(("root", "0777"));
+        let owner = owner.trim_matches('`');
+        let owner = match owner.contains(':') {
+            true => owner.to_owned(),
+            false => format!("{owner}:{owner}"),
+        };
+        let mode = u32::from_str_radix(&mode[..4], 8).unwrap();
+        for name in names {
+            let path = match name.starts_with('/') {
+                true => name.to_owned(),
+                false => format!("{beside}/{name}"),
+            };
+            assert!(written.insert((path, owner.clone(), mode)), "{name}");
+        }
+    }
+    // These two are from others.
+    for path in ["/opt/zcage/gvisor", "/opt/zcage/image/preview-1"] {
+        let there = (path.to_owned(), "root:root".to_owned(), 0o755);
+        assert!(written.remove(&there), "{path}");
+    }
+    let listed = ENTRIES
+        .iter()
+        .map(|l| (l.0.to_owned(), l.2.to_owned(), l.3));
+    assert_eq!(set(listed), written);
+}
+
+#[test]
+fn nothing_of_ours_lies_on_a_file_of_others() {
+    let line: Line = (
+        "/opt/zcage/gvisor/runsc",
+        Kind::Program,
+        "root:root",
+        0o755,
+        Kept::No,
+    );
+    let both = all(&[line], &LIST, Cpu::Arm64).unwrap_err();
+    assert_eq!(both, "/opt/zcage/gvisor/runsc is there twice");
+}
+
+#[test]
+fn an_uninstall_keeps_the_data_and_nothing_that_runs() {
+    let kept = ENTRIES.iter().filter(|line| line.4 == Kept::Yes);
+    let kept = set(kept.map(|line| line.0));
+    let data = [
+        "installed",
+        "launches",
+        "audit",
+        "evidence",
+        "keys",
+        "usage",
+    ];
+    let data = data.map(|name| format!("/var/lib/zcage/{name}"));
+    let mut wanted = set(data.iter().map(String::as_str));
+    wanted.extend(["/var/lib/zcage", "/etc/zcage"]);
+    wanted.extend(["/etc/zcage/limits.json", "/etc/zcage/audit.json"]);
+    assert_eq!(kept, wanted);
+}
+
+#[test]
+fn a_folder_comes_before_what_is_in_it() {
+    for cpu in CPUS {
+        let all = all(ENTRIES, &LIST, cpu).unwrap();
+        let paths: Vec<&String> = all.keys().collect();
+        for (at, path) in paths.iter().enumerate() {
+            let inside = format!("{path}/");
+            assert!(
+                !paths[..at].iter().any(|p| p.starts_with(&inside)),
+                "{path}"
+            );
+        }
+        let programs = all.values().filter(|w| matches!(w, What::FileOfOthers(..)));
+        assert!(programs.count() > 50);
+    }
+}
+
+/// Each rule, broken by one line.
+#[test]
+fn a_list_that_breaks_a_rule_is_found_out() {
+    use Kept::{No, Yes};
+    let folder: Line = ("/opt/a", Kind::Folder, "root:root", 0o755, No);
+    let program: Line = ("/opt/a/b", Kind::Program, "root:root", 0o755, No);
+    assert_eq!(problems(&[folder, program]), Vec::<String>::new());
+    let data = Kind::Data;
+    let unit = Kind::Unit { standing: true };
+    let elsewhere = "no listed folder before it holds it";
+    let writable = "others can write to it";
+    let not_root = "only data may belong to somebody else than root";
+    let not_kept = "kept in a folder that is not kept";
+    let leads_away = "a link to something that is not on the list";
+    let owner = "an owner that is not on the list";
+    let unit_place = "a unit in another place, or no unit there";
+    for (line, wrong) in [
+        (
+            ("/opt/a/../b", Kind::Program, "root:root", 0o755, No),
+            "not a plain absolute path",
+        ),
+        (
+            ("/opt/a/b\"", Kind::Program, "root:root", 0o755, No),
+            "not a plain absolute path",
+        ),
+        (
+            ("opt/a", Kind::Program, "root:root", 0o755, No),
+            "not a plain absolute path",
+        ),
+        (
+            ("/etc", Kind::Folder, "root:root", 0o755, No),
+            "a folder of the system",
+        ),
+        (("/home/a", Kind::Folder, "root:root", 0o755, No), elsewhere),
+        (
+            ("/opt/c/b", Kind::Program, "root:root", 0o755, No),
+            elsewhere,
+        ),
+        (
+            ("/opt/a/d/b", Kind::Program, "root:root", 0o755, No),
+            elsewhere,
+        ),
+        (
+            ("/opt/a/e", Kind::Program, "root:root", 0o775, No),
+            writable,
+        ),
+        (("/opt/a/e", Kind::Folder, "root:root", 0o757, No), writable),
+        (
+            ("/opt/a/e", Kind::Socket, "root:zcage", 0o666, No),
+            writable,
+        ),
+        (
+            ("/opt/a/e", Kind::Program, "zcage-audit:root", 0o755, No),
+            not_root,
+        ),
+        (
+            ("/opt/a/e", Kind::Folder, "zcage-audit:root", 0o755, No),
+            not_root,
+        ),
+        (("/opt/a/e", data, "somebody:root", 0o700, No), owner),
+        (("/opt/a/e", data, "root:docker", 0o700, No), owner),
+        (("/opt/a/e", data, "root", 0o700, No), owner),
+        (("/opt/a/e", data, "root:root", 0o700, Yes), not_kept),
+        (
+            ("/opt/a/e", Kind::Link("/opt/x"), "root:root", 0o777, No),
+            leads_away,
+        ),
+        (
+            ("/opt/a/e", Kind::Link("/opt/a/e"), "root:root", 0o777, No),
+            leads_away,
+        ),
+        (("/opt/a/e", unit, "root:root", 0o644, No), unit_place),
+        (
+            ("/etc/systemd/system/e", Kind::Text, "root:root", 0o644, No),
+            unit_place,
+        ),
+        (program, "twice"),
+    ] {
+        let found = problems(&[
+            folder,
+            ("/opt/a/d", data, "root:root", 0o700, No),
+            program,
+            line,
+        ]);
+        let wanted = format!("{}: {wrong}", line.0);
+        assert!(found.contains(&wanted), "{line:?}: {found:?}");
+    }
+    // A folder has to come first.
+    let found = problems(&[program, folder]);
+    assert_eq!(found, [format!("/opt/a/b: {elsewhere}")]);
+}
+
+/// One for each download of this CPU, and only over https, also after a redirect.
+#[test]
+fn what_has_to_be_fetched_is_what_the_list_names() {
+    for cpu in CPUS {
+        let text = downloads(&LIST, cpu).unwrap();
+        let (head, rest) = text.split_once("\n\n").unwrap();
+        let options = [
+            "fail",
+            "location",
+            "proto = \"=https\"",
+            "proto-redir = \"=https\"",
+        ];
+        assert_eq!(head.lines().collect::<Vec<_>>(), options);
+        let mut wanted = BTreeSet::new();
+        for (name, ..) in FROM_OTHERS {
+            for a in LIST.accepted(name, cpu).unwrap().archives {
+                let file = a.from.rsplit('/').next().unwrap();
+                let about = format!("# {} {}, SHA-256 {}", a.name, a.version, a.sha256);
+                wanted.insert(format!(
+                    "{about}\nurl = \"{}\"\noutput = \"{file}\"",
+                    a.from
+                ));
+            }
+        }
+        assert_eq!(
+            set(rest.trim_end().split("\n\n").map(str::to_owned)),
+            wanted
+        );
+    }
+    let empty = List {
+        publishers: &[],
+        minimum: &[],
+        artifacts: &[],
+    };
+    assert!(downloads(&empty, Cpu::HERE).is_err() && toml(&empty).is_err());
+}
