@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zcage_artifacts::{Archive, Artifact, Cpu, LIST, List, State};
 use zcage_image::tar::Refused;
 use zcage_install::unpack::{BUNDLE, Most, PACKAGE, Wrong, artifact, data, decoded};
+use zcage_install::{CPUS, file_name};
 
 fn leak<T>(value: T) -> &'static T {
     Box::leak(Box::new(value))
@@ -571,21 +572,22 @@ fn the_real_downloads_give_the_listed_files() {
         println!("NOT RUN: the real downloads, not asked for");
         return;
     };
+    let downloads = Path::new(&downloads);
     let place = Place::new("real");
-    for name in ["gvisor", "image"] {
-        let to = place.to.with_file_name(name);
-        // It ends with the check of a launch, of every file and folder.
-        artifact(
-            &LIST,
-            name,
-            Cpu::HERE,
-            Path::new(&downloads),
-            &place.work,
-            &to,
-        )
-        .unwrap();
-        assert_eq!(fs::read_dir(&place.work).unwrap().count(), 0);
-        fs::remove_dir_all(to).unwrap();
-        println!("ok: {name}");
+    // The other CPU's too if somebody fetched them. Nothing of either is run.
+    for cpu in CPUS {
+        for name in ["gvisor", "image"] {
+            let mut archives = LIST.accepted(name, cpu).unwrap().archives.iter();
+            if cpu != Cpu::HERE && !archives.all(|a| downloads.join(file_name(a)).exists()) {
+                println!("NOT RUN: {name} for {cpu:?}, not all of it is here");
+                continue;
+            }
+            let to = place.to.with_file_name(name);
+            // It ends with the check of a launch, of every file and folder.
+            artifact(&LIST, name, cpu, downloads, &place.work, &to).unwrap();
+            assert_eq!(fs::read_dir(&place.work).unwrap().count(), 0);
+            fs::remove_dir_all(to).unwrap();
+            println!("ok: {name} for {cpu:?}");
+        }
     }
 }
