@@ -623,6 +623,19 @@ fn a_launch_keeps_the_disk_that_its_file_may_need_until_it_is_over() {
     assert!(held(&at) < RESERVE / 4, "{}", held(&at));
 }
 
+/// SEC-RES-004: setting a file's length to what it is would give back what is
+/// set aside for it. A write that fails can leave the file as long as it was, and
+/// on a disk that is full by then the launch would lose the room for its end.
+#[test]
+fn a_cut_to_the_length_that_a_file_has_gives_nothing_back() {
+    let (at, launches) = folder("same-length");
+    drop(launches.begin(opened(NAME.request_id)).unwrap());
+    let path = at.join(NAME.text());
+    let there = OpenOptions::new().write(true).open(path).unwrap();
+    Disk::cut(&there, there.metadata().unwrap().len()).unwrap();
+    assert!(held(&at) >= RESERVE, "{}", held(&at));
+}
+
 /// A disk that has not so much free starts nothing. It is stood in for by asking
 /// for more than any disk has.
 #[test]
