@@ -95,7 +95,7 @@ The files were in memory for this. A disk adds the time to read them. **This is 
 | The collector, for a question | The asker |
 | The collector's own session, and the counts | The collector's own 64 MiB |
 
-**A session's end is paid with its start.** So a member whose allowance runs out in the middle still ends the session properly. It pays no space on a full disk: a member can leave many sessions open, so the end of a launcher's session uses nothing of what is [set aside](#room-that-is-really-there) for launches. There it can be refused as not kept, and the session then stays without an end.
+**A session's end is paid with its start.** So a member whose allowance runs out in the middle still ends the session properly. The launcher drops the record that a limit refused, with whatever waits behind it, because nothing of them is stored. The end takes the next number, so the session has no gap. What the launcher dropped is not in the store, so the last record of such a request can be a decision that doesn't say how it ended. It pays no space on a full disk: a member can leave many sessions open, so the end of a launcher's session uses nothing of what is [set aside](#room-that-is-really-there) for launches. There it can be refused as not kept, and the session then stays without an end.
 
 Nothing is given back when evidence expires. That keeps the sum simple and on the safe side.
 

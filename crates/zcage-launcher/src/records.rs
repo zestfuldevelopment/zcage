@@ -393,6 +393,20 @@ impl Records {
         }
     }
 
+    /// Forgets what waits, none of which is stored. The session goes on with the
+    /// number after the last record that was kept, so it has no gap.
+    fn drop_waiting(&mut self) {
+        let Some(first) = self.waiting.front() else {
+            return;
+        };
+        self.sequence = first.sequence - 1;
+        // Nothing may follow a decision that is not there.
+        let dropped = &self.waiting;
+        let gone = |after: &After| dropped.iter().any(|said| said.event_id == after.event_id);
+        self.decided.retain(|(_, after)| !gone(after));
+        self.waiting.clear();
+    }
+
     fn on_one_connection(&mut self, deadline: Instant) -> Result<(), Failed> {
         if self.waiting.is_empty() {
             return Ok(());
@@ -419,6 +433,13 @@ impl Records {
                 }
                 Answer::Refused(Why::Busy) => {
                     return Err(Failed::Now(io::Error::other("the collector is busy")));
+                }
+                // By a limit, and nothing of it is stored. Sent again it would only
+                // be refused and counted again, and hold back the session's end
+                // (SEC-RES-004, SEC-AUD-004).
+                Answer::Refused(why @ (Why::OverLimit(_) | Why::StorePartFull)) => {
+                    self.drop_waiting();
+                    return Err(Failed::For(refused_for_good(why)));
                 }
                 // Asking again at once would only be refused, or counted, again.
                 Answer::Refused(why) => return Err(Failed::For(refused_for_good(why))),
