@@ -128,6 +128,20 @@ fn still_wanted(channel: &Channel) -> Result<(), Reason> {
     }
 }
 
+/// What came of the copies, by the writer's exit status. **A launcher that is gone counts
+/// first:** it leaves a cut input behind, and the writer refuses that.
+fn copied(status: Option<i32>, channel: &Channel) -> Result<(), Reason> {
+    still_wanted(channel)?;
+    match status {
+        Some(0) => Ok(()),
+        Some(1) => Err(Reason::InputRefused),
+        other => {
+            note("the writer failed", format!("{other:?}"));
+            Err(Reason::HostFailure)
+        }
+    }
+}
+
 /// Everything that one launch made, noted before it is used.
 struct Task {
     id: String,
@@ -221,6 +235,14 @@ pub fn serve(
         Ok(held) => held,
         Err(reason) => return refuse(&channel, reason),
     };
+    // That can take long, and nothing is asked for on behalf of nobody.
+    if let Err(reason) = still_wanted(&channel) {
+        // It may well be gone, and nothing is left either way.
+        if let Err(e) = refuse(&channel, reason) {
+            note("the launcher was not told", e);
+        }
+        return Ok(());
+    }
     // **The settings, the slot and the room come before anything is made.** A no
     // at any of them leaves nothing, and gives back what was taken before.
     let free = match find_place(&mut held.places, name, &launch, members) {
@@ -660,14 +682,7 @@ impl Task {
             channel.reply(Reply::SendInput, &[to_writer.as_fd()])
         };
         let status = attend(&self.writer, &limits, writer, to_writer, send, watch)?;
-        match status.and_then(|status| status.code()) {
-            Some(0) => {}
-            Some(1) => return Err(Reason::InputRefused),
-            other => {
-                note("the writer failed", format!("{other:?}"));
-                return Err(Reason::HostFailure);
-            }
-        }
+        copied(status.and_then(|status| status.code()), channel)?;
         mount::seal(&self.copies())?;
         self.is_mounted_as_asked(room, true)
     }
@@ -1244,6 +1259,22 @@ fn exit_code(id: &str, printed: &[u8]) -> Option<u8> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// SEC-RES-002: a launcher that was killed in the middle of its input is not told
+    /// that the input was bad.
+    #[test]
+    fn a_cut_input_of_a_launcher_that_is_gone_is_not_the_inputs_fault() {
+        let (ours, launcher) = std::os::unix::net::UnixStream::pair().unwrap();
+        let channel = Channel::new(ours).unwrap();
+        assert_eq!(copied(Some(0), &channel), Ok(()));
+        assert_eq!(copied(Some(1), &channel), Err(Reason::InputRefused));
+        assert_eq!(copied(Some(2), &channel), Err(Reason::HostFailure));
+        assert_eq!(copied(None, &channel), Err(Reason::HostFailure));
+        drop(launcher);
+        for status in [Some(0), Some(1), Some(2), None] {
+            assert_eq!(copied(status, &channel), Err(Reason::LauncherGone));
+        }
+    }
 
     /// Needs no root: there is no such group, so nothing can be put into it.
     #[test]

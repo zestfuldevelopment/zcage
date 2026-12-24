@@ -284,7 +284,9 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 - **It is zcage's own launcher, and not the program that started zcage.** If that one is gone while the launcher runs, the task goes on to its own end.
 - The launcher gives its end to nobody: it is closed in each program that it starts. A copy that somebody made of it would keep the task running, up to its time limit.
 
-The helper looks before the intent, before the start, and all the time while it waits for `runsc create`, for the sandbox to be ready and for the task.
+The helper looks after it has settled launches of others, after the copies and so before the intent, before the start, and all the time while it waits for `runsc create`, for the sandbox to be ready and for the task.
+
+A launcher that is killed while the copies are made leaves a cut input behind. The writer ends at once and refuses it. The launch still says `launcher_gone`, and not that the input was refused.
 
 - **Before the start:** `not_started`, with `launcher_gone` as the detail. Before the intent there is no record.
 - **While the task runs:** the reason is written to the launch's file, and only then is the sandbox ended. The records are a cancellation with the trigger `launcher_gone` and an outcome that names it. The sandbox is ended even if the reason can't be written.
@@ -306,8 +308,10 @@ The measured times for both CPUs come here with the first run.
 **Published limits. These waits can take longer:**
 
 - A launcher that is killed while the helper waits before the start for a collector that doesn't answer: for the room 10 seconds, for the start of the session 20, for the intent 10. The first that isn't answered ends the launch, so they don't add up.
-- A launcher that is killed while the helper settles launches of others, reads digests or makes the copies. Nothing has started then. The settling can take 30 seconds, the lock of the slots 10, the copies 60 at most, and the digests have no limit of their own.
-- `runsc delete` that hangs: 30 seconds. A process that the kernel can't end: 10 seconds for each group. A folder or a disk that doesn't answer has no limit but the watchdog's 30 seconds.
+- **A launcher that is killed while the helper settles launches of others: up to 30 seconds.** The helper looks again right after that.
+- A launcher that is killed while the helper reads digests or waits for the lock of the slots. The digests have no limit of their own, and the lock can take 10 seconds. Nothing has started then, and nothing has in the point above.
+- A launcher that is killed after its task has ended, while the helper waits for a collector that doesn't answer with the last records: 10 seconds, and then the stop command's 2.
+- `runsc delete` that hangs: 30 seconds. Wherever the kernel can't end a process, the 10 seconds don't hold: each group is waited for 10 seconds. A folder or a disk that doesn't answer has no limit but the watchdog's 30 seconds.
 - **If something of the launch is left, ending it comes before the clock.** The stop command then keeps its 60 seconds.
 - A helper that hangs: up to 30 seconds until the watchdog ends it.
 
