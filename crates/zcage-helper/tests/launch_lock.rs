@@ -5,6 +5,8 @@
 
 use std::fs;
 use std::process::Command;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 use zcage_helper::launch_file::{Folder, Name, Taken};
 use zcage_helper::launch_state::{Opened, UnitGroup};
 use zcage_protocol::message::Label;
@@ -33,7 +35,14 @@ fn a_child_that_survives_does_not_hold_the_lock() {
         assert!(matches!(folder.take(name), Taken::Running));
         let mut child = Command::new("sleep").arg("60").spawn().unwrap();
         drop(held);
-        let taken = folder.take(name);
+        // `spawn` returns when the child has its new program, and the kernel closes the
+        // child's copies of our handles a moment after that.
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut taken = folder.take(name);
+        while matches!(taken, Taken::Running) && Instant::now() < until {
+            sleep(Duration::from_millis(1));
+            taken = folder.take(name);
+        }
         let alive = child.try_wait().unwrap().is_none();
         child.kill().unwrap();
         child.wait().unwrap();
