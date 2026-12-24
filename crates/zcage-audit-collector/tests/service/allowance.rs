@@ -1108,6 +1108,130 @@ fn recovered_is_answered_when_it_is_on_disk() {
     collector.stop();
 }
 
+/// The question before the policy, on a new connection of the launcher's.
+fn question(collector: &Collector, user: u32) -> Answer {
+    collector.user.store(user, Ordering::SeqCst);
+    let mut stream = greeted(&collector.launcher);
+    // One who is refused is answered without being read.
+    let _ = stream.write_all(&encode_room_question());
+    read_answer(&mut stream).unwrap()
+}
+
+/// SEC-RES-004: without the position of this start on file, a crash would put it
+/// later, and `Recovered` could then free the room of a launch that runs. So
+/// nothing begins until it is on file, and what ends a launch is still taken.
+#[test]
+fn nothing_begins_until_the_file_has_the_position_of_this_start() {
+    let folder = installed();
+    let mut start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    // A launch that the computer's next start cuts off, with its end to come.
+    with_intent(&collector, USER, 1);
+    collector.stop();
+
+    start.boot = 2;
+    let in_the_way = usage(&folder).join("usage.new");
+    fs::create_dir(&in_the_way).unwrap();
+    let file = usage(&folder).join("usage");
+    let before = fs::read(&file).unwrap();
+    let evidence = fs::read_dir(folder.0.join("ev")).unwrap().count();
+    let collector = start.on(&folder);
+    let lost = Answer::Refused(Why::NotKept);
+
+    assert_eq!(question(&collector, USER), lost);
+    assert_eq!(room(&collector, USER, 3).1, lost);
+    let started = Event::SessionStarted;
+    let mut new_launcher = Producer::new(&collector, USER, 4);
+    assert_eq!(new_launcher.send(1, started.clone()), lost);
+    let mut new_helper = Producer::new(&collector, ROOT, 5);
+    assert_eq!(new_helper.send(1, started), lost);
+    // Of the sessions from before the start.
+    let mut launcher = Producer::new(&collector, USER, 1);
+    assert_eq!(launcher.send(3, decided()), lost);
+    let mut helper = Producer::new(&collector, ROOT, 2);
+    let another = intended(USER, launcher.event_id(2));
+    assert_eq!(helper.send(3, another.clone()), lost);
+    assert_eq!(say_recovered(&mut collector.helper()), lost);
+    assert_eq!(fs::read_dir(folder.0.join("ev")).unwrap().count(), evidence);
+
+    // What is stored is acknowledged as ever, and the old launch gets its end.
+    launcher.keep(2, decided());
+    let Event::Intent { launch, .. } = another else {
+        unreachable!()
+    };
+    let outcome = Event::Outcome {
+        launch,
+        intent: helper.event_id(2),
+        outcome: Outcome::NotStarted(None),
+    };
+    helper.keep(3, outcome);
+    helper.keep(4, Event::SessionClosed);
+    launcher.keep(3, Event::SessionClosed);
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    // It is tried again by itself, and then all goes on as ever.
+    fs::remove_dir(&in_the_way).unwrap();
+    until(|| question(&collector, USER) == Answer::Granted);
+    assert_ne!(fs::read(&file).unwrap(), before);
+    with_intent(&collector, USER, 10);
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    collector.stop();
+}
+
+/// SEC-RES-004: a crash before the position is written puts it later. No launch
+/// of this start is before it, so `Recovered` frees only what is older.
+#[test]
+fn a_crash_before_the_position_is_written_frees_no_launch_of_this_start() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    collector.stop();
+
+    start.boot = 2;
+    let file = usage(&folder).join("usage");
+    let as_after_a_kill = fs::read(&file).unwrap();
+    let in_the_way = usage(&folder).join("usage.new");
+    fs::create_dir(&in_the_way).unwrap();
+    let collector = start.on(&folder);
+    assert_eq!(room(&collector, USER, 3).1, Answer::Refused(Why::NotKept));
+    // Its stop writes nothing either.
+    collector.stop();
+    assert_eq!(fs::read(&file).unwrap(), as_after_a_kill);
+
+    fs::remove_dir(&in_the_way).unwrap();
+    let collector = start.on(&folder);
+    with_intent(&collector, OTHER, 10);
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    // The old launch's room is free, and the one that can run keeps its own.
+    until_rooms(&collector, USER, 100, ROOMS);
+    until_rooms(&collector, OTHER, 200, ROOMS - 1);
+    collector.stop();
+}
+
+/// SEC-RES-004: in the same start of the computer the file has the position
+/// already. Without a file that can be read, nobody knows that it does.
+#[test]
+fn a_file_that_cannot_be_written_holds_up_only_a_new_position() {
+    let folder = installed();
+    let start = Start::new(2);
+    start.on(&folder).stop();
+    let in_the_way = usage(&folder).join("usage.new");
+    fs::create_dir(&in_the_way).unwrap();
+    let collector = start.on(&folder);
+    assert_eq!(room(&collector, USER, 1).1, Answer::Granted);
+    assert_eq!(question(&collector, USER), Answer::Granted);
+    collector.stop();
+
+    fs::remove_file(usage(&folder).join("usage")).unwrap();
+    let collector = start.on(&folder);
+    assert_eq!(question(&collector, USER), Answer::Refused(Why::NotKept));
+    collector.stop();
+}
+
 /// What the store's records of `user` are charged, without their evidence.
 fn charged(folder: &Folder, user: u32) -> u64 {
     let id = format!("uid-{user}");

@@ -183,6 +183,9 @@ pub(crate) struct Account {
     /// The computer has started since the file was written, and where in the
     /// log is still to be noted.
     new_boot: bool,
+    /// The file does not say what this start of the collector knows of the
+    /// computer's: it is of an earlier one, or could not be read.
+    file_lacks_start: bool,
     /// When the last picture of the file was taken.
     written: Duration,
 }
@@ -199,6 +202,7 @@ impl Account {
         let mut ledger = Ledger::new(sizes);
         let now = (allowances.clock)();
         let mut new_boot = false;
+        let mut file_lacks_start = true;
         let through = match read(&allowances.folder) {
             Ok(stored) => {
                 let same_boot = stored.boot == allowances.boot;
@@ -226,6 +230,7 @@ impl Account {
                     member.questions = filled(member.questions, sizes.questions);
                     ledger.members.insert(user, member);
                 }
+                file_lacks_start = !same_boot;
                 // Another store's positions say nothing about this one.
                 new_boot = !same_boot;
                 match stored.store == store {
@@ -250,6 +255,7 @@ impl Account {
             allowances,
             store,
             new_boot,
+            file_lacks_start,
             written: now,
         };
         (account, through)
@@ -277,6 +283,10 @@ impl Account {
             Why::Busy => Why::OverLimit(ANOTHER_ENDS),
             why => why,
         })
+    }
+
+    pub(crate) fn file_lacks_start(&self) -> bool {
+        self.file_lacks_start
     }
 
     pub(crate) fn recovered(&mut self) {
