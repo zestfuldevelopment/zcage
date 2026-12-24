@@ -61,14 +61,18 @@ pub const STOP_LOOK: Duration = Duration::from_secs(1);
 /// How long a caller waits for the answer to such a question.
 pub const TO_ANSWER: Duration = Duration::from_secs(20);
 
+// The launcher's limits for a helper that has a launch. The connection ends only when
+// systemd has ended the unit. So a helper that hangs at its last moment is still within
+// them, with its watchdog and its stop command.
+
 /// How long the launcher waits for the helper's greeting.
 pub const TO_GREETING: Duration = Duration::from_secs(15);
 /// From the order to the request for the input, or to a refusal.
-pub const TO_INPUT: Duration = Duration::from_secs(120);
+pub const TO_INPUT: Duration = Duration::from_secs(210);
 /// From there until everything is ready, or to a refusal. The input is sent in it.
-pub const TO_READY: Duration = Duration::from_secs(300);
+pub const TO_READY: Duration = Duration::from_secs(420);
 /// From the end of the task's own time to the answer.
-pub const AFTER_TASK: Duration = Duration::from_secs(120);
+pub const AFTER_TASK: Duration = Duration::from_secs(240);
 /// How much longer the launcher waits for the end of the task's output once the
 /// helper has answered or is gone.
 pub const OUTPUT: Duration = Duration::from_secs(5);

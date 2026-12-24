@@ -54,7 +54,7 @@ The installer starts these in this order, and later the boot does. A connection 
 | `Delegate=cpu memory pids io`, `OOMPolicy=continue`, `Slice=zcage.slice` | Own groups below the unit, with only the controllers that we use. `runsc` needs `io`, although no I/O limit is set yet. P5-2 checks whether that is still so. `Delegate=yes` would turn on all that systemd supports. A task that reaches its memory limit must not end its helper |
 | `CollectMode=inactive-or-failed` | No failed units pile up |
 | `NotifyAccess=main` | No program that the helper starts can report in its place |
-| `StandardInput=socket`, output to the journal | The connection is the only handle that comes from outside. systemd gives it no name this way (seen). So the helper checks the address of the socket that it came in on. That path is fixed in the program, and only a test build can name another. It refuses if anything else than the standard three handles is open |
+| `StandardInput=socket`, output to the journal | The connection is the only handle that comes from outside. systemd gives it no name this way (seen). So the helper checks the address of the socket that it came in on. That path is fixed in the program, and only a test build can name another. It refuses if anything else than the standard three handles is open. **Then it puts `/dev/null` in the place of its standard input,** so no program that it starts can hold the connection open or read from it |
 
 The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper moves itself to `helper/` first, because a group that holds processes cannot hand out limits. [`unit_group.rs`](../../crates/zcage-helper/src/unit_group.rs) makes these paths. It refuses if the helper is not directly in an instance of its own unit in `zcage.slice`, or if systemd made that instance for another user than the one who connected. systemd writes the user at the end of the instance's name. The rest of the name is longer from v258 on (read in v252 and v255 to v263). The helper takes exactly these forms, so a systemd that names them in another way starts nothing.
 
@@ -74,7 +74,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 **Built in P5-2a, not used yet:** [`caller.rs`](../../crates/zcage-helper/src/caller.rs) decides this from `/etc/passwd` and `/etc/group`. Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
 
-**Members without a new login.** A session gets its groups at login. A user who was just added would have to log out and in once. The plan is a POSIX access list on both sockets that names each member. The kernel checks it at each connection, also for old sessions. The group stays the list of members. The access list disappears whenever a socket is made again (seen), so a command of the socket's unit sets it at each start. Until then the socket is only stricter. It uses the system call and not the `setfacl` program, which may not be installed. P5-2 tries it first: a member without a new login gets in, and a stranger does not. If that fails, each new member has to log in again.
+**Members without a new login.** A session gets its groups at login. A user who was just added would have to log out and in once. The plan is a POSIX access list on both sockets that names each member. The kernel checks it at each connection, also for old sessions. The group stays the list of members. The access list disappears whenever a socket is made again (seen), so a command of the socket's unit sets it at each start: `ExecStartPost=`, the helper with the one word `members`. Until then the socket is only stricter. It uses the system call and not the `setfacl` program, which may not be installed. [`access.rs`](../../crates/zcage-helper/src/access.rs) sets it and reads it back, but the program doesn't know that word yet. The mode that is shown stays 0660 (seen). If somebody leaves the group, the list is out of date until it is set again, and the helper still refuses them. **Not tried yet,** because it needs other users: a member without a new login gets in, and a stranger does not. If that fails, each new member has to log in again.
 
 **Limits for connections.** The greeting has 5 seconds, so idle connections do not fill the 64 places for long. One user gets at most 16 at a time (`busy`). The unit's name contains the user ID, so counting needs no other state. Four such users can still take all 64 places. After that systemd closes a connection without a word (seen), and the launcher says that no helper answered.
 
@@ -93,24 +93,25 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | Built in P5-1 | Seconds | Inside it |
 | --- | --- | --- |
 | Launcher: the helper's greeting | 15 | The greeting (5) |
-| Launcher: from the order to the request for the input | 120 | Message 10, small steps 30, cleanup 60 |
-| Launcher: until everything is ready | 300 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, cleanup 60 |
-| Launcher: after the task's own time | 120 | End of the sandbox 5, or ending it 10, small steps 30, cleanup 60 |
+| Launcher: from the order to the request for the input | 210 | Message 10, small steps 30, cleanup 60, a helper that hangs 90 |
+| Launcher: until everything is ready | 420 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, cleanup 60, a helper that hangs 90 |
+| Launcher: after the task's own time | 240 | End of the sandbox 5, or ending it 10, small steps 30, cleanup 60, a helper that hangs 90 |
 | Launcher: rest of the output after the answer or a loss | 5 | Nothing |
 | Cleanup | 60 | Ending the sandbox 10, `delete` 30, ending the writer 10, two unmounts of 1 |
+
+**A helper that hangs** (since P5-2b) is within the launcher's limits: 30 seconds until systemd kills it, and 60 for the stop command. systemd holds the connection until then. So the launcher hears that the helper is lost and doesn't give up first. The limits also have room for the records that P5-4 delivers in between, up to three before the task and one after it, with 10 seconds each.
 
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
 **The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether all of the output was read and taken. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
 
-**Planned with the units.** These are in the table and its test since P5-2a, except the launcher's. They change with the part that uses the units.
+**Planned with the units.** These are in the table and its test since P5-2a.
 
 | Limit | Planned | Has to be larger than |
 | --- | --- | --- |
 | `WatchdogSec` | 30 | The time between two reports |
 | `TimeoutStopSec` | 60 | `settle` with its delivery: ending the groups 10, delivery 10, small steps 30 |
-| `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 16 minutes together, so 15 minutes would be too few |
-| The launcher's limits | Larger than today by watchdog and stop | A helper that hangs at the last moment, the watchdog, the kill and `settle` |
+| `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 16 minutes together |
 | Looking for an answer about one's launches | 5 | Nothing. After it, a list says that it is not whole |
 | A caller that waits for such an answer | 20 | Message 10, looking for the answer 5 |
 | Between two looks for a stop | 1 | Nothing |
@@ -378,7 +379,7 @@ The plan's text changes with the part that each of these belongs to.
 
 - The helper, gVisor and the collector in any unit, and any system unit of ours.
 - `runsc` in a control group namespace, and `runsc` with fewer rights.
-- A connection through the access list. That the kernel accepts one on a socket is seen, and that it is gone when the socket is made again.
+- A connection through the access list. That the kernel accepts one on a socket is seen, that it is gone when the socket is made again, and that the socket's unit sets it at each start.
 - `useradd` with a set count of IDs.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.

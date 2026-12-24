@@ -4,21 +4,26 @@
 use std::time::Duration;
 use zcage_protocol::time::*;
 
+/// What a helper does from the order to its request for the input.
+const INPUT: &[Duration] = &[MESSAGE, OTHER];
+/// From there until everything is ready. The writer's group is ended before the copies
+/// are sealed.
+const PREPARE: &[Duration] = &[COPY, EMPTY, CREATE, READY, QUESTION, OTHER];
+/// After the task. One of the first two: it ends by itself, or is ended at its limit.
+const FINISH: &[Duration] = &[GONE, EMPTY, OTHER];
+/// Any of these can end in the cleanup. If the helper hangs at the end of that, systemd
+/// kills it and settles the launch, and only then the connection ends.
+const LOST: &[Duration] = &[CLEAN, WATCHDOG, STOP];
+
 #[test]
 fn each_limit_is_longer_than_everything_inside_it() {
     let table: &[(&str, Duration, &[Duration])] = &[
         // The sandbox and the writer are ended, one after the other. Each has a mount.
         ("CLEAN", CLEAN, &[EMPTY, DELETE, UNMOUNT, EMPTY, UNMOUNT]),
         ("TO_GREETING", TO_GREETING, &[GREETING]),
-        ("TO_INPUT", TO_INPUT, &[MESSAGE, OTHER, CLEAN]),
-        (
-            "TO_READY",
-            TO_READY,
-            // The writer's group is ended before the copies are sealed.
-            &[COPY, EMPTY, CREATE, READY, QUESTION, OTHER, CLEAN],
-        ),
-        // One of the first two: it ends by itself, or is ended at its limit.
-        ("AFTER_TASK", AFTER_TASK, &[GONE, EMPTY, OTHER, CLEAN]),
+        ("TO_INPUT", TO_INPUT, &[INPUT, LOST].concat()),
+        ("TO_READY", TO_READY, &[PREPARE, LOST].concat()),
+        ("AFTER_TASK", AFTER_TASK, &[FINISH, LOST].concat()),
         // The longest waits in which the helper cannot report.
         ("WATCHDOG", WATCHDOG, &[REPORT, MESSAGE, ANSWER]),
         ("TO_ANSWER", TO_ANSWER, &[MESSAGE, ANSWER]),
@@ -29,7 +34,7 @@ fn each_limit_is_longer_than_everything_inside_it() {
         (
             "RUN",
             RUN,
-            &[GREETING, TO_INPUT, TO_READY, TASK, AFTER_TASK],
+            &[&[GREETING], INPUT, PREPARE, &[TASK], FINISH, &[CLEAN]].concat(),
         ),
     ];
     for (name, outer, inside) in table {
