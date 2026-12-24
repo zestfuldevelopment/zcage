@@ -31,6 +31,7 @@ const SOCKET: &[(&str, &str, &str)] = &[
     // The access list goes away with the socket.
     ("Socket", "ExecStartPost", "/opt/zcage/zcage-helper members"),
     ("Socket", "Accept", "yes"),
+    ("Socket", "RemoveOnStop", "yes"),
     ("Socket", "MaxConnections", "64"),
     ("Socket", "TriggerLimitIntervalSec", "0"),
     ("Install", "WantedBy", "multi-user.target"),
@@ -132,6 +133,14 @@ fn the_units_and_the_programs_mean_the_same() {
     let of = |file: &str| file.split(['.', '@']).next().unwrap().to_owned();
     assert_eq!(of(socket.0), of(service.0));
     assert_eq!(time::TASK.as_millis(), order::CAPS.wall_ms.into());
+    // The longest stop, as the design publishes it. No other setting may give one of
+    // the five stages another time.
+    let stop = &service.1[&("Service".to_owned(), "TimeoutStopSec".to_owned())];
+    let stop: u64 = stop.parse().unwrap();
+    assert_eq!(time::STOPPED.as_secs(), 5 * stop);
+    assert_eq!(time::STOPPED.as_secs(), 300);
+    let changes = |name: &str| name.starts_with("Timeout") && name != "TimeoutStopSec";
+    assert!(!service.1.keys().any(|(_, name)| changes(name)));
     #[cfg(feature = "test-only")]
     {
         let installed = zcage_helper::task::INSTALLED;

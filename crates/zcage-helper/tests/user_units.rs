@@ -8,8 +8,9 @@
 //! afterwards. Without the variable, it only tests what needs no systemd: the list of
 //! open handles, and that a helper that dies ends its connection.
 //!
-//! What a user cannot have is taken out: the owner of the socket, and the unit that
-//! settles after a restart. The time for the watchdog is shorter.
+//! What a user cannot have is taken out: the owner of the socket, and `sysinit.target`.
+//! The unit that settles after a restart only counts here how often it ran. The time for
+//! the watchdog is shorter.
 #![forbid(unsafe_code)]
 
 #[cfg(not(target_os = "linux"))]
@@ -43,7 +44,9 @@ mod linux {
     const LIMIT: Duration = Duration::from_secs(2);
     /// How long the stand-in for `settle` takes. The connection has to outlast it.
     const SETTLE: Duration = Duration::from_millis(300);
-    const FILES: [&str; 3] = [
+    const RECOVER: &str = "zcage-recover.service";
+    const FILES: [&str; 4] = [
+        RECOVER,
         "zcage.slice",
         "zcage-helper.socket",
         "zcage-helper@.service",
@@ -56,6 +59,7 @@ mod linux {
             ["helper", folder, slice] => helper(Path::new(folder), slice).unwrap(),
             ["settle", folder] => settle(Path::new(folder)).unwrap(),
             ["members", folder] => name_members(Path::new(folder)).unwrap(),
+            ["recover", folder] => recover(Path::new(folder)).unwrap(),
             ["alone", folder] => alone(Path::new(folder)).unwrap(),
             _ if std::env::var_os("ZCAGE_USER_UNITS").is_some_and(|v| v == "yes") => all(),
             _ => {
@@ -189,6 +193,13 @@ mod linux {
         )
     }
 
+    /// Notes that it ran.
+    fn recover(folder: &Path) -> io::Result<()> {
+        let mut file = fs::OpenOptions::new();
+        let mut file = file.append(true).create(true).open(folder.join("ran"))?;
+        file.write_all(b"x")
+    }
+
     /// A helper without a unit: takes its connection, starts a program and says which,
     /// and then does nothing until it is ended.
     fn alone(folder: &Path) -> io::Result<()> {
@@ -288,11 +299,11 @@ mod linux {
         let changes = [
             (
                 "Requires=zcage-recover.service sysinit.target\n",
-                String::new(),
+                format!("Requires={RECOVER}\n"),
             ),
             (
                 "After=zcage-recover.service sysinit.target\n",
-                String::new(),
+                format!("After={RECOVER}\n"),
             ),
             ("SocketUser=root\n", String::new()),
             ("SocketGroup=zcage\n", String::new()),
@@ -322,6 +333,8 @@ mod linux {
                 *text = text.replace(from, to);
             }
         }
+        let recover = format!("[Service]\nType=oneshot\nExecStart={me} recover {at}\n");
+        fs::write(installed.units.join(RECOVER), recover).unwrap();
         for (name, text) in texts {
             fs::write(installed.units.join(name), text).unwrap();
         }
@@ -395,7 +408,9 @@ mod linux {
             // and all others.
             list.is_ok_and(|length| length == 4 + 5 * 8)
         };
+        let recovered = || fs::read(folder.join("ran")).unwrap().len();
         assert!(has_list());
+        assert_eq!(recovered(), 1);
         systemctl(&["restart", "zcage-helper.socket"]);
         assert!(has_list());
         println!("ok: each start of the socket names the members on it");
@@ -434,5 +449,12 @@ mod linux {
         ]);
         assert_eq!(left.lines().collect::<BTreeSet<_>>(), BTreeSet::new());
         println!("ok: no unit of a launch is left");
+
+        // Once for each of the two starts of the socket, and never for a launch.
+        assert_eq!(recovered(), 2);
+        println!("ok: no launch settled what a restart left");
+        systemctl(&["stop", "zcage-helper.socket"]);
+        assert!(!folder.join("s").exists());
+        println!("ok: the socket's file is gone after its stop");
     }
 }

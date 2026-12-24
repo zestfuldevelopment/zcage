@@ -26,7 +26,7 @@ The installer starts these in this order, and later the boot does. A connection 
 | `zcage-audit.service` | The collector. `Restart=no`, and `Sockets=` with both of its sockets |
 | Two socket units of the collector, one for the helper and one for the launcher | Each has `BindsTo=zcage-audit.service`, so it ends whenever the collector does |
 | `zcage-recover.service` | Runs after the collector and before the socket. It settles what a restart interrupted and delivers records that were not acknowledged |
-| `zcage-helper.socket` | `/run/zcage/helper.sock`, `root:zcage`, mode 0660, `Accept=yes`, `MaxConnections=64`, `TriggerLimitIntervalSec=0`, `DefaultDependencies=no`, wanted by `multi-user.target` |
+| `zcage-helper.socket` | `/run/zcage/helper.sock`, `root:zcage`, mode 0660, `Accept=yes`, `RemoveOnStop=yes`, `MaxConnections=64`, `TriggerLimitIntervalSec=0`, `DefaultDependencies=no`, wanted by `multi-user.target` |
 | `zcage-helper@.service` | One for each connection |
 
 **No launch starts the collector.** A helper that cannot reach it refuses. A collector that has stopped for good, for example after a failed sync, must not come back because somebody connects.
@@ -36,6 +36,8 @@ The installer starts these in this order, and later the boot does. A connection 
 - **Starting one of these sockets starts the collector** (seen). So no other unit may want or require them or the collector: not the helper's socket, not `zcage-recover.service` and no launch. These have only an order, `After=`. Only the installer and the boot start the collector, or an administrator.
 
 **`zcage-recover.service` runs at every start of the collector.** The collector's unit wants it, and it is a `oneshot` without `RemainAfterExit=yes`. With that setting it would count as running, and a second start would do nothing. Seen: it ran again when the collector was started again. The socket requires it, so it also runs at each start of the socket, and the socket did not start after it had failed (both seen). Running it twice changes nothing.
+
+**It does not run again at each launch.** An instance has only an order after its socket and pulls nothing in. Seen: 12 launches, one run. [`tests/user_units.rs`](../../crates/zcage-helper/tests/user_units.rs) counts it, so that a changed setting is noticed.
 
 **The socket has no default dependencies.** By default a socket comes before `sockets.target`, and a service after it. Our socket comes after a service, so each would wait for the other, and systemd would leave something out at boot, perhaps every socket of the computer. `systemd-analyze verify` found this cycle, and finds none in the units as they are now. A test asks it both. So the socket names what it still needs itself: `sysinit.target` before it, and its end at a shutdown.
 
@@ -59,6 +61,8 @@ The installer starts these in this order, and later the boot does. A connection 
 The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper moves itself to `helper/` first, because a group that holds processes cannot hand out limits. [`unit_group.rs`](../../crates/zcage-helper/src/unit_group.rs) makes these paths. It refuses if the helper is not directly in an instance of its own unit in `zcage.slice`, or if systemd made that instance for another user than the one who connected. systemd writes the user at the end of the instance's name. The rest of the name is longer from v258 on (read in v252 and v255 to v263). The helper takes exactly these forms, so a systemd that names them in another way starts nothing.
 
 **What systemd does at a stop** (read and seen). It sends SIGKILL to the main process and then to each process of the group and of the groups below. It looks again until it finds no new process, and it never sends it twice to one that survives. So `settle` has to repeat it. The group was empty when the stop command began, but with a harmless process and not with gVisor under load. The stop command runs in `<unit>/.control`, so `settle` ends the four named groups and never the whole unit, or it would end itself. If the stop command is killed too, systemd still ended the rest and removed the groups. Stopping the socket does not stop running launches. Stopping the slice does.
+
+**A stop takes 300 seconds at most** (read). systemd goes through five stages and gives each the 60 seconds of `TimeoutStopSec=`: two signals, the stop command and two more signals. Each signal is SIGKILL here, so an ordinary stop takes as long as `settle` does, which is 60 seconds at most. Only a process that the kernel can't end makes it longer. A test compares this number with the unit.
 
 **Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The planned answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. P5-2 tries this first. If it fails, work stops, and what changed on the machine is reported before anything else is built.
 
@@ -220,11 +224,21 @@ A: connected, no file yet. B: file open, copies being made. C: intent written. D
 
 A simulated restart stops everything without its stop command, deletes `/run/zcage` and starts the units in the boot's order.
 
+**The rows of the [verification matrix](../verification-matrix.md)** that P5 belongs to, with the names of their cases. None of these exists yet, unless [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) has it.
+
+| Row | Cases |
+| --- | --- |
+| SEC-ISO-005 | `caller.*`, `message.*`, `installed.not-writable`, `input.readable`, `input.unreadable`, `trace.opens` in both and in a later failure, `trace.rights` |
+| SEC-AUTH-002 | `session.same-name` |
+| SEC-FS-002 | `killed.<part>.<step>`, `restart.simulated`, `restart.next-task-finds-nothing` |
+| SEC-AUD-005 | `collector.lost-after-start`: the task is stopped anyway, unresolved until it is delivered, then exactly one outcome |
+| The rest of P5 | `request-id.used`, `list.after-parent-gone`, `stop.after-parent-gone`, `stop.other-user`, `stop.no-record`, `stop.twice`, `launcher.time-limit` |
+
 ## The installer
 
 A Rust program of its own, `zcage-install`, with `install`, `uninstall` and `check`. It needs no network and refuses if it is not root.
 
-**One list,** `packaging/admin-install.toml`, is compiled into it. It has every path, link, download with its address and SHA-256, account, group, ID range and unit. So the list and what is done cannot differ.
+**One list,** `packaging/admin-install.toml`, is compiled into it. It has every file and folder, link with its target, socket with its type and its access list, download with its address and SHA-256, account, group, ID range and unit. The links that enable units are on it too. So the list and what is done cannot differ.
 
 | Installed | Where |
 | --- | --- |
@@ -241,9 +255,11 @@ No program is ever in a data folder. If a path on the list already exists, the i
 
 gVisor's digests are compiled in. zcage's own are in a file `sums`, and the administrator gives its digest as an argument until P6 can check the publisher. **The digest must come from another place than the download,** for example the release page, and not from a file in the same folder. Whoever can change the installer that an administrator runs has already won. This cannot be closed here.
 
-**Uninstall** refuses while launches run and names them, unless it is told to stop them. It removes exactly what is on the list. It keeps the records and `zcage-audit`, because its number could otherwise go to a new account, which would then own them. An option removes both. If a process survives the kill, the uninstall says so and keeps `zcage-tasks` and its range, so that nobody else gets IDs that are still in use.
+**Uninstall** refuses while launches run and names them, unless it is told to stop them. It stops the sockets, `zcage.slice` and the collector, and then removes exactly what is on the list. systemd removes the file of the helper's socket when the socket stops (`RemoveOnStop=`, seen).
 
-**Install after an uninstall that kept records.** The kept folder and account are accepted only with exactly the expected owner, mode and format. **A new store is never made where one should be:** an account without its store is refused and named. There is no update in place at first. It is an uninstall that keeps the records and then an install.
+**It keeps the records and the launch files,** because a launch file can hold records that the collector never got. Before it stops the collector, it tries to deliver them for a limited time, and it says how many are left. It also keeps `zcage-audit`, because its number could otherwise go to a new account, which would then own them. An option removes everything. It says before what will be lost, with the number of records that were not delivered. If a process survives the kill, the uninstall says so and keeps `zcage-tasks` and its range, so that nobody else gets IDs that are still in use.
+
+**Install after an uninstall that kept records.** The kept folders and the account are accepted only with exactly the expected owner, mode and format. For launch files the same rules count as for records. **A new store is never made where one should be:** an account without its store is refused and named. There is no update in place at first. It is an uninstall that keeps the records and then an install.
 
 **The test compares pictures of the machine** before the install, after it, after launches and after the uninstall. What was added must equal the list in both directions. A made-up extra file and a missing one must fail it.
 
@@ -269,7 +285,7 @@ The unit also takes away the network, homes, writing outside `/run/zcage` and th
 
 ## What leaves the program
 
-The trial switches move to a program of the test crate that is never installed. The installed helper takes no argument, or the one word `settle`. A test searches the installed file for the names of the switches and test steps. The guard that refuses any machine but a disposable one leaves last, in a pull request of its own, after the security review.
+The trial switches move to a program of the test crate that is never installed. The installed helper takes no argument, or one word: `settle`, `recover` or `members`. A test searches the installed file for the names of the switches and test steps. The guard that refuses any machine but a disposable one leaves last, in a pull request of its own, after the security review. **Until then the installed helper refuses every launch,** also on a GitHub machine, unless its unit has GitHub's two variables. systemd gives a service none of them, so the tests add them to the unit. A test of the helper as anybody would install it is possible only after P5-8.
 
 ## Request IDs, list and stop
 

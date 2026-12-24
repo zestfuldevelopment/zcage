@@ -55,6 +55,8 @@ SocketMode=0660
 # Each member by name, so that nobody has to log in again.
 ExecStartPost={PROGRAM} members
 Accept=yes
+# Otherwise the file stays behind.
+RemoveOnStop=yes
 MaxConnections={CONNECTIONS}
 # Otherwise one member could make the socket fail for everybody.
 TriggerLimitIntervalSec=0
