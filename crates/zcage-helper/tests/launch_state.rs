@@ -81,21 +81,13 @@ fn whole() -> Vec<(char, Entry, &'static str)> {
         ('B', opened(), "end slot"),
         ('B', says(1, Kind::SessionStarted), "end slot close send1"),
         ('B', Entry::Delivered(1), "end slot close"),
-        (
-            'C',
-            says(2, Kind::Intent),
-            "end not_started slot close send2",
-        ),
-        ('C', Entry::Delivered(2), "end not_started slot close"),
-        ('D', Entry::Starting(STARTED), "end ran slot close"),
-        (
-            'D',
-            says(3, Kind::WorkloadStarted),
-            "end ran slot close send3",
-        ),
-        ('D', Entry::Delivered(3), "end ran slot close"),
-        ('D', says(4, Kind::TimeLimit), "end ran slot close send4"),
-        ('D', Entry::Delivered(4), "end ran slot close"),
+        ('C', says(2, Kind::Intent), "end not_started slot send2"),
+        ('C', Entry::Delivered(2), "end not_started slot"),
+        ('D', Entry::Starting(STARTED), "end ran slot"),
+        ('D', says(3, Kind::WorkloadStarted), "end ran slot send3"),
+        ('D', Entry::Delivered(3), "end ran slot"),
+        ('D', says(4, Kind::TimeLimit), "end ran slot send4"),
+        ('D', Entry::Delivered(4), "end ran slot"),
         ('E', says(5, Kind::Outcome), "end slot close send5"),
         ('E', Entry::Delivered(5), "end slot close"),
         ('E', says(6, Kind::SessionClosed), "end slot send6"),
@@ -156,7 +148,7 @@ fn the_word_depends_on_the_start_and_on_what_survived() {
 
     // It was unresolved, and is said once. The true outcome may follow.
     let unresolved = [&all[..8], &[says(4, Kind::Unresolved)]].concat();
-    assert_eq!(to_do(&unresolved), "end still slot close send4");
+    assert_eq!(to_do(&unresolved), "end still slot send4");
     let state = state(&unresolved);
     let missing = state.to_do().outcome.unwrap();
     assert_eq!(missing.word(false), None);
@@ -289,7 +281,7 @@ fn settle(entries: &mut Vec<Entry>, world: &mut World) {
             assert!(to_do.outcome.is_none());
             world.slot_free = true;
             Entry::Settled
-        } else if to_do.close && to_do.outcome.is_none() {
+        } else if to_do.close {
             says(next, Kind::SessionClosed)
         } else if let (Some(message), false) = (to_do.send.first(), world.away) {
             let kept = world.has.contains(message);

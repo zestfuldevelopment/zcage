@@ -107,7 +107,8 @@ pub struct ToDo<'a> {
     /// Give this slot back if it names this launch, and note that all is settled.
     /// **Only if the group is empty or no longer exists.**
     pub slot: Option<u16>,
-    /// Write the end of the session, after the outcome.
+    /// Write the end of the session. Never while an outcome is missing: after
+    /// `unresolved` the session stays open for it.
     pub close: bool,
     /// Written, and not known to have arrived. In this order, before anything newer.
     pub send: Vec<&'a Message>,
@@ -276,14 +277,15 @@ impl State {
                 unresolved: self.has(Kind::Unresolved),
             },
         };
-        let close = !self.messages.is_empty() && !self.has(Kind::SessionClosed);
+        let in_session = !self.messages.is_empty() && !self.has(Kind::SessionClosed);
+        let close = in_session && !self.is_open();
         let send: Vec<_> = self.messages[self.delivered..].iter().collect();
         ToDo {
             end: (!self.settled).then_some(&self.opened.group),
             outcome: self.is_open().then_some(missing),
             slot: (!self.settled).then_some(self.opened.slot),
             close,
-            cut_down: self.settled && !close && send.is_empty(),
+            cut_down: self.settled && !in_session && send.is_empty(),
             send,
         }
     }
