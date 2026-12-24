@@ -159,7 +159,7 @@ fn outcome(sequence: u64, code: u8) -> Event {
     let launch = Launched {
         request_id: 0x100,
         caller: USER,
-        parent: 0x301,
+        parent: Some(0x301),
         workload: 0x203,
         sandbox: 0x204,
         gvisor: Label::new("release-20261222.0").unwrap(),
@@ -548,11 +548,17 @@ fn decide(launcher: &mut UnixStream, user: u32, n: u64, decision: Decision) -> A
 
 /// The helper's intent for `USER`'s request 0x100, as its record `n`.
 fn intent(helper: &mut UnixStream, n: u64, decisions: &[u128]) -> Answer {
+    intent_of(helper, n, Some(0x301), decisions)
+}
+
+/// The same, naming `parent`.
+fn intent_of(helper: &mut UnixStream, n: u64, parent: Option<u128>, decisions: &[u128]) -> Answer {
     let Event::Outcome { launch, .. } = outcome(n, 0) else {
         unreachable!()
     };
     let event = Event::Intent {
         launch: Launched {
+            parent,
             rules: vec![Label::new("rule-read").unwrap()],
             ..launch
         },
@@ -737,5 +743,43 @@ fn a_stored_intent_sent_again_is_kept() {
         .iter()
         .filter(|r| r["event_type"] == "launch.intent");
     assert_eq!(intents.count(), 1);
+    collector.stop();
+}
+
+/// SEC-AUD-002: an intent names the parent that its decisions share, and none
+/// if they name different ones.
+#[test]
+fn an_intent_names_the_parent_of_its_decisions_or_none() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = started_helper(&collector);
+    let (mut mine, _) = collector.launcher(USER);
+    let input = |name, parent| Decision {
+        input: Label::new(name).unwrap(),
+        parent,
+        ..grant()
+    };
+    assert_eq!(decide(&mut mine, USER, 2, input("source", 0x301)), KEPT);
+    assert_eq!(decide(&mut mine, USER, 3, input("notes", 0x301)), KEPT);
+    assert_eq!(decide(&mut mine, USER, 4, input("other", 0x302 + 1)), KEPT);
+    let same = [id(USER, 2), id(USER, 3)];
+    let differ = [id(USER, 2), id(USER, 4)];
+    let mixed = [id(USER, 2), id(USER, 3), id(USER, 4)];
+    for (name, parent, decisions) in [
+        ("shared, and not named", None, &same[..]),
+        ("shared, and another named", Some(0x303), &same[..]),
+        ("different, and one named", Some(0x301), &differ[..]),
+        ("different, and the other named", Some(0x303), &differ[..]),
+        ("two of three share one", Some(0x301), &mixed[..]),
+    ] {
+        assert_eq!(
+            intent_of(&mut helper, 2, parent, decisions),
+            REFUSED,
+            "{name}"
+        );
+    }
+    assert_eq!(intent_of(&mut helper, 2, Some(0x301), &same), KEPT);
+    assert_eq!(intent_of(&mut helper, 3, None, &differ), KEPT);
+    assert_eq!(intent_of(&mut helper, 4, None, &mixed), KEPT);
     collector.stop();
 }

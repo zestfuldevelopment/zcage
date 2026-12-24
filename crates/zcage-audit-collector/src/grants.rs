@@ -19,6 +19,7 @@ struct Grant {
     request_id: u128,
     input: Label,
     recipient: Holder,
+    parent: u128,
     policy_revision: [u8; 32],
     expires_at_ms: u64,
 }
@@ -50,9 +51,9 @@ impl Grants {
     /// Whether `event` may be stored. Only an intent has anything to show: a
     /// grant for each decision it names, from the ordering user, for this
     /// request, to its workload and sandbox, under this policy, that has not
-    /// expired, and no two for one input. `disputed` says whether the store has
-    /// two records of a user under one ID, so that neither says what was
-    /// granted.
+    /// expired, and no two for one input. It names the parent that all of them
+    /// share, or none if they differ. `disputed` says whether the store has two
+    /// records of a user under one ID, so that neither says what was granted.
     pub(crate) fn allow(
         &self,
         event: &Event,
@@ -71,17 +72,25 @@ impl Grants {
         };
         let mine = self.users.get(&launch.caller);
         let mut inputs = Vec::new();
-        decisions.iter().all(|&decision| {
+        let mut parents = Vec::new();
+        let granted = decisions.iter().all(|&decision| {
             let held = mine.and_then(|all| all.iter().find(|g| g.event_id == decision));
             held.is_some_and(|grant| {
                 let once = !inputs.contains(&&grant.input);
                 inputs.push(&grant.input);
+                parents.push(grant.parent);
                 once && grant.request_id == launch.request_id
                     && grant.recipient == recipient
                     && grant.policy_revision == launch.policy_revision
                     && now_ms < grant.expires_at_ms
             }) && !disputed(launch.caller, decision)
-        })
+        });
+        parents.dedup();
+        let shared = match parents[..] {
+            [one] => Some(one),
+            _ => None,
+        };
+        granted && launch.parent == shared
     }
 
     /// `said` is durable. If there is no room for its grant, the oldest one
@@ -119,6 +128,7 @@ impl Grants {
             request_id: decision.request_id,
             input: decision.input.clone(),
             recipient: decision.recipient,
+            parent: decision.parent,
             policy_revision,
             expires_at_ms,
         });
@@ -194,7 +204,7 @@ mod tests {
             launch: Launched {
                 request_id: 9,
                 caller,
-                parent: 3,
+                parent: Some(3),
                 workload: 1,
                 sandbox: 2,
                 gvisor: Label::new("release").unwrap(),

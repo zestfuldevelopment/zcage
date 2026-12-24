@@ -25,7 +25,8 @@ The helper's intent names the launcher's decision for each input. The collector
 takes it only if each of those is a committed grant that it has kept, from the
 user whose order it is, for this request, to the workload and sandbox that the
 intent names, under this policy, that has not expired by the collector's clock,
-and no two of them are for one input. Otherwise it answers `NotDecided`: nothing
+and no two of them are for one input. The intent must name the parent that all
+of them share, and none if they differ. Otherwise it answers `NotDecided`: nothing
 was written, so the sequence number is free for the helper's next message, and
 nothing may start.
 

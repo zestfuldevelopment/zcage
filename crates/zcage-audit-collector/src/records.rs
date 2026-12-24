@@ -370,7 +370,7 @@ impl Envelope {
 fn about(record: &mut Value, launch: &Launched, caused_by: u128, from: &Received) {
     record["request_id"] = uuid(launch.request_id).into();
     record["caused_by"] = seen(uuid(caused_by));
-    record["who"] = who(launch.caller, Some(launch.parent), Some(launch.workload));
+    record["who"] = who(launch.caller, launch.parent, Some(launch.workload));
     let backend = seen(json!({
         "name": "gvisor",
         "version": launch.gvisor.as_str(),
@@ -382,10 +382,15 @@ fn about(record: &mut Value, launch: &Launched, caused_by: u128, from: &Received
     record["where"]["snapshot"] = absent("not_observed");
     record["why"] = why(
         launch.request_id,
-        Some(launch.parent),
+        launch.parent,
         Some(launch.policy_revision),
         &launch.rules,
     );
+    // A chain is one line of delegation. Two roots in it would read as one that
+    // delegated to the other.
+    if launch.parent.is_none() {
+        record["why"]["delegation_chain"] = absent("not_applicable");
+    }
 }
 
 fn who(caller: u32, parent: Option<u128>, workload: Option<u128>) -> Value {

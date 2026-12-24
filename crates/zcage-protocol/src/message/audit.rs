@@ -88,8 +88,9 @@ pub struct Launched {
     pub request_id: u128,
     /// The user whose order it was. The helper asked the kernel.
     pub caller: u32,
-    /// The authority that the grant came from.
-    pub parent: u128,
+    /// The authority that the grant came from, or `None` if the launch acts on
+    /// decisions that name different ones.
+    pub parent: Option<u128>,
     pub workload: u128,
     pub sandbox: u128,
     pub gvisor: Label,
@@ -154,6 +155,8 @@ impl Said {
                 let once = |(i, id)| !decisions[..i].contains(id);
                 are_rules(&launch.rules)
                     && !decisions.is_empty()
+                    // Different parents take two decisions at least.
+                    && (launch.parent.is_some() || decisions.len() > 1)
                     && decisions.len() <= DECISIONS_MAX
                     && decisions.iter().enumerate().all(once)
                     && decisions.iter().all(|&id| other(id))
@@ -428,7 +431,8 @@ impl Out {
     fn launched(&mut self, l: &Launched) -> io::Result<()> {
         self.id(l.request_id);
         self.u32(l.caller);
-        for id in [l.parent, l.workload, l.sandbox] {
+        self.maybe(l.parent);
+        for id in [l.workload, l.sandbox] {
             self.id(id);
         }
         self.text(l.gvisor.as_str())?;
@@ -510,7 +514,7 @@ impl Fields<'_> {
         Some(Launched {
             request_id: self.id()?,
             caller: self.u32()?,
-            parent: self.id()?,
+            parent: self.maybe()?,
             workload: self.id()?,
             sandbox: self.id()?,
             gvisor: self.label()?,
