@@ -1,0 +1,136 @@
+{
+  "body": {
+    "authorization_event_id": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "profile": {
+      "reason": "not_observed",
+      "status": "absent"
+    },
+    "reason": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "invalid_request"
+    },
+    "requested_at": {
+      "reason": "not_observed",
+      "status": "absent"
+    },
+    "unmet": {
+      "reason": "not_applicable",
+      "status": "absent"
+    }
+  },
+  "caller_statements": {
+    "claimed_identity": {
+      "reason": "not_supplied",
+      "status": "absent"
+    },
+    "correlation_id": {
+      "reason": "not_supplied",
+      "status": "absent"
+    },
+    "rationale": {
+      "reason": "not_supplied",
+      "status": "absent"
+    }
+  },
+  "caused_by": {
+    "reason": "not_applicable",
+    "status": "absent"
+  },
+  "event_id": "00000000-0000-0000-0000-000000000140",
+  "event_time": "2026-01-01T00:00:01.250000000Z",
+  "event_type": "launch.refused",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-01T00:00:30.250000000Z",
+    "log_position": 77
+  },
+  "phase": "standalone",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000900",
+    "id": "zcage",
+    "role": "launcher",
+    "sequence": 5
+  },
+  "request_id": "00000000-0000-0000-0000-000000000100",
+  "schema_version": "zcage.audit/v1alpha1",
+  "where": {
+    "backend": {
+      "reason": "not_yet_known",
+      "status": "absent"
+    },
+    "destination": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "host": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "host-fixture"
+    },
+    "sandbox": {
+      "reason": "not_yet_known",
+      "status": "absent"
+    },
+    "snapshot": {
+      "reason": "not_yet_known",
+      "status": "absent"
+    }
+  },
+  "who": {
+    "agent": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "caller": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "id": "uid-1001",
+        "kind": "service"
+      }
+    },
+    "model": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "parent": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "provider": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "workload": {
+      "reason": "not_yet_known",
+      "status": "absent"
+    }
+  },
+  "why": {
+    "approval": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "delegation_chain": {
+      "reason": "unknown",
+      "status": "absent"
+    },
+    "policy_revision": {
+      "reason": "not_observed",
+      "status": "absent"
+    },
+    "policy_rules": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "task": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000100"
+    }
+  }
+}

@@ -5,7 +5,8 @@
 //! work. Nothing is read from a connection until the user behind it is known to
 //! be one that its socket takes.
 
-use crate::records::{Own, Received, Socket, admit, record};
+use crate::grants::Grants;
+use crate::records::{Own, Received, Socket, admit, record, uuid};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -87,6 +88,7 @@ struct Writer {
     sequence: u64,
     /// The user that the collector runs as.
     user: u32,
+    grants: Grants,
 }
 
 /// Opens the store, writes the start of the collector's session and takes
@@ -109,6 +111,7 @@ pub fn start(
                 epoch: random()?,
                 sequence: 0,
                 user: rustix::process::geteuid().as_raw(),
+                grants: Grants::default(),
             };
             let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
             let previous = latest.and_then(|s| {
@@ -317,21 +320,36 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
     let Some(writer) = writer.as_mut() else {
         return Answer::Refused(Why::StoreUnknown);
     };
+    // One reading of the clock. Before 1970 there is no time to judge a grant by.
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).ok();
     let from = Received {
         socket,
         sender,
-        at: now(),
+        at: clock.unwrap_or_default(),
         log_position: writer.store.next_position(),
         host: &shared.host,
         arch: std::env::consts::ARCH,
     };
+    let now_ms = clock.map(|at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
     let record = match record(said, &from) {
         Ok(record) => record,
         Err(why) => return Answer::Refused(why),
     };
-    match writer.store.append(sender, &record) {
-        Ok(Appended::Stored(_) | Appended::Again(_)) => Answer::Kept,
+    // After the socket was checked, so the message is the helper's. The store
+    // asks only about a record that it does not have: what is stored was checked
+    // when it was written, and a refusal says that nothing of it is there.
+    let Writer { store, grants, .. } = writer;
+    let allowed = |store: &Store| {
+        let disputed = |user, decision| store.disputed(user, &uuid(decision));
+        grants.allow(&said.event, now_ms, uptime(), disputed)
+    };
+    match store.append_if(sender, &record, allowed) {
+        Ok(Appended::Stored(_) | Appended::Again(_)) => {
+            grants.kept(sender, said, now_ms, uptime());
+            Answer::Kept
+        }
         Ok(Appended::Conflicting(_)) => Answer::Conflicting,
+        Ok(Appended::Refused) => Answer::Refused(Why::NotDecided),
         Err(_) => Answer::Refused(Why::NotKept),
     }
 }
@@ -370,6 +388,23 @@ fn now() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
+}
+
+/// The time on a clock that nobody sets, which also runs while the computer
+/// sleeps.
+#[cfg(target_os = "linux")]
+fn uptime() -> Duration {
+    let at = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    // This clock starts at zero and counts up.
+    Duration::new(at.tv_sec.unsigned_abs(), at.tv_nsec.unsigned_abs() as u32)
+}
+
+/// Elsewhere it stands still during sleep. The collector knows no peer's user
+/// there.
+#[cfg(not(target_os = "linux"))]
+fn uptime() -> Duration {
+    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    FIRST.get_or_init(Instant::now).elapsed()
 }
 
 fn random() -> io::Result<u128> {
