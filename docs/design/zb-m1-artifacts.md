@@ -291,12 +291,14 @@ All input has passed its digest before, so a mistake in these readers can't be u
 
 ### If the installer is killed
 
-**Not built yet** (ZCAG-86). Without a trace, a killed `install` would leave files that the next one takes for somebody else's. So it says what it is about to make before it makes it.
+**The steps are built** in [`steps.rs`](../../crates/zcage-install/src/steps.rs) (ZCAG-86), **but no program calls them yet.** What would touch a real machine is still missing: the calls for accounts, owners, systemd and running launches. Only the tests have made-up ones.
+
+Without a trace, a killed `install` would leave files that the next one takes for somebody else's. So it says what it is about to make before it makes it.
 
 **The file `/var/lib/zcage/begun`** is only there while `install` or `uninstall` works, or after one was killed. It is root's, 0644, and holds no secret. `install` refuses while it is there and names `uninstall`, which works from every such state and can be repeated. The first line has the format, the number of the list, what is being done and one random number. Then comes one line for each step, synced before the step.
 
 1. **It only selects from the list that is compiled in.** A line with anything else is refused and named, and nothing is removed. A last line that was cut short is ignored, because its step was never taken.
-2. **Only what looks as we would have made it is removed:** the kind, the owner and the mode, for a file its digest, for an account or group its number. Everything else stays and is named. So a number is chosen and written down before the account is made. **The system's tools change several files one after another,** so each group, each account and each of the two ID ranges is a step of its own, and the clean-up looks at each by itself.
+2. **Only what looks as we would have made it is removed:** the kind, the owner and the mode, for a file its digest, for an account or group its number. Everything else stays and is named. If one of our folders is a link or a file by now, nothing is looked up through it. So a number is chosen and written down before the account is made. **The system's tools change several files one after another,** so each group, each account and each of the two ID ranges is a step of its own, and the clean-up looks at each by itself. A group stays as long as a user of that name does, because the system wouldn't remove it.
 3. **What was kept from an earlier installation is marked first,** before anything is made. Cleaning up after a killed or failed `install` never removes these records, evidence, keys, `launches` or `usage`. **Data that this run made** can already hold a first record, because the collector starts before the end. The units are stopped first. If `launches` is empty then, this data goes with its contents. If a launch was recorded, all data stays and is named, as after an uninstall that keeps it.
 4. **Its own place comes first and goes last.** If `/var/lib/zcage` wasn't there, making it is the first step. A kill right after it, or right before its removal, leaves an empty folder. `uninstall` removes that if owner and mode are ours, and an empty folder is all that this can remove.
 
@@ -314,9 +316,14 @@ All input has passed its digest before, so a mistake in these readers can't be u
 
 **Two at once:** `/var/lib/zcage` is locked while a command works. A killed command loses the lock by itself, and a second one refuses and changes nothing. `install` also ends only when `zcage-recover.service` has finished and every entry of the list is there.
 
-**Tests:** the steps run against real files in an ordinary folder, with accounts and systemd behind an interface. Each run is ended before and after every step, and then once more in every step of the cleaning up. Afterwards everything has to be as it was before, or that and the kept data. **Kept data has a test of its own,** with the same kills, which compares every byte of it.
+**Built, without root:** the steps run against [real files in an ordinary folder](../../crates/zcage-install/tests/steps.rs). Each kill is a process of its own that ends at one step, so nothing of it can clean up.
 
-**What this can't show:** a real power cut. The syncs are in the right order, but no test here takes the power away.
+- **`install` and `uninstall`, with and without `--remove-data`, are ended at every step.** Afterwards everything is as it was before, or that and the kept data. For every seventh step of `install`, the cleaning up is ended at each of its own steps too.
+- **Kept data has a test of its own.** It ends `install` at every step, and then `uninstall` at one more, and compares every byte, owner and mode.
+- **A launch that was recorded** before the kill keeps all data.
+- **Things of somebody else** under each of our names, before and during an installation, stay as they are and are named.
+
+**What this can't show:** a real power cut, because no test here takes the power away. The tests check only that each line is synced before its step. Also not shown: the system's own tools for accounts and systemd, and a second command that starts in the moment between opening `/var/lib/zcage` and locking it. The code looks for that, but no test can hit the moment.
 
 ### Update, uninstall and what is kept
 
@@ -341,7 +348,7 @@ All input has passed its digest before, so a mistake in these readers can't be u
 
 ### The installation's own list
 
-**Built** in [`zcage-install`](../../crates/zcage-install/src/lib.rs) (ZCAG-86). It installs nothing yet.
+**Built** in [`zcage-install`](../../crates/zcage-install/src/lib.rs) (ZCAG-86). The program installs nothing yet.
 
 - **[`entries.rs`](../../crates/zcage-install/src/entries.rs) is our own part:** each path of the tables above with its kind, owner and mode, and whether an ordinary uninstall keeps it. It holds data only, like the [list of files](#3-the-list-of-files), and will be compiled into the installer.
 - **gVisor's files and the image's come from the list of files.** Each is an entry of its own. So an installation and a launch can't differ.
@@ -413,7 +420,7 @@ The [helper's design](zb-m1-helper.md) changes with the part that each of these 
 | P6-2 | Preflight: the conditions, the list in a refusal, the profile's `backend`. **Built** (ZCAG-78). The facts of the real machine and `check` follow | The mount and the group that `check` tries. The helper does both today for a launch |
 | P6-3 | Programs from their handles, the image in memory, four files of gVisor | Mounts in the helper's own mount namespace. The new word of the tests' helper |
 | P6-4 | `preview-1` and its cases. **Built** (ZCAG-79): its files as data, and the builder. The installed image and its cases follow | A second image in `/opt/zcage` |
-| P5-6 | The installer, with the tables of part 6. **Its list is built** (ZCAG-86) | All of it, as the helper's design says |
+| P5-6 | The installer, with the tables of part 6. **Its list, the reading of archives and the steps are built** (ZCAG-86) | All of it, as the helper's design says |
 
 P6-1 and the first halves of P6-2 and P6-4 need only `main`. The others wait for the helper in its unit (P5-2b and P5-3b).
 

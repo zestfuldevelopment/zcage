@@ -10,6 +10,9 @@ use crate::Kept::{No, Yes};
 use crate::Kind::{Data, Folder, Link, Program, Socket, Text, Unit};
 use crate::Line;
 
+/// The number of this list. It grows with each release whose list differs.
+pub const NUMBER: u32 = 1;
+
 /// Folders that belong to the system. They are never on the list, and an installation
 /// adds nothing anywhere else.
 pub const THERE_BEFORE: &[&str] = &[

@@ -116,6 +116,15 @@ pub fn artifact(
     made
 }
 
+/// Copies the file `source` to the new file `to`, which stays only if it has the listed
+/// digest. Its mode is 0600.
+pub fn listed(source: &Path, to: &Path, digest: &str) -> Result<(), Wrong> {
+    let mut copy = Copy::of(source, to, digest)?;
+    // Otherwise it would go away here.
+    copy.stays = true;
+    Ok(())
+}
+
 /// Every mode is set as it has to be, whatever the caller's `umask` is.
 fn mode(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(mode))
@@ -207,6 +216,7 @@ fn write<'a>(
 struct Copy {
     file: File,
     path: PathBuf,
+    stays: bool,
 }
 
 impl Copy {
@@ -230,6 +240,7 @@ impl Copy {
         let mut copy = Copy {
             file,
             path: path.to_owned(),
+            stays: false,
         };
         let mut sum = Sha256::new();
         let mut part = vec![0; 1 << 16];
@@ -253,7 +264,9 @@ impl Copy {
 
 impl Drop for Copy {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if !self.stays {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -325,6 +338,18 @@ impl<R: Read> Read for Decoded<R> {
             ));
         }
         Ok(read)
+    }
+}
+
+/// The SHA-256 of everything in `from`.
+pub(crate) fn digest(mut from: impl Read) -> io::Result<String> {
+    let mut sum = Sha256::new();
+    let mut part = vec![0; 1 << 16];
+    loop {
+        match from.read(&mut part)? {
+            0 => return Ok(hex(sum)),
+            read => sum.update(&part[..read]),
+        }
     }
 }
 
