@@ -47,7 +47,7 @@ Every field that ZB-M1 records, or has a place for:
 
 So the protected content is the command line, and nothing is added to make the store look fuller. It is what [SEC-AUD-003](../requirements.md#sec-aud-003) asks to be kept exactly, and it can hold paths, search terms, source text and credentials.
 
-The schema also calls requesters, the caller and requested rights `protected`. That means they stay out of routine telemetry. They are not encrypted: the store names the sending user in every frame, and in ZB-M1 the rights are only `read` and `write`.
+The schema also calls requesters, the caller and requested rights `protected`. That means they stay out of routine telemetry. They are not encrypted: the collector must know whose each record is to answer only that user, and in ZB-M1 the rights are only `read` and `write`.
 
 **Published limit:** a copy of a store shows who asked for what kind of launch, when, on which machine, with which names, and how it ended.
 
@@ -78,7 +78,7 @@ The real command still reaches the sandbox. Its specification holds it, in the t
 
    It also contains a shape if it holds a URL with a password before the `@`, or a URL with anything before the `@` whose scheme is `http` or `https` or ends in one of them, as in `https://TOKEN@host/repository` and `git+https://TOKEN@host/repository`.
 2. It gives a value to a secret's name, as `name=value` or `name: value`. After case, `-` and `_` are ignored, the name ends in `password`, `passwd`, `secret`, `secretkey`, `token`, `apikey`, `accesskey`, `privatekey`, `credential`, `credentials` or `authorization`.
-3. It follows an option whose name ends in one of these, such as `--token`.
+3. It follows an option whose name ends in one of these, such as `--token`: as the next argument, or as the next word inside one argument, as in a script.
 
 The exact patterns are a list in the tests, with made-up secrets and with ordinary arguments that must stay, such as `task-runner`, `disk-usage`, `--token-file` and `--max-tokens`.
 
@@ -109,7 +109,18 @@ The package's code for particular processors uses `unsafe`. zcage's own code sta
 
 **A nonce is never used twice.** Each evidence file gets 24 new random bytes from the kernel. There is no counter and no saved state, so a crash, a restored backup or a copied disk cannot repeat one. That two of a billion files under one key get the same nonce has a chance of about 1 in 10^40. Without random bytes nothing is encrypted.
 
-**What a file is bound to.** The authenticated data is the label `zcage.evidence/1`, the store's ID, the evidence's ID, the intent's event ID, the sending user and the key's ID. The collector takes these from the audit record, not from the file. So a file that was moved to another record, store or user does not open.
+**What a file is bound to.** The authenticated data is these, in this order, each of a fixed length:
+
+| Part | Bytes | Taken from |
+| --- | --- | --- |
+| The label `zcage.evidence/1` | 16 | The collector |
+| The store's ID | 16 | The audit record |
+| The evidence's ID | 16 | The audit record |
+| The intent's event ID | 16 | The audit record |
+| The launch's user, `who.caller` | 4 | The audit record |
+| The key's ID | 16 | The file's header, which also says which key to read |
+
+The user is the launch's, as the record names it. It is not the user in the store's frame, which is root for every intent, because the helper sends them. So a file that was moved to another record, store or user does not open, and a changed key ID fails too.
 
 **The file.** `zcageevd` (8 bytes), format version (4), key ID (16), nonce (24), then the encrypted text and its tag. The text is JSON with the arguments, in the schema's forms. Its name is the evidence's ID. It is not padded, so its size shows about how long the command line was.
 
@@ -123,9 +134,10 @@ The package's code for particular processors uses `unsafe`. zcage's own code sta
 | Owner and mode | `zcage-audit`. Folder 0700, files 0400. So the collector and root can read it |
 | Files | `key-<ID>`, which holds 32 random bytes, its ID and a sum that shows damage, and `current`, which names the key for new evidence |
 | Who makes it | The installation, with `zcage-audit-collector init`, which makes the store, the evidence folder and the first key, as `zcage-audit` |
-| Use | The collector reads it at its start and checks owner, mode, type and sum. It is wiped from memory at the end. The unit can write the store and the evidence and not the keys, and gets `LimitCORE=0` |
-| Missing, unreadable or damaged | The collector runs. Every record without content works as before, and so does its check. No new intent is taken ([Failure](#8-failure)). Reads of evidence under that key say it is unavailable |
-| Change | `zcage-audit-collector new-key`, by an administrator. It writes a new key and then replaces `current`. Old keys stay to read old evidence, which expires in time. Nothing is encrypted again |
+| Use | The collector reads `current` and the key that it names each time it writes evidence, so a change needs no restart. It reads the key that a file names when it reads that file. Each time it checks owner, mode, type and sum, and it wipes the key from memory afterwards. The unit can write the store and the evidence and not the keys, and gets `LimitCORE=0` |
+| The folder, `current` or the key that it names is missing, unreadable, damaged or open to others | The collector runs. Every record without content works as before, and so does its check. No new intent is taken ([Failure](#8-failure)), and reads of evidence under a key that cannot be read say it is unavailable |
+| An older key is missing or damaged | Only reads of the evidence under it say it is unavailable. New launches go on under the current key |
+| Change | `zcage-audit-collector new-key`, by an administrator, also while the service runs. It writes the new key whole and syncs it, and then replaces `current` by renaming, so the collector reads the old name or the new one. The next launch uses the new key. Old keys stay to read old evidence, which expires in time. Nothing is encrypted again |
 | Uninstall | Keeps store, evidence and keys, or removes all three when asked to remove the data (P6) |
 | Reinstall | `init` never replaces a store. Over an existing store it makes no key: only `new-key` does, so evidence does not become unreadable without somebody asking |
 
@@ -140,11 +152,12 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 | The request | Answer | The `audit.read` record says |
 | --- | --- | --- |
 | The asker's, with evidence | The command line, with withheld arguments marked | Allowed, given |
-| The asker's, past its retention time | Expired | Allowed, expired |
-| The asker's, with the file or its key lost or damaged, or with two intents | Unavailable | Allowed, unavailable |
+| The asker's, with an expiry recorded, or older than the retention time | Expired | Allowed, expired |
+| The asker's, with the file or its key lost or damaged, with two intents, or with a setting that cannot be read and no expiry recorded | Unavailable | Allowed, unavailable |
 | The asker's, without an intent | Nothing was recorded | Allowed, nothing recorded |
 | Another user's, or an ID nobody has used | `NoResult`, as for `result` | Denied |
 
+- **A recorded expiry decides.** Once `evidence.expired` is on disk the answer is `Expired`, also if the retention time was raised later. Without one, evidence older than the retention time is `Expired` too, before the next round has deleted it. Without a setting the collector cannot know the age that is allowed, so it shows nothing.
 - **The record is on disk before the answer.** If it cannot be written, the answer is `NotKept` and nothing else.
 - **A denied read says nothing about the record.** Another user's request and an unused ID take the same steps and give the same answer and record.
 - **Limits.** One request ID for each question. A command line that fitted into an order fits into an answer. After each read the connection is held for 100 ms and closed, as after a refused `result`.
@@ -160,7 +173,7 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 
 **Writing.** The collector writes the file under a temporary name, syncs it, renames it and syncs the folder. Then it writes the intent. A crash between leaves a file that no record names.
 
-**Expiry.** At its start and once an hour, the collector takes each file whose intent it got longer ago than the retention time, by its own clock. It writes `evidence.expired`, with the evidence ID, the intent's event ID and the retention time in days. When that is on disk, it deletes the file and syncs the folder. After a crash between the two, the next round deletes it. A file that no record names is deleted once it is older than the retention time. It is not deleted sooner, because after an old copy of the store was put back, it may be newer evidence.
+**Expiry.** At its start and once an hour, the collector takes each file whose intent it got longer ago than the retention time. It reads its clock once for the round, and uses that reading for every age and as the time of every expiry record, so a step of the clock during a round cannot make a record that looks early. For each such file it writes `evidence.expired`, with the evidence ID, the intent's event ID and the retention time in days. When that is on disk, it deletes the file and syncs the folder. After a crash between the two, the next round deletes the file and writes no second record, also if the retention time was raised meanwhile. A file that no record names is deleted once it is older than the retention time. It is not deleted sooner, because after an old copy of the store was put back, it may be newer evidence.
 
 **A wrong clock.** A clock that jumped forward would make everything old at once. So before each later round the collector compares how far its own clock has moved since the last round with the clock that nobody sets and that runs during sleep (`CLOCK_BOOTTIME`, as for grants). If its clock has gained more than an hour on that one, it expires nothing until its next start, and writes a line in the log. So a computer that only slept is not mistaken for one whose clock jumped. **Published limit:** at its start the collector has nothing to compare with, so a clock that is far ahead then deletes evidence that is not old. A step of an hour or less between two rounds is not noticed.
 
@@ -177,7 +190,7 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 
 An expiry record for evidence younger than the time that it states is reported too. Lost or damaged evidence is reported beside the sessions. It does not make a session incomplete, so `result` is as before.
 
-**The setting.** One for the computer, `evidence_days` in `/etc/zcage/audit.json`, which only root can write: 1 to 3650, and 30 if there is no such file. A file that cannot be read or understood stops new evidence and all expiry, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). It applies by age to all evidence, so a shorter time removes older evidence in the next round. **It is not the user's to set:** a program running as the user could shorten it and erase what it ran.
+**The setting.** One for the computer, `/etc/zcage/audit.json`, which only root can write: `{"format": 1, "evidence_days": 30}`, with 1 to 3650 days. Without the file it is 30 days. A file that cannot be read or understood, or that names another format, stops new evidence, all expiry and all reading of evidence, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). The collector reads it for each new evidence, round and read, so a change needs no restart. It applies by age to all evidence, so a shorter time removes older evidence in the next round. **It is not the user's to set:** a program running as the user could shorten it and erase what it ran.
 
 **Published limits.** Deleting a file does not scrub the disk. A backup made earlier still holds it. Root can set the clock, and a clock that is wrong at the collector's start decides what is expired. Only the content expires: the records stay, so the store still grows and still takes longer to open ([store](../../crates/zcage-audit-store/README.md#opening-takes-longer-as-the-store-grows)).
 
@@ -189,7 +202,7 @@ An expiry record for evidence younger than the time that it states is reported t
 
 1. The version in every record, the schemas' IDs and the store's `format` file. A store of the draft version is refused. None is in use.
 2. `launch.intent`: `executable` and `arguments` go, and `command` comes: a reference to evidence. It may be absent with `capture_policy`, which leaves room for a switch. `working_directory` stays.
-3. A new schema for the evidence itself: the program and the arguments, in the forms that records use now. The checker's rules on arguments move to it.
+3. A new schema for the evidence itself: the program and the arguments, in the forms that records use now. The checker's rules on arguments move to it, and still apply to `working_directory` in the record.
 4. `audit.read`: the target of a `read` is the request ID, and also the evidence ID when content was given. A new member says `given`, `expired`, `unavailable` or `nothing_recorded`, and is `not_applicable` when denied.
 5. A new event type, `evidence.expired`, from the collector. A new type alone would not need a new version.
 
@@ -203,12 +216,12 @@ The messages change too, with a new protocol version: redacted arguments in the 
 
 | What fails | What happens |
 | --- | --- |
-| The key is missing, unreadable or damaged; the evidence folder is missing, open to others, full or not writable; no random bytes; the setting file is bad | The intent is refused as `EvidenceUnavailable`. Nothing of it is written, so its sequence number is free, as after `NotDecided`. Nothing starts, and the launcher reports `audit_unavailable` |
+| The current key is missing, unreadable or damaged; the evidence folder is missing, open to others, full or not writable; no random bytes; the setting file is bad | The intent is refused as `EvidenceUnavailable`. Nothing of it is written, so its sequence number is free, as after `NotDecided`. Nothing starts, and the launcher reports `audit_unavailable` |
 | The evidence is written and the record is not | `NotKept`, as today. The file is removed in time |
 
 Decisions, refusals, outcomes, time limits and cancellations hold no content, so they are recorded as before, and running tasks can be stopped ([SEC-AUD-005](../requirements.md#sec-aud-005)). `result` and `check` are answered.
 
-**An intent sent again** is one that the collector may have. It opens the stored evidence and compares: the same is `Kept`, and another command is a conflict, as today. If it cannot open it, because the key is gone or the evidence expired, it compares the clear members only. **Published limit:** another command would then not be seen. Only root can send an intent.
+**An intent sent again** is one that the collector may have. If it has, it opens the stored evidence and compares: the same is `Kept`, and another command is a conflict, as today. If it cannot open the evidence, for whatever reason (the key is gone, the file is lost or damaged, it has expired, or the setting cannot be read), it compares the clear members only. **A stored intent is never refused as `EvidenceUnavailable`.** That would tell the helper that nothing was written, and free a sequence number that is taken. **Published limit:** another command would then not be seen. Only root can send an intent.
 
 The helper's launch file holds the redacted command, readable by root alone, until the launch is over and the collector has its records.
 
@@ -220,10 +233,11 @@ All secrets and source text in them are made up.
 | --- | --- | --- |
 | Redaction | A table of made-up secrets, one or more for each rule, and ordinary arguments that stay | Without root |
 | Redaction, through the collector | An intent with a made-up token: the token is in no file of the store, the evidence or the launch files | Without root |
-| Encryption | A marker is in no byte of the store or evidence. A file moved to another record, store or user, or with a changed byte, does not open | Without root |
-| Key | Missing, open to others, damaged and replaced. Intents are refused; `result` and `check` work; `new-key` reads old evidence | Without root |
+| Encryption | A marker is in no byte of the store or evidence. A file moved to another record or store, or to a launch of another user, or with a changed byte or key ID, does not open | Without root |
+| Key and setting | The current key missing, open to others or damaged: intents are refused, and `result` and `check` work. An old key damaged: launches go on. After `new-key`, the next launch uses it and old evidence still reads. A setting of another format: nothing is taken, expired or shown, a recorded expiry still says `Expired`, and another user's ID still gets `NoResult` | Without root |
 | Reads | Allowed and denied, each with its record on disk before the answer. Another user's ID and an unused one look the same. No content when the record cannot be written | Without root, with a made-up sender |
-| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, and a jump forward between two rounds, after which nothing expires | Without root |
+| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, after which no second record is written, a longer retention time after it, a clock stepped back during a round, and a jump forward between two rounds, after which nothing expires | Without root |
+| An intent sent again | After its evidence was lost, damaged or expired, its key was lost or the setting could not be read, it is `Kept` and never `EvidenceUnavailable` | Without root |
 | Only the collector reads the key | A second ordinary user cannot open the key, the evidence or the store | GitHub machine |
 | Source text | A marker in an input file is in no file of the store, the evidence or the launch files after a real launch | GitHub machine |
 | Telemetry | The journal holds no argument | GitHub machine, once the project owner has decided on reading it as root |
