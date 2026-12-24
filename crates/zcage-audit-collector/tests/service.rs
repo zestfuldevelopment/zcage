@@ -14,9 +14,11 @@ use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Error, Report, Store, check};
 use zcage_protocol::message::audit::{
     Answer, Correlation, Decision, Event, Launched, Outcome, Said, Verdict, Why, encode,
-    read_answer, tell,
+    read_answer,
 };
-use zcage_protocol::message::{Command, Holder, Label, Rights};
+use zcage_protocol::message::{
+    Command, Holder, Label, Rights, VERSION, read_greeting, write_greeting,
+};
 
 const ROOT: u32 = 0;
 const USER: u32 = 1001;
@@ -101,6 +103,7 @@ fn try_start(folder: &Folder, limits: Limits) -> Result<Collector, Error> {
 /// Longer than a busy runner needs, and short enough to wait for.
 fn short() -> Limits {
     Limits {
+        greeting: Duration::from_millis(500),
         message: Duration::from_millis(500),
         launcher_idle: Duration::from_millis(500),
         ..Limits::default()
@@ -125,14 +128,14 @@ fn connect(path: &PathBuf) -> UnixStream {
 impl Collector {
     fn helper(&self) -> UnixStream {
         self.user.store(ROOT, Ordering::SeqCst);
-        connect(&self.helper)
+        greeted(&self.helper)
     }
 
     /// A connection of the launcher's socket, once the collector has seen who it
     /// is from: a message is answered.
     fn launcher(&self, user: u32) -> (UnixStream, Answer) {
         self.user.store(user, Ordering::SeqCst);
-        let mut stream = connect(&self.launcher);
+        let mut stream = greeted(&self.launcher);
         let answer = tell(
             &mut stream,
             &said(u128::from(user) << 64, 1, Event::SessionStarted),
@@ -177,6 +180,24 @@ fn outcome(sequence: u64, code: u8) -> Event {
     }
 }
 
+/// Connects and greets. One whom the collector refuses is greeted too.
+fn greeted(path: &PathBuf) -> UnixStream {
+    let mut stream = connect(path);
+    let _ = write_greeting(&mut stream);
+    read_greeting(&mut stream).unwrap();
+    stream
+}
+
+/// Sends one message on a greeted stream that the test goes on to look at.
+fn tell(stream: &mut UnixStream, said: &Said) -> std::io::Result<Answer> {
+    // As `Connection` does, but the stream stays with the test.
+    let sent = stream.write_all(&encode(said)?);
+    read_answer(stream).or_else(|unread| {
+        sent?;
+        Err(std::io::Error::other(format!("no answer: {unread:?}")))
+    })
+}
+
 /// The other side has closed, having said nothing more. It is a reset if it
 /// closed without reading what was sent to it.
 fn closed(stream: &mut UnixStream) -> bool {
@@ -218,7 +239,7 @@ fn each_socket_admits_its_own_users_and_takes_its_own_messages() {
     assert!(closed(&mut root));
 
     collector.user.store(USER, Ordering::SeqCst);
-    let mut user = connect(&collector.helper);
+    let mut user = greeted(&collector.helper);
     let started = said(1, 1, Event::SessionStarted);
     let answer = tell(&mut user, &started).unwrap();
     assert_eq!(answer, Answer::Refused(Why::NotRoot));
@@ -297,6 +318,70 @@ fn a_stalled_message_is_dropped_and_holds_nobody_up() {
     assert!(closed(&mut launcher));
     collector.stop();
     assert_eq!(folder.report().records, 5);
+}
+
+#[test]
+fn a_sender_greets_first_and_with_this_version() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, short()).unwrap();
+    collector.user.store(ROOT, Ordering::SeqCst);
+    let message = encode(&said(1, 1, Event::SessionStarted)).unwrap();
+
+    let mut silent = connect(&collector.helper);
+    assert!(closed(&mut silent));
+    let mut hasty = connect(&collector.helper);
+    hasty.write_all(&message).unwrap();
+    assert!(closed(&mut hasty));
+    // Another version learns ours and no more.
+    let mut newer = connect(&collector.helper);
+    let theirs = [&b"zcage:"[..], &(VERSION + 1).to_be_bytes(), &message].concat();
+    newer.write_all(&theirs).unwrap();
+    assert_eq!(read_greeting(&mut newer), Ok(()));
+    assert!(closed(&mut newer));
+    collector.stop();
+    let records = folder.records();
+    assert!(records.iter().all(|r| r["producer"]["role"] == "collector"));
+}
+
+/// SEC-AUD-002: a greeting has one limit for all of it, and one that drips in
+/// holds nobody up.
+#[test]
+fn a_greeting_that_comes_slowly_is_taken_only_inside_its_limit() {
+    let folder = Folder::new();
+    // Longer than a message gets, so it is this limit that is seen.
+    let limits = Limits {
+        greeting: Duration::from_secs(2),
+        message: Duration::from_millis(200),
+        ..patient()
+    };
+    let collector = try_start(&folder, limits).unwrap();
+    collector.user.store(ROOT, Ordering::SeqCst);
+    let mut greeting = Vec::new();
+    write_greeting(&mut greeting).unwrap();
+    let drip = |stream: &mut UnixStream, apart: u64| {
+        for byte in &greeting {
+            // It fails once the collector has closed.
+            if stream.write_all(&[*byte]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(apart));
+        }
+    };
+
+    let mut slow = connect(&collector.helper);
+    drip(&mut slow, 60);
+    assert_eq!(read_greeting(&mut slow), Ok(()));
+
+    let mut slower = connect(&collector.helper);
+    thread::scope(|scope| {
+        scope.spawn(|| drip(&mut slower, 400));
+        // While it drips, another is served.
+        let mut other = collector.helper();
+        let answer = tell(&mut other, &said(1, 1, Event::SessionStarted));
+        assert_eq!(answer.unwrap(), KEPT);
+    });
+    assert!(closed(&mut slower));
+    collector.stop();
 }
 
 #[test]

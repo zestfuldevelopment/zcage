@@ -20,12 +20,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_store::{Appended, Error, Report, Store};
-use zcage_protocol::message::Label;
 use zcage_protocol::message::audit::{Answer, Said, Why, encode_answer, read};
+use zcage_protocol::message::{Label, Unread, read_greeting, write_greeting};
+use zcage_protocol::time::{self, Until};
 
 /// What one side can make the collector hold, and for how long.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// The sender's whole greeting, from when its connection is taken.
+    pub greeting: Duration,
     /// From the first byte of a message to its last, and for a write.
     pub message: Duration,
     /// How long a launcher's connection may say nothing. The helper's may for as
@@ -42,6 +45,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
+            greeting: time::GREETING,
             message: Duration::from_secs(5),
             launcher_idle: Duration::from_secs(5),
             helpers: 256,
@@ -264,6 +268,7 @@ fn welcome(
         .or_else(|| full.then_some(Why::Busy));
     if let Some(why) = refusal {
         // Too small to fill the socket's buffer, so this cannot block.
+        let _ = write_greeting(&mut stream);
         let _ = stream.write_all(&encode_answer(Answer::Refused(why)));
         return None;
     }
@@ -284,8 +289,27 @@ fn welcome(
     })
 }
 
+/// Reads the sender's word and version, and sends ours. Nothing more is read
+/// from one that does not speak this version.
+fn greet(shared: &Shared, mut stream: &UnixStream) -> bool {
+    // However slowly it comes, byte by byte.
+    let mut theirs = Until::new(stream, Instant::now() + shared.limits.greeting);
+    match read_greeting(&mut theirs) {
+        Ok(()) => write_greeting(&mut stream).is_ok(),
+        // It learns which version this is, and may understand nothing else.
+        Err(Unread::Version(_)) => {
+            let _ = write_greeting(&mut stream);
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 /// Answers the messages of one connection until it ends.
 fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
+    if !greet(shared, stream) {
+        return;
+    }
     let idle = match socket {
         Socket::Helper => None,
         Socket::Launcher => Some(shared.limits.launcher_idle),
@@ -300,7 +324,7 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
         let (answer, more) = match read(&mut message) {
             Ok(said) => (keep(shared, socket, user, &said), true),
             // What follows cannot be told apart from it.
-            Err(zcage_protocol::message::Unread::Invalid) => (Answer::Refused(Why::Invalid), false),
+            Err(Unread::Invalid) => (Answer::Refused(Why::Invalid), false),
             Err(_) => return,
         };
         let mut stream = stream;

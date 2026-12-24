@@ -7,7 +7,8 @@
 //!
 //! Before any message, each side sends a fixed word (6) and the version of these
 //! messages (2), the launcher first. A side that does not know the other's version
-//! reads nothing more. **Any change to a message is a new version.**
+//! reads nothing more. **Any change to a message is a new version.** The audit
+//! collector and those who send to it greet in the same way, the sender first.
 //!
 //! A message is its length (4), then its kind (1) and its fields. Numbers are
 //! big-endian. A list or text is its length (2) and then its content.
@@ -18,7 +19,7 @@ pub mod audit;
 
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
-/// The version of all messages here and of the stream of input files.
+/// The version of all messages here, of [`audit`] and of the stream of input files.
 pub const VERSION: u16 = 1;
 
 /// The longest message, without its length.
