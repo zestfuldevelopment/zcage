@@ -234,10 +234,10 @@ All secrets and source text in them are made up.
 | Redaction | A table of made-up secrets, one or more for each rule, and ordinary arguments that stay | Without root |
 | Redaction, through the collector | An intent with a made-up token: the token is in no file of the store, the evidence or the launch files | Without root |
 | Encryption | A marker is in no byte of the store or evidence. A file moved to another record or store, or to a launch of another user, or with a changed byte or key ID, does not open | Without root |
-| Key and setting | The current key missing, open to others or damaged: intents are refused, and `result` and `check` work. An old key damaged: launches go on. After `new-key`, the next launch uses it and old evidence still reads. A setting of another format: nothing is taken, expired or shown | Without root |
+| Key and setting | The current key missing, open to others or damaged: intents are refused, and `result` and `check` work. An old key damaged: launches go on. After `new-key`, the next launch uses it and old evidence still reads. A setting of another format: nothing is taken, expired or shown, a recorded expiry still says `Expired`, and another user's ID still gets `NoResult` | Without root |
 | Reads | Allowed and denied, each with its record on disk before the answer. Another user's ID and an unused one look the same. No content when the record cannot be written | Without root, with a made-up sender |
-| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, a longer retention time after it, and a jump forward between two rounds, after which nothing expires |
-| An intent sent again | After its evidence was lost, expired or could not be opened, it is `Kept` | Without root |
+| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, after which no second record is written, a longer retention time after it, a clock stepped back during a round, and a jump forward between two rounds, after which nothing expires |
+| An intent sent again | After its evidence was lost, damaged or expired, its key was lost or the setting could not be read, it is `Kept` and never `EvidenceUnavailable` | Without root |
 | Only the collector reads the key | A second ordinary user cannot open the key, the evidence or the store | GitHub machine |
 | Source text | A marker in an input file is in no file of the store, the evidence or the launch files after a real launch | GitHub machine |
 | Telemetry | The journal holds no argument | GitHub machine, once the project owner has decided on reading it as root |
