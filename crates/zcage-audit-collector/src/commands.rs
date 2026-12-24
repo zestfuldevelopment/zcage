@@ -7,6 +7,7 @@ use crate::records::{self, Shown};
 use crate::setting;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::mem;
 use std::time::Duration;
 use zcage_protocol::message::ARGUMENTS_MAX;
 use zcage_protocol::message::audit::{Argument, Content};
@@ -142,30 +143,55 @@ impl Commands {
 }
 
 /// The command that [`records::evidence`] wrote, the program's own name first. `None`
-/// for anything else. Each text is moved out of what was read, or wiped.
+/// for anything else.
 fn command_of(content: &[u8]) -> Option<Vec<Argument>> {
     let mut held: Value = serde_json::from_slice(content).ok()?;
-    if let Some(Value::String(program)) = held.pointer_mut("/executable/value/string") {
-        program.zeroize();
-    }
+    taken(&mut held)
+}
+
+/// The command in `held`. **No text stays in it:** each argument is moved out,
+/// and all else is wiped, also if `held` is no command.
+fn taken(held: &mut Value) -> Option<Vec<Argument>> {
+    let arguments = arguments_of(held);
+    wipe_texts(held);
+    arguments
+}
+
+/// Nothing is moved out unless all of it is a command, so that none is dropped
+/// half way.
+fn arguments_of(held: &mut Value) -> Option<Vec<Argument>> {
     if held["schema_version"] != records::SCHEMA_VERSION {
         return None;
     }
     let vector = held
         .pointer_mut("/arguments/value/vector")?
         .as_array_mut()?;
+    let is_argument = |one: &Value| match one["encoding"].as_str() {
+        Some("utf8") => one["data"].is_string(),
+        Some("withheld") => true,
+        _ => false,
+    };
     let fits = !vector.is_empty() && vector.len() <= ARGUMENTS_MAX;
-    let arguments = vector
-        .iter_mut()
-        .map(|one| match one["encoding"].as_str()? {
-            "utf8" => match one["data"].take() {
-                Value::String(text) => Some(Argument::Given(text)),
-                _ => None,
-            },
-            "withheld" => Some(Argument::Withheld),
-            _ => None,
-        });
-    arguments.collect::<Option<_>>().filter(|_| fits)
+    if !fits || !vector.iter().all(is_argument) {
+        return None;
+    }
+    let argument = |one: &mut Value| {
+        let utf8 = one["encoding"] == "utf8";
+        match one.get_mut("data") {
+            Some(Value::String(text)) if utf8 => Argument::Given(mem::take(text)),
+            _ => Argument::Withheld,
+        }
+    };
+    Some(vector.iter_mut().map(argument).collect())
+}
+
+fn wipe_texts(value: &mut Value) {
+    match value {
+        Value::String(text) => text.zeroize(),
+        Value::Array(all) => all.iter_mut().for_each(wipe_texts),
+        Value::Object(members) => members.values_mut().for_each(wipe_texts),
+        _ => {}
+    }
 }
 
 pub(crate) fn number(id: &str) -> Option<u128> {
@@ -341,7 +367,11 @@ mod tests {
         ];
         let command = Redacted::of(&Command::new(command).unwrap());
         let written = records::evidence(&command);
-        let read = command_of(written.to_string().as_bytes());
+        // What is encrypted is the same text, in a buffer that never grew.
+        let text = records::evidence_text(&command);
+        assert_eq!(text.as_slice(), written.to_string().as_bytes());
+        assert_eq!(text.capacity(), text.len());
+        let read = command_of(&text);
         let expected = vec![given("/bin/tool"), Argument::Withheld, given("é")];
         assert_eq!(read, Some(expected));
 
@@ -353,6 +383,17 @@ mod tests {
         let one = json!({ "encoding": "utf8", "data": "a" });
         let most = vec![one.clone(); ARGUMENTS_MAX];
         assert!(command_of(vector(json!(most)).to_string().as_bytes()).is_some());
+        fn texts(value: &Value) -> usize {
+            match value {
+                Value::String(text) => usize::from(!text.is_empty()),
+                Value::Array(all) => all.iter().map(texts).sum(),
+                Value::Object(members) => members.values().map(texts).sum(),
+                _ => 0,
+            }
+        }
+        let mut held = written.clone();
+        assert!(taken(&mut held).is_some());
+        assert_eq!(texts(&held), 0, "{held}");
         let mut newer = written.clone();
         newer["schema_version"] = "zcage.audit/v2".into();
         for wrong in [
@@ -367,6 +408,9 @@ mod tests {
         ] {
             let read = command_of(wrong.to_string().as_bytes());
             assert_eq!(read, None, "{wrong}");
+            let mut held = wrong.clone();
+            assert_eq!(taken(&mut held), None, "{wrong}");
+            assert_eq!(texts(&held), 0, "{held}");
         }
         assert_eq!(command_of(b"/bin/tool"), None);
     }

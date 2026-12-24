@@ -127,8 +127,9 @@ if the collector got the intent longer ago than the setting allows. It is
 one that the record names, the request has two intents, or the age cannot be
 judged, as when `/etc/zcage/audit.json` cannot be read or understood. Without
 that file it is 30 days. **Nothing writes an expiry yet, and nothing deletes
-evidence.** The collector does not check who owns the setting: that only root can
-write in `/etc/zcage` does that.
+evidence.** The setting counts only if it and its folder belong to root and
+nobody else can write to either, as for
+[every setting of the computer](../../docs/design/zb-m1-users.md).
 
 **Every `read` is recorded as `audit.read`, before anything is given.** If it
 cannot be recorded, the answer is `NotKept` and nothing else. The record names the

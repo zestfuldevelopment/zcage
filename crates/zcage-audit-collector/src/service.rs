@@ -475,7 +475,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
             intent: said.event_id,
             user: launch.caller,
         };
-        let content = Zeroizing::new(records::evidence(command).to_string());
+        let content = records::evidence_text(command);
         let earlier = commands.of_intent(sender, said.event_id);
         let is_stored = |member: &Value| {
             let mut with = record.clone();
@@ -492,10 +492,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
                 if !allows(grants, store) {
                     return Answer::Refused(Why::NotDecided);
                 }
-                let written =
-                    shared
-                        .evidence
-                        .keep(of.store, of.intent, of.user, content.as_bytes());
+                let written = shared.evidence.keep(of.store, of.intent, of.user, &content);
                 match written {
                     Ok(w) => records::reference(of.store, w.evidence, &w.digest, w.size, command),
                     Err(e) => {
@@ -546,7 +543,7 @@ fn as_before(
     evidence: &Evidence,
     stored: &[&Intent],
     of: Bound,
-    content: &str,
+    content: &[u8],
     is_stored: impl Fn(&Value) -> bool,
 ) -> Option<Value> {
     let (mut same, mut unread) = (None, None);
@@ -563,7 +560,7 @@ fn as_before(
             evidence.read(&bound).ok().map(Zeroizing::new)
         });
         let opened = held.is_some();
-        if held.is_some_and(|held| held.as_slice() != content.as_bytes()) {
+        if held.is_some_and(|held| held.as_slice() != content) {
             continue;
         }
         if is_stored(&intent.command) {
