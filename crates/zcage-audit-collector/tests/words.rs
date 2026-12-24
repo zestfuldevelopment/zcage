@@ -532,6 +532,12 @@ fn next_leaves_a_file_of_usage_that_is_missing_or_not_understood() {
     let line = folder.next(&[]);
     assert!(line.ends_with(" read empty"), "{line}");
     assert_eq!(folder.file_of_usage()["unknown"]["launches"], 0);
+
+    // No file is none to go on with, also if no member has a record.
+    let unused = Folder::new();
+    let line = unused.next(&[]);
+    assert!(line.ends_with(" read empty"), "{line}");
+    assert!(files(&unused.at("usage")).is_empty());
 }
 
 #[test]
