@@ -23,6 +23,9 @@ const NEW: &str = "usage.new";
 const MOST: u64 = 2 << 20;
 const FORMAT: u64 = 1;
 const DAY: Duration = Duration::from_secs(86_400);
+/// How often the file is written while nothing happens but time passing, which
+/// a crash must not take from anybody.
+const AGAIN: Duration = Duration::from_secs(600);
 
 /// Where the allowances are kept, and what they are worked out from.
 pub struct Allowances {
@@ -50,7 +53,7 @@ fn text(
     store: u128,
     at: Duration,
     through: u64,
-    emptied: Option<Duration>,
+    unknown: Option<[i64; 2]>,
     members: Vec<Value>,
 ) -> Vec<u8> {
     let file = json!({
@@ -59,7 +62,9 @@ fn text(
         "store": format!("{store:032x}"),
         "at_ns": nanos(at),
         "through": through,
-        "emptied_ns": emptied.map(nanos),
+        "unknown": unknown.map(|[launches, questions]| {
+            json!({ "launches": launches, "questions": questions })
+        }),
         "members": members,
     });
     file.to_string().into_bytes()
@@ -89,7 +94,7 @@ struct Stored {
     store: u128,
     at: Duration,
     through: u64,
-    emptied: Option<Duration>,
+    unknown: Option<[Balance; 2]>,
     members: Vec<(u32, Member)>,
 }
 
@@ -125,7 +130,8 @@ fn parse(file: &Value) -> Option<Stored> {
             launches: Balance::of(member["launches"].as_i64()?, at),
             questions: Balance::of(member["questions"].as_i64()?, at),
             counted,
-            since: (time(&member["since_ns"])?, member["since_day"].as_u64()?),
+            since: (at, member["since_day"].as_u64()?),
+            waited: time(&member["waited_ns"])?,
         };
         Some((user, member))
     };
@@ -134,9 +140,12 @@ fn parse(file: &Value) -> Option<Stored> {
         store: id(&file["store"])?,
         at,
         through: file["through"].as_u64()?,
-        emptied: match &file["emptied_ns"] {
+        unknown: match &file["unknown"] {
             Value::Null => None,
-            emptied => Some(time(emptied)?),
+            unknown => Some([
+                Balance::of(unknown["launches"].as_i64()?, at),
+                Balance::of(unknown["questions"].as_i64()?, at),
+            ]),
         },
         members: file["members"]
             .as_array()?
@@ -146,12 +155,21 @@ fn parse(file: &Value) -> Option<Stored> {
     })
 }
 
+/// How long the computer has been on since the member's count began.
+fn age(member: &Member, now: Duration) -> Duration {
+    member
+        .waited
+        .saturating_add(now.saturating_sub(member.since.0))
+}
+
 /// The allowances of a running collector.
 pub(crate) struct Account {
     ledger: Ledger,
     allowances: Allowances,
     /// The store's ID.
     store: u128,
+    /// When the last picture of the file was taken.
+    written: Duration,
 }
 
 impl Account {
@@ -164,23 +182,28 @@ impl Account {
         let through = match read(&allowances.folder) {
             Ok(stored) => {
                 let same_boot = stored.boot == allowances.boot;
-                // The time that the computer was off does not count.
-                ledger.emptied = stored
-                    .emptied
-                    .map(|then| if same_boot { then } else { now });
+                // The time that the computer was off does not count. Filled up
+                // to now before later records are taken off, so that what a
+                // full allowance could not take in is lost here as it was then.
+                let filled = |mut balance: Balance, size| {
+                    if !same_boot {
+                        balance = Balance::of(balance.left(size, stored.at), now);
+                    }
+                    balance.left(size, now);
+                    balance
+                };
+                ledger.unknown = stored.unknown.map(|[launches, questions]| {
+                    [
+                        filled(launches, sizes.launches),
+                        filled(questions, sizes.questions),
+                    ]
+                });
                 for (user, mut member) in stored.members {
                     if !same_boot {
-                        let left = member.launches.left(sizes.launches, stored.at);
-                        member.launches = Balance::of(left, now);
-                        let left = member.questions.left(sizes.questions, stored.at);
-                        member.questions = Balance::of(left, now);
                         member.since.0 = now;
                     }
-                    // Filled up to now before later records are taken off, so
-                    // that what a full allowance could not take in is lost here
-                    // as it was then.
-                    member.launches.left(sizes.launches, now);
-                    member.questions.left(sizes.questions, now);
+                    member.launches = filled(member.launches, sizes.launches);
+                    member.questions = filled(member.questions, sizes.questions);
                     ledger.members.insert(user, member);
                 }
                 // Another store's positions say nothing about this one.
@@ -191,7 +214,7 @@ impl Account {
             }
             Err(why) => {
                 eprintln!("the file of usage: {why}: every allowance starts empty");
-                ledger.emptied = Some(now);
+                ledger.unknown = Some([Balance::of(0, now); 2]);
                 u64::MAX
             }
         };
@@ -201,6 +224,7 @@ impl Account {
             ledger,
             allowances,
             store,
+            written: now,
         };
         (account, through)
     }
@@ -235,30 +259,44 @@ impl Account {
         self.ledger.note(sender, record, length, now, charged);
     }
 
-    /// The counts that have been waiting a day for their record, with the time
-    /// of day at which each began.
-    pub(crate) fn due(&self) -> Vec<(u32, Counted, Duration)> {
+    /// The first member from `from` on whose count has waited, with the
+    /// computer on, a day for its record, with the time of day at which the
+    /// count began.
+    pub(crate) fn due(&self, from: u32) -> Option<(u32, Counted, Duration)> {
         let now = self.now();
-        let waited = |member: &Member| now.saturating_sub(member.since.0) >= DAY;
-        let members = self.ledger.members.iter();
-        members
-            .filter(|(_, member)| !member.counted.is_empty() && waited(member))
-            .map(|(&user, member)| (user, member.counted, Duration::from_secs(member.since.1)))
-            .collect()
+        let mut members = self.ledger.members.range(from..);
+        members.find_map(|(&user, member)| {
+            let due = !member.counted.is_empty() && age(member, now) >= DAY;
+            due.then(|| (user, member.counted, Duration::from_secs(member.since.1)))
+        })
     }
 
-    /// The file as it should be now, if it is behind. `through` is the last
+    /// The file as it should be now, if it is behind: after a change, and now
+    /// and then while time still counts for somebody. `through` is the last
     /// position of the log. Nothing is written here, so that nobody waits for
     /// the disk.
     pub(crate) fn picture(&mut self, through: u64) -> Option<Vec<u8>> {
-        if !std::mem::take(&mut self.ledger.changed) {
-            return None;
-        }
         let now = self.now();
         let sizes = self.ledger.sizes;
-        // After a day everybody who is new has all of both again.
-        let recent = |then: &Duration| now.saturating_sub(*then) < DAY;
-        self.ledger.emptied = self.ledger.emptied.filter(recent);
+        let waited = now.saturating_sub(self.written) >= AGAIN && self.time_counts(now);
+        if !std::mem::take(&mut self.ledger.changed) && !waited {
+            return None;
+        }
+        self.written = now;
+        // Once both are full, everybody who is new has all of both again.
+        let full = |size: u64| size.cast_signed();
+        let unknown = self.ledger.unknown.as_mut().map(|[launches, questions]| {
+            [
+                launches.left(sizes.launches, now),
+                questions.left(sizes.questions, now),
+            ]
+        });
+        let unknown = unknown.filter(|&[launches, questions]| {
+            launches < full(sizes.launches) || questions < full(sizes.questions)
+        });
+        if unknown.is_none() {
+            self.ledger.unknown = None;
+        }
         let member = |(user, member): (&u32, &mut Member)| {
             let counted = member.counted;
             json!({
@@ -271,7 +309,7 @@ impl Account {
                     "results": counted.results,
                     "reads": counted.reads,
                 },
-                "since_ns": nanos(member.since.0),
+                "waited_ns": nanos(age(member, now)),
                 "since_day": member.since.1,
             })
         };
@@ -281,7 +319,7 @@ impl Account {
             self.store,
             now,
             through,
-            self.ledger.emptied,
+            unknown,
             members,
         ))
     }
@@ -295,8 +333,23 @@ impl Account {
         write(folder, picture)
     }
 
-    /// The file is behind, because a writing failed.
-    pub(crate) fn not_saved(&mut self) {
+    /// Whether it matters how long the computer goes on: an allowance fills up,
+    /// or a count waits.
+    fn time_counts(&mut self, now: Duration) -> bool {
+        let sizes = self.ledger.sizes;
+        let mut members = self.ledger.members.values_mut();
+        // It is `None` once it is full.
+        self.ledger.unknown.is_some()
+            || members.any(|member| {
+                member.launches.left(sizes.launches, now) < sizes.launches.cast_signed()
+                    || member.questions.left(sizes.questions, now) < sizes.questions.cast_signed()
+                    || !member.counted.is_empty()
+            })
+    }
+
+    /// The file is behind: a writing failed, or the collector stops and the
+    /// time up to now is to be in it.
+    pub(crate) fn behind(&mut self) {
         self.ledger.changed = true;
     }
 }

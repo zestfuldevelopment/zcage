@@ -441,3 +441,151 @@ fn an_intent_that_does_not_fit_writes_nothing_and_keeps_its_number() {
     assert_eq!(evidence(), before.0 + 1);
     collector.stop();
 }
+
+/// What the file of usage says now.
+fn on_file(folder: &Folder) -> Value {
+    serde_json::from_slice(&fs::read(usage(folder).join("usage")).unwrap()).unwrap()
+}
+
+fn nanos(seconds: u64) -> u64 {
+    seconds * 1_000_000_000
+}
+
+/// SEC-RES-004: also for somebody who has not asked since the file was lost.
+#[test]
+fn time_on_adds_up_over_restarts_after_the_file_was_lost() {
+    let folder = installed();
+    fs::remove_file(usage(&folder).join("usage")).unwrap();
+    let mut start = Start::new(2);
+    for boot in 1..=3 {
+        start.boot = boot;
+        start.clock.store(5, Ordering::SeqCst);
+        let collector = start.on(&folder);
+        if boot == 3 {
+            // Twenty hours are not a day.
+            let had = flood(&collector, OTHER, 1).0;
+            assert!(0 < had && had < DECISIONS, "{had}");
+        }
+        start.pass(10 * 3600);
+        if boot == 3 {
+            assert_eq!(flood(&collector, USER, 2).0, DECISIONS);
+        }
+        collector.stop();
+    }
+}
+
+/// Nobody is known, and the time still has to reach the file.
+#[test]
+fn time_since_the_loss_is_written_now_and_then() {
+    let folder = installed();
+    let file = usage(&folder).join("usage");
+    fs::remove_file(&file).unwrap();
+    let start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    until(|| file.exists());
+    start.pass(u64::from(LAUNCH_AGAIN));
+    let now = nanos(start.clock.load(Ordering::SeqCst));
+    until(|| on_file(&folder)["at_ns"].as_u64().unwrap() >= now);
+    collector.stop();
+}
+
+#[test]
+fn time_that_the_computer_was_on_counts_after_its_next_start() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    assert_eq!(flood(&collector, USER, 1).0, DECISIONS);
+    // A day in which nothing is asked, and an ordinary stop.
+    start.pass(DAY);
+    collector.stop();
+    start.boot = 2;
+    start.clock.store(5, Ordering::SeqCst);
+    let collector = start.on(&folder);
+    assert_eq!(flood(&collector, USER, 2).0, DECISIONS);
+    collector.stop();
+}
+
+/// Also the minutes since the last writing, when nothing has changed since.
+#[test]
+fn a_stop_writes_the_time_up_to_then() {
+    let folder = installed();
+    let start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    assert_eq!(flood(&collector, USER, 1).0, DECISIONS);
+    until(|| on_file(&folder)["members"][0]["counted"]["launches"] == 1);
+    start.pass(300);
+    collector.stop();
+    let now = nanos(start.clock.load(Ordering::SeqCst));
+    assert_eq!(on_file(&folder)["at_ns"].as_u64(), Some(now));
+}
+
+#[test]
+fn time_is_written_now_and_then_so_that_a_crash_loses_little_of_it() {
+    let folder = installed();
+    let mut start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    assert_eq!(flood(&collector, USER, 1).0, DECISIONS);
+    start.pass(u64::from(LAUNCH_AGAIN));
+    let now = nanos(start.clock.load(Ordering::SeqCst));
+    until(|| on_file(&folder)["at_ns"].as_u64().unwrap() >= now);
+    let file = usage(&folder).join("usage");
+    let written = fs::read(&file).unwrap();
+    collector.stop();
+    // As after a kill, and a new start of the computer.
+    fs::write(&file, written).unwrap();
+    start.boot = 2;
+    start.clock.store(5, Ordering::SeqCst);
+    let collector = start.on(&folder);
+    assert!(flood(&collector, USER, 2).0 > 0);
+    collector.stop();
+}
+
+#[test]
+fn a_count_gets_its_record_where_the_computer_restarts_every_day() {
+    const HOUR: u64 = 3600;
+    let folder = installed();
+    let mut start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let mut refused = 0;
+    for boot in 1..=7 {
+        start.boot = boot;
+        start.clock.store(5, Ordering::SeqCst);
+        let collector = start.on(&folder);
+        for turn in 0..12 {
+            // 23 hours in all, and each flood ends in one refusal.
+            start.pass(if turn == 0 { HOUR } else { 2 * HOUR });
+            let now = nanos(start.clock.load(Ordering::SeqCst));
+            // Until a count that is a day old has its record.
+            until(|| {
+                let file = on_file(&folder);
+                let member = &file["members"][0];
+                let waits = member["counted"]["launches"].as_u64().unwrap_or(0) > 0
+                    && member["waited_ns"].as_u64().unwrap() >= nanos(DAY);
+                (refused == 0 || file["at_ns"].as_u64().unwrap() >= now) && !waits
+            });
+            flood(&collector, USER, 100 * u64::from(boot as u32) + turn);
+            refused += 1;
+        }
+        collector.stop();
+    }
+    let records = of_type(&folder, "requests.counted");
+    assert!(records.len() >= 6, "{}", records.len());
+    let recorded = records
+        .iter()
+        .map(|r| r["body"]["counts"]["value"]["launches"].as_u64().unwrap());
+    let left = on_file(&folder)["members"][0]["counted"]["launches"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(recorded.sum::<u64>() + left, refused);
+}

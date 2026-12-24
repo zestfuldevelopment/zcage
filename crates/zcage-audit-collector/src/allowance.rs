@@ -141,13 +141,18 @@ pub(crate) struct Member {
     /// When the count began: on the clock of the allowances, and as a time of
     /// day in seconds since 1970 for its record.
     pub since: (Duration, u64),
+    /// How long the computer had been on with this count before that reading
+    /// of the clock, which starts again with the computer.
+    pub waited: Duration,
 }
 
 pub(crate) struct Ledger {
     pub sizes: Sizes,
     pub members: BTreeMap<u32, Member>,
-    /// When every allowance was empty, if what had been used is not known.
-    pub emptied: Option<Duration>,
+    /// What somebody who is not known yet has of both allowances, for launches
+    /// first, if what had been used was lost. `None`: all of them. It fills up
+    /// like a member's.
+    pub unknown: Option<[Balance; 2]>,
     /// The launchers' sessions whose end is paid for, by user and epoch.
     paid: HashSet<(u32, u128)>,
     /// Whether the file of usage is behind.
@@ -159,7 +164,7 @@ impl Ledger {
         Ledger {
             sizes,
             members: BTreeMap::new(),
-            emptied: None,
+            unknown: None,
             paid: HashSet::new(),
             changed: false,
         }
@@ -168,18 +173,24 @@ impl Ledger {
     /// A member who is not known yet has all of both allowances, unless what had
     /// been used was lost.
     pub(crate) fn member(&mut self, user: u32, now: Duration) -> &mut Member {
-        let Ledger { sizes, emptied, .. } = *self;
+        let Ledger { sizes, unknown, .. } = *self;
         let full = |size: u64| i64::try_from(size).unwrap_or(i64::MAX);
         self.members.entry(user).or_insert_with(|| {
-            let start = |size| match emptied {
-                Some(then) => Balance::of(0, then),
-                None => Balance::of(full(size), now),
+            let [launches, questions] = unknown.unwrap_or_else(|| {
+                [sizes.launches, sizes.questions].map(|size| Balance::of(full(size), now))
+            });
+            let start = |mut balance: Balance, size| {
+                // Filled first, so that nothing is taken off what a full one
+                // could not take in.
+                balance.left(size, now);
+                balance
             };
             Member {
-                launches: start(sizes.launches),
-                questions: start(sizes.questions),
+                launches: start(launches, sizes.launches),
+                questions: start(questions, sizes.questions),
                 counted: Counted::default(),
                 since: (now, 0),
+                waited: Duration::ZERO,
             }
         })
     }
@@ -209,6 +220,7 @@ impl Ledger {
         let wait = balance.wait(next.max(needed).min(size), size, now);
         if member.counted.is_empty() {
             member.since = (now, day);
+            member.waited = Duration::ZERO;
         }
         let count = match need {
             Need::Session | Need::Launch(_) => &mut member.counted.launches,
@@ -416,7 +428,7 @@ mod tests {
     #[test]
     fn what_was_lost_is_taken_to_be_used_up() {
         let mut ledger = Ledger::new(SIZES);
-        ledger.emptied = Some(at(100));
+        ledger.unknown = Some([Balance::of(0, at(100)); 2]);
         // Also one who asks for the first time much later has only what came
         // back since then.
         let member = ledger.member(1001, at(100 + 43_200));
