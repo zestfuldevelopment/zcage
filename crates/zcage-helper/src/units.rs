@@ -80,6 +80,8 @@ Before=shutdown.target
 
 [Socket]
 ListenStream={FOLDER}/%i.sock
+# Otherwise systemd makes a slice for this template, which is on no list of ours.
+Slice=zcage.slice
 SocketUser=%i
 SocketGroup=root
 SocketMode=0600

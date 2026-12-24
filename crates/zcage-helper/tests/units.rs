@@ -45,6 +45,7 @@ const SOCKET: &[(&str, &str, &str)] = &[
     ("Unit", "Before", "shutdown.target"),
     ("Socket", "ListenStream", "/run/zcage/helper/%i.sock"),
     // The kernel refuses everybody but the member and root.
+    ("Socket", "Slice", "zcage.slice"),
     ("Socket", "SocketUser", "%i"),
     ("Socket", "SocketGroup", "root"),
     ("Socket", "SocketMode", "0600"),
