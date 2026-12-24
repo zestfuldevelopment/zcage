@@ -342,6 +342,8 @@ pub enum Why {
     NoInput,
     /// So many inputs were asked for, and no message or record holds that many.
     TooManyInputs(usize),
+    /// The profile requires so many inputs that nothing could ever launch.
+    TooManyRequired(usize),
     /// An input was asked for twice.
     Repeated(String),
     /// A required input was not asked for.
@@ -711,8 +713,12 @@ fn load(store: &Store, bindings: &Bindings) -> Result<LoadedPolicy, Why> {
         .map_err(|e| Why::Store(StoreError::Policy(e)))
 }
 
-/// Whether the caller asks for nothing that only the owner can choose.
+/// Whether anything can launch with the profile, and the caller asks for nothing that
+/// only the owner can choose.
 fn narrows(profile: &Profile, asked: &Asked) -> Result<(), Why> {
+    if profile.required.len() > INPUTS_MAX {
+        return Err(Why::TooManyRequired(profile.required.len()));
+    }
     if asked.profile.is_some_and(|name| name != profile.name) {
         return Err(Why::Profile);
     }

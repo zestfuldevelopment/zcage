@@ -513,4 +513,20 @@ fn the_limits_of_a_launch_are_those_of_the_report() {
     let message = "17 inputs were asked for, and a launch takes 16 at most";
     let refused = json!({ "reason": "too_many_inputs", "message": message });
     assert_eq!(json["refused"], refused);
+
+    // A profile that nothing could launch with is named without an input too.
+    let profiles = fs::read_to_string(w.0.join(STORE).join("profiles.json")).unwrap();
+    for (count, wanted) in [(16, None), (17, Some("too_many_required_inputs"))] {
+        let required: Vec<_> = (0..count).map(|n| format!("i{n}")).collect();
+        let required = format!(r#""required":{}"#, json!(required));
+        let changed = profiles.replace(r#""required":["source"]"#, &required);
+        assert_ne!(changed, profiles);
+        w.put("profiles.json", &changed);
+        let (json, code) = w.json("");
+        assert_eq!(json["refused"]["reason"], json!(wanted), "{count}");
+        assert_eq!(code, u8::from(wanted.is_some()), "{count}");
+        if let Some(reason) = wanted {
+            assert_eq!(w.json("--input source").0["refused"]["reason"], reason);
+        }
+    }
 }

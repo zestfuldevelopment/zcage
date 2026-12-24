@@ -227,7 +227,9 @@ impl Records {
                 )))
             }
             NoOrder::NoId => unmet("fresh_id", last()),
-            NoOrder::TooManyInputs(_) => unmet("inputs_within_limit", None),
+            NoOrder::TooManyInputs(_) | NoOrder::TooManyRequired(_) => {
+                unmet("inputs_within_limit", None)
+            }
             NoOrder::Profile
             | NoOrder::Zero(_)
             | NoOrder::NoInput

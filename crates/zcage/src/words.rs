@@ -56,6 +56,9 @@ pub fn refusal(why: &Why) -> String {
         Why::TooManyInputs(count) => {
             format!("{count} inputs were asked for, and a launch takes {INPUTS_MAX} at most")
         }
+        Why::TooManyRequired(count) => {
+            format!("the profile requires {count} inputs, and a launch takes {INPUTS_MAX} at most")
+        }
         Why::Repeated(name) => format!("input {name:?} was asked for twice"),
         Why::Missing(name) => format!("the profile requires input {name:?}"),
         Why::Denied(name) => format!("input {name:?} was not granted"),
@@ -91,6 +94,7 @@ pub fn why_code(why: &Why) -> &'static str {
         Why::Zero(_) => "limit_is_zero",
         Why::NoInput => "no_input",
         Why::TooManyInputs(_) => "too_many_inputs",
+        Why::TooManyRequired(_) => "too_many_required_inputs",
         Why::Repeated(_) => "input_repeated",
         Why::Missing(_) => "required_input_missing",
         Why::Denied(_) => "input_not_granted",

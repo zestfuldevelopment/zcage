@@ -94,7 +94,7 @@ If the launcher meets another resource only while it copies, it stops with `inpu
 
 A policy may have 1,024 rules, but a message names at most 64 for one decision, and a record of the launch at most 64 for all of it. `zcage settings --input` has to know that, or it could promise a launch that then fails.
 
-**The limit is in `zcage-authorize`,** which both use: the rules that match the inputs asked for may be 64 together. More refuse the launch before the core is asked, because such a decision couldn't be recorded. `launch.refused` says `prerequisite_unmet` with `rules_within_limit`, and the report names the number. More than 16 inputs are refused with `inputs_within_limit`, before any folder is opened, so nothing else that is wrong with them is named then. Both names are in the [audit schema](audit-schema.md#launch-requests). This settles the note for P8.
+**The limit is in `zcage-authorize`,** which both use: the rules that match the inputs asked for may be 64 together. More refuse the launch before the core is asked, because such a decision couldn't be recorded. `launch.refused` says `prerequisite_unmet` with `rules_within_limit`, and the report names the number. More than 16 inputs are refused with `inputs_within_limit`, before any folder is opened, so nothing else that is wrong with them is named then. A profile that requires more than 16 is refused in the same way, and `zcage settings` says so without `--input` too. Both names are in the [audit schema](audit-schema.md#launch-requests). This settles the note for P8.
 
 ## The audit records
 
