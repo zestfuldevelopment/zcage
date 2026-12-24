@@ -35,7 +35,7 @@ Both are the default until the project owner says otherwise.
 | `next` | Locks the old store, reads its end, makes the new store with its first records and an empty folder of evidence, prints the new store's ID, and keeps the lock until it is told to end |
 | `close` | Writes the old store's last records, once it is in its final place, and gives back the space that the store doesn't use |
 
-**The installer trusts no answer that isn't exactly the agreed one.** Another number of words, a second line, a signal or no answer in time counts as a failure. `space` has 10 seconds, the others 10 minutes. Then the installer ends the process **and waits until it is gone** before it moves or removes anything. The process also gets the installer's lock, so if the installer itself is killed, no other command begins before both have ended.
+**The installer trusts no answer that isn't exactly the agreed one.** Another number of words, a signal or no answer in time counts as a failure. So does anything after the line of `space`, or any word of `close`. What `next` says after its line is read only after the swap, and ignored: by then the new store is in place. `space` has 10 seconds, the others 10 minutes. Then the installer ends the process **and waits until it is gone** before it moves or removes anything. The process also gets the installer's lock, so if the installer itself is killed, no other command begins before both have ended. The collector's program never unlocks it and gives it to nobody, because an unlock would hold for the installer too.
 
 **A store that can't be read doesn't stop it.** The installer needs nothing from inside the old store. `next` then only makes the new one.
 
@@ -143,7 +143,13 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 | A launch's file is damaged | It names the file and goes on. No process and no group of this launch is there any more, and nobody will ever read an end from the file |
 | A launch's file is of another version | It stops. Another version of zcage has to settle it |
 
-**`--old-store-is-broken` is a word of the administrator's.** Otherwise one error of the disk would be enough to leave a good store behind. If the store can be read and takes the ends, the command says so and refuses the word.
+**`--old-store-is-broken` is a word of the administrator's.** Otherwise one error of the disk would be enough to leave a good store behind. If its two folders are right, its records can be read and no end is waiting, the command says so and refuses the word. If the collector didn't start all the same, the answer has the reason, because a new store wouldn't help against it.
+
+**The answer names the word where it can help:**
+
+- One of the two folders in `store` is missing, or has another owner or mode. The answer says first to put that right, and second how to begin a new store.
+- The collector doesn't start. If the journal says that it can't read the store, the word begins a new one.
+- `next` can't read the store.
 
 **Ends that the broken store couldn't take go to the new one.** They keep their session and their numbers, and the collector takes a record without asking whether it knows the session (read). So the new store has a session without its beginning, and the check shows exactly that: the numbers before it are missing. That is true, and the new store's first record says why. `result` doesn't find such a launch.
 

@@ -33,6 +33,8 @@ const LINE: usize = 200;
 /// More than the three lines of a store's `format` file.
 const FORMAT: u64 = 256;
 
+const BROKEN: &str = "--old-store-is-broken";
+
 /// What the collector's program returns if a store can't be read.
 const UNREAD: i32 = 3;
 const NO_SPACE: i32 = 4;
@@ -153,10 +155,15 @@ impl<S: System> Installer<'_, S> {
         // A killed command can have stopped it, and it takes the ends. One with a broken store
         // may not start, and then the helper says which ends it couldn't hand over.
         self.system.before();
-        match self.start(&standing(of_collector)) {
-            Err(why) if !broken => return Err(why),
-            _ => {}
-        }
+        let dead = match self.start(&standing(of_collector)) {
+            Err(why) if !broken => {
+                return Err(format!(
+                    "{why}. If that says that the store can't be read, \
+                     {BROKEN} begins a new one"
+                ));
+            }
+            started => started.err(),
+        };
         self.wait(end)?;
         let unsettled = self.system.recover().map_err(why("the launches"))?;
         let mut notes = settled(&unsettled, broken)?;
@@ -173,14 +180,16 @@ impl<S: System> Installer<'_, S> {
         }
         let (mut next, made) = self.next_store(lock, &half, ids, &space, broken)?;
         // A wrong word would leave a good store behind.
-        if broken && made.read && unsettled.ends.is_empty() {
-            return Err("the old store can be read, so it isn't broken".to_owned());
+        if broken && made.read && unsettled.ends.is_empty() && self.folders_are_right(ids).is_ok() {
+            let good = "the old store can be read, so it isn't broken";
+            return Err(match dead {
+                Some(why) => format!("{good}, and a new one wouldn't help against this: {why}"),
+                None => good.to_owned(),
+            });
         }
         for folder in ["audit", "evidence"] {
             let path = format!("{half}/{folder}");
-            let facts = self.facts(&path)?.ok_or(format!("{path} is missing"))?;
-            self.fits(&path, &facts, Kind::Data, ids, 0o700)
-                .map_err(|odd| format!("{path} {odd}"))?;
+            self.is_right(&path, Kind::Data, ids, 0o700)?;
         }
         if self.id(&half) != Some(made.id.clone()) {
             return Err("the new store has another ID than its maker said".to_owned());
@@ -334,27 +343,32 @@ impl<S: System> Installer<'_, S> {
         hex(id, 32).then(|| id.to_owned())
     }
 
-    /// Both have to be here and on one mount, or they can't be swapped. The content of a
-    /// broken store can be missing.
+    fn is_right(&self, path: &str, kind: Kind, ids: (u32, u32), mode: u32) -> Done {
+        let facts = self.facts(path)?.ok_or(format!("{path} is missing"))?;
+        let fits = self.fits(path, &facts, kind, ids, mode);
+        fits.map_err(|odd| format!("{path} {odd}"))
+    }
+
+    /// The collector can't start with a store if one of them is something else.
+    fn folders_are_right(&self, ids: (u32, u32)) -> Done {
+        self.is_right(RECORDS, Kind::Data, ids, 0o700)?;
+        self.is_right(EVIDENCE, Kind::Data, ids, 0o700)
+    }
+
+    /// Both have to be here and on one mount, or they can't be swapped. What is wrong with
+    /// the two folders in a store only matters if it isn't `broken`.
     fn stores_are_ours(&self, ids: (u32, u32), broken: bool) -> Done {
         for (path, kind, ids, mode) in [
             (STORE, Kind::Folder, (0, 0), 0o755),
             (OLD, Kind::Data, (0, 0), 0o755),
             (USAGE, Kind::Data, ids, 0o700),
-            (RECORDS, Kind::Data, ids, 0o700),
-            (EVIDENCE, Kind::Data, ids, 0o700),
         ] {
-            if broken && above(path) == STORE {
-                continue;
-            }
-            let then = match above(path) == STORE {
-                true => ". --old-store-is-broken begins a new one all the same",
-                false => "",
-            };
-            let facts = self.facts(path)?;
-            let facts = facts.ok_or(format!("{path} is missing{then}"))?;
-            self.fits(path, &facts, kind, ids, mode)
-                .map_err(|odd| format!("{path} {odd}{then}"))?;
+            self.is_right(path, kind, ids, mode)?;
+        }
+        if !broken {
+            self.folders_are_right(ids).map_err(|odd| {
+                format!("{odd}. Put that right. If you can't, {BROKEN} begins a new store")
+            })?;
         }
         let place = self.folder(PLACE).map_err(why(PLACE))?;
         for path in [STORE, OLD] {
@@ -520,9 +534,7 @@ impl<S: System> Installer<'_, S> {
 
     fn close(&self, lock: &File, old: &str, ids: (u32, u32)) -> Done {
         let path = format!("{old}/audit");
-        let facts = self.facts(&path)?.ok_or(format!("{path} is missing"))?;
-        self.fits(&path, &facts, Kind::Data, ids, 0o700)
-            .map_err(|odd| format!("{path} {odd}"))?;
+        self.is_right(&path, Kind::Data, ids, 0o700)?;
         let records = self.at(&path);
         let words = ["close".as_ref(), records.as_os_str()];
         match self.said(&words, ids, lock, WORK)? {

@@ -297,6 +297,9 @@ impl Machine {
         let format = fs::read_to_string(old.join("format")).unwrap_or_default();
         let text = fs::read_to_string(old.join("store")).ok();
         let text = text.filter(|text| format.contains("\nstore ") && !text.contains("damaged"));
+        // The kernel lets the collector read only its own.
+        let owner = fs::symlink_metadata(old).map(|facts| self.owner(old, &facts));
+        let text = text.filter(|_| owner.is_ok_and(|owner| owner == ids));
         if text.is_none() && !how.contains(&"broken") {
             return Ok((String::new(), 3));
         }
@@ -366,8 +369,9 @@ impl Commands<'_> {
         if machine.at(BEGUN).is_file() {
             machine.is_synced(&File::open(machine.at(BEGUN)).unwrap());
         }
-        let (before, marks) = (machine.picture(), machine.marks());
+        let (mut before, marks) = (machine.picture(), machine.marks());
         let made = self.made();
+        let finishes = made.iter().any(|record| record.new.is_some());
         machine.in_use.take();
         let old = fs::read_to_string(machine.at(FORMAT)).ok();
         let seen = self.0.new_store(end, broken);
@@ -394,6 +398,19 @@ impl Commands<'_> {
                 assert!(machine.at(&done.old).is_dir(), "{done:?}");
                 nothing_half_made(machine);
                 all_run(machine);
+                // The whole store has moved, whatever was in it and whoever owns it. Only
+                // the collector's program writes to the first of these and removes the other.
+                let after = machine.picture();
+                for (path, was) in before.iter().filter(|_| !finishes) {
+                    let Some(rest) = path.strip_prefix(PLACE_OF[0]) else {
+                        continue;
+                    };
+                    if !["/audit/store", "/audit/ready"].contains(&rest) {
+                        let now = after.get(&format!("{}{rest}", done.old));
+                        assert_eq!(now, Some(was), "{path}");
+                    }
+                }
+                before.retain(|path, _| !path.starts_with(PLACE_OF[0]));
             }
         }
         others_are_the_same(machine, &before, &made);
@@ -1406,24 +1423,93 @@ fn a_unit_that_does_not_start_is_named_and_the_command_goes_on() {
     }
 }
 
-/// With the word, a collector that doesn't start with the broken store is no reason to stop.
+/// The collector can't start with such a folder, however good the records are.
+#[test]
+fn a_store_with_an_odd_folder_can_be_put_right_or_replaced() {
+    let fetched = fetched("new-folder");
+    for path in [
+        "/var/lib/zcage/store/audit",
+        "/var/lib/zcage/store/evidence",
+    ] {
+        for what in ["is missing", "has another owner", "has another mode"] {
+            let about = format!("{path} {what}");
+            let (machine, _) = used("new-folder", &fetched);
+            let ids = [Id::User, Id::Group].map(|k| machine.number(k, ACCOUNTS[0]).unwrap());
+            let ids = (ids[0].unwrap(), ids[1].unwrap());
+            match what {
+                "is missing" => fs::rename(machine.at(path), machine.state.join("real")).unwrap(),
+                "has another owner" => machine.dress(path, (7, 7), 0o700),
+                _ => machine.dress(path, ids, 0o755),
+            }
+            let installer = machine.installer(&fetched.list);
+            let seen = why(installer.new_store(false, false));
+            assert!(seen.starts_with(&format!("refused: {about}. ")), "{seen}");
+            let right = seen.find("Put that right").unwrap();
+            assert!(
+                right < seen.find("--old-store-is-broken").unwrap(),
+                "{seen}"
+            );
+            let id = |folder: &str| fs::read(machine.at(&format!("{folder}/audit/format"))).ok();
+            let (evidence, first) = (format!("{}/evidence/1", PLACE_OF[0]), id(PLACE_OF[0]));
+            let evidence = fs::read(machine.at(&evidence)).ok();
+            let done = installer.new_store(false, true).unwrap();
+            assert_eq!(id(PLACE_OF[0]), Some(format('b').into_bytes()), "{about}");
+            // The old one is as it was.
+            assert_eq!(id(&done.old), first, "{about}");
+            let there = fs::read(machine.at(&format!("{}/evidence/1", done.old))).ok();
+            assert_eq!(there, evidence, "{about}");
+            // Now it is good, and the word is refused again.
+            let seen = why(installer.new_store(false, true));
+            assert!(seen.contains("it isn't broken"), "{about}: {seen}");
+        }
+    }
+}
+
+/// With the word, a collector that doesn't start with the broken store is no reason to
+/// stop. Without it the answer names the word.
 #[test]
 fn a_collector_that_does_not_start_needs_the_word() {
     let fetched = fetched("new-dead");
-    for broken in [false, true] {
+    for (good, broken) in [(false, false), (false, true), (true, false), (true, true)] {
         let (machine, _) = used("new-dead", &fetched);
-        fs::write(machine.at(RECORDS), "damaged").unwrap();
+        if !good {
+            fs::write(machine.at(RECORDS), "damaged").unwrap();
+        }
         machine.set("fails", &format!("unit {OF_COLLECTOR}"));
-        // Until the new store is there.
-        machine.set("fails after", if broken { "space\n" } else { "" });
-        let seen = why(machine.installer(&fetched.list).new_store(false, broken));
-        let begins = seen.starts_with("done");
-        assert_eq!(begins, broken, "{seen}");
+        // A good store has another reason, and so it stays.
+        let begins = broken && !good;
+        machine.set("fails after", if begins { "space\n" } else { "" });
+        let installer = machine.installer(&fetched.list);
+        let seen = why(installer.new_store(false, broken));
+        assert_eq!(seen.starts_with("done"), begins, "{seen}");
         let id = fs::read_to_string(machine.at(FORMAT)).unwrap();
-        assert_eq!(id == format('b'), broken, "{seen}");
-        assert!(broken || seen.contains(OF_COLLECTOR), "{seen}");
-        // Without it, nobody could take the ends of launches, so nothing goes on.
-        assert!(broken || machine.read("asked") == "space\n", "{seen}");
+        assert_eq!(id == format('b'), begins, "{seen}");
+        if begins {
+            continue;
+        }
+        assert!(
+            seen.starts_with("stuck") && seen.contains(OF_COLLECTOR),
+            "{seen}"
+        );
+        if broken {
+            let first = seen.split(", and then ").next().unwrap();
+            for part in [
+                "it isn't broken",
+                "wouldn't help against this",
+                OF_COLLECTOR,
+            ] {
+                assert!(first.contains(part), "{part}: {seen}");
+            }
+        } else {
+            let hint = "If that says that the store can't be read, --old-store-is-broken";
+            assert!(seen.contains(hint), "{seen}");
+            // Nobody could take the ends of launches, so nothing goes on.
+            assert_eq!(machine.read("asked"), "space\n", "{seen}");
+        }
+        // What the answer says works.
+        machine.set("fails", "");
+        installer.new_store(false, !good).unwrap();
+        assert!(!good || is_whole(&machine, &seen));
     }
 }
 
