@@ -1,8 +1,6 @@
 //! One file for each launch, on disk before each step (SEC-FS-002, SEC-AUD-005).
 //! `launch_state` says what the entries mean.
 //!
-//! **Not used yet.** The running helper does not write one.
-//!
 //! The file is a header and then entries. All numbers have their highest byte first.
 //!
 //! - Header: 8 fixed bytes, the version of the format (4), and the same with every
