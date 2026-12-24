@@ -416,6 +416,8 @@ dependencies = [
  "rustix",
  "serde_json",
  "sha2",
+ "zcage-audit-collector",
+ "zcage-audit-store",
  "zcage-protocol",
 ]
 
@@ -424,6 +426,9 @@ name = "zcage-launcher"
 version = "0.0.0"
 dependencies = [
  "rustix",
+ "serde_json",
+ "zcage-audit-collector",
+ "zcage-audit-store",
  "zcage-authorize",
  "zcage-policy",
  "zcage-protocol",
