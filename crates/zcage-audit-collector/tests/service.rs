@@ -103,6 +103,7 @@ fn try_start(folder: &Folder, limits: Limits) -> Result<Collector, Error> {
 /// Longer than a busy runner needs, and short enough to wait for.
 fn short() -> Limits {
     Limits {
+        greeting: Duration::from_millis(500),
         message: Duration::from_millis(500),
         launcher_idle: Duration::from_millis(500),
         ..Limits::default()
@@ -340,6 +341,47 @@ fn a_sender_greets_first_and_with_this_version() {
     collector.stop();
     let records = folder.records();
     assert!(records.iter().all(|r| r["producer"]["role"] == "collector"));
+}
+
+/// SEC-AUD-002: a greeting has one limit for all of it, and one that drips in
+/// holds nobody up.
+#[test]
+fn a_greeting_that_comes_slowly_is_taken_only_inside_its_limit() {
+    let folder = Folder::new();
+    // Longer than a message gets, so it is this limit that is seen.
+    let limits = Limits {
+        greeting: Duration::from_secs(2),
+        message: Duration::from_millis(200),
+        ..patient()
+    };
+    let collector = try_start(&folder, limits).unwrap();
+    collector.user.store(ROOT, Ordering::SeqCst);
+    let mut greeting = Vec::new();
+    write_greeting(&mut greeting).unwrap();
+    let drip = |stream: &mut UnixStream, apart: u64| {
+        for byte in &greeting {
+            // It fails once the collector has closed.
+            if stream.write_all(&[*byte]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(apart));
+        }
+    };
+
+    let mut slow = connect(&collector.helper);
+    drip(&mut slow, 60);
+    assert_eq!(read_greeting(&mut slow), Ok(()));
+
+    let mut slower = connect(&collector.helper);
+    thread::scope(|scope| {
+        scope.spawn(|| drip(&mut slower, 400));
+        // While it drips, another is served.
+        let mut other = collector.helper();
+        let answer = tell(&mut other, &said(1, 1, Event::SessionStarted));
+        assert_eq!(answer.unwrap(), KEPT);
+    });
+    assert!(closed(&mut slower));
+    collector.stop();
 }
 
 #[test]

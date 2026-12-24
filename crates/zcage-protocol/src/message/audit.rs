@@ -437,15 +437,17 @@ impl<S: Read + Write> Connection<S> {
         let gone = || io::Error::other("this connection was given up");
         let mut stream = self.0.take().ok_or_else(gone)?;
         // A collector that refuses the sender answers without reading, so the
-        // answer is read even if the message could not be written.
+        // answer is read even if the message could not be written. Only a
+        // refusal can be true of a message that did not arrive whole: a `Kept`
+        // then belongs to something else.
         let sent = stream.write_all(&bytes);
         match (read_answer(&mut stream), sent) {
             (Ok(answer), Ok(())) => {
                 self.0 = Some(stream);
                 Ok(answer)
             }
-            (Ok(answer), Err(_)) => Ok(answer),
-            (Err(_), Err(e)) => Err(e),
+            (Ok(answer @ Answer::Refused(_)), Err(_)) => Ok(answer),
+            (_, Err(e)) => Err(e),
             (Err(e), Ok(())) => Err(io::Error::other(format!("no answer: {e:?}"))),
         }
     }

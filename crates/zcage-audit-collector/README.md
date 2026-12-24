@@ -75,6 +75,7 @@ message is refused.
 
 | Limit | Value |
 | --- | --- |
+| A greeting, all of it, from when the connection is taken | 5 s |
 | A message, from its first byte to its last | 5 s |
 | A launcher's connection that says nothing | 5 s |
 | Open connections of the launcher's socket, and of them for one user | 64 and 8 |

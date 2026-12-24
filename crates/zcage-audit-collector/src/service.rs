@@ -22,10 +22,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_store::{Appended, Error, Report, Store};
 use zcage_protocol::message::audit::{Answer, Said, Why, encode_answer, read};
 use zcage_protocol::message::{Label, Unread, read_greeting, write_greeting};
+use zcage_protocol::time::{self, Until};
 
 /// What one side can make the collector hold, and for how long.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// The sender's whole greeting, from when its connection is taken.
+    pub greeting: Duration,
     /// From the first byte of a message to its last, and for a write.
     pub message: Duration,
     /// How long a launcher's connection may say nothing. The helper's may for as
@@ -42,6 +45,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
+            greeting: time::GREETING,
             message: Duration::from_secs(5),
             launcher_idle: Duration::from_secs(5),
             helpers: 256,
@@ -288,13 +292,8 @@ fn welcome(
 /// Reads the sender's word and version, and sends ours. Nothing more is read
 /// from one that does not speak this version.
 fn greet(shared: &Shared, mut stream: &UnixStream) -> bool {
-    // A sender greets as soon as it has connected.
-    let mut theirs = Timed {
-        stream,
-        idle: Some(shared.limits.message),
-        limit: shared.limits.message,
-        until: None,
-    };
+    // However slowly it comes, byte by byte.
+    let mut theirs = Until::new(stream, Instant::now() + shared.limits.greeting);
     match read_greeting(&mut theirs) {
         Ok(()) => write_greeting(&mut stream).is_ok(),
         // It learns which version this is, and may understand nothing else.

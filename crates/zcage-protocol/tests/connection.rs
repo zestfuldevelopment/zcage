@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::time::Duration;
-use zcage_protocol::message::audit::{Answer, Connection, Event, Said, encode_answer};
+use zcage_protocol::message::audit::{Answer, Connection, Event, Said, Why, encode_answer};
 use zcage_protocol::message::{Unread, VERSION, write_greeting};
 
 /// A collector's side that does what the test lists.
@@ -106,17 +106,26 @@ fn a_connection_that_answers_goes_on() {
     assert!(connection.is_open());
 }
 
+/// SEC-AUD-005: nobody starts a task on a `Kept` for a message that did not
+/// arrive whole.
 #[test]
-fn an_answer_to_a_message_that_could_not_be_written_ends_the_connection() {
-    let mut peer = Peer {
-        reads: [greeting(), kept(), kept()].into(),
-        write_fails: true,
-        ..Peer::default()
-    };
-    let mut connection = Connection::open(&mut peer).unwrap();
-    assert_eq!(connection.tell(&said(1)).unwrap(), Answer::Kept);
-    assert!(!connection.is_open());
-    assert!(connection.tell(&said(2)).is_err());
+fn of_a_message_that_could_not_be_written_only_a_refusal_is_passed_on() {
+    let refused = Answer::Refused(Why::NotRoot);
+    for (answer, passed_on) in [
+        (Answer::Kept, None),
+        (Answer::Conflicting, None),
+        (refused, Some(refused)),
+    ] {
+        let mut peer = Peer {
+            reads: [greeting(), Some(encode_answer(answer)), kept()].into(),
+            write_fails: true,
+            ..Peer::default()
+        };
+        let mut connection = Connection::open(&mut peer).unwrap();
+        assert_eq!(connection.tell(&said(1)).ok(), passed_on, "{answer:?}");
+        assert!(!connection.is_open());
+        assert!(connection.tell(&said(2)).is_err());
+    }
 }
 
 #[test]
