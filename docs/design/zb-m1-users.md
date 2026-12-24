@@ -119,7 +119,7 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 - The launcher can ask whether there is room, with a message of its own that records nothing and sets nothing aside. A yes promises nothing: `Room` decides.
 - The audit quota refuses a record of a launch with room that would take its records past 96 KiB, but never the time limit, an outcome or the end of the session.
 
-**Not built:** the helper doesn't ask for room or say `Recovered` yet, so **until it does, lost rooms add up.** Its intent gets its room with it, if the part has 108 KiB. Nothing calls the launcher's question yet. And **the collector's program has no allowances yet** ([below](#restarts-and-the-clock)), so it grants every room and sets nothing aside.
+**Not built:** the helper doesn't ask for room or say `Recovered` yet, so **until it does, lost rooms add up.** Until it asks for room, the start and end of its session are also charged to nobody, and wait their turn in one line for all members. Its intent gets its room with it, if the part has 108 KiB. Nothing calls the launcher's question yet. And **the collector's program has no allowances yet** ([below](#restarts-and-the-clock)), so it grants every room and sets nothing aside.
 
 ### Room that is really there
 

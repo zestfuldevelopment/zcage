@@ -19,6 +19,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// What became of a record. Each but [`Appended::Refused`] gives its log
 /// position and says that the record is on disk.
@@ -39,6 +40,8 @@ type Held = ([u8; 32], u64);
 
 /// As many records go between two tries for a next segment that could not be had.
 const AGAIN: u32 = 256;
+/// And how long after a try that failed, the next one that a request can cause.
+const AGAIN_AFTER: Duration = Duration::from_secs(5);
 
 pub struct Store {
     dir: PathBuf,
@@ -63,6 +66,10 @@ pub struct Store {
     wait: u32,
     /// What `wait` starts at.
     again: u32,
+    /// When a try for the next segment last failed, and how long after that a
+    /// request causes none.
+    failed: Option<Instant>,
+    again_after: Duration,
     #[cfg(test)]
     fault: Option<tests::Fault>,
 }
@@ -179,6 +186,8 @@ impl Store {
             cannot: false,
             wait: 0,
             again: AGAIN,
+            failed: None,
+            again_after: AGAIN_AFTER,
             #[cfg(test)]
             fault: None,
         };
@@ -216,8 +225,11 @@ impl Store {
     /// Whether what is set aside has its place: the next segment is there,
     /// allocated. A filesystem that cannot allocate gives no such promise, and
     /// the answer is yes. A full disk or a quota says no.
+    ///
+    /// Anybody can cause this to be asked, so a try that failed is not made
+    /// again for a few seconds, and the answer stays until then.
     pub fn room(&mut self) -> bool {
-        self.prepare();
+        self.prepare_if_due();
         self.cannot || self.ready.is_some()
     }
 
@@ -393,7 +405,7 @@ impl Store {
         if number > MAX_NUMBER {
             return Err(Error::Record("no segment number is left".into()));
         }
-        self.prepare();
+        self.prepare_if_due();
         // With something set aside, only what may use it moves on to a segment
         // that is not allocated, also after a write that failed.
         if self.ready.is_none() && !self.cannot && aside > 0 {
@@ -461,13 +473,21 @@ impl Store {
         }
     }
 
+    /// As [`prepare`](Store::prepare), unless a try failed only just now.
+    fn prepare_if_due(&mut self) {
+        let just = |then: Instant| then.elapsed() < self.again_after;
+        if !self.failed.is_some_and(just) {
+            self.prepare();
+        }
+    }
+
     /// Makes the next segment ready, if it is not and the disk allows.
     fn prepare(&mut self) {
         if self.ready.is_some() || self.cannot || self.stopped {
             return;
         }
         let Ok(file) = new_file(&self.dir) else {
-            self.wait = self.again;
+            self.put_off();
             return;
         };
         match self.take(&file) {
@@ -479,10 +499,15 @@ impl Store {
                 return;
             }
             Space::Cannot => self.cannot = true,
-            Space::Full => self.wait = self.again,
+            Space::Full => self.put_off(),
         }
         // Part of the space may be taken, and goes with the file.
         let _ = fs::remove_file(self.dir.join(NEW_FILE));
+    }
+
+    fn put_off(&mut self) {
+        self.wait = self.again;
+        self.failed = Some(Instant::now());
     }
 
     fn take(&mut self, file: &File) -> Space {
@@ -1031,6 +1056,7 @@ mod tests {
         #[test]
         fn on_a_full_disk_there_is_no_room_and_the_ends_have_their_place() {
             let (dir, mut store) = made();
+            store.again_after = Duration::ZERO;
             keep(&mut store, 1).unwrap();
             store.fault = Some(Fault::NoSpace);
             // The next one was taken before the disk was full.
@@ -1084,6 +1110,7 @@ mod tests {
         fn a_full_disk_is_tried_again_only_now_and_then() {
             let (dir, mut store) = made();
             store.again = 3;
+            store.again_after = Duration::ZERO;
             keep(&mut store, 1).unwrap();
             let next = dir.0.join(NEW_FILE);
             let full = |store: &mut Store| {
@@ -1100,9 +1127,34 @@ mod tests {
             }
             keep(&mut store, 5).unwrap();
             assert!(taken(&dir, NEW_FILE) >= WHOLE);
-            // `room` asks every time.
+            // `room` does not count records.
             full(&mut store);
             assert!(store.room() && next.exists());
+        }
+
+        /// SEC-RES-004: a member who asks in a loop does not make the disk be
+        /// tried each time.
+        #[test]
+        fn a_try_that_a_request_causes_comes_only_some_seconds_after_one_that_failed() {
+            let (dir, mut store) = made();
+            let next = dir.0.join(NEW_FILE);
+            keep(&mut store, 1).unwrap();
+            store.ready = None;
+            store.fault = Some(Fault::NoSpace);
+            assert!(!store.room());
+            // The disk has room again, and nothing looks yet.
+            store.fault = None;
+            assert!(!store.room() && !next.exists());
+            // Nor does a record that needs the next segment.
+            store.set_aside(100);
+            store.fault = Some(Fault::HalfWritten);
+            assert!(keep(&mut store, 2).is_err());
+            store.fault = None;
+            no_space(keep(&mut store, 2));
+            assert!(!next.exists() && !dir.0.join(format::segment_name(2)).exists());
+            store.again_after = Duration::ZERO;
+            assert!(store.room());
+            keep(&mut store, 2).unwrap();
         }
 
         /// What is left in a segment with a broken end is lost, and what was set

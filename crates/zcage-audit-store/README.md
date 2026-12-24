@@ -61,7 +61,7 @@ The writer takes space on the disk before it writes into it (SEC-RES-004). This 
 - **When a segment is left, what was taken behind its end is given back**, and no byte changes. Opening does it again for every segment but the last.
 - **A caller can set bytes aside** (`set_aside`). Then `append` writes into a segment only while they still fit behind the record. `append_end` may use them.
 - **On a full disk or a quota** there is no next segment, and `room` says so. With bytes set aside, `append` then refuses a record that would use them, also after a write that failed, and `append_end` still has its place. Any other failure to allocate counts as a full disk. Part of an allocation that failed is given back with its file.
-- **A next segment that could not be had is tried for again** when `room` is asked, when a segment is begun, and else after 256 records. On a disk that is nearly full, one try can take all that is left for a moment, from other programs too.
+- **A next segment that could not be had is tried for again** when `room` is asked or a segment is begun, and else after 256 records. On a disk that is nearly full, one try can take all that is left for a moment, from other programs too. So `room` and the beginning of a segment try at most once in 5 seconds after a try that failed, and until then the answer stays.
 - **A segment that isn't allocated**, such as one from before or one made while the disk was full, is left as soon as there is one that is.
 - **Published limit:** some filesystems can't allocate in advance. The store works there without this promise, and `room` says yes. Nothing tells the user yet.
 
