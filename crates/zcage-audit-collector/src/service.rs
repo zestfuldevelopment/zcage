@@ -234,6 +234,8 @@ pub fn start_limited(
                 let epoch = u128::from_str_radix(&s.epoch.replace('-', ""), 16).ok()?;
                 Some((epoch, NonZeroU64::new(s.last)?))
             });
+            // Written before anything is set aside. A restart on a full disk
+            // must not fail on what is kept for the ends of open launches.
             writer.own(|own| own.started(previous))?;
             (Some(writer), Some(found))
         }

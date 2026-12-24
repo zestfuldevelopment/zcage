@@ -885,7 +885,14 @@ fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
     lengthen(&folder, (64 << 20) - (40 << 10));
     let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
     mode(0o500);
+    // The collector's own start goes in, although less is left than the launch
+    // has set aside.
     let collector = start.on(&folder);
+    let starts = of_type(&folder, "producer.epoch_started");
+    let own = starts
+        .iter()
+        .filter(|r| r["producer"]["role"] == "collector");
+    assert_eq!(own.count(), 2);
     let lost = Answer::Refused(Why::NotKept);
     assert_eq!(room(&collector, USER, 3).1, lost);
     collector.user.store(USER, Ordering::SeqCst);
