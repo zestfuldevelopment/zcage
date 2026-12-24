@@ -48,6 +48,10 @@ pub const WATCHDOG: Duration = Duration::from_secs(30);
 pub const DELIVERY: Duration = Duration::from_secs(10);
 /// How long systemd lets the stop command settle a launch.
 pub const STOP: Duration = Duration::from_secs(60);
+/// How long a `recover` at the start of the machine goes on to the next launch.
+pub const RECOVER: Duration = Duration::from_secs(120);
+/// How long systemd lets it run. It can have begun one more right before its time.
+pub const RECOVERED: Duration = Duration::from_secs(180);
 /// How long one helper may live at all. This stands behind the watchdog.
 pub const RUN: Duration = Duration::from_secs(1200);
 

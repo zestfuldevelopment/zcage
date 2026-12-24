@@ -30,6 +30,7 @@ pub mod question;
 pub mod records;
 pub mod release;
 pub mod runsc;
+pub mod settle;
 pub mod spec;
 pub mod stops;
 #[cfg(feature = "test-only")]

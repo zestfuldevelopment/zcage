@@ -203,6 +203,12 @@ impl State {
         self.has(Kind::Intent) && !self.has(Kind::Outcome)
     }
 
+    /// The first message of this kind, as the collector reads it.
+    pub fn said(&self, kind: Kind) -> Option<audit::Said> {
+        let message = self.messages.iter().find(|m| m.kind == kind)?;
+        audit::read(&mut &message.bytes[..]).ok()
+    }
+
     /// How far the launch is. **It is over only when it was found to be gone,** and not
     /// when its helper has died.
     pub fn stand(&self) -> Stand {
@@ -237,9 +243,8 @@ impl State {
         if self.starting.is_none() {
             return Fate::NotStarted;
         }
-        let last = self.messages.iter().find(|m| m.kind == Kind::Outcome);
-        let said = last.and_then(|m| audit::read(&mut &m.bytes[..]).ok());
-        let Some(audit::Event::Outcome { outcome, .. }) = said.map(|said| said.event) else {
+        let said = self.said(Kind::Outcome).map(|said| said.event);
+        let Some(audit::Event::Outcome { outcome, .. }) = said else {
             return Fate::Ran(Ending::Unknown);
         };
         match outcome {
