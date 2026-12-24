@@ -15,6 +15,8 @@
 #[cfg(target_os = "linux")]
 mod cases;
 #[cfg(target_os = "linux")]
+mod gone;
+#[cfg(target_os = "linux")]
 mod inputs;
 #[cfg(target_os = "linux")]
 mod machine;

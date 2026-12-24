@@ -96,14 +96,15 @@ impl Group {
 
     /// Waits until nothing is left in the group and below it, and ends nothing.
     pub fn empties(&self, within: Duration, watch: &mut Watchdog) -> io::Result<bool> {
-        let empty = watch.until(Instant::now() + within, || {
-            let events = fs::read_to_string(self.0.join("cgroup.events"))?;
-            Ok(events
-                .lines()
-                .any(|line| line == "populated 0")
-                .then_some(()))
-        })?;
+        let deadline = Instant::now() + within;
+        let empty = watch.until(deadline, || Ok(self.is_empty()?.then_some(())))?;
         Ok(empty.is_some())
+    }
+
+    /// Whether nothing is in the group and below it now.
+    pub fn is_empty(&self) -> io::Result<bool> {
+        let events = fs::read_to_string(self.0.join("cgroup.events"))?;
+        Ok(events.lines().any(|line| line == "populated 0"))
     }
 
     /// Removes the group, which must be empty. One that is gone is no error.

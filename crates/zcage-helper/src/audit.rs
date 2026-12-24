@@ -179,11 +179,18 @@ impl<'a, D: Disk> Audit<'a, D> {
     /// Writes that the task ran past its time, and gives the record's ID. It is
     /// sent with the next word, so that ending the task does not wait.
     pub fn time_limit(&mut self) -> Result<u128, NotSaid> {
+        let (launch, intent) = (self.launch.clone(), self.intent);
+        self.cancelled(Event::TimeLimit { launch, intent })
+    }
+
+    /// The same for a task whose launcher is gone.
+    pub fn launcher_gone(&mut self) -> Result<u128, NotSaid> {
+        let (launch, intent) = (self.launch.clone(), self.intent);
+        self.cancelled(Event::LauncherGone { launch, intent })
+    }
+
+    fn cancelled(&mut self, event: Event) -> Result<u128, NotSaid> {
         let (id, at) = self.stamp()?;
-        let event = Event::TimeLimit {
-            launch: self.launch.clone(),
-            intent: self.intent,
-        };
         write(&mut self.file, id, self.epoch, at, event)?;
         Ok(id)
     }
@@ -194,7 +201,15 @@ impl<'a, D: Disk> Audit<'a, D> {
     /// waits, unless the true outcome may still follow. `Ok(true)` means that the
     /// collector has everything, and the file is then cut down. Its name stays, so
     /// the request ID is not taken again.
-    pub fn end(mut self, outcome: Outcome, gone: bool, log: &mut Log) -> io::Result<bool> {
+    ///
+    /// The collector gets `within` for all of it.
+    pub fn end(
+        mut self,
+        outcome: Outcome,
+        gone: bool,
+        mut within: Duration,
+        log: &mut Log,
+    ) -> io::Result<bool> {
         if self.file.state().to_do().outcome.is_some() {
             write_outcome(&mut self.file, outcome)?;
         }
@@ -204,7 +219,6 @@ impl<'a, D: Disk> Audit<'a, D> {
             self.file.add(&Entry::Settled)?;
         }
         let collector = self.collector;
-        let mut within = collector.within;
         let send = |file: &mut LaunchFile<D>, within| {
             let collector = Collector {
                 within,

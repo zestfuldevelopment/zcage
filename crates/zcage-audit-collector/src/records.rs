@@ -64,6 +64,7 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
         Event::Intent { .. }
         | Event::WorkloadStarted { .. }
         | Event::TimeLimit { .. }
+        | Event::LauncherGone { .. }
         | Event::Outcome { .. } => Some(true),
     };
     if the_helpers.is_some_and(|theirs| theirs != helper) {
@@ -93,14 +94,8 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
             "progress",
             json!({ "started_at": seen(utc(*started)) }),
         ),
-        Event::TimeLimit { .. } => (
-            "cancellation.request",
-            "progress",
-            json!({
-                "trigger": seen("wall_time_limit"),
-                "requested_by": absent("not_applicable"),
-            }),
-        ),
+        Event::TimeLimit { .. } => cancelled("wall_time_limit"),
+        Event::LauncherGone { .. } => cancelled("launcher_gone"),
         Event::Outcome { outcome, .. } => ("execution.outcome", "outcome", ending(*outcome)),
     };
     let (producer, role) = match helper {
@@ -129,7 +124,7 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
             about(&mut record, launch, *intent, from);
             record["intent_event_id"] = uuid(*intent).into();
         }
-        Event::TimeLimit { launch, intent } => {
+        Event::TimeLimit { launch, intent } | Event::LauncherGone { launch, intent } => {
             about(&mut record, launch, *intent, from);
             record["intent_event_id"] = uuid(*intent).into();
             let none = absent("not_applicable");
@@ -568,11 +563,20 @@ fn why(request: u128, parent: Option<u128>, revision: Option<[u8; 32]>, rules: &
     })
 }
 
+/// zcage itself asked for the end, so nobody else did.
+fn cancelled(trigger: &str) -> (&'static str, &'static str, Value) {
+    let body = json!({
+        "trigger": seen(trigger),
+        "requested_by": absent("not_applicable"),
+    });
+    ("cancellation.request", "progress", body)
+}
+
 fn cancellation(outcome: Outcome) -> Option<u128> {
     match outcome {
-        Outcome::TimeLimit { cancellation, .. } | Outcome::Unresolved { cancellation, .. } => {
-            cancellation
-        }
+        Outcome::TimeLimit { cancellation, .. }
+        | Outcome::LauncherGone { cancellation, .. }
+        | Outcome::Unresolved { cancellation, .. } => cancellation,
         _ => None,
     }
 }
@@ -590,6 +594,8 @@ fn ending(outcome: Outcome) -> Value {
     let detail = match outcome {
         Outcome::NotStarted(why) => why_not(why, "not_observed"),
         Outcome::TimeLimit { .. } => seen("wall_ms"),
+        // No limit ended it, so this is the helper's reason.
+        Outcome::LauncherGone { .. } => why_not(Some(Reason::LauncherGone), "not_observed"),
         Outcome::Exited { .. } | Outcome::Signalled { .. } => unused(),
         Outcome::Unknown { .. } | Outcome::Unresolved { .. } => lost(),
         // The limit that ended it.
@@ -613,7 +619,7 @@ fn ending(outcome: Outcome) -> Value {
             seen("workload_exit"),
             unused(),
         ),
-        Outcome::TimeLimit { cancellation, .. } => {
+        Outcome::TimeLimit { cancellation, .. } | Outcome::LauncherGone { cancellation, .. } => {
             ("terminated", lost(), seen("cancelled"), link(cancellation))
         }
         Outcome::Unknown { .. } => ("terminated", absent("unknown"), absent("unknown"), unused()),
@@ -628,6 +634,7 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::Exited { started, ended, .. }
         | Outcome::Signalled { started, ended, .. }
         | Outcome::TimeLimit { started, ended, .. }
+        | Outcome::LauncherGone { started, ended, .. }
         | Outcome::Unknown { started, ended }
         | Outcome::AuditQuota { started, ended } => {
             // The clock may have been set back in between.

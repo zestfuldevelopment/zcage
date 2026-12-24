@@ -5,7 +5,7 @@
 
 use crate::cases::All;
 use crate::machine::{Asked, GROUPS, INSTALLED, MEETING, Machine, Outcome, RECOVERY, at, hosted};
-use crate::machine::{group, host, launchers_socket, snapshot, unit_ended, unit_logs, want};
+use crate::machine::{LATE, group, host, launchers_socket, snapshot, unit_ended, unit_logs, want};
 use crate::several::{Owner, STORE};
 use rustix::fs::lgetxattr;
 use std::cell::RefCell;
@@ -21,8 +21,8 @@ const MEMBER: &str = "zcage-test-in";
 const OTHER: &str = "zcage-test-out";
 /// Every Sentry's user, and two of the reserved range.
 const NOT_CALLERS: [u32; 3] = [65534, 900_000, 900_001];
-/// The platform's limit for the end of a clean launch.
-const LONGEST_END: u128 = 10_000;
+/// The platform's limit for the end of a launch, whoever is gone first.
+pub const LONGEST_END: u128 = 10_000;
 
 /// A user with no group but their own.
 const NO_GROUP: &str = "--clear-groups";
@@ -413,8 +413,11 @@ impl All {
         want(longest < LONGEST_END, format!("one took {longest} ms"))?;
         let middle = middle.copied().unwrap_or_default();
         let count = took.len();
+        // Only seen and said: such a record isn't lost, and waits in the launch's file.
+        let late = fs::read_to_string(self.machine.out.join(LATE)).unwrap_or_default();
+        let (late, all) = (late.lines().count(), text.lines().count());
         Ok(format!(
-            "{count} clean ends: {middle} ms in the middle, {longest} ms at most"
+            "{count} clean ends: {middle} ms in the middle, {longest} ms at most. A record came too late for a healthy collector in {late} of {all} launches"
         ))
     }
 }

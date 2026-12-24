@@ -41,7 +41,7 @@ use zcage_protocol::message::audit::Outcome;
 use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
 use zcage_protocol::setting::Limits;
 use zcage_protocol::time::{
-    COPY, CREATE, DELETE, GONE, MESSAGE, NOTE, OTHERS, QUESTION, READY, RECORD,
+    COPY, CREATE, DELETE, GONE, MESSAGE, NOTE, OTHERS, QUESTION, READY, RECORD, RECORD_UNHEARD,
 };
 
 /// Everything that root or the sandbox runs. Only root can change any of it.
@@ -113,6 +113,19 @@ pub struct Trial {
     /// The filter for a profile, and not the helper's own.
     #[cfg(feature = "other-calls")]
     pub calls: Option<fn(&str) -> serde_json::Value>,
+}
+
+/// For a wait that is the same whether or not anybody waits for the task.
+fn wanted() -> io::Result<bool> {
+    Ok(false)
+}
+
+/// Nothing more is begun for a launcher that is gone.
+fn still_wanted(channel: &Channel) -> Result<(), Reason> {
+    match channel.is_gone().map_err(host("the launcher"))? {
+        true => Err(Reason::LauncherGone),
+        false => Ok(()),
+    }
 }
 
 /// Everything that one launch made, noted before it is used.
@@ -275,7 +288,12 @@ pub fn serve(
         let mut log = Vec::new();
         // With why, if it did not start.
         let outcome = result.unwrap_or_else(|why| Outcome::NotStarted(Some(why)));
-        let ended = audit.end(outcome, gone, &mut log);
+        // The launcher waits for the answer, and the unit goes only after it.
+        let within = match channel.is_gone() {
+            Ok(false) => RECORD,
+            Ok(true) | Err(_) => RECORD_UNHEARD,
+        };
+        let ended = audit.end(outcome, gone, within, &mut log);
         for line in log {
             note("the records", line);
         }
@@ -309,6 +327,7 @@ fn reply_for(outcome: Outcome, left: Left) -> Reply {
         Outcome::Exited { code, .. } => Ending::Exited(code),
         Outcome::Signalled { signal, .. } => Ending::Signalled(signal),
         Outcome::TimeLimit { .. } => Ending::TimeLimit,
+        Outcome::LauncherGone { .. } => Ending::LauncherGone,
         Outcome::Unknown { .. } => Ending::Unknown,
         Outcome::Unresolved { .. } => Ending::Unresolved,
         Outcome::AuditQuota { .. } => Ending::AuditQuota,
@@ -379,6 +398,11 @@ fn unresolved(outcome: Outcome) -> Outcome {
         | Outcome::Unknown { started, .. }
         | Outcome::AuditQuota { started, .. } => (started, None),
         Outcome::TimeLimit {
+            started,
+            cancellation,
+            ..
+        }
+        | Outcome::LauncherGone {
             started,
             cancellation,
             ..
@@ -504,10 +528,11 @@ impl Task {
         report(watch);
         self.copy(channel, launch, watch)?;
 
+        still_wanted(channel)?;
         audit.intend().map_err(unrecorded)?;
 
-        let output = self.create(launch, watch)?;
-        self.read_back(launch, watch)?;
+        let output = self.create(channel, launch, watch)?;
+        self.read_back(channel, launch, watch)?;
         self.start(channel, launch, output, audit, watch)
     }
 
@@ -554,15 +579,16 @@ impl Task {
         Ok(child)
     }
 
-    /// Runs one short `runsc` command until `deadline`, as [`step`].
+    /// Runs one short `runsc` command until `deadline` or `unwanted`, as [`step`].
     fn step(
         &self,
         mut command: Command,
         deadline: Instant,
         name: &'static str,
         watch: &mut Watchdog,
+        unwanted: impl FnMut() -> io::Result<bool>,
     ) -> Option<(bool, Vec<u8>)> {
-        step(self.in_setup(&mut command), deadline, name, watch)
+        step(self.in_setup(&mut command), deadline, name, watch, unwanted)
     }
 
     /// Ends what a `runsc` may have left, and never the helper itself.
@@ -666,7 +692,12 @@ impl Task {
 
     /// Step 10: the sandbox, with nothing running in it. Returns the reading ends
     /// of the workload's output.
-    fn create(&mut self, launch: &Launch, watch: &mut Watchdog) -> Result<[PipeReader; 2], Reason> {
+    fn create(
+        &mut self,
+        channel: &Channel,
+        launch: &Launch,
+        watch: &mut Watchdog,
+    ) -> Result<[PipeReader; 2], Reason> {
         // From the top of what the helper sees.
         let cgroup = "/sandbox";
         let image = Path::new(INSTALLED).join("own/image");
@@ -701,7 +732,8 @@ impl Task {
         // It holds the writing ends of the output.
         drop(command);
         let mut child = child.map_err(host("runsc create"))?;
-        let status = finish(&mut child, CREATE, watch).map_err(host("runsc create"))?;
+        let status = finish(&mut child, CREATE, watch, || channel.is_gone());
+        let status = status.map_err(host("runsc create"))?;
         // `runsc create` shares these two with the workload, which has not run
         // yet. So all that is in them now is from `runsc`, and it has ended.
         let mut output = [output, errors];
@@ -713,7 +745,10 @@ impl Task {
         }
         match status {
             Some(status) if status.success() => Ok(output),
-            _ => Err(Reason::SandboxFailed),
+            _ => {
+                still_wanted(channel)?;
+                Err(Reason::SandboxFailed)
+            }
         }
     }
 
@@ -735,7 +770,12 @@ impl Task {
     }
 
     /// Step 11: what the host really did, before anything of the workload runs.
-    fn read_back(&self, launch: &Launch, watch: &mut Watchdog) -> Result<(), Reason> {
+    fn read_back(
+        &self,
+        channel: &Channel,
+        launch: &Launch,
+        watch: &mut Watchdog,
+    ) -> Result<(), Reason> {
         let limits = spec::expected_limits(launch);
         for (file, _) in &limits {
             let value = fs::read_to_string(self.sandbox.path().join(file));
@@ -744,12 +784,12 @@ impl Task {
         if !self.sandbox.has(&limits).map_err(host("the limits"))? {
             return Err(Reason::LimitDiffers);
         }
-        self.wait_until_ready(watch)
+        self.wait_until_ready(channel, watch)
     }
 
     /// `runsc create` can end before its file server and the Sentry have given up
     /// what they have to. Nothing starts until they have (GV22).
-    fn wait_until_ready(&self, watch: &mut Watchdog) -> Result<(), Reason> {
+    fn wait_until_ready(&self, channel: &Channel, watch: &mut Watchdog) -> Result<(), Reason> {
         let since = Instant::now();
         let (mut again, mut zombies) = (0, 0);
         let mut last = (Seen::NotReady, Vec::new());
@@ -763,7 +803,7 @@ impl Task {
             again += u32::from(wait);
             zombies += u32::from(seen == Seen::Zombie);
             last = (seen, facts);
-            Ok((!wait).then_some(()))
+            Ok((!wait || channel.is_gone()?).then_some(()))
         });
         done.map_err(host("the processes"))?;
         let (seen, facts) = last;
@@ -777,7 +817,11 @@ impl Task {
         }
         match seen {
             Seen::Planned => Ok(()),
-            Seen::NotReady | Seen::Zombie | Seen::Wrong => Err(Reason::IdentityDiffers),
+            Seen::NotReady | Seen::Zombie => {
+                still_wanted(channel)?;
+                Err(Reason::IdentityDiffers)
+            }
+            Seen::Wrong => Err(Reason::IdentityDiffers),
         }
     }
 
@@ -796,10 +840,13 @@ impl Task {
         let mut question = match self.trial.old_way {
             true => None,
             false => Some(
-                Question::open(&socket, &self.id, within, watch).map_err(|e| {
-                    note("the Sentry was not asked", e);
-                    Reason::SandboxFailed
-                })?,
+                Question::open(&socket, &self.id, within, watch, || channel.is_gone()).or_else(
+                    |e| {
+                        note("the Sentry was not asked", e);
+                        still_wanted(channel)?;
+                        Err(Reason::SandboxFailed)
+                    },
+                )?,
             ),
         };
 
@@ -814,6 +861,7 @@ impl Task {
             Ok(Ask::Launch(_)) | Err(_) => return Err(Reason::InvalidOrder),
         }
         order::check(launch, now_ms()?)?;
+        still_wanted(channel)?;
 
         let started = now().map_err(host("the time"))?;
         audit.starting(started).map_err(unrecorded)?;
@@ -821,7 +869,9 @@ impl Task {
         let deadline = begin + Duration::from_millis(launch.limits.wall_ms.into());
         // From here on the workload may have run, so nothing is "refused". The
         // question is asked even if the start failed, because it may have ended.
-        let start = self.step(self.runsc().start(&self.id), deadline, "runsc start", watch);
+        let gone = || channel.is_gone();
+        let start = self.runsc().start(&self.id);
+        let start = self.step(start, deadline, "runsc start", watch, gone);
         let done = matches!(start, Some((true, _))) && !self.trial.start_fails;
         note("start", if done { "done" } else { "failed" });
         // Briefly, and never past the middle of the time that is left, because
@@ -842,10 +892,20 @@ impl Task {
         let late = Instant::now() + self.trial.late;
         let nothing = watch.until::<()>(late, || Ok(None));
         nothing.map_err(host("a wait"))?;
-        let answer = match &mut question {
-            Some(question) => question.status(deadline, watch),
-            None => self.wait(deadline, watch),
+        let mut answer = match &mut question {
+            Some(question) => question.status(deadline, watch, gone),
+            None => self.wait(channel, deadline, watch),
         };
+        // **zcage's own launcher is gone, and not the program that started it.** The reason
+        // is in the file before anything is ended. If the task has ended by itself until
+        // then, its own end counts.
+        let mut cancellation = None;
+        if answer == Answer::Unwanted {
+            cancellation = kept("the launcher's end", audit.launcher_gone());
+            if let Some(status) = question.as_mut().and_then(Question::after_all) {
+                answer = Answer::Status(status);
+            }
+        }
         // By the steady clock, so that setting the other one changes nothing.
         let ended = started + begin.elapsed();
         note("answer", format!("{answer:?} after {:?}", begin.elapsed()));
@@ -857,31 +917,43 @@ impl Task {
         let status = match answer {
             Answer::Status(status) => status,
             Answer::Unknown(_) => return Ok(Outcome::Unknown { started, ended }),
-            Answer::TooLate => {
-                let cancellation = audit.time_limit();
-                if let Err(why) = &cancellation {
-                    note("the time limit is not written", format!("{why:?}"));
+            Answer::TooLate | Answer::Unwanted => {
+                let too_late = answer == Answer::TooLate;
+                if too_late {
+                    cancellation = kept("the time limit", audit.time_limit());
                 }
                 // It is ended even if the record could not be written.
                 if let Err(e) = self.sandbox.end_all(watch) {
                     note("the sandbox was not ended", e);
                 }
-                return Ok(Outcome::TimeLimit {
-                    started,
-                    ended: started + begin.elapsed(),
-                    cancellation: cancellation.ok(),
+                let ended = started + begin.elapsed();
+                return Ok(match too_late {
+                    true => Outcome::TimeLimit {
+                        started,
+                        ended,
+                        cancellation,
+                    },
+                    false => Outcome::LauncherGone {
+                        started,
+                        ended,
+                        cancellation,
+                    },
                 });
             }
         };
-        // `clean` ends what is still there.
+        // `clean` ends what is still there, and at once if nobody waits for it.
         let since = Instant::now();
-        let gone = self.sandbox.empties(GONE, watch);
-        let gone = if matches!(gone, Ok(true)) {
-            "gone"
-        } else {
-            "still there"
+        let _ = watch.until(since + GONE, || {
+            Ok((self.sandbox.is_empty()? || channel.is_gone()?).then_some(()))
+        });
+        let there = match self.sandbox.is_empty() {
+            Ok(true) => "gone",
+            _ => "still there",
         };
-        note("the sandbox", format!("{gone} after {:?}", since.elapsed()));
+        note(
+            "the sandbox",
+            format!("{there} after {:?}", since.elapsed()),
+        );
         Ok(match status {
             Status::Exited(code) => Outcome::Exited {
                 started,
@@ -902,11 +974,14 @@ impl Task {
 
     /// As it was before the connection: `runsc wait` asks on one of its own. It
     /// says 128 and the number for a signal.
-    fn wait(&self, deadline: Instant, watch: &mut Watchdog) -> Answer {
-        let said = self.step(self.runsc().wait(&self.id), deadline, "runsc wait", watch);
+    fn wait(&self, channel: &Channel, deadline: Instant, watch: &mut Watchdog) -> Answer {
+        let gone = || channel.is_gone();
+        let said = self.runsc().wait(&self.id);
+        let said = self.step(said, deadline, "runsc wait", watch, gone);
         let code = said.and_then(|(ok, text)| exit_code(&self.id, &text).filter(|_| ok));
         match code {
             Some(code) => Answer::Status(Status::Exited(code)),
+            None if matches!(channel.is_gone(), Ok(true)) => Answer::Unwanted,
             None if Instant::now() >= deadline => Answer::TooLate,
             None => Answer::Unknown("runsc wait failed".to_owned()),
         }
@@ -934,6 +1009,7 @@ impl Task {
                 deadline,
                 "runsc delete",
                 watch,
+                wanted,
             );
             let ok = matches!(deleted, Some((true, _)));
             did(
@@ -1055,7 +1131,7 @@ fn attend<E>(
         let sent = send(&to_writer);
         drop(to_writer);
         match sent {
-            Ok(()) => finish(&mut writer, COPY, watch).map_err(host("the writer")),
+            Ok(()) => finish(&mut writer, COPY, watch, wanted).map_err(host("the writer")),
             Err(_) => Err(Reason::LauncherGone),
         }
     } else {
@@ -1076,32 +1152,38 @@ fn attend<E>(
     result
 }
 
-/// Waits for `child`, and ends it if it takes longer. `None` then.
+/// Waits for `child`, and ends it if it takes longer or if it is `unwanted`. `None` then.
 fn finish(
     child: &mut Child,
     within: Duration,
     watch: &mut Watchdog,
+    mut unwanted: impl FnMut() -> io::Result<bool>,
 ) -> io::Result<Option<ExitStatus>> {
-    let ended = watch.until(Instant::now() + within, || child.try_wait())?;
-    if ended.is_none() {
+    let ended = watch.until(Instant::now() + within, || match child.try_wait()? {
+        Some(status) => Ok(Some(Some(status))),
+        None => Ok(unwanted()?.then_some(None)),
+    });
+    // Also if the look failed, so that it is never left.
+    if !matches!(ended, Ok(Some(Some(_)))) {
         child.kill()?;
         child.wait()?;
     }
-    Ok(ended)
+    Ok(ended?.flatten())
 }
 
-/// Waits for one short command until `deadline`: whether it succeeded, and what it
-/// printed. What it says on its error stream is noted.
+/// Waits for one short command until `deadline` or `unwanted`: whether it succeeded, and what
+/// it printed. What it says on its error stream is noted.
 fn step(
     child: io::Result<Child>,
     deadline: Instant,
     name: &'static str,
     watch: &mut Watchdog,
+    unwanted: impl FnMut() -> io::Result<bool>,
 ) -> Option<(bool, Vec<u8>)> {
     let within = deadline.saturating_duration_since(Instant::now());
     let result = child.and_then(|mut child| {
         let (out, err) = (child.stdout.take(), child.stderr.take());
-        let status = finish(&mut child, within, watch)?;
+        let status = finish(&mut child, within, watch, unwanted)?;
         // A few lines at most, which fit in a pipe. The sandbox can hold the
         // other end of neither.
         let mut said = [Vec::new(), Vec::new()];
@@ -1124,6 +1206,13 @@ fn step(
             None
         }
     }
+}
+
+/// The ID of a reason that was written, before the task is ended for it.
+fn kept(what: &'static str, written: Result<u128, NotSaid>) -> Option<u128> {
+    written
+        .inspect_err(|why| note(what, format!("not written: {why:?}")))
+        .ok()
 }
 
 /// Takes everything that is in the pipe now, without waiting for more.
@@ -1280,17 +1369,28 @@ mod tests {
         let watch = &mut Watchdog::unheard();
         let mut slow = Command::new("sleep").arg("60").spawn().unwrap();
         let within = Duration::from_millis(50);
-        assert_eq!(finish(&mut slow, within, watch).unwrap(), None);
+        assert_eq!(finish(&mut slow, within, watch, wanted).unwrap(), None);
+        // At once if nobody waits for it, and also if that can't be seen. It is never left.
+        let looks: [fn() -> io::Result<bool>; 2] =
+            [|| Ok(true), || Err(io::ErrorKind::OutOfMemory.into())];
+        for unwanted in looks {
+            let mut slow = Command::new("sleep").arg("60").spawn().unwrap();
+            let since = Instant::now();
+            let ended = finish(&mut slow, Duration::from_secs(50), watch, unwanted);
+            assert_eq!(ended.ok().flatten(), None);
+            assert!(since.elapsed() < Duration::from_secs(20));
+            assert!(slow.try_wait().unwrap().is_some());
+        }
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut quick = Command::new("sh");
         quick.args(["-c", "echo out; echo err >&2; exit 3"]);
         quick.stdout(Stdio::piped()).stderr(Stdio::piped());
         assert_eq!(
-            step(quick.spawn(), deadline, "sh", watch),
+            step(quick.spawn(), deadline, "sh", watch, wanted),
             Some((false, b"out\n".to_vec()))
         );
         let missing = Command::new("/nothing/here").spawn();
-        assert_eq!(step(missing, deadline, "missing", watch), None);
+        assert_eq!(step(missing, deadline, "missing", watch, wanted), None);
     }
 
     #[test]
@@ -1300,6 +1400,11 @@ mod tests {
             started,
             ended,
             cancellation: Some(1),
+        };
+        let launcher_gone = Outcome::LauncherGone {
+            started,
+            ended,
+            cancellation: Some(2),
         };
         let exited = Outcome::Exited {
             started,
@@ -1317,6 +1422,7 @@ mod tests {
             (exited, Ending::Exited(0)),
             (signalled, Ending::Signalled(9)),
             (time_limit, Ending::TimeLimit),
+            (launcher_gone, Ending::LauncherGone),
             (unknown, Ending::Unknown),
         ] {
             let left = Left::GROUPS;
@@ -1324,11 +1430,13 @@ mod tests {
             let after = reply_for(unresolved(outcome), left);
             assert_eq!(after, Reply::Ended(Ending::Unresolved, left));
         }
-        // Its time limit stays on record.
-        let Outcome::Unresolved { cancellation, .. } = unresolved(time_limit) else {
-            panic!("it is unresolved");
-        };
-        assert_eq!(cancellation, Some(1));
+        // Why it was to be ended stays on record.
+        for (outcome, why) in [(time_limit, 1), (launcher_gone, 2)] {
+            let Outcome::Unresolved { cancellation, .. } = unresolved(outcome) else {
+                panic!("it is unresolved");
+            };
+            assert_eq!(cancellation, Some(why));
+        }
         let refused = Reply::Refused(Reason::HostFailure, Left::NOTHING);
         let not_started = unresolved(Outcome::NotStarted(None));
         assert_eq!(reply_for(not_started, Left::NOTHING), refused);

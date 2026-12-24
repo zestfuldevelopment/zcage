@@ -37,6 +37,11 @@ pub const RECORD: Duration = Duration::from_secs(10);
 /// The longest that the word of a workload's start holds up the question for its
 /// end. Far less than the 15 seconds that the Sentry waits for it (GV12).
 pub const NOTE: Duration = Duration::from_secs(1);
+/// The same for the helper's last words once the launcher is gone. Nobody waits for them,
+/// and what doesn't arrive waits in the launch's file.
+pub const RECORD_UNHEARD: Duration = Duration::from_secs(3);
+/// The same for a unit's stop command once nothing of the launch is left.
+pub const RECORD_SETTLED: Duration = Duration::from_secs(2);
 /// The end of a launch: its sandbox and its writer are ended, the sandbox is
 /// deleted and everything else is removed.
 pub const CLEAN: Duration = Duration::from_secs(60);

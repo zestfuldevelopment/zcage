@@ -340,6 +340,7 @@ fn kind(event: &Event) -> Option<Kind> {
         Event::Intent { .. } => Kind::Intent,
         Event::WorkloadStarted { .. } => Kind::WorkloadStarted,
         Event::TimeLimit { .. } => Kind::TimeLimit,
+        Event::LauncherGone { .. } => Kind::LauncherGone,
         Event::Outcome {
             outcome: Outcome::Unresolved { .. },
             ..

@@ -296,7 +296,11 @@ fn ending(body: &Value) -> Standing {
         (Some("unresolved"), _) => Standing::Unresolved,
         (_, Some("exit_code")) => byte("code").map_or(Standing::EndUnknown, Standing::Exited),
         (_, Some("signal")) => byte("signal").map_or(Standing::EndUnknown, Standing::Signalled),
-        _ if body["cause"]["value"] == "cancelled" => Standing::TimeLimit,
+        _ if body["cause"]["value"] == "cancelled" => match body["detail"]["value"].as_str() {
+            Some("wall_ms") => Standing::TimeLimit,
+            Some("launcher_gone") => Standing::LauncherGone,
+            _ => Standing::EndUnknown,
+        },
         _ => Standing::EndUnknown,
     }
 }

@@ -64,6 +64,15 @@ pub fn run_all() -> Outcome<bool> {
             left: Vec::new(),
         })
     };
+    let words: Vec<String> = arguments
+        .iter()
+        .filter_map(|a| a.to_str().map(str::to_owned))
+        .collect();
+    if let [word @ ("as-launcher" | "as-caller"), ..] =
+        &words.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    {
+        return crate::gone::stand_in(word, &words[1..]).map(|()| true);
+    }
     let (plain, checker, out) = match &arguments[..] {
         [short, count, out] if short == "short-tasks" => {
             let count = count.to_str().and_then(|c| c.parse().ok());
@@ -96,6 +105,7 @@ pub fn run_all() -> Outcome<bool> {
     all.guards(plain)?;
     all.users()?;
     all.settling()?;
+    all.gone()?;
     all.units();
     all.records_valid(checker);
     all.left.sort();

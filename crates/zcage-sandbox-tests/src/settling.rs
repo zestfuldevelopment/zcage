@@ -121,7 +121,7 @@ pub fn outcome_of<'a>(records: &'a [Value], launch: &[Value]) -> Outcome<&'a Val
     }
 }
 
-fn kill_helper(root: &Machine) -> Outcome<()> {
+pub fn kill_helper(root: &Machine) -> Outcome<()> {
     let list = group("helper")?.join("cgroup.procs");
     let helper = at("the helper", fs::read_to_string(list))?;
     let mut lines = helper.lines();

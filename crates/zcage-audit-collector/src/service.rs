@@ -901,13 +901,32 @@ fn turn_of(socket: Socket, sender: u32, event: &Event, whose: Option<u32>) -> Wh
     if socket != Socket::Helper {
         return Who::Member(Some(sender));
     }
+    if is_end(event) {
+        return Who::End;
+    }
     match event {
-        Event::TimeLimit { .. } | Event::Outcome { .. } | Event::SessionClosed => Who::End,
         Event::Intent { launch, .. } | Event::WorkloadStarted { launch, .. } => {
             Who::Member(Some(launch.caller))
         }
-        // These name nobody.
-        Event::SessionStarted | Event::Decision(_) | Event::Refusal(_) => Who::Member(whose),
+        // The others name nobody.
+        _ => Who::Member(whose),
+    }
+}
+
+/// Whether it ends a launch or says why it is ended. **Such a record waits for nobody and
+/// has no most,** or a launch could run on because its user has recorded too much. Each
+/// kind is named here, so that a new one has to be thought of.
+fn is_end(event: &Event) -> bool {
+    match event {
+        Event::TimeLimit { .. }
+        | Event::LauncherGone { .. }
+        | Event::Outcome { .. }
+        | Event::SessionClosed => true,
+        Event::SessionStarted
+        | Event::Intent { .. }
+        | Event::WorkloadStarted { .. }
+        | Event::Decision(_)
+        | Event::Refusal(_) => false,
     }
 }
 
@@ -969,20 +988,14 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         .filter(|_| socket == Socket::Helper)
         .filter(|account| account.ledger().has_room(said.epoch).is_some());
     let ends = match (socket, &said.event) {
-        (Socket::Helper, Event::TimeLimit { .. } | Event::Outcome { .. }) => true,
-        (Socket::Helper, Event::SessionClosed) => true,
-        (Socket::Helper, _) => launch.is_some(),
+        (Socket::Helper, event) => is_end(event) || launch.is_some(),
         // A member can leave many sessions open, so their ends use nothing of
         // what is set aside for other people's launches.
         (Socket::Launcher, _) => false,
     };
     // What a launch has recorded has its most, but for what ends it.
-    let end = matches!(
-        said.event,
-        Event::TimeLimit { .. } | Event::Outcome { .. } | Event::SessionClosed
-    );
-    let over_quota =
-        !end && launch.is_some_and(|account| account.ledger().over_quota(said.epoch, length));
+    let over_quota = !is_end(&said.event)
+        && launch.is_some_and(|account| account.ledger().over_quota(said.epoch, length));
     // Something new needs a next segment to be had.
     let new = matches!(unasked, Some((_, Need::Session | Need::Intent(_))));
     if new && !store.holds(sender, &record) && !store.room() {
@@ -1384,6 +1397,10 @@ mod tests {
         let ends = [
             Event::SessionClosed,
             Event::TimeLimit {
+                launch: launch(),
+                intent: 8,
+            },
+            Event::LauncherGone {
                 launch: launch(),
                 intent: 8,
             },

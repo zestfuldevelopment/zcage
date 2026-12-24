@@ -123,7 +123,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | Launcher: the helper's greeting | 15 | The greeting (5) |
 | Launcher: from the order to the request for the input | 270 | Message 10, settling launches of others 30 (10 to begin with one, 10 to end it, 10 for the collector), the lock of the slots 10, the room 10, the start of the session 20, small steps 30, cleanup 60, a helper that hangs 90 |
 | Launcher: until everything is ready | 420 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, two records at 10 each, cleanup 60, a helper that hangs 90 |
-| Launcher: after the task's own time | 240 | The word of the start 1, end of the sandbox 5, or ending it 10, small steps 30, the last records 10, cleanup 60, a helper that hangs 90 |
+| Launcher: after the task's own time | 240 | The word of the start 1, end of the sandbox 5, or ending it 10, small steps 30, the last records 10 (3 if the launcher is gone), cleanup 60, a helper that hangs 90 |
 | Launcher: rest of the output after the answer or a loss | 5 | Nothing |
 | Cleanup | 60 | Ending the sandbox 10, `delete` 30, ending the writer 10, two unmounts of 1 |
 
@@ -138,7 +138,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 | Limit | Planned | Has to be larger than |
 | --- | --- | --- |
 | `WatchdogSec` | 30 | The time between two reports |
-| `TimeoutStopSec` | 60 | `settle` with its delivery: ending the groups 10, delivery 10, small steps 30 |
+| `TimeoutStopSec` | 60 | `settle` with its delivery: ending the groups 10, delivery 10 (2 once nothing is left), small steps 30 |
 | `zcage-sockets.service` | 60 | Nothing of ours. systemd makes the sockets, and by default such a unit has no limit |
 | `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 17 minutes together |
 | `recover` at the start of the machine: beginning with one more launch | 120 | Nothing. After it, those that are left are named |
@@ -200,7 +200,7 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 3. End `helper`, `setup`, `writer` and `sandbox` of that unit through a handle on the group that was compared. Repeat until each is empty, for at most 10 seconds. The first two come first, because only they can start something in another group or move something there.
 4. Write the outcome into the file.
 5. Remove the slot if it names this launch. Write `settled`. Take away the mark of a stop.
-6. Write the end of the session. Send what waits, for at most 10 seconds, and note `delivered`. If the collector is away, the records wait in the file.
+6. Write the end of the session. Send what waits, and note `delivered`. If the collector is away, the records wait in the file. The collector gets 10 seconds at most. **In the unit's stop command it gets 2 once nothing of the launch is left** (since ZCAG-93), because the unit is there until that command has ended.
 7. If nothing waits, cut the file down.
 
 **The outcome comes from the file alone.** A record of it names the policy, the rules, the workload and the sandbox. The intent's message has all of these, and it is in the file before it is sent. So `settle` needs neither the caller nor the policy nor the collector, and says exactly what the intent said.
@@ -273,6 +273,45 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 | SEC-FS-002 | `killed.<part>.<step>`, `restart.simulated`, `restart.next-task-finds-nothing` |
 | SEC-AUD-005 | `collector.lost-after-start`: the task is stopped anyway, unresolved until it is delivered, then exactly one outcome |
 | The rest of P5 | `request-id.used`, `list.after-parent-gone`, `stop.after-parent-gone`, `stop.other-user`, `stop.no-record`, `stop.twice`, `launcher.time-limit` |
+
+### A launcher that is gone
+
+**Built in ZCAG-93, and run only without root so far.** The cases `gone.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) are written for GitHub's machines and have not run there yet.
+
+**"Gone" means that nobody holds the launcher's end of the connection any more.** The kernel says so, also after a kill. The helper only asks for that and reads nothing.
+
+- **A launcher that is silent is not gone,** and neither is one that has only closed its sending half. If in doubt, the task goes on to its time limit.
+- **It is zcage's own launcher, and not the program that started zcage.** If that one is gone while the launcher runs, the task goes on to its own end.
+- The launcher gives its end to nobody: it is closed in each program that it starts. A copy that somebody made of it would keep the task running, up to its time limit.
+
+The helper looks before the intent, before the start, and all the time while it waits for `runsc create`, for the sandbox to be ready and for the task.
+
+- **Before the start:** `not_started`, with `launcher_gone` as the detail. Before the intent there is no record.
+- **While the task runs:** the reason is written to the launch's file, and only then is the sandbox ended. The records are a cancellation with the trigger `launcher_gone` and an outcome that names it. The sandbox is ended even if the reason can't be written.
+- **If the task has ended by itself in the same moment, its own end counts.** The helper looks for the Sentry's answer once more after it has written the reason. The outcome then has the exit code, and the cancellation stays as a record that nothing names.
+- **One reason at most.** After a time limit or a stop, this is not written any more, and the other way round.
+
+### How long an end takes
+
+**What a caller may rely on: 10 seconds after the first of them has ended, helper, stop command, unit and groups are gone.** A case fails above that. This holds on a machine that isn't overloaded, and nothing below may happen.
+
+| End | From | Waits for the collector |
+| --- | --- | --- |
+| Normal | The launcher's exit | The stop command 2 s. The launcher has waited for the rest itself |
+| Launcher killed while the task runs | Its kill | The word of the start 1 s, the last records 3 s, the stop command 2 s |
+| Helper killed | Its kill | The stop command 2 s |
+
+The measured times for both CPUs come here with the first run.
+
+**Published limits. These waits can take longer:**
+
+- A launcher that is killed while the helper waits before the start for a collector that doesn't answer: for the room 10 seconds, for the start of the session 20, for the intent 10. The first that isn't answered ends the launch, so they don't add up.
+- A launcher that is killed while the helper settles launches of others, reads digests or makes the copies. Nothing has started then. The settling can take 30 seconds, the lock of the slots 10, the copies 60 at most, and the digests have no limit of their own.
+- `runsc delete` that hangs: 30 seconds. A process that the kernel can't end: 10 seconds for each group. A folder or a disk that doesn't answer has no limit but the watchdog's 30 seconds.
+- **If something of the launch is left, ending it comes before the clock.** The stop command then keeps its 60 seconds.
+- A helper that hangs: up to 30 seconds until the watchdog ends it.
+
+**What the short waits cost: a record can come later.** It is in the launch's file. The next launches send such records before their own, up to 4 each and whoever they belong to. So does `zcage-recover.service`, which runs at each start of the collector. If neither comes, it can wait for days. Until then the audit has an intent without an outcome, and a question about that launch gets the answer that it is open. The tests count how many launches of a run had such a record while the collector was well.
 
 ## The installer
 
