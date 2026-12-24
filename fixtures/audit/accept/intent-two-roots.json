@@ -1,0 +1,179 @@
+{
+  "body": {
+    "arguments": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "convention": "posix",
+        "vector": [
+          {
+            "data": "/probe",
+            "encoding": "utf8"
+          },
+          {
+            "data": "read=/in",
+            "encoding": "utf8"
+          },
+          {
+            "data": "two words",
+            "encoding": "utf8"
+          },
+          {
+            "data": "",
+            "encoding": "utf8"
+          }
+        ]
+      }
+    },
+    "authorization_event_ids": {
+      "source": "host_observed",
+      "status": "present",
+      "value": [
+        "00000000-0000-0000-0000-000000000101",
+        "00000000-0000-0000-0000-000000000106"
+      ]
+    },
+    "executable": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "convention": "posix",
+        "string": {
+          "data": "/probe",
+          "encoding": "utf8"
+        }
+      }
+    },
+    "guest_visibility": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "entry_command_only"
+    },
+    "profile": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "explorer"
+    },
+    "working_directory": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "convention": "posix",
+        "string": {
+          "data": "/",
+          "encoding": "utf8"
+        }
+      }
+    }
+  },
+  "caused_by": {
+    "source": "host_observed",
+    "status": "present",
+    "value": "00000000-0000-0000-0000-000000000101"
+  },
+  "event_id": "00000000-0000-0000-0000-000000000102",
+  "event_time": "2026-01-01T00:00:02.250000000Z",
+  "event_type": "launch.intent",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-01T00:00:30.250000000Z",
+    "log_position": 77
+  },
+  "phase": "intent",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000900",
+    "id": "zcage-helper",
+    "role": "supervisor",
+    "sequence": 3
+  },
+  "request_id": "00000000-0000-0000-0000-000000000100",
+  "schema_version": "zcage.audit/v1alpha1",
+  "where": {
+    "backend": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "guest_arch": "x86_64",
+        "guest_os": "linux",
+        "name": "gvisor",
+        "version": "release-20261222.0"
+      }
+    },
+    "destination": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "host": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "host-fixture"
+    },
+    "sandbox": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000204"
+    },
+    "snapshot": {
+      "reason": "not_observed",
+      "status": "absent"
+    }
+  },
+  "who": {
+    "agent": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "caller": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "id": "uid-1001",
+        "kind": "service"
+      }
+    },
+    "model": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "parent": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "provider": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "workload": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000203"
+    }
+  },
+  "why": {
+    "approval": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "delegation_chain": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "policy_revision": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "policy_rules": {
+      "source": "host_observed",
+      "status": "present",
+      "value": [
+        "rule-read"
+      ]
+    },
+    "task": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000100"
+    }
+  }
+}

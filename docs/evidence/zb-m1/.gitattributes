@@ -1,0 +1,3 @@
+# Keep the bytes the runs wrote, so the digests match.
+*.txt -text
+SHA256SUMS -text

@@ -1,0 +1,37 @@
+# first control: 1
+TRY at=1252805915897 tid=6666 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:27 ino=10036 comm=cat name=control-fails-late-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=1252805938359 tid=6666 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 13
+TRY at=1253317791032 tid=6008 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:27 ino=10034 comm=zcage-sandbox-t name=fails-late|
+RET at=1253317807933 tid=6008 ret=0|
+TRY at=1253317866613 tid=6008 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:27 ino=10034 comm=zcage-sandbox-t name=fails-late|
+RET at=1253317868045 tid=6008 ret=0|
+TRY at=1253474084308 tid=6008 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:27 ino=10034 comm=zcage-sandbox-t name=fails-late|
+RET at=1253474102843 tid=6008 ret=0|
+TRY at=1253474122750 tid=6008 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:27 ino=10034 comm=zcage-sandbox-t name=fails-late|
+RET at=1253474124433 tid=6008 ret=0|
+TRY at=1253474166401 tid=6008 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:27 ino=10035 comm=zcage-sandbox-t name=only-fails-late.txt|
+RET at=1253474167874 tid=6008 ret=0|
+TRY at=1253474175218 tid=6008 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:27 ino=10035 comm=zcage-sandbox-t name=only-fails-late.txt|
+RET at=1253474176901 tid=6008 ret=0|
+TRY at=1253474187815 tid=6669 uid=912198 gid=912198 group0=0 caps=0 userns=4026531837 dev=0:50 ino=1 comm=zcage-copy-writ name=/|
+RET at=1253474190230 tid=6669 ret=0|
+TRY at=1253474197453 tid=6669 uid=912198 gid=912198 group0=0 caps=0 userns=4026531837 dev=0:50 ino=1 comm=zcage-copy-writ name=/|
+RET at=1253474199086 tid=6669 ret=0|
+TRY at=1253474259349 tid=6669 uid=912198 gid=912198 group0=0 caps=0 userns=4026531837 dev=0:50 ino=2 comm=zcage-copy-writ name=source|
+RET at=1253474261102 tid=6669 ret=0|
+TRY at=1253474271782 tid=6669 uid=912198 gid=912198 group0=0 caps=0 userns=4026531837 dev=0:50 ino=3 comm=zcage-copy-writ name=only-fails-late.txt|
+RET at=1253474273515 tid=6669 ret=0|
+TRY at=1253492229365 tid=6677 uid=912199 gid=912199 group0=0 caps=1ffffffffff userns=4026532268 dev=0:50 ino=1 comm=exe name=/|
+RET at=1253492242620 tid=6677 ret=0|
+TRY at=1253518552428 tid=6677 uid=912199 gid=912199 group0=0 caps=4001f userns=4026532268 dev=0:50 ino=1 comm=exe name=/|
+RET at=1253518568478 tid=6677 ret=0|
+TRY at=1253519153264 tid=6680 uid=912199 gid=912199 group0=0 caps=4001f userns=4026532268 dev=0:50 ino=1 comm=exe name=/|
+RET at=1253519173222 tid=6680 ret=0|
+# last control: 1
+TRY at=1253580408003 tid=6719 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:27 ino=10037 comm=cat name=control-fails-late-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=1253580424785 tid=6719 ret=0|
+# other opens, left out: 80
+# lines printed late: 1, within one thread: 0
+# opens after the last control without a result: 0

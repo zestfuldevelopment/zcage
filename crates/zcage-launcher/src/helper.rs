@@ -19,6 +19,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
+use zcage_authorize::Others;
 use zcage_protocol::message::{
     Ask, Ending, Launch, Left, Reason, Reply, Unread, decode_reply_message, read_greeting,
     write_ask, write_greeting,
@@ -96,13 +97,14 @@ pub const WAITS: Waits = Waits {
     output: OUTPUT,
 };
 
-/// Runs `order` over the one input `folder`. `going_ahead` is called when every
+/// Runs `order` over the one input `folder`, which must hold none of `others`. `going_ahead` is called when every
 /// limit is in force and before the workload starts. If it fails, nothing starts.
 pub fn launch(
     helper: UnixStream,
     waits: Waits,
     order: Launch,
     folder: BorrowedFd,
+    others: &Others,
     output: Output<impl Write + Send, impl Write + Send>,
     going_ahead: impl FnOnce() -> io::Result<()>,
 ) -> Told {
@@ -139,7 +141,7 @@ pub fn launch(
     let Some(name) = Name::new(name.as_str().as_bytes()) else {
         return NOT_STARTED.into();
     };
-    let sent = inputs::send(folder, name, &mut left, &mut to);
+    let sent = inputs::send(folder, others, name, &mut left, &mut to);
     // Either the end of the stream, or its loss. Both close it.
     let unsent = match sent {
         Ok(()) => {

@@ -1,0 +1,59 @@
+# first control: 1
+TRY at=257113978538 tid=9669 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10057 comm=cat name=control-success-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=257113998537 tid=9669 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 24
+TRY at=257615488310 tid=5360 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10055 comm=zcage-sandbox-t name=success|
+RET at=257615509045 tid=5360 ret=0|
+TRY at=257778418190 tid=5360 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10055 comm=zcage-sandbox-t name=success|
+RET at=257778421269 tid=5360 ret=0|
+TRY at=257778438924 tid=5360 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10055 comm=zcage-sandbox-t name=success|
+RET at=257778439980 tid=5360 ret=0|
+TRY at=257778478930 tid=5360 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10056 comm=zcage-sandbox-t name=only-success.txt|
+RET at=257778479962 tid=5360 ret=0|
+TRY at=257778485250 tid=5360 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10056 comm=zcage-sandbox-t name=only-success.txt|
+RET at=257778486242 tid=5360 ret=0|
+TRY at=257778586797 tid=9672 uid=926226 gid=926226 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=257778588837 tid=9672 ret=0|
+TRY at=257778594836 tid=9672 uid=926226 gid=926226 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=257778595708 tid=9672 ret=0|
+TRY at=257778650170 tid=9672 uid=926226 gid=926226 group0=0 caps=0 userns=4026531837 dev=0:51 ino=2 comm=zcage-copy-writ name=source|
+RET at=257778667105 tid=9672 ret=0|
+TRY at=257778676120 tid=9672 uid=926226 gid=926226 group0=0 caps=0 userns=4026531837 dev=0:51 ino=3 comm=zcage-copy-writ name=only-success.txt|
+RET at=257778676960 tid=9672 ret=0|
+TRY at=257794671050 tid=9680 uid=926227 gid=926227 group0=0 caps=1ffffffffff userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=257794681145 tid=9680 ret=0|
+TRY at=257814962318 tid=9682 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=257814976629 tid=9682 ret=0|
+TRY at=257815670090 tid=9708 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=257815679153 tid=9708 ret=0|
+TRY at=267827640134 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=267827656173 tid=9711 ret=0|
+TRY at=267828135268 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=2 comm=exe name=source|
+RET at=267828145764 tid=9711 ret=0|
+TRY at=267828241215 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=2 comm=exe name=source|
+RET at=267828246951 tid=9711 ret=0|
+TRY at=267828286477 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=2 comm=exe name=source|
+RET at=267828291820 tid=9711 ret=0|
+TRY at=267828525240 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=2 comm=exe name=source|
+RET at=267828533128 tid=9711 ret=0|
+TRY at=267828561183 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=3 comm=exe name=only-success.txt|
+RET at=267828566790 tid=9711 ret=0|
+TRY at=267828678025 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=2 comm=exe name=source|
+RET at=267828685480 tid=9711 ret=0|
+TRY at=267828777715 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=2 comm=exe name=source|
+RET at=267828784883 tid=9711 ret=0|
+TRY at=267828789315 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=3 comm=exe name=only-success.txt|
+RET at=267828790139 tid=9711 ret=0|
+TRY at=267828853984 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=2 comm=exe name=source|
+RET at=267828861295 tid=9711 ret=0|
+TRY at=267828887070 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=3 comm=exe name=only-success.txt|
+RET at=267828892406 tid=9711 ret=0|
+TRY at=267828921388 tid=9711 uid=926227 gid=926227 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=3 comm=exe name=only-success.txt|
+RET at=267828926436 tid=9711 ret=0|
+# last control: 1
+TRY at=267883886875 tid=9725 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10058 comm=cat name=control-success-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=267883905794 tid=9725 ret=0|
+# other opens, left out: 88
+# lines printed late: 2, within one thread: 0
+# opens after the last control without a result: 0

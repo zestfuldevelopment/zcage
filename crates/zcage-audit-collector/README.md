@@ -2,9 +2,43 @@
 
 Builds zcage's audit records from what producers say (SEC-AUD-002).
 
-**Unfinished.** There is a service in the library but no program, and nothing
-runs it. The records of a decision, an intent, a refusal and a read have no
-message yet.
+**Unfinished.** There is a program and its systemd units, and nothing installs
+them. No producer sends to it yet, and the record of a read has no message.
+
+## The program
+
+```text
+zcage-audit-collector <store folder> <helper's socket> <launcher's socket>
+zcage-audit-collector init <store folder>
+```
+
+It runs on Linux, as the user that owns the store, and refuses to run as root.
+systemd makes the two sockets. The program takes them by the names that systemd
+passes along, `helper` and `launcher`, never by their numbers. It starts only if
+each is a listening Unix stream socket at the path it was given. SIGTERM ends it
+after the record that is being written, and it ends its session.
+
+A later limit on the program's system calls has to allow `pidfd_open` and
+`pidfd_getfd`. It takes its sockets with them, and does not start without.
+
+`init` makes an empty store. Only an installation does that, so a deleted store
+does not come back empty.
+
+## Who starts it
+
+**Once the collector has ended, for whatever reason, only the boot or an
+administrator starts it again.** After a failed sync, a later one can succeed
+without the data being there, so the next member to connect must not bring it
+back. The units in [`packaging/units`](../../packaging/units) do that:
+
+| Unit | What matters |
+| --- | --- |
+| `zcage-audit.service` | `Restart=no`. It requires both sockets, so it does not run with one. It alone is started at boot |
+| `zcage-audit-helper.socket` | `/run/zcage/audit/helper.sock`, root's, mode 0600. It stops with the service |
+| `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. It stops with the service |
+
+**Starting a socket starts the collector,** so no other unit may pull one in.
+`tests/units.rs` holds the files to this, without running systemd.
 
 ## Who says what
 
@@ -12,13 +46,59 @@ There are two sockets, and a role comes from the socket and the user together:
 
 | Socket | Who may use it | What it takes |
 | --- | --- | --- |
-| The helper's | Root only | Session start and end, workload start, time limit, outcome |
-| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end |
+| The helper's | Root only | Session start and end, intent, workload start, time limit, outcome |
+| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end, decision, refusal |
 
 A producer sends a message of [`zcage_protocol::message::audit`](../zcage-protocol/src/message/audit.rs).
 It holds only what its sender may say. The collector adds the sender's role,
 when the message arrived and where the record stands in the log. The collector's
 own session has no message, so nobody else can claim its role.
+
+**A version comes first.** On both sockets the producer greets with the version
+of the messages that it speaks, and the collector answers with its own. Nothing
+more is read from another version, so an older or newer launcher is not read
+wrongly. A producer sends through `Connection`, which greets when it opens and
+is given up at its first error.
+
+## When an intent is taken
+
+The helper's intent names the launcher's decision for each input. The collector
+takes it only if each of those is a committed grant that it has kept, from the
+user whose order it is, for this request, to the workload and sandbox that the
+intent names, under this policy, that has not expired by the collector's clock,
+and no two of them are for one input. The intent must name the parent that all
+of them share, and none if they differ. Otherwise it answers `NotDecided`: nothing
+was written, so the sequence number is free for the helper's next message, and
+nothing may start.
+
+**An intent that is stored already is answered `Kept`** without that check, which
+it passed when it was written. So the helper can send it again after a lost
+answer, also after a restart or after a grant expired. The helper checks the
+expiry itself before the start. After a failed sync the store cannot say what it
+has, and every answer is `NotKept`.
+
+A grant also ends when, on a clock that nobody sets and that runs during sleep,
+the time it had when the collector got it has passed. So setting the host's clock
+back does not make a kept grant last longer. **The limit:** after a restart, or
+once a grant was forgotten, the launcher can send the decision again, and with a
+clock that was set back it is valid once more, for its original time at most.
+Only root can set the clock.
+
+An event ID that the store has two records of one user under is no grant, also
+after a restart.
+
+The collector holds the grants in memory only, **at most 1024 for one user and
+16384 in all**. One goes only when the collector stops, or when room is needed:
+the oldest of the sender's own if their share is full, or else the oldest of
+whoever holds the most.
+
+A user who fills their share loses their own oldest grants and nobody else's.
+Every decision is still stored and answered `Kept`. A new intent that names a
+forgotten one gets `NotDecided`, and so does one for an earlier decision after a
+restart, until the launcher sends that decision again.
+
+This stops mistakes and shows a skipped decision. It is no boundary against a
+program that runs as the owner, which can send a decision that never happened.
 
 ## The service
 
@@ -30,6 +110,7 @@ message is refused.
 
 | Limit | Value |
 | --- | --- |
+| A greeting, all of it, from when the connection is taken | 5 s |
 | A message, from its first byte to its last | 5 s |
 | A launcher's connection that says nothing | 5 s |
 | Open connections of the launcher's socket, and of them for one user | 64 and 8 |
@@ -44,12 +125,14 @@ the collector's session.
 
 Not done here:
 
-- **Intents.** Nothing checks that a workload's start, a time limit or an outcome
-  names an intent that the store holds. It comes with the intent's message.
-- **The sockets.** The caller makes them, so their folder, owners and modes are
-  the installer's work. Only root may be able to change their folder.
-- **A program,** and stopping it on a signal. After a failed sync the store takes
-  nothing more, and the program should then end.
+- **Links to an intent.** Nothing checks that a workload's start, a time limit or
+  an outcome names an intent that the store holds.
+- **Statements.** A caller's reason and claimed identity are recorded as not
+  supplied. No message holds them yet.
+- **Installing.** Nothing creates the user, the group, the store or the units.
+  Only root may be able to change the folder that holds the sockets.
+- **A test with the system's systemd.** The units were tried only as a user's
+  own, without the users, groups and limits on the service that need root.
 - **A limit on how much one user writes.** That is the plan's P10.
 - **The user of a peer on systems other than Linux.**
 
@@ -63,6 +146,11 @@ The schema check also has two rules of its own:
 
 | Rule | How the collector keeps it |
 | --- | --- |
-| `check_links`: an event names itself as no link | Checked: the message is refused. A test covers each link a message can carry |
+| `check_links`: an event names itself as no link, also in an intent's list | Checked: the message is refused. A test covers each link a message can carry |
 | `check_links`: the same, for the collector's own session | By the types: those records have no link |
-| `check_decision`: a decision's fields agree | Not yet: there is no decision message |
+| `check_decision`: `withheld` is the rest of `requested`, and `delegable` is what `requested_delegable` and `held` share | By the types: a message holds neither, and the collector works them out |
+| `check_decision`: `held` is within `requested` | Checked |
+| `check_decision`: a grant's ID is not its parent's, nor is that of a denial that says the parent exists | Checked |
+| `check_decision`: a grant was made before both expiries, and ends no later than asked | Checked |
+| `check_decision`: `request_expired` and `no_common_rights` agree with the times | Checked |
+| `check_decision`: `right_unknown` | By the types: a request here holds only `read` and `write`, of a file tree, and there is no such reason to send |

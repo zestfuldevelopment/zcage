@@ -1,0 +1,28 @@
+# zcage's audit collector. The boot or an administrator starts it, and nothing
+# else does. Once it has ended, for whatever reason, it stays down: after a
+# failed sync, a later one can succeed without the data being there.
+[Unit]
+Description=zcage audit collector
+# Without both sockets it does not run.
+Requires=zcage-audit-helper.socket zcage-audit-launcher.socket
+After=zcage-audit-helper.socket zcage-audit-launcher.socket
+
+[Service]
+User=zcage-audit
+Group=zcage-audit
+Slice=zcage.slice
+Sockets=zcage-audit-helper.socket zcage-audit-launcher.socket
+ExecStart=/opt/zcage/zcage-audit-collector /var/lib/zcage/audit /run/zcage/audit/helper.sock /run/zcage/audit/launcher.sock
+Restart=no
+# Its limits on connections take up to 640 descriptors.
+LimitNOFILE=1024
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/zcage/audit
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target

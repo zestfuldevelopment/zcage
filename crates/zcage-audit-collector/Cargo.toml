@@ -17,4 +17,9 @@ serde_json = "1"
 zcage-audit-store = { path = "../zcage-audit-store" }
 # The kernel's word for a peer's user, and waiting on two sockets, without
 # unsafe code here.
-rustix = { version = "1.1", features = ["event", "net", "process"] }
+rustix = { version = "1.1", features = ["event", "net", "process", "system", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Sets a flag on SIGTERM, so that the program ends its session when it is
+# stopped. Without unsafe code here, the standard library cannot do that.
+signal-hook = { version = "0.3", default-features = false }

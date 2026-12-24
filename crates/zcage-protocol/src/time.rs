@@ -31,9 +31,35 @@ pub const DELETE: Duration = Duration::from_secs(30);
 /// For what has no limit of its own on a busy machine: reading digests, writing
 /// records to disk, mounts and folders.
 pub const OTHER: Duration = Duration::from_secs(30);
+/// From connecting to the audit collector to its answer, for all that one record
+/// of the helper's waits for. `settle` has it once for all that waits. No limit of the
+/// launcher's counts them yet.
+pub const RECORD: Duration = Duration::from_secs(10);
 /// The end of a launch: its sandbox and its writer are ended, the sandbox is
 /// deleted and everything else is removed.
 pub const CLEAN: Duration = Duration::from_secs(60);
+
+/// The longest that a task may run.
+pub const TASK: Duration = Duration::from_secs(600);
+/// How often the helper tells systemd that its main loop goes on, while it waits.
+pub const REPORT: Duration = Duration::from_secs(5);
+/// How long systemd lets the helper live without such a report.
+pub const WATCHDOG: Duration = Duration::from_secs(30);
+/// How long systemd lets the stop command settle a launch.
+pub const STOP: Duration = Duration::from_secs(60);
+/// How long a `recover` at the start of the machine goes on to the next launch.
+pub const RECOVER: Duration = Duration::from_secs(120);
+/// How long systemd lets it run. It can have begun one more right before its time.
+pub const RECOVERED: Duration = Duration::from_secs(180);
+/// How long one helper may live at all. This stands behind the watchdog.
+pub const RUN: Duration = Duration::from_secs(1200);
+
+/// How long the helper looks for the answer to a question about launches.
+pub const ANSWER: Duration = Duration::from_secs(5);
+/// How often the helper of a running launch looks whether it was stopped.
+pub const STOP_LOOK: Duration = Duration::from_secs(1);
+/// How long a caller waits for the answer to such a question.
+pub const TO_ANSWER: Duration = Duration::from_secs(20);
 
 /// How long the launcher waits for the helper's greeting.
 pub const TO_GREETING: Duration = Duration::from_secs(15);

@@ -214,6 +214,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "signal-hook"
+version = "0.3.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d881a16cf4426aa584979d30bd82cb33429027e42122b169753d6ef1085ed6e2"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
+name = "signal-hook-registry"
+version = "1.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+dependencies = [
+ "errno",
+ "libc",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -359,6 +379,7 @@ version = "0.0.0"
 dependencies = [
  "rustix",
  "serde_json",
+ "signal-hook",
  "zcage-audit-store",
  "zcage-protocol",
 ]
@@ -382,6 +403,7 @@ dependencies = [
  "zcage-authorize",
  "zcage-policy",
  "zcage-policy-loader",
+ "zcage-protocol",
 ]
 
 [[package]]
@@ -395,6 +417,8 @@ dependencies = [
  "rustix",
  "serde_json",
  "sha2",
+ "zcage-audit-collector",
+ "zcage-audit-store",
  "zcage-protocol",
 ]
 
@@ -403,6 +427,9 @@ name = "zcage-launcher"
 version = "0.0.0"
 dependencies = [
  "rustix",
+ "serde_json",
+ "zcage-audit-collector",
+ "zcage-audit-store",
  "zcage-authorize",
  "zcage-policy",
  "zcage-protocol",

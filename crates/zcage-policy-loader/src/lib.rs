@@ -10,7 +10,7 @@
 #![forbid(unsafe_code)]
 
 mod bindings;
-mod json;
+pub mod json;
 mod rejection;
 
 pub use bindings::{Bindings, DuplicateName};

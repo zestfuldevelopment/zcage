@@ -23,6 +23,7 @@ use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use zcage_authorize::Others;
 use zcage_protocol::stream::{Caps, Name, NotSent, Sender, Target};
 
 /// How long one whole copy waits for files that have only just changed. More than two
@@ -49,6 +50,9 @@ pub enum Why {
     MountPoint,
     /// It also has a name outside the input, so it may not have been granted.
     NamedOutside,
+    /// It is this other resource of the owner's, which nobody may read through this
+    /// input.
+    Another(String),
     /// It changed while it was read.
     Changed,
     TooManyEntries,
@@ -61,15 +65,17 @@ pub enum Why {
 }
 
 /// Sends `folder` as one folder called `name`. `left` is what the whole stream
-/// may still hold, and this lowers it.
+/// may still hold, and this lowers it. If it finds one of `others`, it stops.
 pub fn send(
     folder: BorrowedFd,
+    others: &Others,
     name: Name,
     left: &mut Caps,
     to: &mut Sender<impl Write>,
 ) -> Result<(), Unsent> {
     // Listed through a handle of its own, so that no other reader moves it.
     let mut walk = Walk {
+        others,
         left,
         to,
         path: Vec::new(),
@@ -91,6 +97,7 @@ pub fn send(
 }
 
 struct Walk<'a, W> {
+    others: &'a Others,
     left: &'a mut Caps,
     to: &'a mut Sender<W>,
     /// Where it is, below the input. After an error it names the entry at fault.
@@ -143,6 +150,12 @@ impl<W: Write> Walk<'_, W> {
     /// `before` is the first look at it.
     fn folder(&mut self, folder: OwnedFd, before: &Stat, name: Name) -> Result<(), Why> {
         self.count()?;
+        let another = self
+            .others
+            .is_one(folder.as_fd(), before.st_dev, before.st_ino);
+        if let Some(another) = another {
+            return Err(Why::Another(another.to_owned()));
+        }
         self.left.depth = self.left.depth.checked_sub(1).ok_or(Why::TooDeep)?;
         self.to.enter(name).map_err(not_taken)?;
         for name in list(folder.as_fd(), self.left.entries)? {
@@ -361,6 +374,7 @@ mod tests {
             bytes: 1,
         };
         let walk = Walk {
+            others: &Others::none(),
             left: &mut caps,
             to: &mut Sender::new(Vec::new()),
             path: Vec::new(),
@@ -464,6 +478,7 @@ mod tests {
             bytes: 1,
         };
         let mut walk = Walk {
+            others: &Others::none(),
             left: &mut caps,
             to: &mut Sender::new(Vec::new()),
             path: Vec::new(),

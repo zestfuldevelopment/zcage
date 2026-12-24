@@ -1,9 +1,12 @@
 //! From the core's answer to the message for the helper (SEC-AUTH-005,
 //! SEC-AUD-003).
 
-use zcage_authorize::{Answer, LaunchOrder};
+use zcage_authorize::{Answer, LaunchOrder, Store};
 use zcage_policy::{Holder, Right, RightSet};
-use zcage_protocol::message::{self, Command, Granted, Label, Launch, Limits, Rights};
+use zcage_protocol::message::{self, Command, Granted, Label, Launch, Rights};
+
+/// The only profile that this version can enforce.
+const PROFILE: &str = "explorer";
 
 /// Why the helper cannot be asked for this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,19 +16,29 @@ pub enum NotAsked {
     /// The decision and the committed grant disagree, or an input of the order
     /// was not granted in full.
     NotAsDecided,
+    /// This version of zcage cannot enforce the profile. See [`unsupported`].
+    Profile,
     /// A name that the audit format cannot hold.
     Name,
 }
 
-/// The message for `order`. Everything about the grant comes from the order and
-/// nothing from the caller. `event_id` names the launcher's record of the
+/// What of the store's profile this version of zcage cannot enforce, for
+/// `launch.refused`. Nothing may be asked of the core while there is something.
+pub fn unsupported(store: &Store) -> Vec<String> {
+    let mut unmet = Vec::new();
+    if store.profile() != PROFILE {
+        unmet.push("explorer_profile".to_owned());
+    }
+    if store.rights() != RightSet::none().with(Right::Read) {
+        unmet.push("read_only_inputs".to_owned());
+    }
+    unmet
+}
+
+/// The message for `order`. The grant and the limits come from the order and
+/// not from the caller. `event_id` names the launcher's record of the
 /// decision.
-pub fn message(
-    order: &LaunchOrder,
-    event_id: u128,
-    command: Command,
-    limits: Limits,
-) -> Result<Launch, NotAsked> {
+pub fn message(order: &LaunchOrder, event_id: u128, command: Command) -> Result<Launch, NotAsked> {
     let ([input], [decided]) = (order.inputs(), order.decisions()) else {
         return Err(NotAsked::NotOneInput);
     };
@@ -50,6 +63,10 @@ pub fn message(
         && decided.policy_revision.get() == order.policy_revision().get();
     if !same {
         return Err(NotAsked::NotAsDecided);
+    }
+    let read = RightSet::none().with(Right::Read);
+    if order.profile() != PROFILE || *held != read {
+        return Err(NotAsked::Profile);
     }
     let label = |name: &str| Label::new(name).ok_or(NotAsked::Name);
     Ok(Launch {
@@ -80,7 +97,7 @@ pub fn message(
                 .collect::<Result<_, _>>()?,
         },
         command,
-        limits,
+        limits: order.limits(),
     })
 }
 
