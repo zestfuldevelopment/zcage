@@ -86,9 +86,13 @@ fail.time-limit             the workload is ended, and the record says why
 # A lost event, a cut-off name or a tracer that ended early fails the case.
 trace.control               an open by root on purpose is seen, in every trace
 trace.incomplete-fails      a trace that was cut short is not accepted
-trace.success               no open by root or with group 0, by name or by device and inode
+trace.success               no open by root or with group 0, by name or by device and inode. The input has a subfolder, a link and a file with two names
 trace.refused               the same, for a refused launch
 trace.fail-after-copies     the same, for a launch that failed after the copies
+trace.unreadable-file       the same, when the launcher stops at a file that only group 0 may read
+trace.folder-replaced       the same, when another folder takes the granted one's place. Both folders count
+trace.launcher-gone         the same, when the launcher goes away before the start
+trace.time-limit            the same, when the time limit ends the task
 
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc

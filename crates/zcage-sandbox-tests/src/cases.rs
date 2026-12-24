@@ -1,13 +1,14 @@
 //! The cases of `sandbox-cases.txt`. Each says what it saw, or fails.
 
 use crate::machine::{
-    Asked, Host, INSTALLED, LIMITS, Machine, Outcome, Ran as Launched, at, field, group, host,
-    processes, snapshot, store, task, want,
+    Asked, Helper, Host, INSTALLED, LIMITS, Machine, Outcome, Ran as Launched, at, field, group,
+    host, processes, snapshot, store, task, want,
 };
 use serde_json::Value;
 use std::cell::RefCell;
 use std::fs::{self, Permissions};
 use std::io::{Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,9 +19,9 @@ use zcage_authorize::authorize;
 use zcage_helper::order::CAPS;
 use zcage_helper::spec::WORKLOAD;
 use zcage_launcher::helper::End;
-use zcage_launcher::inputs::Why;
+use zcage_launcher::inputs::{Unsent, Why, send};
 use zcage_protocol::message::{Ending, Left, Reason, Reply, VERSION, write_greeting};
-use zcage_protocol::stream::{Name, Sender, Target};
+use zcage_protocol::stream::{Caps, Name, Sender, Target};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
 use zcage_sandbox_tests::running::{facts, has_environment, judge as judge_running};
 use zcage_sandbox_tests::trace::{Seen, judge};
@@ -511,11 +512,7 @@ impl All {
     fn group0_file(&mut self) -> Outcome<String> {
         let folder = self.folder("group0")?;
         let file = folder.join("root-group.txt");
-        at("a file", fs::write(&file, "x"))?;
-        self.machine
-            .root(["chown".as_ref(), "0:0".as_ref(), file.as_os_str()])?;
-        self.machine
-            .root(["chmod".as_ref(), "0640".as_ref(), file.as_os_str()])?;
+        self.only_group0_reads(&file)?;
         let command = ["/probe", LAST];
         let ran = self.launch(&Asked::new(&folder, &command), || ())?;
         let End::InputNotSent(unsent) = &ran.end else {
@@ -525,6 +522,15 @@ impl All {
         want(named, format!("{unsent:?}"))?;
         nothing_started(&ran.log, &ran.records)?;
         Ok(format!("{:?}: {}", unsent.why, unsent.entry.escape_ascii()))
+    }
+
+    fn only_group0_reads(&self, file: &Path) -> Outcome<()> {
+        at("a file", fs::write(file, "x"))?;
+        self.machine
+            .root(["chown".as_ref(), "0:0".as_ref(), file.as_os_str()])?;
+        self.machine
+            .root(["chmod".as_ref(), "0640".as_ref(), file.as_os_str()])?;
+        Ok(())
     }
 
     /// It refuses with 2 before it reads anything. The same user without group 0
@@ -764,14 +770,7 @@ impl All {
     }
 
     fn traces(&mut self) -> Outcome<()> {
-        let success = self.traced("success", |all, folder, look| {
-            let command = ["/probe", LAST, "read=/in"];
-            let ran = all.launch(&Asked::new(folder, &command), look)?;
-            want(
-                matches!(ran.end, End::Ended(Ending::Exited(0))),
-                format!("{:?}", ran.end),
-            )
-        });
+        let success = self.trace_success();
         let refused = self.traced("refused", |all, folder, look| {
             let helper = all.machine.helper(&[])?;
             let (order, _) = all.machine.order(&Asked::new(folder, &["/probe"]))?;
@@ -802,19 +801,26 @@ impl All {
                 format!("{:?}", ran.end),
             )
         });
-        // Every trace that can be used had both controls.
-        let traces = [&success, &refused, &failed];
-        let control = traces.iter().find_map(|t| t.as_ref().err());
-        let control = match control {
-            None => Ok("both opens by root were seen in 3 of 3 traces".to_owned()),
-            Some(why) => Err(why.clone()),
-        };
-        self.case("trace.control", control);
-        for (name, seen) in [
+        let traces = [
             ("trace.success", success),
             ("trace.refused", refused),
             ("trace.fail-after-copies", failed),
-        ] {
+            ("trace.unreadable-file", self.trace_unreadable_file()),
+            ("trace.folder-replaced", self.trace_folder_replaced()),
+            ("trace.launcher-gone", self.trace_launcher_gone()),
+            ("trace.time-limit", self.trace_time_limit()),
+        ];
+        // Every trace that can be used had both controls.
+        let control = traces.iter().find_map(|(_, seen)| seen.as_ref().err());
+        let control = match control {
+            None => Ok(format!(
+                "both opens by root were seen in {0} of {0} traces",
+                traces.len()
+            )),
+            Some(why) => Err(why.clone()),
+        };
+        self.case("trace.control", control);
+        for (name, seen) in traces {
             let verdict = seen.and_then(|seen| {
                 want(
                     seen.as_root.is_empty(),
@@ -846,14 +852,165 @@ impl All {
         Ok(())
     }
 
-    /// Traces a whole launch of a new folder. `launch` gets something to call while
-    /// the copies are there.
+    /// The launch that succeeds, with every shape of entry that an input may have.
+    fn trace_success(&mut self) -> Outcome<Seen> {
+        let folder = self.folder("success")?;
+        let inside = "only-success-sub/only-success-inside.txt";
+        at("a folder", fs::create_dir(folder.join("only-success-sub")))?;
+        at("a file", fs::write(folder.join(inside), "inside"))?;
+        let link = folder.join("only-success-link");
+        at("a link", symlink(inside, link))?;
+        let again = folder.join("only-success-again.txt");
+        at(
+            "a second name",
+            fs::hard_link(folder.join("only-success.txt"), again),
+        )?;
+        self.traced_in("success", &folder, &[], |all, folder, look| {
+            let command = ["/probe", LAST, "read=/in"];
+            let ran = all.launch(&Asked::new(folder, &command), look)?;
+            want(
+                matches!(ran.end, End::Ended(Ending::Exited(0))),
+                format!("{:?}", ran.end),
+            )?;
+            read_back(
+                &ran.stdout,
+                &[
+                    "/in/source/only-success-again.txt file 444 7 success",
+                    "/in/source/only-success-link link to only-success-sub/only-success-inside.txt",
+                    "/in/source/only-success-sub folder 755",
+                    "/in/source/only-success-sub/only-success-inside.txt file 444 6 inside",
+                    "/in/source/only-success.txt file 444 7 success",
+                ],
+            )
+        })
+    }
+
+    /// The launcher stops at a file that the caller cannot read.
+    fn trace_unreadable_file(&mut self) -> Outcome<Seen> {
+        let folder = self.folder("unreadable")?;
+        self.only_group0_reads(&folder.join("only-root-group.txt"))?;
+        self.traced_in("unreadable", &folder, &[], |all, folder, look| {
+            let (helper, sent) = all.sent_by_hand(folder, look)?;
+            let (reply, _) = helper.hear()?;
+            let (log, status, records) = helper.finish()?;
+            all.after(&records, status)?;
+            let named =
+                |u: &Unsent| u.why == Why::Unreadable && u.entry.ends_with(b"only-root-group.txt");
+            want(sent.as_ref().is_err_and(named), format!("{sent:?}"))?;
+            want(
+                reply == Reply::Refused(Reason::InputRefused, Left::NOTHING),
+                format!("{reply:?}"),
+            )?;
+            nothing_started(&log, &records)
+        })
+    }
+
+    /// Another folder takes the granted one's place after the decision.
+    fn trace_folder_replaced(&mut self) -> Outcome<Seen> {
+        let folder = self.folder("replaced")?;
+        let away = self.machine.base.join("replaced-away");
+        // Both folders are the task's: neither may be opened with root's authority.
+        self.traced_in("replaced", &folder, &[&away], |all, folder, look| {
+            let replace = || {
+                at("a move", fs::rename(folder, &away))?;
+                at("a folder", fs::create_dir(folder))?;
+                let planted = folder.join("only-planted.txt");
+                at("a file", fs::write(planted, "planted"))
+            };
+            let command = ["/probe", LAST, "read=/in"];
+            let mut asked = Asked::new(folder, &command);
+            asked.meanwhile = &replace;
+            let ran = all.launch(&asked, look)?;
+            want(
+                matches!(ran.end, End::Ended(Ending::Exited(0))),
+                format!("{:?}", ran.end),
+            )?;
+            want(!ran.stdout.contains("planted"), &ran.stdout)?;
+            read_back(
+                &ran.stdout,
+                &["/in/source/only-replaced.txt file 444 8 replaced"],
+            )
+        })
+    }
+
+    /// The launcher goes away when the sandbox exists and nothing has started.
+    fn trace_launcher_gone(&mut self) -> Outcome<Seen> {
+        self.traced("gone", |all, folder, look| {
+            let (helper, sent) = all.sent_by_hand(folder, look)?;
+            want(sent.is_ok(), format!("{sent:?}"))?;
+            let (reply, _) = helper.hear()?;
+            want(reply == Reply::Ready, format!("{reply:?}"))?;
+            // This closes the socket without a word.
+            let (log, status, records) = helper.finish()?;
+            all.after(&records, status)?;
+            want(log.contains("result: Refused(LauncherGone, "), &log)?;
+            nothing_started(&log, &records)
+        })
+    }
+
+    fn trace_time_limit(&mut self) -> Outcome<Seen> {
+        self.traced("time-limit", |all, folder, look| {
+            let command = ["/probe", "read=/in", "wait=60"];
+            let mut asked = Asked::new(folder, &command);
+            // The start counts as well, as in `fail.time-limit`.
+            asked.limits.wall_ms = 15_000;
+            let ran = all.launch(&asked, look)?;
+            want(
+                matches!(ran.end, End::Ended(Ending::TimeLimit)),
+                format!("{:?}", ran.end),
+            )?;
+            read_back(
+                &ran.stdout,
+                &["/in/source/only-time-limit.txt file 444 10 time-limit"],
+            )
+        })
+    }
+
+    /// Asks the helper for `folder` and sends it with the launcher's own code, for
+    /// the launches in which `launch` never calls back. `look` is called while the
+    /// writer waits for its input, so the copies' filesystem is there.
+    fn sent_by_hand(
+        &mut self,
+        folder: &Path,
+        look: &mut dyn FnMut(),
+    ) -> Outcome<(Helper, Result<(), Unsent>)> {
+        let (order, held) = self.machine.order(&Asked::new(folder, &["/probe"]))?;
+        let helper = self.machine.helper(&[])?;
+        let mut to = Sender::new(helper.ask(order)?);
+        look();
+        let name = Name::new(b"source").ok_or("a name")?;
+        let mut left = Caps {
+            entries: LIMITS.input_entries.into(),
+            depth: 8,
+            bytes: LIMITS.input_bytes,
+        };
+        let sent = send(held.as_fd(), name, &mut left, &mut to);
+        // A stream without its end is lost, and the writer refuses it.
+        if sent.is_ok() {
+            at("a stream", to.end())?;
+        }
+        Ok((helper, sent))
+    }
+
+    /// Traces a whole launch of a new folder.
     fn traced(
         &mut self,
         name: &str,
         launch: impl FnOnce(&mut All, &Path, &mut dyn FnMut()) -> Outcome<()>,
     ) -> Outcome<Seen> {
         let folder = self.folder(name)?;
+        self.traced_in(name, &folder, &[], launch)
+    }
+
+    /// Traces a whole launch of `folder`. `launch` gets something to call while the
+    /// copies are there. What is in `others` afterwards is the task's as well.
+    fn traced_in(
+        &mut self,
+        name: &str,
+        folder: &Path,
+        others: &[&Path],
+        launch: impl FnOnce(&mut All, &Path, &mut dyn FnMut()) -> Outcome<()>,
+    ) -> Outcome<Seen> {
         let tracing = self.machine.trace(name)?;
         let device = RefCell::new(None);
         let mut look = || {
@@ -861,11 +1018,17 @@ impl All {
             let seen = host("sandbox").or_else(|_| host("writer"));
             *device.borrow_mut() = seen.ok().and_then(|h| h.device);
         };
-        let launched = launch(self, &folder, &mut look);
+        let launched = launch(self, folder, &mut look);
         let (trace, controls) = self.machine.end_trace(tracing, false)?;
         launched?;
         let copies = device.into_inner().ok_or("the copies were not seen")?;
-        let seen = judge(&trace, &controls, &task(&folder, Some(copies))?)?;
+        let mut files = task(folder, Some(copies))?;
+        for other in others {
+            let more = task(other, None)?;
+            files.originals.extend(more.originals);
+            files.names.extend(more.names);
+        }
+        let seen = judge(&trace, &controls, &files)?;
         let kept = self.machine.out.join(format!("trace-{name}.txt"));
         at("the evidence", fs::write(kept, seen.evidence()))?;
         Ok(seen)
@@ -959,6 +1122,15 @@ impl All {
 
 pub fn outcome(records: &[Value]) -> Option<&Value> {
     records.iter().find(|r| r["phase"] == "outcome")
+}
+
+/// Each of `wanted` is a line that the probe's `read` step printed.
+fn read_back(stdout: &str, wanted: &[&str]) -> Outcome<()> {
+    let missing = wanted.iter().find(|wanted| {
+        let line = format!("read: {wanted}");
+        !stdout.lines().any(|seen| seen == line)
+    });
+    want(missing.is_none(), format!("no {missing:?} in {stdout:?}"))
 }
 
 /// The helper never got to the start, and no record says that something ran.
