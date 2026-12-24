@@ -7,6 +7,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use zcage_helper::answers::{Answered, Desk, READS_MAX};
@@ -572,7 +573,9 @@ fn a_launch_that_ends_meanwhile_is_never_unknown_and_never_goes_back() {
         let mut file = w.begin(ANN, id);
         let over = AtomicBool::new(false);
         thread::scope(|scope| {
-            let asks = scope.spawn(|| {
+            let (asked, first) = mpsc::channel();
+            let (w, step, over) = (&w, &step, &over);
+            let asks = scope.spawn(move || {
                 let mut last = 0;
                 let mut seen = 0;
                 loop {
@@ -582,11 +585,17 @@ fn a_launch_that_ends_meanwhile_is_never_unknown_and_never_goes_back() {
                     assert!(now >= last, "from {last} to {now}");
                     last = now;
                     seen += 1;
+                    if seen == 1 {
+                        asked.send(()).unwrap();
+                    }
                     if was_over {
                         return (last, seen);
                     }
                 }
             });
+            // The launch goes on once there is an answer from before its end.
+            // If the asking thread fails first, this does not wait for it.
+            let _ = first.recv();
             for entry in &entries {
                 file.add(entry).unwrap();
             }

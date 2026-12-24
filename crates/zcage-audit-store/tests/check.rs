@@ -8,7 +8,7 @@ use common::*;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
-use zcage_audit_store::{Error, MAX_RECORD, Report, Short, check};
+use zcage_audit_store::{Error, Interrupted, MAX_RECORD, Report, Session, Short, check};
 
 fn checked(dir: &Folder) -> Report {
     check(&dir.0).unwrap()
@@ -661,4 +661,54 @@ fn a_segment_without_a_record_is_reported() {
     assert!(!report.complete());
     let text = report.to_string();
     assert!(text.contains("segment 2 holds no record"), "{text}");
+}
+
+#[test]
+fn each_sign_of_a_loss_counts_alone_and_an_unfinished_producer_does_not() {
+    let session = |role: &str, closed| Session {
+        sender: 7,
+        producer: "p".into(),
+        role: role.into(),
+        epoch: "e".into(),
+        records: 1,
+        last: 1,
+        missing: Vec::new(),
+        repeated: Vec::new(),
+        closed,
+        after_close: 0,
+    };
+    let whole = Report {
+        sessions: vec![session("collector", true), session("launcher", false)],
+        ..Report::default()
+    };
+    assert!(!whole.complete());
+    assert!(!whole.may_have_lost());
+    let cut = Interrupted {
+        segment: 1,
+        offset: 92,
+        bytes: 3,
+    };
+    let short = Short {
+        segment: 1,
+        bytes: 3,
+    };
+    let signs: [fn(&mut Report, Interrupted, Short); 8] = [
+        |r, _, _| r.missing.push((1, 1)),
+        |r, _, _| r.misplaced.push(1),
+        |r, cut, _| r.interrupted.push(cut),
+        |r, _, _| r.missing_segments.push((1, 1)),
+        |r, _, short| r.short_segments.push(short),
+        |r, _, _| r.empty_segments.push(1),
+        |r, _, _| r.uncovered.push((1, 1)),
+        // The collector's own end.
+        |r, _, _| r.sessions[0].closed = false,
+    ];
+    for (at, sign) in signs.iter().enumerate() {
+        let mut report = Report {
+            sessions: vec![session("collector", true)],
+            ..Report::default()
+        };
+        sign(&mut report, cut, short);
+        assert!(report.may_have_lost(), "{at}");
+    }
 }

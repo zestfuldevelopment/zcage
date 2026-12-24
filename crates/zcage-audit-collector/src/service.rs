@@ -5,6 +5,7 @@
 //! work. Nothing is read from a connection until the user behind it is known to
 //! be one that its socket takes.
 
+use crate::answers::Answers;
 use crate::grants::Grants;
 use crate::records::{Own, Received, Socket, admit, record, uuid};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -20,7 +21,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_store::{Appended, Error, Report, Store};
-use zcage_protocol::message::audit::{Answer, Said, Why, encode_answer, read};
+use zcage_protocol::message::audit::{
+    Answer, Checked, Found, Said, Sent, Why, encode_answer, encode_checked, encode_reply, read_sent,
+};
 use zcage_protocol::message::{Label, Unread, read_greeting, write_greeting};
 use zcage_protocol::time::{self, Until};
 
@@ -40,6 +43,11 @@ pub struct Limits {
     pub launchers: usize,
     /// And of them for one user.
     pub each_user: usize,
+    /// How long a connection is held open, taking nothing more, after a result
+    /// that was refused. Then it ends. It keeps its place meanwhile, so one
+    /// user can have only so many refusals recorded in a time. That is no limit
+    /// on how many; that is the plan's P10.
+    pub refused: Duration,
 }
 
 impl Default for Limits {
@@ -51,6 +59,7 @@ impl Default for Limits {
             helpers: 256,
             launchers: 64,
             each_user: 8,
+            refused: Duration::from_millis(100),
         }
     }
 }
@@ -96,6 +105,7 @@ struct Writer {
     /// The user that the collector runs as.
     user: u32,
     grants: Grants,
+    answers: Answers,
 }
 
 /// Opens the store, writes the start of the collector's session and takes
@@ -111,14 +121,23 @@ pub fn start(
     user_of: UserOf,
     limits: Limits,
 ) -> Result<Running, Error> {
-    let (writer, found) = match Store::open(store) {
+    let mut answers = Answers::default();
+    let note = |sender, record: &[u8]| {
+        // The store took it as a record, so it reads as JSON.
+        if let Ok(record) = serde_json::from_slice(record) {
+            answers.note(sender, &record);
+        }
+    };
+    let (writer, found) = match Store::open_with(store, note) {
         Ok((store, found)) => {
+            answers.lost = found.may_have_lost();
             let mut writer = Writer {
                 store,
                 epoch: random()?,
                 sequence: 0,
                 user: rustix::process::geteuid().as_raw(),
                 grants: Grants::default(),
+                answers,
             };
             let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
             let previous = latest.and_then(|s| {
@@ -331,14 +350,33 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
             limit: shared.limits.message,
             until: None,
         };
-        let (answer, more) = match read(&mut message) {
-            Ok(said) => (keep(shared, socket, user, &said), true),
+        let mut pause = None;
+        // A refused question ends its connection.
+        let (answer, more) = match read_sent(&mut message) {
+            Ok(Sent::Record(said)) => (encode_answer(keep(shared, socket, user, &said)), true),
+            Ok(Sent::Result(request)) => {
+                let found = result(shared, socket, user, request);
+                // Either a record was written or one was tried.
+                let cost = matches!(found, Err(Why::NoResult | Why::NotKept));
+                pause = cost.then_some(shared.limits.refused);
+                (encode_reply(found), found.is_ok())
+            }
+            Ok(Sent::Check) => {
+                let checked = check(shared, socket, user);
+                let checked = checked.as_ref().map_err(|&why| why);
+                (encode_checked(checked), checked.is_ok())
+            }
             // What follows cannot be told apart from it.
-            Err(Unread::Invalid) => (Answer::Refused(Why::Invalid), false),
+            Err(Unread::Invalid) => (encode_answer(Answer::Refused(Why::Invalid)), false),
             Err(_) => return,
         };
+        // The writer is free while the reply waits for its reader.
         let mut stream = stream;
-        if stream.write_all(&encode_answer(answer)).is_err() || !more {
+        let written = stream.write_all(&answer).is_ok();
+        if let Some(pause) = pause {
+            thread::sleep(pause);
+        }
+        if !written || !more {
             return;
         }
     }
@@ -372,23 +410,83 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
     // After the socket was checked, so the message is the helper's. The store
     // asks only about a record that it does not have: what is stored was checked
     // when it was written, and a refusal says that nothing of it is there.
-    let Writer { store, grants, .. } = writer;
+    let Writer {
+        store,
+        grants,
+        answers,
+        ..
+    } = writer;
     let allowed = |store: &Store| {
         let disputed = |user, decision| store.disputed(user, &uuid(decision));
         grants.allow(&said.event, now_ms, uptime(), disputed)
     };
     match store.append_if(sender, &record, allowed) {
-        Ok(Appended::Stored(_) | Appended::Again(_)) => {
+        Ok(Appended::Stored(_)) => {
+            answers.note(sender, &record);
             grants.kept(sender, said, now_ms, uptime());
             Answer::Kept
         }
-        Ok(Appended::Conflicting(_)) => Answer::Conflicting,
+        Ok(Appended::Again(_)) => {
+            grants.kept(sender, said, now_ms, uptime());
+            Answer::Kept
+        }
+        Ok(Appended::Conflicting(_)) => {
+            answers.note(sender, &record);
+            Answer::Conflicting
+        }
         Ok(Appended::Refused) => Answer::Refused(Why::NotDecided),
         Err(_) => {
             shared.stopped.store(store.stopped(), Ordering::SeqCst);
             Answer::Refused(Why::NotKept)
         }
     }
+}
+
+/// The writer, for a question that `socket` may ask of it. A collector that can
+/// take no record answers no read, because a refused one could not be kept.
+fn asked<'a>(
+    shared: &Shared,
+    socket: Socket,
+    writer: &'a mut Option<Writer>,
+) -> Result<&'a mut Writer, Why> {
+    // The helper has nothing to ask, and root reads a copy of the store.
+    if socket != Socket::Launcher {
+        return Err(Why::WrongSocket);
+    }
+    if shared.stopping.load(Ordering::SeqCst) {
+        return Err(Why::Stopping);
+    }
+    if shared.stopped.load(Ordering::SeqCst) {
+        return Err(Why::NotKept);
+    }
+    writer.as_mut().ok_or(Why::StoreUnknown)
+}
+
+/// Answers a user about one of their own requests. A user's own result is not
+/// protected, so only a refused read is recorded (SEC-AUD-004): that of an ID
+/// that is another's like that of one that nobody has used.
+fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Found, Why> {
+    let mut writer = shared.writer();
+    let writer = asked(shared, socket, &mut writer)?;
+    if let Some(found) = writer.answers.result(user, request) {
+        return Ok(found);
+    }
+    match writer.own(|own| own.read_refused(user, request)) {
+        Ok(()) => Err(Why::NoResult),
+        Err(_) => {
+            let stopped = writer.store.stopped();
+            shared.stopped.store(stopped, Ordering::SeqCst);
+            Err(Why::NotKept)
+        }
+    }
+}
+
+/// Answers a user about their own sessions. It names none of another's, so
+/// there is nothing to refuse.
+fn check(shared: &Shared, socket: Socket, user: u32) -> Result<Checked, Why> {
+    let mut writer = shared.writer();
+    let writer = asked(shared, socket, &mut writer)?;
+    Ok(writer.answers.check(user))
 }
 
 /// Reads one message within its time: a byte now and then does not put it off.
@@ -448,4 +546,24 @@ fn random() -> io::Result<u128> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(u128::from_be_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_collector_answers_no_question() {
+        let shared = Shared {
+            writer: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(true),
+            host: Label::new("host-fixture").unwrap(),
+            limits: Limits::default(),
+        };
+        // As after a failed sync, which leaves the writer in place.
+        let mut writer = None;
+        let why = asked(&shared, Socket::Launcher, &mut writer).err();
+        assert_eq!(why, Some(Why::NotKept));
+    }
 }

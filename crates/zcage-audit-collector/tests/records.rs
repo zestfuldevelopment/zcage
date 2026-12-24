@@ -143,6 +143,8 @@ fn refused(refusal: Refusal) -> Event {
 
 /// Events of a launch whose two decisions name different parents, by the name
 /// of their fixtures.
+const REQUEST: u128 = 0x100;
+
 fn two_roots() -> Vec<(&'static str, Said)> {
     let launch = Launched {
         parent: None,
@@ -372,6 +374,10 @@ fn others() -> Vec<(&'static str, Value)> {
         ),
         ("collector-epoch-closed", run(0x122, 2, 41, 51).closed()),
         (
+            "collector-read-refused",
+            run(0x123, 3, 42, 52).read_refused(1001, REQUEST),
+        ),
+        (
             "launcher-epoch-started",
             launcher(0x130, 1, Event::SessionStarted),
         ),
@@ -519,6 +525,7 @@ fn an_answer_arrives_as_it_was_given() {
         Why::NotKept,
         Why::Stopping,
         Why::NotDecided,
+        Why::NoResult,
     ];
     let mut answers = vec![Answer::Kept, Answer::Conflicting];
     answers.extend(refusals.map(Answer::Refused));
@@ -529,7 +536,7 @@ fn an_answer_arrives_as_it_was_given() {
         assert!(seen.insert(bytes), "{answer:?}");
     }
     // A refusal with no reason, an unknown one, and an unknown kind.
-    for body in [&[3][..], &[3, 0], &[3, 10], &[4], &[1, 0]] {
+    for body in [&[3][..], &[3, 0], &[3, 11], &[4], &[1, 0]] {
         let mut bytes = vec![0, 0, 0, body.len() as u8];
         bytes.extend(body);
         assert!(read_answer(&mut &bytes[..]).is_err(), "{body:?}");

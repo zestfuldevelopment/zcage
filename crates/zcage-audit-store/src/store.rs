@@ -92,13 +92,23 @@ impl Store {
     /// read first, and nothing is written to one that is not understood
     /// (SEC-CFG-002).
     pub fn open(dir: &Path) -> Result<(Store, Report), Error> {
+        Store::open_with(dir, |_, _| {})
+    }
+
+    /// As [`open`](Store::open), and hands each record to `visit`, with its
+    /// sender, in the order of the log. What it was given counts only if the
+    /// store opens.
+    pub fn open_with(
+        dir: &Path,
+        mut visit: impl FnMut(u32, &[u8]),
+    ) -> Result<(Store, Report), Error> {
         scan::identity(dir)?;
         let lock = File::open(dir.join(FORMAT_FILE))?;
         lock.try_lock().map_err(|e| match e {
             TryLockError::WouldBlock => Error::InUse,
             TryLockError::Error(e) => e.into(),
         })?;
-        let scanned = scan::scan(dir)?;
+        let scanned = scan::scan_with(dir, &mut visit)?;
         let report = check::report(&scanned);
         let Scanned {
             store: id,

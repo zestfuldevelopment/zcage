@@ -20,6 +20,9 @@ use zcage_protocol::message::{
     Command, Holder, Label, Rights, VERSION, read_greeting, write_greeting,
 };
 
+#[path = "service/reads.rs"]
+mod reads;
+
 const ROOT: u32 = 0;
 const USER: u32 = 1001;
 const KEPT: Answer = Answer::Kept;
