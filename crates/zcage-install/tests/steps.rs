@@ -566,12 +566,12 @@ impl System for Machine {
     }
 
     fn start(&self, units: &[&str]) -> io::Result<()> {
-        assert!(!units.contains(&"zcage-helper@.service"));
+        assert!(!units.iter().any(|unit| unit.contains('@')));
         self.set("active", &units.join("\n"));
         let record = Record::parse(&fs::read(self.at(BEGUN))?).map_err(io::Error::other)?;
         for &(path, kind, owner, mode, _) in ENTRIES.iter().filter(|l| l.0.starts_with("/run/")) {
             self.before();
-            if path == "/run/zcage/helper.sock" && self.read("fails") == "a socket" {
+            if path == "/run/zcage/audit/launcher.sock" && self.read("fails") == "a socket" {
                 continue;
             }
             if path.ends_with("helper.sock") {

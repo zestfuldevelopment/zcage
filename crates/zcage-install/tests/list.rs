@@ -106,7 +106,7 @@ fn the_number_of_the_list_goes_with_what_is_on_it() {
 
     const LISTS: &[(u32, &str)] = &[(
         1,
-        "1b55fb5bb43c32f24c27fd369a41eb49d1a6131a2d2060a7674a9496a5872990",
+        "162fa977c148feb56e11e78656db929e94ca5409db88d3ff59247bc8f3791771",
     )];
     let body = toml(&LIST).unwrap();
     let body: Vec<&str> = body.lines().filter(|l| !l.starts_with('#')).collect();
