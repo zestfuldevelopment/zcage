@@ -1,11 +1,12 @@
 //! SEC-AUD-004 and SEC-AUD-005: a user's questions of the collector and its
 //! replies, and what is refused of each.
 
-use zcage_protocol::message::Unread;
 use zcage_protocol::message::audit::{
-    Answer, Checked, Found, LISTED_MAX, Listed, Sent, Standing, State, Why, encode_check,
-    encode_checked, encode_question, encode_reply, read, read_checked, read_reply, read_sent,
+    Answer, Argument, Checked, Content, Found, LISTED_MAX, Listed, Sent, Standing, State, Why,
+    encode_check, encode_checked, encode_question, encode_read, encode_reply, encode_shown, read,
+    read_checked, read_reply, read_sent, read_shown,
 };
+use zcage_protocol::message::{ARGUMENTS_MAX, MESSAGE_MAX, Unread};
 
 /// The message with `body`, and a length that fits it.
 fn framed(body: &[u8]) -> Vec<u8> {
@@ -26,15 +27,21 @@ fn a_question_is_read_as_it_was_sent_and_holds_nothing_more() {
     assert_eq!(sent, Sent::Result(id));
     let check = encode_check();
     assert_eq!(read_sent(&mut check.as_slice()).unwrap(), Sent::Check);
-    // Whoever reads records only takes neither.
+    let command = encode_read(id);
+    let sent = read_sent(&mut command.as_slice()).unwrap();
+    assert_eq!(sent, Sent::Read(id));
+    // Whoever reads records only takes none of them.
     refused(read(&mut result.as_slice()));
     refused(read(&mut check.as_slice()));
-    for question in [&result[4..], &check[4..]] {
+    refused(read(&mut command.as_slice()));
+    for question in [&result[4..], &check[4..], &command[4..]] {
         let longer = framed(&[question, &[0]].concat());
         refused(read_sent(&mut longer.as_slice()));
     }
-    let shorter = framed(&result[4..result.len() - 1]);
-    refused(read_sent(&mut shorter.as_slice()));
+    for question in [&result, &command] {
+        let shorter = framed(&question[4..question.len() - 1]);
+        refused(read_sent(&mut shorter.as_slice()));
+    }
 }
 
 fn one(state: State) -> Listed {
@@ -142,4 +149,86 @@ fn a_reply_that_this_would_not_write_is_refused() {
     refused(read_reply(&mut framed(&check).as_slice()));
     let kept = zcage_protocol::message::audit::encode_answer(Answer::Kept);
     refused(read_reply(&mut kept.as_slice()));
+}
+
+fn given(text: &str) -> Argument {
+    Argument::Given(text.to_owned())
+}
+
+/// SEC-AUD-006: what a read gives arrives as it was said, and a command that
+/// could not arrive is said to be unavailable.
+#[test]
+fn a_command_that_was_read_arrives_as_it_is_or_not_at_all() {
+    let shown = |content: &Content| {
+        let bytes = encode_shown(Ok(content));
+        read_shown(&mut bytes.as_slice()).unwrap().unwrap()
+    };
+    let command = vec![
+        given("/bin/echo"),
+        Argument::Withheld,
+        given(""),
+        given("é\n"),
+    ];
+    for content in [
+        Content::Given(command.clone()),
+        Content::Expired,
+        Content::Unavailable,
+        Content::NothingRecorded,
+    ] {
+        assert_eq!(shown(&content), content);
+    }
+    // The longest that fits, and the most arguments.
+    let long = |length: usize| Content::Given(vec![given(&"a".repeat(length))]);
+    let fits = MESSAGE_MAX - 7;
+    assert_eq!(shown(&long(fits)), long(fits));
+    let most = Content::Given(vec![Argument::Withheld; ARGUMENTS_MAX]);
+    assert_eq!(shown(&most), most);
+    for content in [
+        long(fits + 1),
+        long(1 << 17),
+        Content::Given(vec![Argument::Withheld; ARGUMENTS_MAX + 1]),
+        Content::Given(Vec::new()),
+    ] {
+        assert_eq!(shown(&content), Content::Unavailable);
+    }
+    for why in [Why::NoResult, Why::NotKept, Why::Root] {
+        let bytes = encode_shown(Err(why));
+        assert_eq!(read_shown(&mut bytes.as_slice()).unwrap(), Err(why));
+    }
+
+    let body = encode_shown(Ok(&Content::Given(command)))[4..].to_vec();
+    let expired = encode_shown(Ok(&Content::Expired))[4..].to_vec();
+    // No such code, no argument, more than a command has, and more or less than
+    // the message says.
+    let changed = |at: usize, to: u8| {
+        let mut changed = body.clone();
+        changed[at] = to;
+        changed
+    };
+    for wrong in [
+        changed(1, 5),
+        vec![body[0], 1, 0, 0],
+        changed(3, ARGUMENTS_MAX as u8 + 1),
+        changed(3, 3),
+        changed(3, 5),
+        [
+            &body[..2],
+            &[0, ARGUMENTS_MAX as u8 + 1],
+            &[1; ARGUMENTS_MAX + 1],
+        ]
+        .concat(),
+        [&body[..], &[0]].concat(),
+        body[..body.len() - 1].to_vec(),
+        [&expired[..], &[0]].concat(),
+    ] {
+        refused(read_shown(&mut framed(&wrong).as_slice()));
+    }
+    // It is no other reply, and no other reply is it.
+    refused(read_reply(&mut framed(&body).as_slice()));
+    refused(read_checked(&mut framed(&body).as_slice()));
+    let found = Found {
+        standing: Standing::Decided,
+        session: State::Complete,
+    };
+    refused(read_shown(&mut encode_reply(Ok(found)).as_slice()));
 }

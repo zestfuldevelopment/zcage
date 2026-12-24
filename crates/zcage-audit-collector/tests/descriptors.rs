@@ -34,7 +34,11 @@ fn an_ended_connection_holds_no_descriptor() {
     let host = Label::new("host-fixture").unwrap();
     let running = start(
         &folder.join("s"),
-        Evidence::at(&folder.join("ev"), &folder.join("keys")),
+        Evidence::at(
+            &folder.join("ev"),
+            &folder.join("keys"),
+            &folder.join("audit.json"),
+        ),
         sockets,
         host,
         user_of,

@@ -3,11 +3,14 @@
 #![forbid(unsafe_code)]
 
 mod arguments;
+mod audit;
 mod settings;
 mod words;
 
+pub use audit::{Around, SOCKET, Stream};
 use std::ffi::OsString;
 use zcage_authorize::{Store, Unusable};
+pub use zcage_display::Style;
 
 /// What a command says, and the exit status of the program: 0 if it did what it was
 /// asked for, 1 if a launch like this would be refused, and 2 for wrong arguments.
@@ -20,10 +23,16 @@ pub struct Said {
 
 /// Runs the command that `arguments` name, without the program's own name. `load` gives
 /// the owner's stores. Outside of tests that can only be [`Store::load`], because
-/// nothing else makes a [`Store`].
-pub fn run(arguments: &[OsString], load: &dyn Fn() -> Result<Store, Unusable>) -> Said {
+/// nothing else makes a [`Store`]. `around` is what a question to the audit collector
+/// takes.
+pub fn run(
+    arguments: &[OsString],
+    load: &dyn Fn() -> Result<Store, Unusable>,
+    around: &Around,
+) -> Said {
     match arguments::read(arguments) {
-        Ok(Some(wanted)) => settings::run(&wanted, load),
+        Ok(Some(arguments::Command::Settings(wanted))) => settings::run(&wanted, load),
+        Ok(Some(arguments::Command::AuditRead(wanted))) => audit::run(&wanted, around),
         Ok(None) => Said {
             out: arguments::USAGE.to_owned(),
             err: String::new(),

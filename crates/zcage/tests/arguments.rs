@@ -6,16 +6,25 @@ use std::ffi::OsString;
 use std::process::Command;
 use zcage_authorize::{Fault, Unusable};
 
+fn no_collector() -> zcage::Around<'static> {
+    zcage::Around {
+        connect: &|| Err(std::io::Error::other("no collector in this test")),
+        columns: 80,
+        style: zcage::Style::Plain,
+    }
+}
+
 fn run(arguments: &[&str]) -> (zcage::Said, bool) {
     let asked = Cell::new(false);
     let arguments: Vec<OsString> = arguments.iter().map(OsString::from).collect();
-    let said = zcage::run(&arguments, &|| {
+    let load = || {
         asked.set(true);
         Err(Unusable {
             path: "/made/up".into(),
             why: Fault::Missing,
         })
-    });
+    };
+    let said = zcage::run(&arguments, &load, &no_collector());
     (said, asked.get())
 }
 

@@ -476,7 +476,9 @@ dependencies = [
  "rustix",
  "serde_json",
  "zcage-authorize",
+ "zcage-display",
  "zcage-launcher",
+ "zcage-protocol",
 ]
 
 [[package]]
