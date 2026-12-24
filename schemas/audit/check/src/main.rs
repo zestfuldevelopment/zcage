@@ -330,6 +330,10 @@ fn check_decision(record: &Value, faults: &mut Vec<Fault>) {
     let unknown = requested
         .union(&to_delegate)
         .any(|right| !defined.contains(right));
+    // Under any vocabulary, a right that is unknown was asked for.
+    if reason == "right_unknown" {
+        require(!requested.is_empty() || !to_delegate.is_empty(), "reason");
+    }
     // What a later vocabulary defines is not known here.
     if body["rights_vocabulary"]["value"] == 1 {
         match reason {
@@ -519,9 +523,14 @@ fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
             // Free text is the exception: any string can be an argument, claim, destination or requested right.
             if path.ends_with("/data") {
                 set(path, "\0".into());
-            } else if !["/claimed_identity/", "/destination/", "/requested"]
-                .iter()
-                .any(|f| path.contains(f))
+            } else if ![
+                "/claimed_identity/",
+                "/destination/",
+                "/requested/value/",
+                "/requested_delegable/value/",
+            ]
+            .iter()
+            .any(|f| path.contains(f))
             {
                 set(path, "Not a listed value!".into());
             }
