@@ -1,0 +1,52 @@
+{
+  "body": {
+    "content": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "given"
+    },
+    "decision": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "allowed"
+    },
+    "operation": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "read"
+    },
+    "requester": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "id": "uid-1001",
+        "kind": "service"
+      }
+    },
+    "target": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "object": "00000000000000000000000000000702",
+        "request_id": "00000000-0000-0000-0000-000000000100",
+        "store": "00000000000000000000000000000701"
+      }
+    }
+  },
+  "event_id": "00000000-0000-0000-0000-000000000124",
+  "event_time": "2026-01-01T00:00:43.250000000Z",
+  "event_type": "audit.read",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-01T00:00:43.250000000Z",
+    "log_position": 53
+  },
+  "phase": "standalone",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000800",
+    "id": "zcage-collector",
+    "role": "collector",
+    "sequence": 4
+  },
+  "schema_version": "zcage.audit/v1"
+}

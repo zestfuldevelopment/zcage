@@ -19,7 +19,7 @@ const MAX_COUNT: u64 = (1 << 53) - 1;
 /// The user that the helper runs as.
 const HELPER: u32 = 0;
 /// The version of every record and of evidence.
-const SCHEMA_VERSION: &str = "zcage.audit/v1";
+pub(crate) const SCHEMA_VERSION: &str = "zcage.audit/v1";
 
 /// The socket that a message came in on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,6 +337,21 @@ fn caller_statements(correlation: Correlation) -> Value {
 
 /// One event of the collector's own session. No message makes these, so no
 /// producer can claim the role.
+/// What came of a user's read of a command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// The collector has nothing of the asker's under the request ID.
+    Denied,
+    /// The command was given, from this evidence.
+    Given {
+        store: u128,
+        object: u128,
+    },
+    Expired,
+    Unavailable,
+    NothingRecorded,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Own {
     pub event_id: u128,
@@ -362,12 +377,43 @@ impl Own {
     /// `user` asked for the result of a request and was told that there is
     /// none. It says the same of a request that is another user's.
     pub fn read_refused(&self, user: u32, request: u128) -> Value {
+        let target = json!({ "request_id": uuid(request) });
+        let content = absent("not_applicable");
+        self.access(user, "result", target, "denied", content)
+    }
+
+    /// `user` asked for the command of a request, and `what` is what came of it.
+    pub fn read(&self, user: u32, request: u128, what: Shown) -> Value {
+        let mut target = json!({ "request_id": uuid(request) });
+        let allowed = |content| ("allowed", seen(content));
+        let (decision, content) = match what {
+            Shown::Denied => ("denied", absent("not_applicable")),
+            Shown::Given { store, object } => {
+                target["store"] = id(store).into();
+                target["object"] = id(object).into();
+                allowed("given")
+            }
+            Shown::Expired => allowed("expired"),
+            Shown::Unavailable => allowed("unavailable"),
+            Shown::NothingRecorded => allowed("nothing_recorded"),
+        };
+        self.access(user, "read", target, decision, content)
+    }
+
+    fn access(
+        &self,
+        user: u32,
+        operation: &str,
+        target: Value,
+        decision: &str,
+        content: Value,
+    ) -> Value {
         let body = json!({
             "requester": seen(json!({ "kind": "service", "id": format!("uid-{user}") })),
-            "operation": seen("result"),
-            "target": seen(json!({ "request_id": uuid(request) })),
-            "decision": seen("denied"),
-            "content": absent("not_applicable"),
+            "operation": seen(operation),
+            "target": seen(target),
+            "decision": seen(decision),
+            "content": content,
         });
         self.envelope().around("audit.read", "standalone", body)
     }
@@ -644,7 +690,7 @@ fn digest(sha256: &[u8; 32]) -> String {
 }
 
 /// UTC with nanoseconds. The date is Howard Hinnant's `civil_from_days`.
-fn utc(since_1970: Duration) -> String {
+pub(crate) fn utc(since_1970: Duration) -> String {
     let seconds = since_1970.as_secs();
     let days = seconds / 86_400 + 719_468;
     let (era, day) = (days / 146_097, days % 146_097);

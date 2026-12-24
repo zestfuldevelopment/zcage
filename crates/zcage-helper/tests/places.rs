@@ -18,6 +18,7 @@ use zcage_helper::launch_file::Name;
 use zcage_helper::order::CAPS;
 use zcage_helper::places::{Held, OF_ONE, Places, SLOTS, Shares, needs};
 use zcage_protocol::message::{Limits, Reason};
+use zcage_protocol::setting;
 
 const MIB: u64 = 1 << 20;
 const GIB: u64 = 1 << 30;
@@ -49,6 +50,30 @@ fn name(user: u32, request_id: u128) -> Name {
 
 fn soon() -> Instant {
     Instant::now() + Duration::from_secs(20)
+}
+
+/// SEC-CFG-002: the settings of the machine give the same parts as the page.
+#[test]
+fn the_settings_say_how_much_there_is() {
+    let normal = setting::Limits::NORMAL;
+    assert_eq!(Shares::of(&normal, 3, 16 * GIB, 4096), shares(3));
+    let own = setting::Limits {
+        launches: 5,
+        memory_bytes: Some(3 * GIB),
+        ..normal
+    };
+    let of = |own: &setting::Limits, page| Shares::of(own, 2, 16 * GIB, page);
+    assert_eq!(
+        (of(&own, 4096).launches, of(&own, 4096).memory),
+        (5, 3 * GIB)
+    );
+    assert_eq!(of(&own, 65536).largest, needs(&CAPS, 65536));
+    // Never more than the machine has, whatever the setting says.
+    let more = setting::Limits {
+        memory_bytes: Some(17 * GIB),
+        ..normal
+    };
+    assert_eq!(of(&more, 4096).memory, 16 * GIB);
 }
 
 /// The numbers of the design's page.

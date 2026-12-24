@@ -236,7 +236,9 @@ fn an_argument_that_looks_like_a_credential_never_reaches_the_collector() {
         user: USER,
     };
     let folders = [launch.ground.0.join("ev"), launch.ground.0.join("keys")];
-    let kept = Evidence::at(&folders[0], &folders[1]).read(&bound).unwrap();
+    let kept = Evidence::at(&folders[0], &folders[1], Path::new("none"))
+        .read(&bound)
+        .unwrap();
     assert!(!String::from_utf8_lossy(&kept).contains("made-up-value"));
     let kept: Value = serde_json::from_slice(&kept).unwrap();
     let vector = &kept["arguments"]["value"]["vector"];

@@ -35,6 +35,14 @@ fn read(at: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// How many bytes of memory the kernel has. `proc` is where it shows itself.
+pub fn memory(proc: &Path) -> Option<u64> {
+    let text = read(&proc.join("meminfo")).ok()??;
+    let line = text.lines().find_map(|l| l.strip_prefix("MemTotal:"))?;
+    let kib: u64 = line.trim().strip_suffix(" kB")?.parse().ok()?;
+    kib.checked_mul(1024)
+}
+
 /// Each kind of namespace that a sandbox gets and the kernel has, with how many of it the
 /// machine allows. `proc` is where the kernel shows itself.
 pub fn namespaces(proc: &Path) -> Option<Vec<(String, u64)>> {
