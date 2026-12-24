@@ -60,6 +60,8 @@ pub struct Machine {
     /// Holds the callers' folders.
     pub base: PathBuf,
     pub out: PathBuf,
+    /// Changes in how the helper asks for the status (`task::Trial`).
+    pub trial: Vec<&'static str>,
     count: u32,
 }
 
@@ -94,10 +96,21 @@ impl Machine {
         let machine = Machine {
             base,
             out,
+            trial: Vec::new(),
             count: 0,
         };
         machine.root(["install", "-d", "-m", "0755", MEETING])?;
         Ok(machine)
+    }
+
+    /// The same machine, for commands as root while a launch runs.
+    pub fn another(&self) -> Machine {
+        Machine {
+            base: self.base.clone(),
+            out: self.out.clone(),
+            trial: Vec::new(),
+            count: 0,
+        }
     }
 
     /// A command that will run as root. It is written down first.
@@ -151,6 +164,7 @@ impl Machine {
         let actions = format!("GITHUB_ACTIONS={actions}");
         let mut words = before.to_vec();
         words.extend(["env", "-i", &hosted, &actions, HELPER, &socket]);
+        words.extend(&self.trial);
         let mut command = self.as_root(words)?;
         let file = at("the helper's log", File::create(&log))?;
         command

@@ -13,6 +13,12 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  # `short-tasks.yml` counts lost exit statuses with the same steps.
+  workflow_call:
+    inputs:
+      short_tasks:
+        type: number
+        required: true
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ jobs:
   sandbox:
     name: sandbox (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ inputs.short_tasks && 120 || 30 }}
     strategy:
       # Each CPU reports its own result.
       fail-fast: false
@@ -132,10 +138,20 @@ jobs:
       # those commands is part of the evidence. A case that is listed and did not
       # run fails the job, and so does one that ran and is not listed.
       - name: Run the cases
+        if: ${{ !inputs.short_tasks }}
         run: |
           timeout --kill-after=30 1200 target/debug/zcage-sandbox-tests \
             "$WORK/plain/debug" schemas/audit/check/target/debug/zcage-audit-check \
             "$EVIDENCE/cases"
+
+      # The same rules. One status that is lost or wrong fails the job.
+      - name: Count lost exit statuses of short tasks
+        if: ${{ inputs.short_tasks }}
+        env:
+          SHORT_TASKS: ${{ inputs.short_tasks }}
+        run: |
+          timeout --kill-after=30 6000 target/debug/zcage-sandbox-tests \
+            short-tasks "$SHORT_TASKS" "$EVIDENCE/cases"
 
       # They name files of other programs on the machine. The lines about the
       # task's files and about the two controls are kept, in trace-*.txt.

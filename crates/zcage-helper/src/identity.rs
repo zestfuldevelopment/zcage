@@ -4,7 +4,7 @@ use crate::spec::Ids;
 use std::fs;
 
 /// The host user of gVisor's own kernel, the Sentry. All tasks share it.
-const SENTRY: u32 = 65534;
+pub const SENTRY: u32 = 65534;
 
 /// Whether `status`, the text of `/proc/<pid>/status`, shows a process of the
 /// sandbox as planned: one user throughout, that user's own group, and no other.
@@ -67,6 +67,8 @@ pub enum Seen {
     Planned,
     /// The users are right, but one has not given up what it has to.
     NotReady,
+    /// As `NotReady`, and one of them is a zombie with other threads.
+    Zombie,
     /// This does not get better by waiting.
     Wrong,
 }
@@ -110,7 +112,7 @@ fn judge(
         }
     }
     match servers > 0 && sentries == 1 {
-        _ if zombie => Seen::NotReady,
+        _ if zombie => Seen::Zombie,
         false => Seen::Wrong,
         true if all_ready => Seen::Planned,
         true => Seen::NotReady,
@@ -217,9 +219,9 @@ mod tests {
         let beside = process(SENTRY, 6, FIRST, 0, 0);
         let zombie = |p: &String| p.replace("S (sleeping)", "Z (zombie)");
         assert_eq!(judged(&[&last, &sentry, &beside]), Seen::Planned);
-        assert_eq!(judged(&[&last, &zombie(&sentry), &beside]), Seen::NotReady);
-        assert_eq!(judged(&[&zombie(&last), &sentry, &beside]), Seen::NotReady);
-        assert_eq!(judged(&[&last, &sentry, &zombie(&beside)]), Seen::NotReady);
+        assert_eq!(judged(&[&last, &zombie(&sentry), &beside]), Seen::Zombie);
+        assert_eq!(judged(&[&zombie(&last), &sentry, &beside]), Seen::Zombie);
+        assert_eq!(judged(&[&last, &sentry, &zombie(&beside)]), Seen::Zombie);
         // Without one, a missing process does not come back.
         assert_eq!(judged(&[&last, &beside]), Seen::Wrong);
         // It excuses no wrong user, not even its own.

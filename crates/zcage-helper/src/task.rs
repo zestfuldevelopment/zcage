@@ -9,6 +9,7 @@
 use crate::channel::Channel;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
+use crate::question::{Answer, Question, Status};
 use crate::records::{Outcome, Producer, Records, Stamp, append};
 use crate::runsc::{Runsc, Streams};
 use crate::spec::{self, Ids, Place};
@@ -40,6 +41,9 @@ const TASKS: u32 = 10_000;
 /// How long the copies may take, and each step of `runsc`.
 const COPY_WITHIN: Duration = Duration::from_secs(60);
 const STEP_WITHIN: Duration = Duration::from_secs(60);
+/// How long a sandbox has to end by itself after its task. Less than the 15
+/// seconds that the Sentry waits for an open connection.
+const GONE_WITHIN: Duration = Duration::from_secs(5);
 
 /// Prints what the helper did. The caller of the helper sees it, never the
 /// workload or the launcher.
@@ -109,6 +113,20 @@ fn now_ms() -> Result<u64, Reason> {
     Ok(u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// What a test changes, to see when a status gets lost. The default changes
+/// nothing. **This has to go before the helper is more than a test build.**
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Trial {
+    /// Asks with `runsc wait`, and holds no connection.
+    pub old_way: bool,
+    /// How long the helper waits between the start and its question.
+    pub late: Duration,
+    /// Takes `runsc start` as failed, although it has started the task.
+    pub start_fails: bool,
+    /// Never closes the connection to the Sentry.
+    pub keep_open: bool,
+}
+
 /// Everything that one launch made, noted before it is used.
 struct Task {
     id: String,
@@ -124,6 +142,7 @@ struct Task {
     sandbox: Group,
     mounted: bool,
     created: bool,
+    trial: Trial,
 }
 
 /// The records of this launch, and whether an intent is still open.
@@ -153,7 +172,7 @@ impl Audit<'_> {
 
 /// Serves one launcher and removes everything. `Err` means that something may be
 /// left on this machine.
-pub fn serve(mut channel: Channel) -> io::Result<()> {
+pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     let caller = channel.caller()?;
     let launch = match channel.ask() {
         Ok(Ask::Launch(launch)) => launch,
@@ -169,6 +188,8 @@ pub fn serve(mut channel: Channel) -> io::Result<()> {
             return channel.reply(Reply::Refused(reason), &[]);
         }
     };
+
+    task.trial = trial;
 
     let mut audit = None;
     let result = task
@@ -213,6 +234,7 @@ fn reply_for(outcome: Outcome) -> Reply {
     Reply::Ended(match outcome {
         Outcome::NotStarted => return Reply::Refused(Reason::HostFailure),
         Outcome::Exited { code, .. } => Ending::Exited(code),
+        Outcome::Signalled { signal, .. } => Ending::Signalled(signal),
         Outcome::TimeLimit { .. } => Ending::TimeLimit,
         Outcome::Unknown { .. } => Ending::Unknown,
         Outcome::Unresolved { .. } => Ending::Unresolved,
@@ -223,7 +245,9 @@ fn reply_for(outcome: Outcome) -> Reply {
 fn unresolved(outcome: Outcome) -> Outcome {
     let (started, cancellation) = match outcome {
         Outcome::NotStarted => return outcome,
-        Outcome::Exited { started, .. } | Outcome::Unknown { started, .. } => (started, None),
+        Outcome::Exited { started, .. }
+        | Outcome::Signalled { started, .. }
+        | Outcome::Unknown { started, .. } => (started, None),
         Outcome::TimeLimit {
             started,
             cancellation,
@@ -306,6 +330,7 @@ impl Task {
                         id,
                         mounted: false,
                         created: false,
+                        trial: Trial::default(),
                     });
                 }
             }
@@ -551,6 +576,7 @@ impl Task {
     /// what they have to. Nothing starts until they have (GV22).
     fn wait_until_ready(&self) -> Result<(), Reason> {
         let since = Instant::now();
+        let (mut again, mut zombies) = (0, 0);
         loop {
             let late = since.elapsed() >= STEP_WITHIN;
             let processes = self.sandbox.processes().map_err(host("the processes"))?;
@@ -558,7 +584,10 @@ impl Task {
             let seen = identity::look(&processes, self.ids, |process, status| {
                 facts.push(format!("{process} {}", shown(status)));
             });
-            if seen == Seen::NotReady && !late {
+            let wait = matches!(seen, Seen::NotReady | Seen::Zombie);
+            if wait && !late {
+                again += 1;
+                zombies += u32::from(seen == Seen::Zombie);
                 sleep(Duration::from_millis(5));
                 continue;
             }
@@ -566,9 +595,13 @@ impl Task {
                 note("process", fact);
             }
             note("ready after", format!("{:?}: {seen:?}", since.elapsed()));
+            if again > 0 {
+                let text = format!("{again} times, {zombies} of them for a zombie");
+                note("looked again", text);
+            }
             return match seen {
                 Seen::Planned => Ok(()),
-                Seen::NotReady | Seen::Wrong => Err(Reason::IdentityDiffers),
+                Seen::NotReady | Seen::Zombie | Seen::Wrong => Err(Reason::IdentityDiffers),
             };
         }
     }
@@ -582,6 +615,17 @@ impl Task {
         audit: &mut Audit,
         intent: u128,
     ) -> Result<Outcome, Reason> {
+        // Before the task can run, so that the Sentry cannot end unasked (GV12).
+        let socket = self.runsc().control_socket(&self.id);
+        let within = Instant::now() + STEP_WITHIN;
+        let mut question = match self.trial.old_way {
+            true => None,
+            false => Some(Question::open(&socket, &self.id, within).map_err(|e| {
+                note("the Sentry was not asked", e);
+                Reason::SandboxFailed
+            })?),
+        };
+
         let handles = [output.as_fd(), errors.as_fd()];
         channel
             .reply(Reply::Ready, &handles)
@@ -597,41 +641,82 @@ impl Task {
         let started = now().map_err(host("the time"))?;
         let begin = Instant::now();
         let deadline = begin + Duration::from_millis(launch.limits.wall_ms.into());
+        // From here on the workload may have run, so nothing is "refused". The
+        // question is asked even if the start failed, because it may have ended.
+        let start = step(self.runsc().start(&self.id), deadline, "runsc start");
+        let done = matches!(start, Some((true, _))) && !self.trial.start_fails;
+        note("start", if done { "done" } else { "failed" });
+        sleep(self.trial.late);
+        let answer = match &mut question {
+            Some(question) => question.status(deadline),
+            None => self.wait(deadline),
+        };
         // By the steady clock, so that setting the other one changes nothing.
-        let ended = || started + begin.elapsed();
-        let unknown = || Outcome::Unknown {
-            started,
-            ended: ended(),
-        };
-        // From here on the workload may have run, so nothing is "refused".
-        let Some((true, _)) = step(self.runsc().start(&self.id), deadline, "runsc start") else {
-            return Ok(unknown());
-        };
-        note("start", "done");
-        let answer = step(self.runsc().wait(&self.id), deadline, "runsc wait");
-        if answer.is_none() && Instant::now() >= deadline {
-            let stamp = audit.stamp();
-            let cancellation = stamp.and_then(|stamp| {
-                let record = audit.records.time_limit(stamp, intent);
-                audit.keep(&record)?;
-                Ok(stamp.event_id)
-            });
-            // It is ended even if the record could not be kept.
-            if let Err(e) = self.sandbox.end_all() {
-                note("the sandbox was not ended", e);
-            }
-            return Ok(Outcome::TimeLimit {
-                started,
-                ended: ended(),
-                cancellation: cancellation.ok(),
-            });
+        let ended = started + begin.elapsed();
+        note("answer", format!("{answer:?} after {:?}", begin.elapsed()));
+        if self.trial.keep_open {
+            std::mem::forget(question.take());
         }
-        let code = answer.and_then(|(ok, text)| exit_code(&self.id, &text).filter(|_| ok));
-        Ok(code.map_or_else(unknown, |code| Outcome::Exited {
-            started,
-            ended: ended(),
-            code,
-        }))
+        // The Sentry waits for this before it ends.
+        drop(question);
+        let status = match answer {
+            Answer::Status(status) => status,
+            Answer::Unknown(_) => return Ok(Outcome::Unknown { started, ended }),
+            Answer::TooLate => {
+                let stamp = audit.stamp();
+                let cancellation = stamp.and_then(|stamp| {
+                    let record = audit.records.time_limit(stamp, intent);
+                    audit.keep(&record)?;
+                    Ok(stamp.event_id)
+                });
+                // It is ended even if the record could not be kept.
+                if let Err(e) = self.sandbox.end_all() {
+                    note("the sandbox was not ended", e);
+                }
+                return Ok(Outcome::TimeLimit {
+                    started,
+                    ended: started + begin.elapsed(),
+                    cancellation: cancellation.ok(),
+                });
+            }
+        };
+        // `clean` ends what is still there.
+        let since = Instant::now();
+        let gone = self.sandbox.empties(GONE_WITHIN);
+        let gone = if matches!(gone, Ok(true)) {
+            "gone"
+        } else {
+            "still there"
+        };
+        note("the sandbox", format!("{gone} after {:?}", since.elapsed()));
+        Ok(match status {
+            Status::Exited(code) => Outcome::Exited {
+                started,
+                ended,
+                code,
+            },
+            Status::Signalled {
+                signal,
+                core_dumped,
+            } => Outcome::Signalled {
+                started,
+                ended,
+                signal,
+                core_dumped,
+            },
+        })
+    }
+
+    /// As it was before the connection: `runsc wait` asks on one of its own. It
+    /// says 128 and the number for a signal.
+    fn wait(&self, deadline: Instant) -> Answer {
+        let said = step(self.runsc().wait(&self.id), deadline, "runsc wait");
+        let code = said.and_then(|(ok, text)| exit_code(&self.id, &text).filter(|_| ok));
+        match code {
+            Some(code) => Answer::Status(Status::Exited(code)),
+            None if Instant::now() >= deadline => Answer::TooLate,
+            None => Answer::Unknown("runsc wait failed".to_owned()),
+        }
     }
 
     /// Step 14: ends and removes everything, in the opposite order. It goes on
@@ -940,9 +1025,16 @@ mod tests {
             ended,
             code: 0,
         };
+        let signalled = Outcome::Signalled {
+            started,
+            ended,
+            signal: 9,
+            core_dumped: false,
+        };
         let unknown = Outcome::Unknown { started, ended };
         for (outcome, before) in [
             (exited, Ending::Exited(0)),
+            (signalled, Ending::Signalled(9)),
             (time_limit, Ending::TimeLimit),
             (unknown, Ending::Unknown),
         ] {

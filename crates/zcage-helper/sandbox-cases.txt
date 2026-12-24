@@ -5,6 +5,25 @@
 # did. An unknown exit status, a time-out or a crash is never a pass. A `deny`
 # case passes only if the refusal has the named reason and nothing started.
 
+# Whether the status of a task that ends at once survives, if the helper asks late
+# on purpose (SEC-PLAT-006). The Sentry answers for 15 seconds after the end.
+status.old-way-loses-it     `unknown`, 5 times of 5: `runsc wait` 1 second after the start
+status.kept-at-once         7, 5 times of 5: asked on the open connection right after the start
+status.kept-after-1s        7, 5 times of 5: the same, 1 second later
+status.kept-after-10s       7: the same, 10 seconds later
+status.too-late-is-unknown  `unknown`: the same, 20 seconds later
+# The launcher is told the same as the record says. No other way of losing a status
+# gives a success either.
+status.exact                0, 1, 2, 7, 128, 137, 139 and 255 of tasks that end at once
+status.signal               Signal 6 of a task that calls `abort`, and no exit code
+status.start-fails          7. **Simulated:** `runsc start` really worked, and the helper then takes it as failed
+status.connection-left-open 7, and the sandbox is ended although the connection is never closed
+status.others-still-run     7, although a process that the task started still runs. The sandbox ends by itself
+status.after-the-limit      Time limit: the task ended with 0 in time, and was asked after its limit
+status.sentry-killed-before `unknown`: the task ended with 0, and the Sentry is killed before the question
+status.sentry-killed-while-asked `unknown`: the Sentry is killed while it is asked
+status.many                 20 of 20 tasks that end at once with different statuses, half with all processors busy
+
 # What the workload can do (SEC-ISO-001, SEC-FS-001, SEC-NET-001, SEC-RES-001)
 run.reads-copies            every input file arrives with its content, and nothing else is in /in
 run.copy-write-refused      no copy can be changed, opened up, renamed or removed, and none added

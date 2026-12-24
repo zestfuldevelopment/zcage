@@ -43,6 +43,13 @@ pub enum Outcome {
         ended: Duration,
         code: u8,
     },
+    /// The sandbox reported that this signal ended it.
+    Signalled {
+        started: Duration,
+        ended: Duration,
+        signal: u8,
+        core_dumped: bool,
+    },
     /// It ran past its time and was ended.
     TimeLimit {
         started: Duration,
@@ -192,6 +199,16 @@ impl<'a> Records<'a> {
                 seen("workload_exit"),
                 unused(),
             ),
+            Outcome::Signalled {
+                signal,
+                core_dumped,
+                ..
+            } => (
+                "terminated",
+                seen(json!({ "kind": "signal", "signal": signal, "core_dumped": core_dumped })),
+                seen("workload_exit"),
+                unused(),
+            ),
             Outcome::TimeLimit { cancellation, .. } => {
                 ("terminated", lost(), seen("cancelled"), link(cancellation))
             }
@@ -206,6 +223,7 @@ impl<'a> Records<'a> {
             Outcome::NotStarted => (unused(), unused(), unused()),
             Outcome::Unresolved { started, .. } => (seen(utc(started)), lost(), lost()),
             Outcome::Exited { started, ended, .. }
+            | Outcome::Signalled { started, ended, .. }
             | Outcome::TimeLimit { started, ended, .. }
             | Outcome::Unknown { started, ended } => {
                 // The clock may have been set back in between.

@@ -1,4 +1,5 @@
-//! `zcage-helper SOCKET`: waits for one launcher on SOCKET, serves it and ends.
+//! `zcage-helper SOCKET [CHANGE...]`: waits for one launcher on SOCKET, serves it
+//! and ends. The tests of the exit status give changes, as in `task::Trial`.
 //!
 //! **Test-only.** It is built only with the feature `test-only`, which no release
 //! build can have, and it runs only on a GitHub-hosted machine.
@@ -27,6 +28,7 @@ mod linux {
     use std::os::unix::net::UnixListener;
     use std::path::Path;
     use std::process::ExitCode;
+    use std::time::Duration;
     use zcage_helper::channel::Channel;
     use zcage_helper::{guard, release, task};
 
@@ -59,9 +61,11 @@ mod linux {
         std::env::set_current_dir("/")?;
 
         let mut arguments = std::env::args_os().skip(1);
-        let (Some(socket), None) = (arguments.next(), arguments.next()) else {
-            return Err(io::Error::other("it takes one argument, the socket"));
-        };
+        let socket = arguments.next();
+        let socket = socket.ok_or_else(|| io::Error::other("it needs a socket"))?;
+        let rest: Option<Vec<String>> = arguments.map(|a| a.into_string().ok()).collect();
+        let trial = trial(&rest.unwrap_or_else(|| vec![String::new()]))
+            .ok_or_else(|| io::Error::other("these arguments mean nothing"))?;
         let socket = Path::new(&socket);
         let folder = socket.parent().unwrap_or(Path::new(""));
         release::only_root_can_replace(folder)
@@ -72,6 +76,20 @@ mod linux {
         fs::set_permissions(socket, Permissions::from_mode(0o666))?;
         let accepted = listener.accept();
         fs::remove_file(socket)?;
-        task::serve(Channel::new(accepted?.0)?)
+        task::serve(Channel::new(accepted?.0)?, trial)
+    }
+
+    fn trial(arguments: &[String]) -> Option<task::Trial> {
+        let mut trial = task::Trial::default();
+        for argument in arguments {
+            match argument.split_once('=') {
+                None if argument == "old-way" => trial.old_way = true,
+                None if argument == "start-fails" => trial.start_fails = true,
+                None if argument == "keep-open" => trial.keep_open = true,
+                Some(("late", n)) => trial.late = Duration::from_secs(n.parse().ok()?),
+                _ => return None,
+            }
+        }
+        Some(trial)
     }
 }

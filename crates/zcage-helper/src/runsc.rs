@@ -20,6 +20,7 @@ const FLAGS: &[&str] = &[
     "--character-device-policy=emulated-only",
     "--sandbox-creation-cpu-policy=1x",  // GV6
     "--sandbox-lifecycle-cpu-policy=1x", // GV6
+    "--control-rpc-stop-timeout=15s",    // GV12
     "--sidecar-release-enforcement-policy=ALWAYS",
 ];
 
@@ -45,6 +46,12 @@ impl Runsc {
     /// with one folder would share it (GV21).
     pub fn state(&self, id: &str) -> PathBuf {
         self.states.join(id)
+    }
+
+    /// Where the Sentry of the task `id` takes questions (`createControlSocket` in
+    /// `runsc/sandbox/sandbox.go`).
+    pub fn control_socket(&self, id: &str) -> PathBuf {
+        self.state(id).join(format!("runsc-{id}.sock"))
     }
 
     /// Makes the sandbox and starts nothing in it.

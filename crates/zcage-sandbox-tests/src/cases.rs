@@ -32,13 +32,13 @@ const LIST: &str = include_str!("../../zcage-helper/sandbox-cases.txt");
 /// asks, so this is far more than the 0.1 seconds that it took.
 const LAST: &str = "wait=10";
 
-struct All {
-    machine: Machine,
+pub struct All {
+    pub machine: Machine,
     ran: Vec<Ran>,
     /// Every launch's records, for the audit check.
     records: Vec<Vec<Value>>,
     /// What was still there after some launch.
-    left: Vec<String>,
+    pub left: Vec<String>,
 }
 
 /// Whether every listed case ran and passed, and no other one ran.
@@ -49,16 +49,26 @@ pub fn run_all() -> Outcome<bool> {
         return Err("this is no GitHub-hosted machine".to_owned());
     }
     let arguments: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
-    let [plain, checker, out] = &arguments[..] else {
-        return Err("it takes three arguments".to_owned());
+    let new = |out: &PathBuf| {
+        Ok::<_, String>(All {
+            machine: Machine::new(out.clone())?,
+            ran: Vec::new(),
+            records: Vec::new(),
+            left: Vec::new(),
+        })
+    };
+    let (plain, checker, out) = match &arguments[..] {
+        [short, count, out] if short == "short-tasks" => {
+            let count = count.to_str().and_then(|c| c.parse().ok());
+            let count = count.filter(|c| (1..=2000).contains(c));
+            return new(out)?.short_tasks(count.ok_or("not a count from 1 to 2000")?);
+        }
+        [plain, checker, out] => (plain, checker, out),
+        _ => return Err("it takes three arguments".to_owned()),
     };
     let listed = parse(LIST)?;
-    let mut all = All {
-        machine: Machine::new(out.clone())?,
-        ran: Vec::new(),
-        records: Vec::new(),
-        left: Vec::new(),
-    };
+    let mut all = new(out)?;
+    all.statuses()?;
     all.workload()?;
     all.host_side()?;
     all.denied()?;
@@ -106,13 +116,13 @@ pub fn run_all() -> Outcome<bool> {
 }
 
 impl All {
-    fn case(&mut self, name: &'static str, observed: Outcome<String>) {
+    pub fn case(&mut self, name: &'static str, observed: Outcome<String>) {
         eprintln!("{name}: {observed:?}");
         self.ran.push(Ran { name, observed });
     }
 
     /// A new folder of the caller's with one file.
-    fn folder(&self, name: &str) -> Outcome<PathBuf> {
+    pub fn folder(&self, name: &str) -> Outcome<PathBuf> {
         let folder = self.machine.base.join(name);
         at("a folder", fs::create_dir(&folder))?;
         at(
@@ -123,13 +133,13 @@ impl All {
     }
 
     /// Launches, keeps the records, and looks at what is left.
-    fn launch(&mut self, asked: &Asked, look: impl FnOnce()) -> Outcome<Launched> {
+    pub fn launch(&mut self, asked: &Asked, look: impl FnOnce()) -> Outcome<Launched> {
         let ran = self.machine.launch(asked, look)?;
         self.after(&ran.records, ran.helper)?;
         Ok(ran)
     }
 
-    fn after(&mut self, records: &[Value], helper: Option<i32>) -> Outcome<()> {
+    pub fn after(&mut self, records: &[Value], helper: Option<i32>) -> Outcome<()> {
         self.records.push(records.to_vec());
         if helper != Some(0) {
             self.left.push(format!("the helper ended with {helper:?}"));
@@ -882,7 +892,7 @@ impl All {
     }
 }
 
-fn outcome(records: &[Value]) -> Option<&Value> {
+pub fn outcome(records: &[Value]) -> Option<&Value> {
     records.iter().find(|r| r["phase"] == "outcome")
 }
 

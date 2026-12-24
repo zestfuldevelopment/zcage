@@ -86,6 +86,7 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
         ("--sandbox-lifecycle-cpu-policy=1x", "GV6"),
         ("--overlay2=none", "GV8"),
         ("--oci-seccomp=true", "GV10"),
+        ("--control-rpc-stop-timeout=15s", "GV12"),
         ("--directfs=false", "GV11"),
         ("--platform=systrap", "GV15"),
         ("--host-uds=none", "GV15"),
@@ -449,6 +450,9 @@ fn gv12_create_start_and_wait_are_separate() {
         *verb = "run".to_owned();
     });
     add_flag("GV12", "--no-root-container");
+    // How long the Sentry still says how the task ended.
+    drop_flag("GV12", "--control-rpc-stop-timeout");
+    add_flag("GV12", "--control-rpc-stop-timeout=0s");
 }
 
 #[test]
