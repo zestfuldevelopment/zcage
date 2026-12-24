@@ -411,6 +411,59 @@ fn the_names_of_limits_and_details_are_the_programs_own() {
 }
 
 /// SEC-AUD-006: what the helper withheld stays withheld, in the schema's form.
+/// The schema takes any name as a reason, so a misspelt one of zcage's own is
+/// found here.
+#[test]
+fn the_reasons_that_are_written_are_the_contracts() {
+    let denials: Vec<&str> = Denial::ALL.iter().map(|why| why.name()).collect();
+    assert_eq!(
+        denials,
+        [
+            "policy_unavailable",
+            "policy_invalid",
+            "time_unavailable",
+            "grant_id_in_use",
+            "resource_unresolved",
+            "parent_unknown",
+            "parent_not_held",
+            "parent_resource_mismatch",
+            "parent_invalid",
+            "parent_terminated",
+            "parent_revoked",
+            "parent_expired",
+            "request_expired",
+            "no_common_rights",
+        ]
+    );
+    let unmet = Vec::new;
+    let refusals = [
+        Refused::InvalidRequest,
+        Refused::PlatformUnsupported { unmet: unmet() },
+        Refused::ProfileUnsupported { unmet: unmet() },
+        Refused::PrerequisiteUnmet {
+            unmet: unmet(),
+            after: None,
+        },
+        Refused::AuditUnavailable { after: None },
+        Refused::InputNotGranted { after: DECIDED },
+        Refused::InputRefused { after: DECIDED },
+        Refused::OrderRefused { after: DECIDED },
+    ];
+    assert_eq!(
+        refusals.map(|reason| reason.name()),
+        [
+            "invalid_request",
+            "platform_unsupported",
+            "profile_unsupported",
+            "prerequisite_unmet",
+            "audit_unavailable",
+            "input_not_granted",
+            "input_refused",
+            "order_refused",
+        ]
+    );
+}
+
 #[test]
 fn a_withheld_argument_keeps_its_place_and_nothing_else() {
     let arguments = ["/probe", "--token", "made-up-value", "kept"].map(String::from);
@@ -984,6 +1037,15 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
         refused(Refusal {
             rules: vec![label("r"); 2],
             ..refusal(Refused::InvalidRequest)
+        }),
+        // No helper was asked about these.
+        refused(Refusal {
+            detail: Some(Reason::OverCap),
+            ..refusal(Refused::InvalidRequest)
+        }),
+        refused(Refusal {
+            detail: Some(Reason::OverCap),
+            ..refusal(Refused::InputNotGranted { after: DECIDED })
         }),
         Event::Intent {
             launch: Launched {

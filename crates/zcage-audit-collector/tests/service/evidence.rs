@@ -283,6 +283,36 @@ fn a_stored_intent_is_never_refused_for_its_evidence() {
     }
 }
 
+/// With two intents under one ID and neither evidence to be opened, each sent
+/// again is still the one that is stored: nothing is added, and it is not said
+/// to be unwritten, also once no grant is held.
+#[test]
+fn each_of_two_stored_intents_is_found_when_neither_evidence_opens() {
+    let folder = Folder::new();
+    let (collector, mut helper) = ready(&folder);
+    let first = message(USER, COMMAND);
+    let second = Said {
+        at: first.at + Duration::from_secs(1),
+        ..message(USER, ANOTHER)
+    };
+    assert_eq!(send(&mut helper, &first), KEPT);
+    assert_eq!(send(&mut helper, &second), Answer::Conflicting);
+    fs::remove_file(key(&folder)).unwrap();
+    for one in [&first, &second] {
+        assert_eq!(send(&mut helper, one), KEPT);
+    }
+    drop(helper);
+    collector.stop();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = started_helper(&collector);
+    for one in [&first, &second] {
+        assert_eq!(send(&mut helper, one), KEPT);
+    }
+    assert_eq!(intents(&folder).len(), 2);
+    drop(helper);
+    collector.stop();
+}
+
 /// The stored evidence opens and holds another command, and there is no key for
 /// new evidence. The record cannot be kept, and the ID is taken.
 #[test]

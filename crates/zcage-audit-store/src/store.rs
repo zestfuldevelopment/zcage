@@ -179,6 +179,16 @@ impl Store {
         self.held.get(&key).is_some_and(|all| all.len() > 1)
     }
 
+    /// Whether this record of `sender`'s is here already, so that
+    /// [`append`](Store::append) would not write it again.
+    pub fn holds(&self, sender: u32, record: &Value) -> bool {
+        let bytes = record.to_string().into_bytes();
+        record::facts(&bytes).is_ok_and(|facts| {
+            let key = (sender, facts.event_id);
+            self.position(&key, &facts.content).is_some()
+        })
+    }
+
     fn position(&self, key: &(u32, String), content: &[u8; 32]) -> Option<u64> {
         let same = self.held.get(key)?.iter().find(|(c, _)| c == content);
         same.map(|&(_, position)| position)

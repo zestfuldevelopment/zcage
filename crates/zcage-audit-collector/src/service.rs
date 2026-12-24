@@ -488,7 +488,14 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         };
         let content = records::evidence(command).to_string();
         let earlier = commands.0.get(&(sender, said.event_id));
-        let member = match earlier.and_then(|all| as_before(&shared.evidence, all, of, &content)) {
+        let is_stored = |member: &Value| {
+            let mut with = record.clone();
+            with["body"]["command"] = member.clone();
+            store.holds(sender, &with)
+        };
+        let before =
+            earlier.and_then(|all| as_before(&shared.evidence, all, of, &content, is_stored));
+        let member = match before {
             Some(member) => member,
             None => {
                 // Nothing is written for an intent that would be refused.
@@ -543,17 +550,19 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
 }
 
 /// The command of an intent that may be stored already, as its record has it: of
-/// the stored one whose evidence holds `content`, or of one whose evidence cannot
-/// be opened, for whatever reason, so that only the rest is compared. `None` for
-/// a command that is none of those stored. `of` is what the evidence is bound to,
-/// but for its ID.
+/// a stored one whose evidence holds `content`, or of one whose evidence cannot
+/// be opened, for whatever reason, so that only the rest is compared. Of those,
+/// the one is taken with which the record `is_stored`. `None` for a command that
+/// is none of those stored. `of` is what the evidence is bound to, but for its
+/// ID.
 fn as_before(
     evidence: &Evidence,
     stored: &[(u32, Value)],
     of: Bound,
     content: &str,
+    is_stored: impl Fn(&Value) -> bool,
 ) -> Option<Value> {
-    let mut unread = None;
+    let (mut same, mut unread) = (None, None);
     for (user, member) in stored {
         // Another user's launch is another intent.
         if *user != of.user {
@@ -565,13 +574,19 @@ fn as_before(
             let bound = Bound { evidence: id, ..of };
             evidence.read(&bound).ok()
         });
-        match held {
-            Some(held) if held == content.as_bytes() => return Some(member.clone()),
-            Some(_) => {}
-            None => unread = Some(member),
+        let opened = held.is_some();
+        if held.is_some_and(|held| held != content.as_bytes()) {
+            continue;
+        }
+        if is_stored(member) {
+            return Some(member.clone());
+        }
+        match opened {
+            true => same = same.or(Some(member)),
+            false => unread = Some(member),
         }
     }
-    unread.cloned()
+    same.or(unread).cloned()
 }
 
 /// The writer, for a question that `socket` may ask of it. A collector that can

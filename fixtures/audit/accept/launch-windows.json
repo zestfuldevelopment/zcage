@@ -130,7 +130,7 @@
     },
     "root_image": {
       "status": "absent",
-      "reason": "not_observed"
+      "reason": "not_applicable"
     },
     "limits": {
       "status": "absent",

@@ -265,7 +265,15 @@ impl Refusal {
                 && unmet.iter().enumerate().all(once)
                 && self.profile.is_some()
         });
-        unmet && are_rules(&self.rules) && (self.policy_revision.is_some() || self.rules.is_empty())
+        // No helper was asked about these.
+        let asked = !matches!(
+            self.reason,
+            Refused::InvalidRequest | Refused::InputNotGranted { .. }
+        );
+        unmet
+            && (asked || self.detail.is_none())
+            && are_rules(&self.rules)
+            && (self.policy_revision.is_some() || self.rules.is_empty())
     }
 }
 

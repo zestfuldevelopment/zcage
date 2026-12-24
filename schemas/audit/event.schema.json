@@ -161,7 +161,7 @@
       "additionalProperties": false
     },
     "right": { "description": "Rights vocabulary 1.", "enum": ["read", "write"] },
-    "rights": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/right" } },
+    "rights": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/token" } },
     "requested_rights": {
       "description": "Right names exactly as received, so an unknown or repeated name stays visible.",
       "type": "array",
@@ -691,24 +691,8 @@
           "$ref": "#/$defs/fact",
           "properties": {
             "value": {
-              "description": "In precedence order.",
-              "enum": [
-                "policy_unavailable",
-                "policy_invalid",
-                "time_unavailable",
-                "grant_id_in_use",
-                "resource_unresolved",
-                "right_unknown",
-                "parent_unknown",
-                "parent_not_held",
-                "parent_resource_mismatch",
-                "parent_invalid",
-                "parent_terminated",
-                "parent_revoked",
-                "parent_expired",
-                "request_expired",
-                "no_common_rights"
-              ]
+              "description": "Vocabulary 1's in precedence order: policy_unavailable, policy_invalid, time_unavailable, grant_id_in_use, resource_unresolved, right_unknown, parent_unknown, parent_not_held, parent_resource_mismatch, parent_invalid, parent_terminated, parent_revoked, parent_expired, request_expired and no_common_rights. Not a closed list.",
+              "$ref": "#/$defs/token"
             },
             "reason": { "enum": ["not_applicable"] }
           },
@@ -741,7 +725,7 @@
               "type": "object",
               "required": ["kind", "key"],
               "properties": {
-                "kind": { "enum": ["file_tree", "network_destination", "credential", "artifact"] },
+                "kind": { "$ref": "#/$defs/token" },
                 "key": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
               },
               "additionalProperties": false
@@ -752,7 +736,10 @@
         },
         "rights_vocabulary": {
           "$ref": "#/$defs/fact",
-          "properties": { "status": { "const": "present" }, "value": { "const": 1 } },
+          "properties": {
+            "status": { "const": "present" },
+            "value": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+          },
           "x-sensitivity": "routine"
         },
         "requested": {
@@ -811,14 +798,9 @@
           "then": {
             "properties": {
               "reason": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
-              "resource": {
-                "properties": {
-                  "status": { "const": "present" },
-                  "value": { "properties": { "kind": { "const": "file_tree" } } }
-                }
-              },
-              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
-              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "resource": { "properties": { "status": { "const": "present" } } },
+              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/token" } } } },
+              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/token" } } } },
               "held": { "properties": { "status": { "const": "present" }, "value": { "minItems": 1 } } },
               "delegable": { "properties": { "status": { "const": "present" } } },
               "withheld": { "properties": { "status": { "const": "present" } } },
@@ -840,6 +822,41 @@
               "withheld": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
               "expires_at_unix_ms": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
               "committed": { "properties": { "value": { "const": false } } }
+            }
+          }
+        },
+        {
+          "$comment": "What vocabulary 1 defines. A later one has its own rights and kinds.",
+          "if": {
+            "required": ["rights_vocabulary"],
+            "properties": { "rights_vocabulary": { "required": ["value"], "properties": { "value": { "const": 1 } } } }
+          },
+          "then": {
+            "properties": {
+              "held": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "withheld": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "resource": {
+                "properties": {
+                  "value": { "properties": { "kind": { "enum": ["file_tree", "network_destination", "credential", "artifact"] } } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["decision", "rights_vocabulary"],
+            "properties": {
+              "decision": { "required": ["value"], "properties": { "value": { "const": "granted" } } },
+              "rights_vocabulary": { "required": ["value"], "properties": { "value": { "const": 1 } } }
+            }
+          },
+          "then": {
+            "properties": {
+              "resource": { "properties": { "value": { "properties": { "kind": { "const": "file_tree" } } } } },
+              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } }
             }
           }
         },
@@ -918,9 +935,42 @@
           "then": { "properties": { "resource": { "properties": { "status": { "const": "present" } } } } }
         },
         {
+          "$comment": "No right was unknown, so what was asked for are names. Earlier reasons leave any text.",
           "if": {
             "required": ["reason"],
             "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "parent_unknown",
+                      "parent_not_held",
+                      "parent_resource_mismatch",
+                      "parent_invalid",
+                      "parent_terminated",
+                      "parent_revoked",
+                      "parent_expired",
+                      "request_expired",
+                      "no_common_rights"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/token" } } } },
+              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/token" } } } }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["reason", "rights_vocabulary"],
+            "properties": {
+              "rights_vocabulary": { "required": ["value"], "properties": { "value": { "const": 1 } } },
               "reason": {
                 "required": ["value"],
                 "properties": {
@@ -996,7 +1046,7 @@
               },
               "additionalProperties": false
             },
-            "reason": { "enum": ["not_observed"] }
+            "reason": { "enum": ["not_applicable", "not_observed"] }
           },
           "x-sensitivity": "routine"
         },
@@ -1350,6 +1400,30 @@
             "properties": { "cause": { "required": ["value"], "properties": { "value": { "const": "setup_failed" } } } }
           },
           "then": { "properties": { "result": { "properties": { "value": { "const": "not_started" } } } } }
+        },
+        {
+          "if": {
+            "required": ["cause"],
+            "properties": { "cause": { "required": ["value"], "properties": { "value": { "const": "workload_exit" } } } }
+          },
+          "then": { "properties": { "detail": { "properties": { "reason": { "const": "not_applicable" }, "status": { "const": "absent" } } } } }
+        },
+        {
+          "$comment": "What failed or which limit it was is named, or was not seen.",
+          "if": {
+            "required": ["cause"],
+            "properties": {
+              "cause": { "required": ["value"], "properties": { "value": { "enum": ["setup_failed", "resource_limit_kill", "host_failure"] } } }
+            }
+          },
+          "then": { "properties": { "detail": { "properties": { "reason": { "const": "not_observed" } } } } }
+        },
+        {
+          "if": {
+            "required": ["cause"],
+            "properties": { "cause": { "required": ["status"], "properties": { "status": { "const": "absent" } } } }
+          },
+          "then": { "properties": { "detail": { "properties": { "reason": { "const": "not_observed" } } } } }
         }
       ]
     },
@@ -1646,7 +1720,7 @@
           "properties": {
             "reason": {
               "$ref": "#/$defs/host_fact",
-              "properties": { "value": { "enum": ["shutdown", "upgrade"] }, "reason": { "enum": ["unknown"] } },
+              "properties": { "value": { "enum": ["shutdown", "upgrade", "new_store"] }, "reason": { "enum": ["unknown"] } },
               "x-sensitivity": "routine"
             }
           },
@@ -1686,7 +1760,7 @@
     },
     "expired_body": {
       "type": "object",
-      "required": ["evidence", "intent_event_id", "retention_days"],
+      "required": ["evidence", "referring_event_id", "retention_days"],
       "properties": {
         "evidence": {
           "description": "Which evidence, as the intent's reference names it.",
@@ -1705,8 +1779,8 @@
           },
           "x-sensitivity": "routine"
         },
-        "intent_event_id": {
-          "description": "The intent whose reference this is.",
+        "referring_event_id": {
+          "description": "The record that holds the reference to it, which for a command is a launch's intent.",
           "$ref": "#/$defs/host_fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" } },
           "x-sensitivity": "routine"
@@ -1746,6 +1820,7 @@
                 "store": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
                 "object": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
               },
+              "dependentRequired": { "store": ["object"], "object": ["store"] },
               "additionalProperties": false
             },
             "reason": { "enum": ["not_applicable"] }
@@ -1820,7 +1895,7 @@
           "else": { "properties": { "content": { "properties": { "status": { "const": "absent" } } } } }
         },
         {
-          "$comment": "A read names the evidence only when it gave it.",
+          "$comment": "A read that gave evidence names it. A read of one piece may also name it when it gave nothing.",
           "if": {
             "required": ["content"],
             "properties": { "content": { "required": ["value"], "properties": { "value": { "const": "given" } } } }
@@ -1828,11 +1903,6 @@
           "then": {
             "properties": {
               "target": { "properties": { "value": { "required": ["store", "object"] } } }
-            }
-          },
-          "else": {
-            "properties": {
-              "target": { "properties": { "value": { "properties": { "store": false, "object": false } } } }
             }
           }
         }
@@ -1855,17 +1925,7 @@
           "properties": {
             "status": { "const": "present" },
             "value": {
-              "enum": [
-                "caller_not_authenticated",
-                "invalid_request",
-                "platform_unsupported",
-                "profile_unsupported",
-                "prerequisite_unmet",
-                "audit_unavailable",
-                "input_not_granted",
-                "input_refused",
-                "order_refused"
-              ]
+              "$ref": "#/$defs/token"
             }
           },
           "x-sensitivity": "routine"
@@ -1930,8 +1990,30 @@
               "unmet": { "properties": { "status": { "const": "present" } } },
               "profile": { "properties": { "status": { "const": "present" } } }
             }
+          }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "caller_not_authenticated",
+                      "invalid_request",
+                      "audit_unavailable",
+                      "input_not_granted",
+                      "input_refused",
+                      "order_refused"
+                    ]
+                  }
+                }
+              }
+            }
           },
-          "else": { "properties": { "unmet": { "properties": { "status": { "const": "absent" } } } } }
+          "then": { "properties": { "unmet": { "properties": { "status": { "const": "absent" } } } } }
         },
         {
           "if": {
@@ -1960,6 +2042,31 @@
           "then": {
             "properties": { "authorization_event_id": { "properties": { "status": { "const": "present" } } } }
           }
+        },
+        {
+          "$comment": "No helper was asked.",
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": { "value": { "enum": ["caller_not_authenticated", "invalid_request", "input_not_granted"] } }
+              }
+            }
+          },
+          "then": {
+            "properties": { "detail": { "properties": { "status": { "const": "absent" }, "reason": { "const": "not_applicable" } } } }
+          }
+        },
+        {
+          "$comment": "The helper refused. Its reason is named, or did not get here.",
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": { "required": ["value"], "properties": { "value": { "enum": ["input_refused", "order_refused"] } } }
+            }
+          },
+          "then": { "properties": { "detail": { "properties": { "reason": { "const": "not_observed" } } } } }
         }
       ]
     },

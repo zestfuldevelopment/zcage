@@ -24,7 +24,7 @@
       },
       "source": "host_observed"
     },
-    "intent_event_id": {
+    "referring_event_id": {
       "status": "present",
       "value": "00000000-0000-4000-8000-000000000005",
       "source": "host_observed"
