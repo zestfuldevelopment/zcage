@@ -830,6 +830,33 @@ fn after_a_restart_an_intent_has_its_room_and_a_session_without_one_does_not() {
     collector.stop();
 }
 
+/// SEC-RES-004: the room of a launch whose intent is stored does not end with a
+/// connection, also one asked again after a restart that forgot it.
+#[test]
+fn a_room_asked_again_after_a_restart_is_the_launchs_once_its_intent_is_in() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    drop(helper);
+    collector.stop();
+
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    // A refusal ends the connection, and what it holds is free when it has.
+    let refused = ask_for(&mut helper.stream, OTHER, helper.epoch);
+    assert_eq!(refused, Answer::Refused(Why::Invalid));
+    assert!(closed(&mut helper.stream));
+    until_rooms(&collector, USER, 100, ROOMS - 1);
+    collector.stop();
+}
+
 #[test]
 fn the_question_before_the_policy_records_and_holds_nothing() {
     let folder = installed();
@@ -1116,10 +1143,11 @@ fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
     // Also a record of a session that is there stays out of what is set aside.
     let mut launcher = Producer::new(&collector, USER, 1);
     assert_eq!(launcher.send(3, decided()), lost);
-    // What is stored is acknowledged, and the sessions can end.
+    // What is stored is acknowledged. The end of the launcher's session waits:
+    // a member can leave many open, and what is left is the launch's.
     let mut launcher = Producer::new(&collector, USER, 1);
     launcher.keep(1, Event::SessionStarted);
-    launcher.keep(3, Event::SessionClosed);
+    assert_eq!(launcher.send(3, Event::SessionClosed), lost);
     let mut early = Producer::new(&collector, ROOT, 6);
     early.keep(2, Event::SessionClosed);
     // Everything of the launch that has room goes in.
@@ -1134,7 +1162,10 @@ fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
     );
     helper.keep(4, exited(USER, intent, 0));
     helper.keep(5, Event::SessionClosed);
-    // Nothing is set aside now, and there is still no next segment.
+    // Nothing is set aside now, and there is still no next segment. The
+    // launcher's end fits behind, sent again.
+    let mut launcher = Producer::new(&collector, USER, 1);
+    launcher.keep(3, Event::SessionClosed);
     assert_eq!(collector.result(OTHER, UNUSED), Err(Why::NotKept));
     collector.stop();
     mode(0o700);

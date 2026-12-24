@@ -95,7 +95,7 @@ The files were in memory for this. A disk adds the time to read them. **This is 
 | The collector, for a question | The asker |
 | The collector's own session, and the counts | The collector's own 64 MiB |
 
-**A session's end is paid with its start.** So a member whose allowance runs out in the middle still ends the session properly.
+**A session's end is paid with its start.** So a member whose allowance runs out in the middle still ends the session properly. It pays no space on a full disk: a member can leave many sessions open, so the end of a launcher's session uses nothing of what is [set aside](#room-that-is-really-there) for launches. There it can be refused as not kept, and be sent again later.
 
 Nothing is given back when evidence expires. That keeps the sum simple and on the safe side.
 
@@ -114,7 +114,7 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 
 - **Until the session has started, the room belongs to the connection that asked** and ends with it, also when the collector closes it after refusing something. So a helper keeps that connection until it has recorded the start. After that the room ends with the session, also one that another run of the helper closes. A restart of the collector keeps room only for a session whose intent is stored.
 - **64 sessions at most have room at once.** Another gets `busy`.
-- **A session that never gets its end keeps its room until the computer's next start,** also after a restart of the collector. Only a launch file that is lost or damaged leads to that. After a start, no launch of an earlier one can still run. So once the helper has written the ends that it can, it says `Recovered`, and the collector gives back the room of every launch from before that start. Its records stay as they are: a missing end stays missing. Only the helper's socket is believed. The collector tells the starts apart by the boot ID in its file of usage.
+- **A session that never gets its end keeps its room until the computer's next start,** also after a restart of the collector. Only a launch file that is lost or damaged leads to that. After a start, no launch of an earlier one can still run. So once the helper has written the ends that it can, it says `Recovered`, and the collector gives back the room of every launch from before that start. Its records stay as they are: a missing end stays missing. Only the helper's socket is believed. The collector tells the starts apart by the boot ID in its file of usage, and keeps there where in the log this start began. **One limit:** if that can't be written at the start and the collector then crashes, the next start puts it later. A `Recovered` in the same start of the computer can then free the room of a launch that is still running.
 - A helper's session start names nobody. With room, it is charged to the launch's user and waits in that user's turn.
 - The launcher can ask whether there is room, with a message of its own that records nothing and sets nothing aside. A yes promises nothing: `Room` decides.
 - The audit quota refuses a record of a launch with room that would take its records past 96 KiB, but never the time limit, an outcome or the end of the session.

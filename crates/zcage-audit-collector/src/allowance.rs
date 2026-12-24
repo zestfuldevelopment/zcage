@@ -458,15 +458,18 @@ impl Ledger {
                 self.pay(user, unpaid, now);
                 let at = record["ingestion"]["log_position"].as_u64();
                 let at = at.unwrap_or(u64::MAX);
-                // An intent in the store has its room, also after a restart.
+                // An intent in the store has its room, also after a restart. It
+                // no longer ends with a connection that asked for it.
                 let room = self.rooms.entry(epoch).or_insert(Room {
                     user,
-                    records: before,
+                    records: 0,
                     rest: 0,
                     held: None,
                     at,
                     freed: false,
                 });
+                room.records = room.records.saturating_add(before);
+                room.held = None;
                 room.at = at;
                 room.freed = at < self.freed;
             }
@@ -543,7 +546,6 @@ impl Ledger {
             }
         }
     }
-
     /// Whether the end of this session of `sender`'s is paid for.
     pub(crate) fn is_paid(&self, sender: u32, epoch: u128) -> bool {
         self.paid.contains(&(sender, epoch))
@@ -723,6 +725,31 @@ mod tests {
             used(&mut member.launches, sizes.launches),
             used(&mut member.questions, sizes.questions),
         )
+    }
+
+    /// SEC-RES-004: the helper asked again, after a restart that forgot the
+    /// room of a session that had started.
+    #[test]
+    fn an_intent_counts_what_came_before_its_room() {
+        let mut ledger = Ledger::new(SIZES);
+        let epoch = "00000000-0000-4000-8000-000000000009";
+        let record = |kind: &str, who: serde_json::Value| {
+            json!({
+                "event_type": kind,
+                "producer": { "role": "helper", "epoch": epoch },
+                "who": who,
+                "ingestion": { "log_position": 1 },
+            })
+        };
+        let theirs = json!({ "caller": { "value": { "id": "uid-1001" } } });
+        let started = record("producer.epoch_started", json!({}));
+        let intended = record("launch.intent", theirs);
+        ledger.note(HELPER, &started, RECORD as usize, at(0), true);
+        ledger.set_room(number(epoch).unwrap(), 1001, 7);
+        ledger.note(HELPER, &intended, RECORD as usize, at(0), true);
+        ledger.release(7);
+        let room = ledger.has_room(number(epoch).unwrap()).unwrap();
+        assert_eq!(room.records, 2 * RECORD);
     }
 
     #[test]

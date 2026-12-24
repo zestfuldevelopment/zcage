@@ -940,9 +940,8 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         (Socket::Helper, Event::TimeLimit { .. } | Event::Outcome { .. }) => true,
         (Socket::Helper, Event::SessionClosed) => true,
         (Socket::Helper, _) => launch.is_some(),
-        (Socket::Launcher, Event::SessionClosed) => account
-            .as_ref()
-            .is_some_and(|account| account.is_paid(sender, said.epoch)),
+        // A member can leave many sessions open, so their ends use nothing of
+        // what is set aside for other people's launches.
         (Socket::Launcher, _) => false,
     };
     // What a launch has recorded has its most, but for what ends it.
