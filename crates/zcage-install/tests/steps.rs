@@ -295,6 +295,14 @@ impl Machine {
     }
 }
 
+fn is_named(left: &Left, name: &str) -> bool {
+    let about = |l: &String| {
+        l.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with([' ', ':']))
+    };
+    left.other.iter().any(about)
+}
+
 /// Fails if something of ours is among `there` and not in `left`.
 fn all_is_named(there: &BTreeSet<String>, made: &[Record], left: &Left, uninstall: bool) {
     let recorded = |path: &str| {
@@ -599,8 +607,16 @@ impl System for Machine {
         let _ = fs::remove_file(self.state.join("running"));
         for line in ENTRIES.iter().filter(|line| line.1 == Kind::Socket) {
             self.before();
+            // Like systemd, it leaves a folder that is in the place of a socket.
             match fs::remove_file(self.at(line.0)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                Err(e)
+                    if !matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::IsADirectory
+                    ) =>
+                {
+                    return Err(e);
+                }
                 _ => {}
             }
         }
@@ -1360,6 +1376,14 @@ fn a_running_launch_or_a_process_that_survives_is_named() {
     let left = installer.uninstall(false, false).unwrap();
     assert_eq!(left.other, ["zcage-tasks is still used by 4711"]);
     assert!(!machine.at(BEGUN).exists());
+    // Its number is in a slot that a new installation would take for free.
+    let now = machine.picture();
+    let used = Err(Stop::Refused(vec![
+        "zcage-tasks is still used by 4711".into(),
+    ]));
+    assert_eq!(installer.install(&fetched.sources()), used);
+    assert_eq!(machine.picture(), now);
+    machine.set("survivors", "");
     installer.install(&fetched.sources()).unwrap();
     assert_eq!(installer.check().unwrap(), Vec::<String>::new());
 }
@@ -2367,9 +2391,10 @@ fn the_advice_about_two_records_costs_no_data() {
         machine.put_right(INSTALLED, &text);
         let left = follow(&machine, stranger);
         assert_eq!(data(&machine), there, "{stranger}");
-        assert_eq!(left.other, Vec::<String>::new(), "{stranger}");
-        // Beside a record of kept data, that answer knows nothing of what the killed
-        // installation made. The next installation does, changes nothing and names it.
+        // Beside a record of kept data, the uninstall removes nothing that the killed
+        // installation made. It names it, and so does the next installation.
+        let named = is_named(&left, "/etc/systemd/system/zcage-audit.service");
+        assert_eq!(named, stranger.starts_with("kept"), "{stranger}: {left:?}");
         let installer = machine.installer(&fetched.list);
         let stays = machine.picture().into_keys().filter(|path| {
             let line = ENTRIES.iter().find(|line| line.0 == path);
@@ -2434,7 +2459,7 @@ fn no_record_beside(fetched: &Fetched, state: &str, what: &str, away: bool) {
             panic!("{about}: {seen:?}");
         };
         assert!(why[0].starts_with(INSTALLED) && why.len() == 1, "{why:?}");
-        // One that reads well can be the genuine one, unless the data was to go anyway.
+        // One that reads well can be the genuine one, so it is never the one to move.
         let theirs = [
             "an installation",
             "kept data",
@@ -2442,17 +2467,17 @@ fn no_record_beside(fetched: &Fetched, state: &str, what: &str, away: bool) {
             "another number",
         ];
         // The others are no plain file of root's. A pipe would never end.
-        let genuine = state != "remove"
-            && theirs.contains(&what)
+        let readable = theirs.contains(&what)
             && Record::parse(&fs::read(machine.at(INSTALLED)).unwrap()).is_ok();
-        let then = match (needed, genuine) {
-            (true, _) => format!("{BEGUN} needs the one that was there. Put the record back"),
+        let then = match (needed, readable) {
             (_, true) => away_with(BEGUN),
+            (true, _) => format!("{BEGUN} needs the one that was there. Put the record back"),
             _ => format!("{BEGUN} doesn't need it. {}", away_with(INSTALLED)),
         };
         assert!(why[0].contains(&then), "{why:?}");
         // Whoever has to do it by hand hears where to look.
-        assert_eq!(why[0].contains(&format!("{BEGUN} lists")), needed);
+        let lists = why[0].contains(&format!("{BEGUN} lists"));
+        assert_eq!(lists, needed && !readable, "{why:?}");
         assert!(machine.has("active"), "{about}");
     }
     if what == "a folder" {
@@ -2634,7 +2659,7 @@ fn swap_record(fetched: &Fetched, command: &str, path: &'static str, how: &str) 
                 }
                 Err(stop) => panic!("{about}: {stop:?}"),
                 // `begun` is gone, and the record of the kept data is only named.
-                Ok(Some(left)) if command == "beside data" && path == INSTALLED => {
+                Ok(Some(left)) if command.ends_with("beside data") && path == INSTALLED => {
                     left.other.iter().any(|line| line.starts_with(path))
                 }
                 // The end of the first part, or the removal, which needs only its own.
@@ -3316,4 +3341,350 @@ fn a_system_folder_that_is_swapped_at_any_step_only_has_to_be_put_back() {
             assert!(stuck > 2, "{command} {path}: {stuck}");
         }
     });
+}
+
+const KEY: &str = "/var/lib/zcage/keys/1";
+const AUDIT_UNIT: &str = "/etc/systemd/system/zcage-audit.service";
+
+/// An installation that was killed right before its end has started its units, and a
+/// launch can have run.
+#[test]
+fn launches_that_is_missing_or_not_ours_counts_as_a_recorded_launch() {
+    let fetched = fetched("no-launches");
+    let launches = "/var/lib/zcage/launches";
+    for what in ["gone", "another owner", "emptied"] {
+        let (machine, at) = nearly_installed("no-launches", &fetched);
+        use_it(&machine);
+        match what {
+            "emptied" => fs::remove_file(machine.at(launches).join("1000-1")).unwrap(),
+            _ => {
+                fs::rename(machine.at(launches), at.join("away")).unwrap();
+                if what == "another owner" {
+                    machine.make_folder(launches, (7, 7), 0o755);
+                }
+            }
+        }
+        let installer = machine.installer(&fetched.list);
+        let left = installer.uninstall(false, false).unwrap();
+        assert_eq!(
+            is_named(&left, launches),
+            what != "emptied",
+            "{what}: {left:?}"
+        );
+        let kept = machine.picture();
+        for path in [KEY, "/var/lib/zcage/evidence/1"] {
+            assert!(kept.contains_key(path), "{what}: {path}");
+        }
+    }
+}
+
+/// Also a data disk that isn't mounted looks like this.
+#[test]
+fn without_a_record_nothing_is_said_to_be_gone() {
+    let fetched = fetched("lost");
+    for what in ["gone", "empty"] {
+        let (machine, at) = Machine::new("lost");
+        let installer = machine.installer(&fetched.list);
+        installer.install(&fetched.sources()).unwrap();
+        fs::rename(machine.at(PLACE), at.join("away")).unwrap();
+        if what == "empty" {
+            machine.make_folder(PLACE, (0, 0), 0o755);
+        }
+        for data in [false, true] {
+            let seen = installer.uninstall(data, false);
+            let Err(Stop::Refused(why)) = seen else {
+                panic!("{what}: {seen:?}");
+            };
+            for found in ["/opt/zcage", AUDIT_UNIT, "zcage-audit"] {
+                let found = format!("{found} is there");
+                assert!(why.contains(&found), "{what}: {why:?}");
+            }
+            // And nobody is told to delete the data.
+            assert!(why[0].contains("/etc/zcage and /var/lib/zcage stay"));
+        }
+        assert_eq!(machine.at(PLACE).exists(), what == "empty");
+        assert!(machine.has("active"));
+        let said = installer.check().unwrap();
+        assert!(said.len() > 1, "{said:?}");
+    }
+}
+
+/// A changed program stays, and each run names it: also the second one, and the one after
+/// a kill that came between the last step and the answer.
+#[test]
+fn what_stays_is_named_by_every_run() {
+    let fetched = fetched("every-run");
+    let program = "/opt/zcage/zcage-helper";
+    for data in [false, true] {
+        let command = if data { "remove" } else { "uninstall" };
+        let steps = each_step(|step| {
+            let (machine, at) = Machine::new(&format!("every-run-{command}-{step}"));
+            let installer = machine.installer(&fetched.list);
+            installer.install(&fetched.sources()).unwrap();
+            fs::write(machine.at(program), "changed").unwrap();
+            let more = killed(&at, &fetched, command, step);
+            for _ in 0..3 {
+                match installer.uninstall(data, false) {
+                    Ok(left) => assert!(is_named(&left, program), "{step}: {left:?}"),
+                    Err(Stop::Refused(why)) => {
+                        let named = why.iter().any(|w| w.starts_with(program));
+                        assert!(named, "{step}: {why:?}");
+                    }
+                    Err(stop) => panic!("{step}: {stop:?}"),
+                }
+            }
+            fs::remove_dir_all(at).unwrap();
+            more
+        });
+        assert!(steps > 40, "{command} {steps}");
+    }
+}
+
+/// A `begun` of a removal that somebody put back beside a good installation. Whoever
+/// does what each answer says keeps all data.
+#[test]
+fn an_old_removal_beside_a_good_record_is_the_one_to_move() {
+    let fetched = fetched("old-removal");
+    let (machine, _) = Machine::new("old-removal");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    let mut old = Record::parse(&fs::read(machine.at(INSTALLED)).unwrap()).unwrap();
+    old.doing = Doing::Remove;
+    old.over = None;
+    installer.uninstall(true, false).unwrap();
+    installer.install(&fetched.sources()).unwrap();
+    use_it(&machine);
+    machine.put_right(BEGUN, &old.text());
+    let now = machine.picture();
+    for data in [false, true] {
+        let seen = installer.uninstall(data, false);
+        let Err(Stop::Refused(why)) = seen else {
+            panic!("{seen:?}");
+        };
+        assert!(
+            why.len() == 1 && why[0].contains(&away_with(BEGUN)),
+            "{why:?}"
+        );
+    }
+    assert_eq!(machine.picture(), now);
+}
+
+#[test]
+fn a_unit_without_its_file_is_stopped_and_keeps_the_data() {
+    let fetched = fetched("no-unit");
+    let (machine, _) = nearly_installed("no-unit", &fetched);
+    fs::write(machine.at("/var/lib/zcage/audit/store"), "a record").unwrap();
+    fs::remove_file(machine.at(AUDIT_UNIT)).unwrap();
+    let installer = machine.installer(&fetched.list);
+    let left = installer.uninstall(false, false).unwrap();
+    let stopped = machine.read("stopped");
+    assert!(stopped.contains("zcage-audit.service"), "{stopped}");
+    assert!(
+        left.data.contains(&"/var/lib/zcage/audit".to_owned()),
+        "{left:?}"
+    );
+    assert!(machine.at("/var/lib/zcage/audit/store").exists());
+}
+
+/// The record of kept data still has the lines of the installation that was taken away.
+/// A unit and a folder that somebody else has made since are not stopped or removed.
+#[test]
+fn beside_kept_data_nothing_counts_as_started() {
+    let fetched = fetched("since");
+    let (machine, _) = Machine::new("since");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    use_it(&machine);
+    installer.uninstall(false, false).unwrap();
+    machine.make_folder(WANTS, (0, 0), 0o755);
+    machine.put_right(AUDIT_UNIT, "a stranger's");
+    machine.set("stopped", "");
+    let left = installer.uninstall(true, false).unwrap();
+    assert!(is_named(&left, AUDIT_UNIT), "{left:?}");
+    assert_eq!(machine.read("stopped"), "");
+    assert!(machine.at(WANTS).is_dir() && machine.at(AUDIT_UNIT).is_file());
+    assert!(!machine.at(PLACE).exists());
+}
+
+#[test]
+fn a_beginning_that_could_not_be_synced_does_not_stay() {
+    let fetched = fetched("unsynced");
+    for sync in 0..3 {
+        let (made, at) = Machine::new("unsynced");
+        let installer = made.installer(&fetched.list);
+        installer.install(&fetched.sources()).unwrap();
+        installer.uninstall(false, false).unwrap();
+        let machine = Machine {
+            bad: Some(sync),
+            ..Machine::open(&at, None)
+        };
+        let seen = machine.installer(&fetched.list).install(&fetched.sources());
+        let Err(Stop::Failed(..)) = seen else {
+            panic!("{sync}: {seen:?}");
+        };
+        assert!(!machine.at(NEXT).exists(), "{sync}");
+    }
+}
+
+/// The same machine in another folder, with the same owners.
+fn duplicate(from: &Machine, at: &Path) -> Machine {
+    fn owned(from: &Machine, to: &Machine, path: &Path) {
+        for entry in fs::read_dir(from.root.join(path)).unwrap() {
+            let path = path.join(entry.unwrap().file_name());
+            let (old, new) = (from.root.join(&path), to.root.join(&path));
+            let facts = fs::symlink_metadata(&old).unwrap();
+            let kind = facts.file_type();
+            if kind.is_symlink() {
+                symlink(fs::read_link(&old).unwrap(), &new).unwrap();
+            } else if kind.is_dir() {
+                fs::create_dir(&new).unwrap();
+                owned(from, to, &path);
+            } else if kind.is_socket() {
+                let mode = Mode::from_raw_mode(0o600);
+                mknodat(CWD, &new, FileType::Socket, mode, 0).unwrap();
+            } else {
+                fs::copy(&old, &new).unwrap();
+            }
+            if !kind.is_symlink() {
+                fs::set_permissions(&new, facts.permissions()).unwrap();
+            }
+            let (user, group) = from.owner(&old, &facts);
+            to.give(&new, user, group).unwrap();
+        }
+    }
+    let _ = fs::remove_dir_all(at);
+    let to = Machine::open(at, None);
+    fs::create_dir_all(&to.state).unwrap();
+    for entry in fs::read_dir(&from.state).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() != "owners" && entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), to.state.join(entry.file_name())).unwrap();
+        }
+    }
+    fs::create_dir(&to.root).unwrap();
+    owned(from, &to, Path::new(""));
+    to
+}
+
+/// Every file of the data with its content.
+fn data_of(machine: &Machine) -> BTreeMap<String, String> {
+    let stores = ENTRIES
+        .iter()
+        .filter(|line| line.1 == Kind::Data && line.4 == Kept::Yes);
+    let folders: Vec<String> = stores.map(|line| format!("{}/", line.0)).collect();
+    let mut data = machine.picture();
+    data.retain(|path, _| folders.iter().any(|folder| path.starts_with(folder)));
+    data
+}
+
+/// Fails unless every file of `data` is still there as it was.
+fn unchanged(machine: &Machine, data: &BTreeMap<String, String>, about: &str) {
+    let now = data_of(machine);
+    for (path, was) in data {
+        assert_eq!(now.get(path), Some(was), "{about}: {path}");
+    }
+}
+
+/// Takes `path` away, or puts an empty folder of another owner there, and then runs
+/// `uninstall` and `install` while a process of a launch is alive.
+fn without(fetched: &Fetched, state: &Machine, path: &str, empty: bool, about: &str) {
+    let name = format!("steps-kind-case-{:?}", std::thread::current().id());
+    let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let machine = duplicate(state, &at);
+    let about = format!("{about}: {path} empty={empty}");
+    fs::rename(machine.at(path), at.join("away")).unwrap();
+    if empty {
+        machine.make_folder(path, (7, 7), 0o755);
+    }
+    machine.set("survivors", "4711\n");
+    let data = data_of(&machine);
+    let installer = machine.installer(&fetched.list);
+
+    let seen = installer.uninstall(false, false);
+    unchanged(&machine, &data, &format!("{about}: {seen:?}"));
+    match &seen {
+        Ok(left) => {
+            let there = |path: &str| fs::symlink_metadata(machine.at(path)).is_ok();
+            for &(path, _, _, _, kept) in ENTRIES {
+                // The record of kept data belongs to it, and `begun` to what waits.
+                let kept = kept == Kept::Yes && !left.data.is_empty();
+                let waits = path == PLACE && there(BEGUN);
+                assert!(
+                    !there(path) || is_named(left, path) || kept || waits,
+                    "{about}: {path} {left:?}"
+                );
+            }
+            for (kind, name) in accounts() {
+                let there = machine.number(kind, name).unwrap().is_some();
+                let kept = !left.data.is_empty() && name != ACCOUNTS[1];
+                assert!(!there || is_named(left, name) || kept, "{about}: {left:?}");
+            }
+            assert!(!machine.has("active"), "{about}: {left:?}");
+        }
+        Err(Stop::Refused(_)) => {}
+        Err(stop) => panic!("{about}: {stop:?}"),
+    }
+
+    let seen = installer.install(&fetched.sources());
+    assert!(seen.is_err(), "{about}: the range was given out");
+    unchanged(&machine, &data, &format!("{about}: {seen:?}"));
+    machine.set("survivors", "");
+    let seen = installer.install(&fetched.sources());
+    unchanged(&machine, &data, &format!("{about}: {seen:?}"));
+}
+
+/// **Something that is missing never proves anything.** Each path of ours is taken away,
+/// and once more an empty folder of another owner is put in its place: after each step of
+/// `install` and of `uninstall`, with and without `--remove-data`, and for a finished
+/// installation. No data goes that wasn't asked for, nothing says that all is gone while
+/// something of ours is there, and no range of IDs is given out while a process has one.
+#[test]
+fn nothing_that_is_missing_or_empty_is_taken_as_proof() {
+    let fetched = fetched("kind");
+    let tried = std::sync::Mutex::new(BTreeSet::new());
+    let cases = AtomicUsize::new(0);
+    let each_path = |machine: &Machine, about: &str| {
+        // Steps that left the same behind are tried once.
+        let mut state = format!("{:?}{}", machine.picture(), machine.has("active"));
+        if let Some(record) = fs::read(machine.at(BEGUN))
+            .ok()
+            .and_then(|text| Record::parse(&text).ok())
+        {
+            state = state.replace(&record.random, "r");
+        }
+        if !tried.lock().unwrap().insert(state) {
+            return;
+        }
+        let records = [BEGUN, NEXT, WANTS];
+        for path in ENTRIES.iter().map(|line| line.0).chain(records) {
+            if fs::symlink_metadata(machine.at(path)).is_err() {
+                continue;
+            }
+            for empty in [false, true] {
+                without(&fetched, machine, path, empty, about);
+                cases.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    };
+    for command in ["install", "uninstall", "remove"] {
+        each_step(|step| {
+            let name = format!("kind-{command}-{step}");
+            let (machine, at) = Machine::new(&name);
+            let installer = machine.installer(&fetched.list);
+            if command != "install" {
+                installer.install(&fetched.sources()).unwrap();
+                use_it(&machine);
+            }
+            let more = killed(&at, &fetched, command, step);
+            // From the start of the units on, a launch can have run.
+            if command == "install" && (machine.has("active") || machine.at(INSTALLED).exists()) {
+                use_it(&machine);
+            }
+            each_path(&machine, &format!("{command} at {step}"));
+            fs::remove_dir_all(at).unwrap();
+            more
+        });
+    }
+    let cases = cases.into_inner();
+    assert!(cases > 1000, "{cases}");
 }

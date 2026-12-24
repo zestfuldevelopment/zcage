@@ -27,7 +27,7 @@ pub trait System {
     /// Returns when all are ready, and with them what they need.
     fn start(&self, units: &[&str]) -> io::Result<()>;
     /// Returns when these and everything that they started are gone. One that isn't
-    /// running is no error.
+    /// running is no error, and one without its file is stopped all the same.
     fn stop(&self, units: &[&str]) -> io::Result<()>;
     /// The launches that run now.
     fn launches(&self) -> io::Result<Vec<String>>;

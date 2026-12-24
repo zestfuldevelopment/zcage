@@ -3,6 +3,14 @@
 #
 # A proof file: every change needs the proof owner's approval (SEC-GOV-004).
 #
+# What says `data = true` is data. An uninstall leaves it there unless it is told to
+# remove the data, so never remove it by hand.
+#
+# Besides what is listed here, the installer makes these:
+#   /var/lib/zcage/begun and .begun, while a command works
+#   .zcage-<random> beside a path, while that path is half made
+#   /etc/systemd/system/multi-user.target.wants, if the machine does not have it
+#
 # Written by `cargo run -p zcage-install -- list`. Do not change it by hand: a test
 # compares it with the lists that it is written from.
 
@@ -26,32 +34,40 @@ path = "/opt/zcage/sums"
 
 [[path]]
 path = "/etc/zcage/limits.json"
+data = true
 
 [[path]]
 path = "/etc/zcage/audit.json"
+data = true
 
 [[path]]
 path = "/var/lib/zcage/installed"
+data = true
 
 [[path]]
 path = "/var/lib/zcage/launches"
 directory = true
+data = true
 
 [[path]]
 path = "/var/lib/zcage/audit"
 directory = true
+data = true
 
 [[path]]
 path = "/var/lib/zcage/evidence"
 directory = true
+data = true
 
 [[path]]
 path = "/var/lib/zcage/keys"
 directory = true
+data = true
 
 [[path]]
 path = "/var/lib/zcage/usage"
 directory = true
+data = true
 
 [[path]]
 path = "/run/zcage/ids"
@@ -85,6 +101,7 @@ path = "/etc/systemd/system/zcage-helper@.service"
 
 [[folder]]
 path = "/etc/zcage"
+data = true
 
 [[folder]]
 path = "/opt/zcage"
@@ -152,6 +169,7 @@ path = "/run/zcage/audit"
 
 [[folder]]
 path = "/var/lib/zcage"
+data = true
 
 [[link]]
 path = "/usr/local/bin/zcage"

@@ -2,11 +2,12 @@
 //! installation adds and nothing else. It is compared here with what it was made from:
 //! the reviewed list of files, the units themselves and the programs that we build.
 
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use zcage_artifacts::{Artifact, Cpu, LIST, List};
-use zcage_install::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, MEMBERS};
+use zcage_install::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, MEMBERS, NUMBER};
 use zcage_install::{CPUS, Kept, Kind, Line, What, all, downloads, problems, toml};
 
 fn repository() -> PathBuf {
@@ -60,6 +61,45 @@ fn set<T: Ord>(items: impl IntoIterator<Item = T>) -> BTreeSet<T> {
 fn the_file_is_what_the_program_prints() {
     let same = file() == toml(&LIST).unwrap();
     assert!(same, "write it again, as its first lines say");
+}
+
+/// Whoever takes zcage away by hand has to see what stays.
+#[test]
+fn the_file_marks_the_data_and_names_what_else_is_made() {
+    let marked = tables(&file()).into_iter();
+    let marked = marked.filter(|(_, table)| table.get("data").is_some_and(|d| d == "true"));
+    let marked = set(marked.map(|(_, table)| table["path"].clone()));
+    let kept = ENTRIES.iter().filter(|line| line.4 == Kept::Yes);
+    assert_eq!(marked, set(kept.map(|line| line.0.to_owned())));
+    let text = file();
+    let head: Vec<&str> = text.lines().take_while(|l| !l.starts_with('[')).collect();
+    for made in [
+        "begun",
+        ".begun",
+        ".zcage-<random>",
+        "multi-user.target.wants",
+    ] {
+        assert!(head.iter().any(|line| line.contains(made)), "{made}");
+    }
+}
+
+/// **The number grows when the list does.** A program goes on with a killed command only
+/// if it has the number of the record, so two lists must not share one that was released.
+/// If this fails: raise `NUMBER` in `entries.rs` and add its digest here. Only for a list
+/// that was never released may the digest of the same number be replaced.
+#[test]
+fn the_number_of_the_list_goes_with_what_is_on_it() {
+    const LISTS: &[(u32, &str)] = &[(
+        1,
+        "ab7038d25b14ebf6b28bf1805e41b84d4e86a3da8961609d9c4e47ee86d2b9bf",
+    )];
+    let body = toml(&LIST).unwrap();
+    let body: Vec<&str> = body.lines().filter(|l| !l.starts_with('#')).collect();
+    // The file has no owner or mode of a path.
+    let text = format!("{ENTRIES:?}\n{}", body.join("\n"));
+    let digest = Sha256::digest(text.as_bytes());
+    let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(LISTS.last(), Some(&(NUMBER, digest.as_str())));
 }
 
 #[test]
