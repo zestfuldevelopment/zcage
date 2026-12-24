@@ -415,7 +415,8 @@ pub fn authorize(store: &Store, inputs: &[&str]) -> Result<LaunchOrder, Refusal>
 }
 
 /// [`authorize`] with everything that a caller can ask for, and which value of each
-/// setting applies. If there is no order, the report may lack the repository files.
+/// setting applies. If there is no order, the report may lack the repository files, and
+/// [`Report::with_repositories`] says so.
 pub fn authorize_as(store: &Store, asked: &Asked) -> (Result<LaunchOrder, Refusal>, Report) {
     let mut report = Report::new(store, asked);
     let order = authorize_at(store, asked, &mut report, system_time);
@@ -428,7 +429,7 @@ pub fn report(store: &Store, asked: &Asked) -> Result<Report, Why> {
     let mut report = Report::new(store, asked);
     let (bindings, _) = bind(store).map_err(Why::Store)?;
     narrows(&store.profile, asked)?;
-    report.policy_revision = Some(load(store, &bindings)?.policy().revision.get());
+    report.valid_policy(load(store, &bindings)?.policy().revision.get());
     Ok(report)
 }
 
@@ -480,7 +481,7 @@ fn judge(
     check(&store.profile, inputs)?;
     let loaded = load(store, &bindings)?;
     let policy_revision = loaded.policy().revision;
-    report.policy_revision = Some(policy_revision.get());
+    report.valid_policy(policy_revision.get());
     let matching = |resource| rules_for(&loaded, store.profile.subject, resource);
     let rules: Vec<Vec<String>> = resources.iter().map(|&r| matching(r)).collect();
 
@@ -601,6 +602,7 @@ fn judge(
     }
     // Only now, because each of these grants is committed.
     report.narrow(store, asked, &repositories(&granted, &store.profile.name)?);
+    report.with_repositories = granted.iter().all(may_be_read);
     let needed = store.profile.required.iter().map(String::as_str);
     let first = granted[0].name.clone();
     granted.retain(|i| report.leaves_out(&i.name).is_none());
@@ -664,14 +666,19 @@ fn resolve(
     host::open(&chosen.path, chosen.device, chosen.inode, chosen.created)
 }
 
-/// The repository file of each input that has one.
+/// A grant to write alone is no permission to open the repository file.
+fn may_be_read(input: &Input) -> bool {
+    input.authority.held.0.contains(zcage_policy::Right::Read)
+}
+
+/// The repository file of each input that has one and may be read.
 #[cfg(target_os = "linux")]
 fn repositories(
     granted: &[Input],
     chosen: &str,
 ) -> Result<Vec<(String, formats::Repository)>, Why> {
     let mut files = Vec::new();
-    for input in granted {
+    for input in granted.iter().filter(|input| may_be_read(input)) {
         let file = repository::read(input.directory(), chosen, || ());
         let file = file.map_err(|why| Why::Repository {
             input: input.name.clone(),

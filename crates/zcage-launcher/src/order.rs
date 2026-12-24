@@ -35,6 +35,12 @@ pub fn unsupported(store: &Store) -> Vec<String> {
     unmet
 }
 
+/// Whether this version can launch the order. So far it takes exactly one input, also
+/// if a second one would be left out.
+pub fn takes(order: &LaunchOrder) -> bool {
+    order.inputs().len() == 1 && order.decisions().len() == 1
+}
+
 /// The message for `order`. The grant and the limits come from the order and
 /// not from the caller. `event_id` names the launcher's record of the
 /// decision.

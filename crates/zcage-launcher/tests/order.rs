@@ -9,7 +9,7 @@ use std::time::Duration;
 use zcage_authorize::{
     Asked, LaunchOrder, Profile, Resource, SomeLimits, Store, authorize, authorize_as,
 };
-use zcage_launcher::order::{NotAsked, message, unsupported};
+use zcage_launcher::order::{NotAsked, message, takes, unsupported};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::{Ask, Command, Label, Launch, Limits, Rights, encode_ask, read_ask};
 
@@ -75,6 +75,7 @@ fn ask(order: &LaunchOrder) -> Result<Launch, NotAsked> {
 #[test]
 fn the_message_says_what_was_granted() {
     let order = order("granted", &["source"]);
+    assert!(takes(&order));
     let asked = ask(&order).unwrap();
     let g = &asked.granted;
     let read = Rights {
@@ -101,6 +102,7 @@ fn the_message_says_what_was_granted() {
 fn an_order_with_two_inputs_is_not_cut_to_one() {
     let order = order("two", &["source", "notes"]);
     assert_eq!(ask(&order), Err(NotAsked::NotOneInput));
+    assert!(!takes(&order));
 }
 
 /// SEC-POL-004: nobody hands over other limits than those of the order.

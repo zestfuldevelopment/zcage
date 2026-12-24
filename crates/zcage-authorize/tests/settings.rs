@@ -329,9 +329,11 @@ fn the_report_names_the_stores_and_the_policy() {
     assert_eq!(without.stores, stores);
     assert_eq!(without.policy_revision, Some(digest(&w)));
     assert_eq!(without.profile, "explorer");
+    assert!(!without.with_repositories);
     w.settings("");
     stores[3].1 = Some("zcage.settings/v1alpha1");
     let (order, with) = w.ask(&inputs_only(&["source"]));
+    assert!(with.with_repositories);
     assert_eq!(with.stores, stores);
     assert_eq!(
         with.policy_revision,
@@ -343,6 +345,10 @@ fn the_report_names_the_stores_and_the_policy() {
     assert!(matches!(refused, Why::Store(StoreError::Policy(_))));
     let (order, without) = w.ask(&inputs_only(&["source"]));
     assert!(order.is_err() && without.policy_revision.is_none());
+    // Nobody found its version valid. The others were read.
+    stores[0].1 = None;
+    assert_eq!(without.stores, stores);
+    assert!(!without.with_repositories);
 }
 
 #[test]
@@ -606,4 +612,27 @@ fn a_file_outside_the_grant_is_never_opened() {
     w.repository("source", &broken);
     w.put("profiles.json", &profiles(r#"["secret"]"#));
     assert_eq!(w.why(&["source", "secret"]), Why::Denied("secret".into()));
+}
+
+/// A grant to write is no permission to read, so the file has no effect.
+#[test]
+fn the_file_of_an_input_without_the_right_to_read_is_never_opened() {
+    let w = World::new("write-only");
+    w.repository("source", &format!(r#","{MARKER}":"{MARKER}""#));
+    assert!(matches!(w.why(&["source"]), Why::Repository { .. }));
+    for (name, rights) in [("policy.json", "allow"), ("profiles.json", "rights")] {
+        let text = fs::read_to_string(w.0.join(STORE).join(name)).unwrap();
+        let read = format!(r#""{rights}":["read"]"#);
+        assert!(text.contains(&read));
+        w.put(
+            name,
+            &text.replace(&read, &format!(r#""{rights}":["write"]"#)),
+        );
+    }
+    let (order, report) = w.ask(&inputs_only(&["source"]));
+    let order = order.unwrap();
+    assert_eq!(names(&order), ["source"]);
+    assert!(order.decisions()[0].in_full());
+    assert_eq!(values(&order), [1000; 7]);
+    assert!(!report.with_repositories);
 }

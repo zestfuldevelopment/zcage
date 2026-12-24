@@ -61,7 +61,8 @@ pub struct LeftOut {
 /// Every setting with its source. **It holds no text from a repository file.**
 #[derive(Clone, Debug)]
 pub struct Report {
-    /// Each store with the version of its format, or `None` if it is not there.
+    /// Each store with the version of its format. `None` for the settings if they are not
+    /// there, and for the policy, which is the first, if it was not found valid.
     pub stores: Vec<(PathBuf, Option<&'static str>)>,
     /// The digest of the policy, or `None` if there is no valid one.
     pub policy_revision: Option<[u8; 32]>,
@@ -69,6 +70,10 @@ pub struct Report {
     pub messages: Applied<Messages>,
     /// Each limit by its name.
     pub limits: [(&'static str, Applied<u64>); 7],
+    /// Whether the repository files of the inputs are counted. If not, a launch may get
+    /// less than this says. Also `false` if an input was granted without `read`, because
+    /// then nobody opened its file.
+    pub with_repositories: bool,
     pub left_out: Vec<LeftOut>,
     /// Entries of a `leave_out` that are no input of the launch: the input whose file
     /// it is, and the place in the list. The names may be secret, so they are not here.
@@ -84,8 +89,12 @@ impl Report {
         said.extend(settings.messages.map(|m| (Source::Settings, m)));
         said.push((Source::Default, Messages::Text));
         let (from, value) = said.remove(0);
+        let mut stores = store.files.clone();
+        if let Some((_, version)) = stores.first_mut() {
+            *version = None;
+        }
         Report {
-            stores: store.files.clone(),
+            stores,
             policy_revision: None,
             profile: store.profile.name.clone(),
             messages: Applied {
@@ -94,8 +103,17 @@ impl Report {
                 others: said,
             },
             limits: limits(store, asked, &[]),
+            with_repositories: false,
             left_out: Vec::new(),
             no_input: Vec::new(),
+        }
+    }
+
+    /// The loader found the policy valid. Only then its version is known.
+    pub(crate) fn valid_policy(&mut self, digest: [u8; 32]) {
+        self.policy_revision = Some(digest);
+        if let Some((_, version)) = self.stores.first_mut() {
+            *version = Some(crate::formats::VERSIONS[0]);
         }
     }
 

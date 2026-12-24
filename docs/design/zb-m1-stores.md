@@ -2,7 +2,7 @@
 
 Design for part P7 of the [ZB-M1 plan](zb-m1-plan.md): where the owner's policy, resources, profiles and settings lie, how they are read, and which value of a setting applies (SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-POL-001).
 
-**The first two parts are built, and no program uses them yet:** [`Store::load`](../../crates/zcage-authorize/src/lib.rs) reads the four files, and `authorize_as` settles the settings, reads the repository files and gives the report. The program is still a plan. "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
+**All three parts are built, and nothing can be launched with them yet:** [`Store::load`](../../crates/zcage-authorize/src/lib.rs) reads the four files, and `authorize_as` settles the settings, reads the repository files and gives the report. The program [`zcage`](../../crates/zcage/src/lib.rs) has the one command `settings`, which shows it. No release has this program. "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
 
 ## Where they lie
 
@@ -60,7 +60,7 @@ All are strict JSON like the policy: every member is required unless it says oth
 ```
 
 - **`created` is new: device and inode are not enough.** On ext4, a folder that was deleted and made again had the same two numbers in 20 of 20 tries (seen). So today's check takes the new folder for the old one. `created` is the folder's creation time in whole seconds, and `stat -c '%d %i %W' <folder>` prints all three. It is 0 if the filesystem does not know it, and then this gap stays. **One more stays open:** a folder that is deleted and made again within the second in which it was first made has the same three numbers (seen). The owner would have to note them in that same second. Two entries with the same device and inode are refused as one folder, whatever their `created` says.
-- **A device number can change with a restart** on some disks and filesystems. zcage then refuses and shows the new numbers. It never corrects the file.
+- **A device number can change with a restart** on some disks and filesystems. zcage then refuses. It says to look at the folder first, and how to get the new numbers only if it is the one that is meant. It never corrects the file.
 - **IDs are not in the files.** The key of a resource is a SHA-256 over its device, inode and creation time, cut to 128 bits. A profile's is one over the user ID and its name. So records of different launches can be compared, and nobody has to invent a number. Two equal keys are refused, as today.
 - `profiles.json` can hold several profiles, so a policy can have rules for each. `use` is the owner's choice. A launch also needs a profile that this version of zcage can enforce, and so far that is `explorer` with only `read`. The launcher checks this before the core is asked, and `launch.refused` says `profile_unsupported`.
 - In `settings.json`, `messages` (`text` or `json`) and each limit may be left out.
@@ -91,7 +91,7 @@ Everything except `format` may be left out. It has no `messages`, because that n
 
 **Its writer is not trusted, so it is read with the same care as a store:**
 
-- It is opened only after the core granted `read` on that input and the grant was committed.
+- It is opened only after the core granted `read` on that input and the grant was committed. The file of an input that may only be written has no effect.
 - It is opened from the same open folder, without following a link, leaving the folder or crossing a mount point, and without waiting. So a pipe there does not hold up the launch. It must be a regular file. Its owner and mode do not matter, because it can only narrow.
 - It may have 16 KiB and 64 names in `leave_out`. If it changes while it is read, the launch is refused.
 - One that breaks a rule here, or has another version, refuses the launch, because nobody knows what it wanted to narrow.
@@ -100,7 +100,7 @@ Everything except `format` may be left out. It has no `messages`, because that n
 
 **What the records say.** The decision about an input that was left out stays a committed grant. That alone never means that the task had the input: `launch.intent` names in `authorization_event_ids` the decisions that the launch acted on, and **the one about a left-out input is not among them.** The records do not say why it is missing. Only the report does. If a required input is left out, or none remains, or an input's file is refused, nothing starts, and `launch.refused` says `input_refused` and names the decision about that input. The [audit schema](audit-schema.md#launch-requests) says this today for refused files of an input. It says the same for the left-out one.
 
-**The report** (`zcage settings`, as text or JSON) names the four stores with their versions, the policy's digest, the profile, each value with its source, and each value that had no effect. With `--input`, it asks the core as a launch does, and starts nothing. Messages about a store or a repository file give the file, the kind of fault and its place, but no text from the file. The policy's rejections still quote up to 64 characters of the owner's own policy. **A file outside the grant is never opened,** so nothing from it can show.
+**The report** (`zcage settings`, as text or JSON) names the four stores with their versions, the policy's digest, the profile, each value with its source, and each value that had no effect. With `--input`, it asks the core as a launch does, and starts nothing. **It leaves no audit record of what the core answered.** The order is dropped at once, and nothing acts on it. It ends with 0 if a launch like this would get an order, with 1 if not, and with 2 for wrong arguments. The JSON has a `format` of its own, `zcage.settings-report/v1alpha1`. P8 decides what is promised to other programs. **If no repository file was read,** because no input was named or the launch would be refused earlier, the report says so: a launch could then get less than it shows. More than one input is reported as something that this version cannot do yet. Messages about a store or a repository file give the file, the kind of fault and its place, but no text from the file. The policy's rejections still quote up to 64 characters of the owner's own policy. **A file outside the grant is never opened,** so nothing from it can show.
 
 ## A resource that touches a store
 
