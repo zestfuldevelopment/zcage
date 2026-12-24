@@ -15,6 +15,10 @@
       "status": "present",
       "value": "input_not_granted"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
     "requested_at": {
       "reason": "not_observed",
       "status": "absent"

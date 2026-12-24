@@ -9,6 +9,10 @@
       "status": "present",
       "value": "workload_exit"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
     "cost": {
       "cpu_time_us": {
         "reason": "not_observed",

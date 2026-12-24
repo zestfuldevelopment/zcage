@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{self, Write};
 use std::time::Duration;
-use zcage_protocol::message::{Granted, Holder, Label, Launch, Rights};
+use zcage_protocol::message::{Granted, Holder, Label, Launch, Reason, Rights};
 
 /// The largest number that the audit format takes.
 const MAX_COUNT: u64 = (1 << 53) - 1;
@@ -162,10 +162,20 @@ impl<'a> Records<'a> {
         let decisions: Vec<u128> = self.order.granted.iter().map(|g| g.event_id).collect();
         // The helper keeps no evidence, so its own record names no command
         // (SEC-AUD-006).
+        let limits: serde_json::Map<String, Value> = self
+            .order
+            .limits
+            .named()
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), json!(value)))
+            .collect();
         let body = json!({
             "authorization_event_ids": seen(decisions.iter().map(|&d| uuid(d)).collect::<Vec<_>>()),
             "profile": seen(self.order.profile.as_str()),
             "command": absent("capture_policy"),
+            // Nothing tells which image of the reviewed list the sandbox has.
+            "root_image": absent("not_observed"),
+            "limits": seen(json!(limits)),
             "working_directory": seen(json!({
                 "convention": "posix",
                 "string": { "encoding": "utf8", "data": "/" },
@@ -192,10 +202,23 @@ impl<'a> Records<'a> {
     }
 
     /// Closes the intent. A status that was not seen is never a success.
-    pub fn outcome(&mut self, stamp: Stamp, intent: u128, outcome: Outcome) -> Value {
+    /// `why` is the reason that it did not start, if it did not.
+    pub fn outcome(
+        &mut self,
+        stamp: Stamp,
+        intent: u128,
+        outcome: Outcome,
+        why: Option<Reason>,
+    ) -> Value {
         let lost = || absent("not_observed");
         let unused = || absent("not_applicable");
         let link = |id: Option<u128>| id.map_or_else(|| absent("unknown"), |id| seen(uuid(id)));
+        let detail = match outcome {
+            Outcome::NotStarted => why.map_or_else(lost, |why| seen(why.name())),
+            Outcome::TimeLimit { .. } => seen("wall_ms"),
+            Outcome::Exited { .. } | Outcome::Signalled { .. } => unused(),
+            Outcome::Unknown { .. } | Outcome::Unresolved { .. } => lost(),
+        };
         let (result, status, cause, cancellation) = match outcome {
             Outcome::NotStarted => ("not_started", unused(), seen("setup_failed"), unused()),
             Outcome::Exited { code, .. } => (
@@ -250,6 +273,7 @@ impl<'a> Records<'a> {
             "result": seen(result),
             "exit_status": status,
             "cause": cause,
+            "detail": detail,
             "cancellation_event_id": cancellation,
             "started_at": started_at,
             "ended_at": ended_at,

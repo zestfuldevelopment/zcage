@@ -142,6 +142,21 @@ pub struct Limits {
     pub input_entries: u32,
 }
 
+impl Limits {
+    /// Each limit under the name that an audit record gives it.
+    pub fn named(&self) -> [(&'static str, u64); 7] {
+        [
+            ("cpu_thousandths", self.cpu_thousandths.into()),
+            ("memory_bytes", self.memory_bytes),
+            ("processes", self.processes.into()),
+            ("scratch_bytes", self.scratch_bytes),
+            ("wall_ms", self.wall_ms.into()),
+            ("input_bytes", self.input_bytes),
+            ("input_entries", self.input_entries.into()),
+        ]
+    }
+}
+
 /// Asks for one sandbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
@@ -469,15 +484,7 @@ fn launch(f: &mut Fields) -> Option<Launch> {
             .list(INPUTS_MAX, Fields::granted)
             .filter(|all| !all.is_empty())?,
         command: Command::new(f.list(ARGUMENTS_MAX, Fields::text)?)?,
-        limits: Limits {
-            cpu_thousandths: f.u32()?,
-            memory_bytes: f.u64()?,
-            processes: f.u32()?,
-            scratch_bytes: f.u64()?,
-            wall_ms: f.u32()?,
-            input_bytes: f.u64()?,
-            input_entries: f.u32()?,
-        },
+        limits: f.limits()?,
     })
 }
 
@@ -485,6 +492,18 @@ fn launch(f: &mut Fields) -> Option<Launch> {
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
+    fn limits(&mut self) -> Option<Limits> {
+        Some(Limits {
+            cpu_thousandths: self.u32()?,
+            memory_bytes: self.u64()?,
+            processes: self.u32()?,
+            scratch_bytes: self.u64()?,
+            wall_ms: self.u32()?,
+            input_bytes: self.u64()?,
+            input_entries: self.u32()?,
+        })
+    }
+
     fn granted(&mut self) -> Option<Granted> {
         Some(Granted {
             event_id: self.id()?,
@@ -631,14 +650,18 @@ impl Out {
         for argument in &l.command.0 {
             self.text(argument)?;
         }
-        self.u32(l.limits.cpu_thousandths);
-        self.u64(l.limits.memory_bytes);
-        self.u32(l.limits.processes);
-        self.u64(l.limits.scratch_bytes);
-        self.u32(l.limits.wall_ms);
-        self.u64(l.limits.input_bytes);
-        self.u32(l.limits.input_entries);
+        self.limits(&l.limits);
         Ok(())
+    }
+
+    fn limits(&mut self, limits: &Limits) {
+        self.u32(limits.cpu_thousandths);
+        self.u64(limits.memory_bytes);
+        self.u32(limits.processes);
+        self.u64(limits.scratch_bytes);
+        self.u32(limits.wall_ms);
+        self.u64(limits.input_bytes);
+        self.u32(limits.input_entries);
     }
 
     fn granted(&mut self, g: &Granted) -> io::Result<()> {

@@ -175,6 +175,15 @@ fn intent() -> Event {
         profile: Label::new("explorer").unwrap(),
         decisions: vec![DECISION],
         command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
+        limits: zcage_protocol::message::Limits {
+            cpu_thousandths: 1_000,
+            memory_bytes: 1 << 28,
+            processes: 64,
+            scratch_bytes: 1 << 26,
+            wall_ms: 60_000,
+            input_bytes: 1 << 20,
+            input_entries: 100,
+        },
     }
 }
 
@@ -620,6 +629,7 @@ fn a_decision_is_not_the_helpers_to_send() {
         sandbox: None,
         policy_revision: None,
         rules: Vec::new(),
+        detail: None,
     }));
     let said = say(&to, &mut file, 1, decision);
     assert!(matches!(said, Err(NotSaid::File(_))), "{said:?}");

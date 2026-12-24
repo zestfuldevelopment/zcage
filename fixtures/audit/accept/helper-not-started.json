@@ -9,6 +9,11 @@
       "status": "present",
       "value": "setup_failed"
     },
+    "detail": {
+      "status": "present",
+      "value": "sandbox_failed",
+      "source": "host_observed"
+    },
     "cost": {
       "cpu_time_us": {
         "reason": "not_applicable",

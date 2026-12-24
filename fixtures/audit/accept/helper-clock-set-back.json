@@ -8,6 +8,10 @@
       "reason": "unknown",
       "status": "absent"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
     "cost": {
       "cpu_time_us": {
         "reason": "not_observed",

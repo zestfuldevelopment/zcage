@@ -35,6 +35,7 @@ fn message(user: u32, command: &[&str]) -> Said {
         profile: Label::new("explorer").unwrap(),
         decisions: vec![id(user, 2)],
         command: redacted(command),
+        limits: crate::LIMITS,
     };
     said(2 << 32, 2, event)
 }

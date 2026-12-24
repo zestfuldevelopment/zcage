@@ -66,6 +66,8 @@ Two triggers name a process that is gone. With `launcher_gone` it is zcage's own
 
 **Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
 
+**What a task could use, and what ended it.** `root_image` is the name and version of the image from the reviewed list, and `limits` gives each limit of the task by its name, such as `memory_bytes`. `detail` is the helper's reason in a refusal, and in an outcome why the task did not start or the name of the limit that ended it, as `limits` has it. The names are not closed lists, so a new limit or reason needs no new version. They are zcage's own, from the lists in the code. No text from the caller, the task or the machine goes there: a message holds numbers and codes, and no name. **No writer knows the root image yet,** so `root_image` is `not_observed`. So is `detail` where the reason did not reach the writer.
+
 ## Event types and mandatory fields
 
 Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `producer`, `event_time`, `ingestion` and `body`. Every workload event also carries `request_id`, `caused_by`, `who`, `where` and `why`. No listed field is optional. "Must be present" means that an absence with a reason is also refused.
@@ -73,11 +75,11 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | Event type | Phase | Must be present | May be absent with a reason |
 | --- | --- | --- | --- |
 | `authorization.decision` | standalone | Operation, decision, committed, grant ID, parent, requester, recipient, rights vocabulary, requested rights, generation, requested expiry | Input, request time, decision time, prompt and tool input references, resource, reason, held, delegable and withheld rights, expiry |
-| `launch.refused` | standalone | Reason | Request time, unmet prerequisites, profile, authorization event, caller, workload, sandbox |
-| `launch.intent` | intent | Authorization events, profile, guest visibility | Command, working directory |
+| `launch.refused` | standalone | Reason | Request time, the helper's reason (`detail`), unmet prerequisites, profile, authorization event, caller, workload, sandbox |
+| `launch.intent` | intent | Authorization events, profile, guest visibility | Root image, limits, command, working directory |
 | `execution.started` | progress | Intent link | Start time |
 | `cancellation.request` | progress | Intent link | Trigger, requester |
-| `execution.outcome` | outcome | Intent link, result | Exit status, cause, cancellation link, start, end, elapsed time, guest visibility, each cost |
+| `execution.outcome` | outcome | Intent link, result | Exit status, cause, `detail`, cancellation link, start, end, elapsed time, guest visibility, each cost |
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
 | `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |

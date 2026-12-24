@@ -11,8 +11,8 @@ pub use super::redact::{Argument, Redacted};
 pub use decided::{Correlation, Decision, Denial, Refusal, Refused, Verdict};
 
 use super::{
-    ARGUMENTS_MAX, Fields, Label, Out, RULES_MAX, Unread, decode, read_greeting, read_message,
-    write_greeting,
+    ARGUMENTS_MAX, Fields, Label, Limits, Out, RULES_MAX, Reason, Unread, decode, read_greeting,
+    read_message, write_greeting,
 };
 use decided::are_rules;
 use std::io::{self, Read, Write};
@@ -77,6 +77,8 @@ pub enum Event {
         decisions: Vec<u128>,
         /// What runs, with the arguments that look like credentials withheld.
         command: Redacted,
+        /// What the task may use.
+        limits: Limits,
     },
     /// The helper: the workload of an intent is running.
     WorkloadStarted {
@@ -114,8 +116,8 @@ pub struct Launched {
 /// What the helper saw. Each case holds only what a record of it may say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The workload never ran.
-    NotStarted,
+    /// The workload never ran. With why, if the helper still knows.
+    NotStarted(Option<Reason>),
     /// The sandbox reported this exit code.
     Exited {
         started: Duration,
@@ -162,7 +164,10 @@ impl Said {
                 refusal.is_sound() && refusal.reason.after().is_none_or(other)
             }
             Event::Intent {
-                launch, decisions, ..
+                launch,
+                decisions,
+                limits,
+                ..
             } => {
                 let once = |(i, id)| !decisions[..i].contains(id);
                 are_rules(&launch.rules)
@@ -172,6 +177,8 @@ impl Said {
                     && decisions.len() <= DECISIONS_MAX
                     && decisions.iter().enumerate().all(once)
                     && decisions.iter().all(|&id| other(id))
+                    // A record takes no number that is larger.
+                    && limits.named().iter().all(|&(_, n)| n <= MAX_SEQUENCE)
             }
             Event::WorkloadStarted {
                 launch,
@@ -185,7 +192,7 @@ impl Said {
                 outcome,
             } => {
                 let (times, cancellation) = match outcome {
-                    Outcome::NotStarted => ([None, None], None),
+                    Outcome::NotStarted(_) => ([None, None], None),
                     Outcome::Exited { started, ended, .. }
                     | Outcome::Signalled { started, ended, .. }
                     | Outcome::Unknown { started, ended } => ([Some(started), Some(ended)], None),
@@ -245,6 +252,7 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
             profile,
             decisions,
             command,
+            limits,
         } => {
             out.launched(launch)?;
             out.text(profile.as_str())?;
@@ -256,6 +264,7 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
             for argument in command.arguments() {
                 out.argument(argument)?;
             }
+            out.limits(limits);
         }
         Event::WorkloadStarted {
             launch,
@@ -315,6 +324,7 @@ pub fn read_sent(from: &mut impl Read) -> Result<Sent, Unread> {
                 profile: f.label()?,
                 decisions: f.list(DECISIONS_MAX, Fields::id)?,
                 command: Redacted::read(f.list(ARGUMENTS_MAX, Fields::argument)?)?,
+                limits: f.limits()?,
             },
             WORKLOAD_STARTED => Event::WorkloadStarted {
                 launch: f.launched()?,
@@ -791,9 +801,17 @@ impl Out {
         Ok(())
     }
 
+    /// No reason has the code 0.
+    pub(super) fn reason(&mut self, why: Option<Reason>) {
+        self.0.push(why.map_or(0, Reason::code));
+    }
+
     fn outcome(&mut self, outcome: Outcome) {
         match outcome {
-            Outcome::NotStarted => self.0.push(0),
+            Outcome::NotStarted(why) => {
+                self.0.push(0);
+                self.reason(why);
+            }
             Outcome::Exited {
                 started,
                 ended,
@@ -857,6 +875,13 @@ impl Fields<'_> {
         }
     }
 
+    pub(super) fn reason(&mut self) -> Option<Option<Reason>> {
+        match self.byte()? {
+            0 => Some(None),
+            code => Reason::from_code(code).map(Some),
+        }
+    }
+
     fn launched(&mut self) -> Option<Launched> {
         Some(Launched {
             request_id: self.id()?,
@@ -872,7 +897,7 @@ impl Fields<'_> {
 
     fn outcome(&mut self) -> Option<Outcome> {
         Some(match self.byte()? {
-            0 => Outcome::NotStarted,
+            0 => Outcome::NotStarted(self.reason()?),
             1 => Outcome::Exited {
                 started: self.time()?,
                 ended: self.time()?,

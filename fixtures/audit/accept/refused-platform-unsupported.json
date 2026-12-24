@@ -108,6 +108,10 @@
       "value": "platform_unsupported",
       "source": "host_observed"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
     "unmet": {
       "status": "present",
       "value": [

@@ -104,6 +104,10 @@
       "value": "caller_not_authenticated",
       "source": "host_observed"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
     "unmet": {
       "status": "absent",
       "reason": "not_applicable"

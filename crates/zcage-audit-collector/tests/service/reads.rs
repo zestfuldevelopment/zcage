@@ -112,6 +112,7 @@ fn intended(user: u32, decision: u128) -> Event {
         profile: Label::new("explorer").unwrap(),
         decisions: vec![decision],
         command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
+        limits: crate::LIMITS,
     }
 }
 
@@ -412,7 +413,7 @@ fn each_ending_is_reported_as_the_helper_said_it() {
         cancellation: None,
     };
     let cases = [
-        (Outcome::NotStarted, Standing::NotStarted),
+        (Outcome::NotStarted(None), Standing::NotStarted),
         (exit(3), Standing::Exited(3)),
         (
             Outcome::Signalled {
@@ -468,6 +469,7 @@ fn each_ending_is_reported_as_the_helper_said_it() {
         sandbox: None,
         policy_revision: None,
         rules: Vec::new(),
+        detail: None,
     }));
     launcher.keep(2, refusal);
     let refused = collector.result(USER, 0x300);

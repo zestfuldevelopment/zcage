@@ -955,6 +955,8 @@
       "required": [
         "authorization_event_ids",
         "profile",
+        "root_image",
+        "limits",
         "command",
         "working_directory",
         "guest_visibility"
@@ -979,6 +981,36 @@
           "properties": {
             "status": { "const": "present" },
             "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
+          },
+          "x-sensitivity": "routine"
+        },
+        "root_image": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": {
+              "type": "object",
+              "required": ["name", "version"],
+              "properties": {
+                "name": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
+                "version": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
+              },
+              "additionalProperties": false
+            },
+            "reason": { "enum": ["not_observed"] }
+          },
+          "x-sensitivity": "routine"
+        },
+        "limits": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": {
+              "description": "What the task may use, each limit by its name. The names are zcage's own and not a closed list.",
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "$ref": "#/$defs/token" },
+              "additionalProperties": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" }
+            },
+            "reason": { "enum": ["not_observed"] }
           },
           "x-sensitivity": "routine"
         },
@@ -1094,6 +1126,7 @@
         "result",
         "exit_status",
         "cause",
+        "detail",
         "cancellation_event_id",
         "started_at",
         "ended_at",
@@ -1123,6 +1156,17 @@
           "properties": {
             "value": { "enum": ["workload_exit", "cancelled", "resource_limit_kill", "host_failure", "setup_failed"] },
             "reason": { "enum": ["not_observed", "not_observable", "unknown"] }
+          },
+          "x-sensitivity": "routine"
+        },
+        "detail": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": {
+              "description": "Why it did not start, or the name of the limit that ended it, as in the intent's limits. zcage's own names, and not a closed list.",
+              "$ref": "#/$defs/token"
+            },
+            "reason": { "enum": ["not_applicable", "not_observed"] }
           },
           "x-sensitivity": "routine"
         },
@@ -1796,7 +1840,7 @@
     },
     "refused_body": {
       "type": "object",
-      "required": ["requested_at", "reason", "unmet", "profile", "authorization_event_id"],
+      "required": ["requested_at", "reason", "detail", "unmet", "profile", "authorization_event_id"],
       "properties": {
         "requested_at": {
           "$ref": "#/$defs/host_fact",
@@ -1823,6 +1867,17 @@
                 "order_refused"
               ]
             }
+          },
+          "x-sensitivity": "routine"
+        },
+        "detail": {
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": {
+              "description": "The reason that the helper gave, by zcage's own name for it. Not a closed list.",
+              "$ref": "#/$defs/token"
+            },
+            "reason": { "enum": ["not_applicable", "not_observed"] }
           },
           "x-sensitivity": "routine"
         },

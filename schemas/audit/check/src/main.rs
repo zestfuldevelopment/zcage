@@ -476,7 +476,12 @@ fn sweep(value: &Value, path: &str, out: &mut Vec<(String, Option<Value>)>) {
             }
             for (name, member) in members {
                 let at = format!("{path}/{name}");
-                out.push((at.clone(), None));
+                // The limits are an open set of names, so any one of several may
+                // be left out.
+                let one_of_many = path.ends_with("/limits/value") && members.len() > 1;
+                if !one_of_many {
+                    out.push((at.clone(), None));
+                }
                 if name == "source" {
                     // Host and broker are both trusted, and some fields allow either.
                     let statements = ["workload_statement", "caller_statement"];

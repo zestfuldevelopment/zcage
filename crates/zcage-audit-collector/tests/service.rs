@@ -705,9 +705,21 @@ fn intent_to_run(
         profile: Label::new("explorer").unwrap(),
         decisions: decisions.to_vec(),
         command: Redacted::of(&Command::new(command).unwrap()),
+        limits: LIMITS,
     };
     tell(helper, &said(u128::from(n) << 32, n, event)).unwrap()
 }
+
+/// What an intent of these tests may use. No test here looks at it.
+const LIMITS: zcage_protocol::message::Limits = zcage_protocol::message::Limits {
+    cpu_thousandths: 1_000,
+    memory_bytes: 1 << 28,
+    processes: 64,
+    scratch_bytes: 1 << 26,
+    wall_ms: 60_000,
+    input_bytes: 1 << 20,
+    input_entries: 100,
+};
 
 /// A connection of the helper's that the collector has answered.
 fn started_helper(collector: &Collector) -> UnixStream {

@@ -9,6 +9,11 @@
       "status": "present",
       "value": "cancelled"
     },
+    "detail": {
+      "status": "present",
+      "value": "wall_ms",
+      "source": "host_observed"
+    },
     "cost": {
       "cpu_time_us": {
         "reason": "not_observed",

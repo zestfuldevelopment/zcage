@@ -15,6 +15,10 @@
       "status": "present",
       "value": "prerequisite_unmet"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
     "requested_at": {
       "reason": "not_observed",
       "status": "absent"

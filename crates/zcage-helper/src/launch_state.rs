@@ -248,7 +248,7 @@ impl State {
             return Fate::Ran(Ending::Unknown);
         };
         match outcome {
-            audit::Outcome::NotStarted => Fate::NotStarted,
+            audit::Outcome::NotStarted(_) => Fate::NotStarted,
             audit::Outcome::Exited { code, .. } => Fate::Ran(Ending::Exited(code)),
             audit::Outcome::Signalled { signal, .. } => Fate::Ran(Ending::Signalled(signal)),
             audit::Outcome::TimeLimit { .. } => Fate::Ran(Ending::TimeLimit),

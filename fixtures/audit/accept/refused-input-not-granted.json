@@ -120,6 +120,10 @@
       "value": "input_not_granted",
       "source": "host_observed"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
     "unmet": {
       "status": "absent",
       "reason": "not_applicable"

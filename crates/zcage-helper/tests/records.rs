@@ -14,7 +14,7 @@ use std::fs::{self, OpenOptions};
 use std::path::Path;
 use std::time::Duration;
 use zcage_helper::records::{Outcome, Producer, Records, Stamp, append};
-use zcage_protocol::message::Launch;
+use zcage_protocol::message::{Launch, Reason};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
 const INTENT: u128 = 0x102;
@@ -98,7 +98,9 @@ fn all() -> Vec<(&'static str, Value)> {
         ("unresolved-after-limit", unresolved(Some(LIMIT))),
     ];
     for (name, outcome) in ends {
-        all.push((name, r.outcome(stamp(0x104, 24), INTENT, outcome)));
+        // Why, for the one that did not start.
+        let why = matches!(outcome, Outcome::NotStarted).then_some(Reason::SandboxFailed);
+        all.push((name, r.outcome(stamp(0x104, 24), INTENT, outcome, why)));
     }
     all.push(("epoch-closed", r.epoch_closed(stamp(0x111, 25))));
     all

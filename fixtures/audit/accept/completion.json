@@ -142,6 +142,10 @@
       "value": "workload_exit",
       "source": "host_observed"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
     "cancellation_event_id": {
       "status": "absent",
       "reason": "not_applicable"

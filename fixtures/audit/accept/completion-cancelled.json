@@ -136,6 +136,10 @@
       "value": "cancelled",
       "source": "host_observed"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
     "cancellation_event_id": {
       "status": "present",
       "value": "00000000-0000-4000-8000-000000000009",

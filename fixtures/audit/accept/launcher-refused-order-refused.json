@@ -15,6 +15,11 @@
       "status": "present",
       "value": "order_refused"
     },
+    "detail": {
+      "status": "present",
+      "value": "over_cap",
+      "source": "host_observed"
+    },
     "requested_at": {
       "reason": "not_observed",
       "status": "absent"

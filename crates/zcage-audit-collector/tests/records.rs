@@ -19,7 +19,7 @@ use zcage_protocol::message::audit::{
     Answer, Correlation, Decision, Denial, Event, Launched, Outcome, Redacted, Refusal, Refused,
     Said, Verdict, Why, encode, encode_answer, read, read_answer,
 };
-use zcage_protocol::message::{Command, Holder, Label, Rights};
+use zcage_protocol::message::{Command, Holder, Label, Limits, Reason, Rights};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
 const EVIDENCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/evidence");
@@ -80,6 +80,19 @@ fn signalled(signal: u8) -> Outcome {
     }
 }
 
+/// As the helper's sample order has them.
+fn limits() -> Limits {
+    Limits {
+        cpu_thousandths: 500,
+        memory_bytes: 512 << 20,
+        processes: 32,
+        scratch_bytes: 1 << 20,
+        wall_ms: 20_000,
+        input_bytes: 1 << 20,
+        input_entries: 100,
+    }
+}
+
 /// What the helper runs, as its own fixtures have it.
 fn intent(decisions: Vec<u128>) -> Event {
     let arguments = ["/probe", "read=/in", "two words", ""].map(String::from);
@@ -88,6 +101,7 @@ fn intent(decisions: Vec<u128>) -> Event {
         profile: label("explorer"),
         decisions,
         command: Redacted::of(&Command::new(arguments.to_vec()).unwrap()),
+        limits: limits(),
     }
 }
 
@@ -132,6 +146,7 @@ fn refusal(reason: Refused) -> Refusal {
         sandbox: Some(0x204),
         policy_revision: Some([0xa1; 32]),
         rules: vec![label("rule-read")],
+        detail: None,
     }
 }
 
@@ -163,6 +178,7 @@ fn two_roots() -> Vec<(&'static str, Said)> {
         profile,
         decisions: vec![DECIDED, 0x106],
         command,
+        limits: limits(),
     };
     let exited = Event::Outcome {
         launch,
@@ -247,11 +263,17 @@ fn launchers() -> Vec<(&'static str, Said)> {
         ),
         (
             "launcher-refused-input-refused",
-            refused(refusal(Refused::InputRefused { after: DECIDED })),
+            refused(Refusal {
+                detail: Some(Reason::InputRefused),
+                ..refusal(Refused::InputRefused { after: DECIDED })
+            }),
         ),
         (
             "launcher-refused-order-refused",
-            refused(refusal(Refused::OrderRefused { after: DECIDED })),
+            refused(Refusal {
+                detail: Some(Reason::OverCap),
+                ..refusal(Refused::OrderRefused { after: DECIDED })
+            }),
         ),
     ];
     let numbered = (2..).zip(messages);
@@ -283,7 +305,10 @@ fn all() -> Vec<(&'static str, Said)> {
     };
     let far_ahead = time_limit(Duration::from_secs(200_000_000_000), Some(LIMIT));
     let ends = [
-        ("not-started", Outcome::NotStarted),
+        (
+            "not-started",
+            Outcome::NotStarted(Some(Reason::SandboxFailed)),
+        ),
         ("exited", exited),
         ("signalled", signalled(9)),
         ("timed-out", time_limit(at(24), Some(LIMIT))),
@@ -337,6 +362,54 @@ fn from<'a>(sender: u32, host: &'a Label) -> Received<'a> {
     }
 }
 
+/// SEC-AUD-003: the names of a record's limits and details are this program's
+/// own. A message holds numbers and codes for them, and no text.
+#[test]
+fn the_names_of_limits_and_details_are_the_programs_own() {
+    let token = |name: &str| {
+        let part = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+        name.len() <= 64 && name.bytes().all(part)
+    };
+    let host = label("host");
+    let detail = |sent: &Said, sender| {
+        let message = encode(sent).unwrap();
+        assert_eq!(read(&mut &message[..]).unwrap(), *sent);
+        record(sent, &from(sender, &host)).unwrap()["body"]["detail"].clone()
+    };
+    for &why in Reason::ALL {
+        assert!(token(why.name()), "{}", why.name());
+        let not_started = Event::Outcome {
+            launch: launch(),
+            intent: INTENT,
+            outcome: Outcome::NotStarted(Some(why)),
+        };
+        let refusal = refused(Refusal {
+            detail: Some(why),
+            ..refusal(Refused::OrderRefused { after: DECIDED })
+        });
+        for (event, sender) in [(not_started, 0), (refusal, 1001)] {
+            let written = detail(&said(0x104, 2, 2, event), sender);
+            assert_eq!(written["value"], why.name());
+        }
+    }
+
+    // A code that names no reason is no message. It is the last byte here.
+    let refusal = refused(refusal(Refused::InvalidRequest));
+    let mut message = encode(&said(1, 2, 2, refusal)).unwrap();
+    assert_eq!(message.last(), Some(&0));
+    *message.last_mut().unwrap() = 200;
+    assert!(read(&mut &message[..]).is_err());
+
+    let sent = said(INTENT, 2, 2, intent(vec![DECIDED]));
+    let built = record(&sent, &from(0, &host)).unwrap();
+    let limits = built["body"]["limits"]["value"].as_object().unwrap();
+    let names: BTreeSet<&str> = limits.keys().map(String::as_str).collect();
+    let ours: BTreeSet<&str> = self::limits().named().iter().map(|&(n, _)| n).collect();
+    assert_eq!(names, ours);
+    assert_eq!(limits["memory_bytes"], 512 << 20);
+    assert!(names.iter().all(|n| token(n)));
+}
+
 /// SEC-AUD-006: what the helper withheld stays withheld, in the schema's form.
 #[test]
 fn a_withheld_argument_keeps_its_place_and_nothing_else() {
@@ -356,6 +429,7 @@ fn a_withheld_argument_keeps_its_place_and_nothing_else() {
         profile,
         decisions,
         command: Redacted::of(&command),
+        limits: limits(),
     };
     let sent = said(INTENT, 2, 2, event);
     let message = encode(&sent).unwrap();
@@ -695,7 +769,7 @@ fn a_message_that_no_record_could_hold_is_not_sent() {
         ),
         said(1, 2, 0, outcome(signalled(0))),
         said(1, 2, 0, outcome(signalled(65))),
-        said(INTENT, 2, 0, outcome(Outcome::NotStarted)),
+        said(INTENT, 2, 0, outcome(Outcome::NotStarted(None))),
         said(
             1,
             2,
@@ -724,7 +798,7 @@ fn a_message_that_no_record_could_hold_is_not_sent() {
                     ..launch()
                 },
                 intent: INTENT,
-                outcome: Outcome::NotStarted,
+                outcome: Outcome::NotStarted(None),
             },
         ),
     ] {
@@ -919,6 +993,7 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
             profile: label("explorer"),
             decisions: vec![DECIDED],
             command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
+            limits: limits(),
         },
         // It names itself.
         refused(refusal(Refused::OrderRefused { after: 1 })),
@@ -935,6 +1010,18 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
             profile: label("explorer"),
             decisions: vec![DECIDED],
             command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
+            limits: limits(),
+        },
+        // No record takes a number this large.
+        Event::Intent {
+            launch: launch(),
+            profile: label("explorer"),
+            decisions: vec![DECIDED],
+            command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
+            limits: Limits {
+                memory_bytes: 1 << 53,
+                ..limits()
+            },
         },
     ];
     for event in wrong {

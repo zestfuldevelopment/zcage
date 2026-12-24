@@ -371,5 +371,20 @@
   {"name": "evidence-without-the-program", "base": "command", "at": "/executable", "expect": {"path": "/executable", "keyword": "required"}},
   {"name": "evidence-without-arguments", "base": "command", "at": "/arguments", "expect": {"path": "/arguments", "keyword": "required"}},
   {"name": "evidence-with-arguments-absent", "base": "command", "at": "/arguments", "set": {"status": "absent", "reason": "capture_policy"}, "expect": {"path": "/arguments/status", "keyword": "const"}},
-  {"name": "evidence-with-more", "base": "command", "at": "/working_directory", "set": {"status": "present", "value": "/", "source": "host_observed"}, "expect": {"path": "", "keyword": "additionalProperties"}}
+  {"name": "evidence-with-more", "base": "command", "at": "/working_directory", "set": {"status": "present", "value": "/", "source": "host_observed"}, "expect": {"path": "", "keyword": "additionalProperties"}},
+  {"name": "intent-without-the-root-image", "base": "launch", "at": "/body/root_image", "expect": {"path": "/body/root_image", "keyword": "required"}},
+  {"name": "root-image-without-a-version", "base": "launch", "at": "/body/root_image/value/version", "expect": {"path": "/body/root_image/value/version", "keyword": "required"}},
+  {"name": "root-image-named-by-a-path", "base": "launch", "at": "/body/root_image/value/name", "set": "/opt/zcage/own/image", "expect": {"path": "/body/root_image/value/name", "keyword": "pattern"}},
+  {"name": "root-image-said-not-to-apply", "base": "helper-intent", "at": "/body/root_image/reason", "set": "not_applicable", "expect": {"path": "/body/root_image/reason", "keyword": "enum"}},
+  {"name": "intent-without-the-limits", "base": "launch", "at": "/body/limits", "expect": {"path": "/body/limits", "keyword": "required"}},
+  {"name": "limits-with-none", "base": "launch", "at": "/body/limits/value", "set": {}, "expect": {"path": "/body/limits/value", "keyword": "minProperties"}},
+  {"name": "limit-that-is-text", "base": "launch", "at": "/body/limits/value/memory_bytes", "set": "512 MiB", "expect": {"path": "/body/limits/value/memory_bytes", "keyword": "type"}},
+  {"name": "limit-with-a-name-that-is-no-token", "base": "launch", "at": "/body/limits/value", "set": {"Memory limit": 1}, "expect": {"path": "/body/limits/value", "keyword": "propertyNames"}},
+  {"name": "limits-said-not-to-apply", "base": "launch-windows", "at": "/body/limits/reason", "set": "not_applicable", "expect": {"path": "/body/limits/reason", "keyword": "enum"}},
+  {"name": "refusal-without-detail", "base": "refused-order-refused", "at": "/body/detail", "expect": {"path": "/body/detail", "keyword": "required"}},
+  {"name": "refusal-detail-that-is-a-sentence", "base": "launcher-refused-order-refused", "at": "/body/detail/value", "set": "No space left on device", "expect": {"path": "/body/detail/value", "keyword": "pattern"}},
+  {"name": "refusal-detail-unknown", "base": "refused-order-refused", "at": "/body/detail/reason", "set": "unknown", "expect": {"path": "/body/detail/reason", "keyword": "enum"}},
+  {"name": "outcome-without-detail", "base": "completion", "at": "/body/detail", "expect": {"path": "/body/detail", "keyword": "required"}},
+  {"name": "outcome-detail-that-is-a-path", "base": "outcome-not-started", "at": "/body/detail/value", "set": "/usr/bin/probe", "expect": {"path": "/body/detail/value", "keyword": "pattern"}},
+  {"name": "outcome-detail-unknown", "base": "completion", "at": "/body/detail/reason", "set": "unknown", "expect": {"path": "/body/detail/reason", "keyword": "enum"}}
 ]

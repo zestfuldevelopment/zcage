@@ -29,6 +29,23 @@
       "status": "present",
       "value": "explorer"
     },
+    "root_image": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
+    "limits": {
+      "status": "present",
+      "value": {
+        "cpu_thousandths": 500,
+        "memory_bytes": 536870912,
+        "processes": 32,
+        "scratch_bytes": 1048576,
+        "wall_ms": 20000,
+        "input_bytes": 1048576,
+        "input_entries": 100
+      },
+      "source": "host_observed"
+    },
     "working_directory": {
       "source": "host_observed",
       "status": "present",

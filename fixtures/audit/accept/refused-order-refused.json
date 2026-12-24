@@ -120,6 +120,10 @@
       "value": "order_refused",
       "source": "host_observed"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
     "unmet": {
       "status": "absent",
       "reason": "not_applicable"

@@ -131,6 +131,11 @@
       "value": "setup_failed",
       "source": "host_observed"
     },
+    "detail": {
+      "status": "present",
+      "value": "sandbox_failed",
+      "source": "host_observed"
+    },
     "cancellation_event_id": {
       "status": "absent",
       "reason": "not_applicable"

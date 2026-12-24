@@ -129,6 +129,23 @@
       "value": "readonly",
       "source": "host_observed"
     },
+    "root_image": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
+    "limits": {
+      "status": "present",
+      "value": {
+        "cpu_thousandths": 1000,
+        "memory_bytes": 268435456,
+        "processes": 64,
+        "scratch_bytes": 67108864,
+        "wall_ms": 60000,
+        "input_bytes": 1048576,
+        "input_entries": 1000
+      },
+      "source": "host_observed"
+    },
     "command": {
       "status": "present",
       "value": {

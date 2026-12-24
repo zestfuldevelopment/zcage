@@ -15,6 +15,11 @@
       "status": "present",
       "value": "input_refused"
     },
+    "detail": {
+      "status": "present",
+      "value": "input_refused",
+      "source": "host_observed"
+    },
     "requested_at": {
       "reason": "not_observed",
       "status": "absent"

@@ -130,6 +130,10 @@
       "status": "absent",
       "reason": "not_observed"
     },
+    "detail": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
     "cancellation_event_id": {
       "status": "absent",
       "reason": "unknown"
