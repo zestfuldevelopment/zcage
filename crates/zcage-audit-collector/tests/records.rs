@@ -985,6 +985,15 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
             rules: vec![label("r"); 2],
             ..refusal(Refused::InvalidRequest)
         }),
+        // No helper was asked about these.
+        refused(Refusal {
+            detail: Some(Reason::OverCap),
+            ..refusal(Refused::InvalidRequest)
+        }),
+        refused(Refusal {
+            detail: Some(Reason::OverCap),
+            ..refusal(Refused::InputNotGranted { after: DECIDED })
+        }),
         Event::Intent {
             launch: Launched {
                 rules: vec![label("r"); 2],

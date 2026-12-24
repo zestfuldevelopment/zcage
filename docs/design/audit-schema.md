@@ -66,7 +66,9 @@ Two triggers name a process that is gone. With `launcher_gone` it is zcage's own
 
 **Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
 
-**What a task could use, and what ended it.** `root_image` is the name and version of the image from the reviewed list, and `limits` gives each limit of the task by its name, such as `memory_bytes`. `detail` is the helper's reason in a refusal, and in an outcome why the task did not start or the name of the limit that ended it, as `limits` has it. The names are not closed lists, so a new limit or reason needs no new version. They are zcage's own, from the lists in the code. No text from the caller, the task or the machine goes there: a message holds numbers and codes, and no name. Names in `detail`, `limits` and `unmet` can be added without a new version, so a reader that doesn't know a name relies on `reason`, `cause` and `result` alone. **`detail` is for the audit and is not given to the caller.** What a caller is told about a refusal stays the request ID, one reason and the names of unmet prerequisites. **No writer knows the root image yet,** so `root_image` is `not_observed`. So is `detail` where the reason did not reach the writer.
+**What a task could use, and what ended it.** `root_image` is the name and version of the image from the reviewed list, and `limits` gives each limit of the task by its name, such as `memory_bytes`. `detail` is the helper's reason in a refusal, and in an outcome why the task did not start or the name of the limit that ended it, as `limits` has it. The names are not closed lists, so a new limit or reason needs no new version. They are zcage's own, from the lists in the code. No text from the caller, the task or the machine goes there: a message holds numbers and codes, and no name. Names in `detail`, `limits` and `unmet` can be added without a new version, so a reader that doesn't know a name relies on `reason`, `cause` and `result` alone. **`detail` is for the audit and is not given to the caller.** What a caller is told about a refusal stays the request ID, one reason and the names of unmet prerequisites. **No writer knows the root image yet,** so `root_image` is `not_observed`. So is `detail` where the reason did not reach the writer. A backend without a root image says `not_applicable`.
+
+**Which records have a `detail`.** A refusal has none where no helper was asked: `caller_not_authenticated`, `invalid_request` and `input_not_granted`. After `input_refused` or `order_refused` it is the helper's reason or `not_observed`. An outcome of `workload_exit` has none. After `setup_failed`, `resource_limit_kill` or `host_failure`, and without a cause, it is named or `not_observed`.
 
 ## Event types and mandatory fields
 
@@ -83,7 +85,7 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
 | `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
-| `evidence.expired` | standalone | Evidence, intent event, retention days | |
+| `evidence.expired` | standalone | Evidence, referring event, retention days | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
@@ -144,7 +146,7 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 
 `authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and the record gives the reason for what the core was given. If the loader rejects the document and the host supplies no accepted policy, the reason is `policy_unavailable`, with no policy revision. If the core receives a policy that holds an unknown right, the reason is `policy_invalid`, with that policy's revision.
 
-Version `zcage.audit/v1` is fixed. A new event type may be added to it. A change to an existing type needs a new version.
+Version `zcage.audit/v1` is fixed. A new event type may be added to it. A change to an existing type needs a new version. **So version 1 forbids only what can't be true,** because a rule can't be loosened later.
 
 | Contract field | In the record |
 | --- | --- |
@@ -191,7 +193,7 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 | --- | --- |
 | `requester` | The user the kernel named. Protected |
 | `operation` | `result`, `check` or `read` |
-| `target` | What was asked for: `request_id` for `result` and `read`, and nothing for `check`. It need not exist. A `read` that gave content names the evidence too, in `store` and `object` |
+| `target` | What was asked for: `request_id` for `result` and `read`, and nothing for `check`. It need not exist. A `read` that gave content names the evidence too, in `store` and `object`. One of a single piece may name it when it gave nothing. A read of several pieces makes one record for each. zcage's collector names evidence only with `given` |
 | `decision` | `allowed` or `denied` |
 | `content` | What an allowed `read` gave: `given`, `expired`, `unavailable` or `nothing_recorded`. Otherwise `not_applicable` |
 
@@ -253,7 +255,7 @@ Credentials belong in neither class.
 
 `body.command` of `launch.intent` is present with `store`, `object`, `digest`, `size_bytes` and `omissions`, or absent with `capture_policy` where capture is switched off. The digest and size are of the stored, encrypted file, so a check of them needs no key and the digest confirms no guess about the content. The collector writes the file before the record and takes no intent without it. The helper's own log, which it writes while nothing connects it to the collector, keeps no evidence and says `capture_policy`.
 
-The file's content is the document of `evidence.schema.json`: `schema_version`, `executable` and `arguments`. [The design](zb-m1-evidence.md) says how it is encrypted, bound to its record and expired. `evidence.expired` names the evidence, the intent's event and the retention time.
+The file's content is the document of `evidence.schema.json`: `schema_version`, `executable` and `arguments`, the last two in one convention. [The design](zb-m1-evidence.md) says how it is encrypted, bound to its record and expired. `evidence.expired` names the evidence, the event whose record refers to it and the retention time. For a command that record is the intent.
 
 ## Prompts and tool inputs
 
