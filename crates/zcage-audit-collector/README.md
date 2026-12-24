@@ -25,12 +25,15 @@ The helper's intent names the launcher's decision for each input. The collector
 takes it only if each of those is a committed grant that it has kept, from the
 user whose order it is, for this request, to the workload and sandbox that the
 intent names, under this policy, that has not expired by the collector's clock,
-and no two of them are for one input. Otherwise it answers `NotDecided`: nothing
+and no two of them are for one input. A grant also ends when, on a clock that
+nobody sets, the time it had when the collector got it has passed, so setting the
+host's clock back revives none. Otherwise it answers `NotDecided`: nothing
 was written, so the sequence number is free for the helper's next message, and
 nothing may start.
 
 **An intent that is stored already is answered `Kept`** without that check, which
-it passed when it was written. So the helper can send it again after a lost
+it passed when it was written. After a failed sync the store cannot say what it
+has, and every answer is `NotKept`. So the helper can send it again after a lost
 answer, also after a restart or after a grant expired. The helper checks the
 expiry itself before the start.
 

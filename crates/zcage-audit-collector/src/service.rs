@@ -320,32 +320,36 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
     let Some(writer) = writer.as_mut() else {
         return Answer::Refused(Why::StoreUnknown);
     };
+    // One reading of the clock. Before 1970 there is no time to judge a grant by.
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).ok();
     let from = Received {
         socket,
         sender,
-        at: now(),
+        at: clock.unwrap_or_default(),
         log_position: writer.store.next_position(),
         host: &shared.host,
         arch: std::env::consts::ARCH,
     };
-    let now_ms = u64::try_from(from.at.as_millis()).unwrap_or(u64::MAX);
+    let now_ms = clock.map(|at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
     let record = match record(said, &from) {
         Ok(record) => record,
         Err(why) => return Answer::Refused(why),
     };
-    // After the socket was checked, so the message is the helper's. What is
-    // stored already was checked when it was written, and to refuse it now would
-    // say that nothing of it is there.
-    let disputed = |user, decision| writer.store.disputed(user, &uuid(decision));
-    if !writer.store.holds(sender, &record) && !writer.grants.allow(&said.event, now_ms, disputed) {
-        return Answer::Refused(Why::NotDecided);
-    }
-    match writer.store.append(sender, &record) {
+    // After the socket was checked, so the message is the helper's. The store
+    // asks only about a record that it does not have: what is stored was checked
+    // when it was written, and a refusal says that nothing of it is there.
+    let Writer { store, grants, .. } = writer;
+    let allowed = |store: &Store| {
+        let disputed = |user, decision| store.disputed(user, &uuid(decision));
+        grants.allow(&said.event, now_ms, Instant::now(), disputed)
+    };
+    match store.append_if(sender, &record, allowed) {
         Ok(Appended::Stored(_) | Appended::Again(_)) => {
-            writer.grants.kept(sender, said);
+            grants.kept(sender, said, now_ms, Instant::now());
             Answer::Kept
         }
         Ok(Appended::Conflicting(_)) => Answer::Conflicting,
+        Ok(Appended::Refused) => Answer::Refused(Why::NotDecided),
         Err(_) => Answer::Refused(Why::NotKept),
     }
 }

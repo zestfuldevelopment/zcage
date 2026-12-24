@@ -6,6 +6,7 @@
 //! each user has a share of their own.
 
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 use zcage_protocol::message::audit::{Event, Said, Verdict};
 use zcage_protocol::message::{Holder, Label};
 
@@ -21,6 +22,10 @@ struct Grant {
     recipient: Holder,
     policy_revision: [u8; 32],
     expires_at_ms: u64,
+    /// When the collector got it, and how long it then had, both on a clock
+    /// that nobody sets. So setting the host's clock back revives nothing.
+    since: Instant,
+    left: Duration,
 }
 
 pub(crate) struct Grants {
@@ -52,11 +57,12 @@ impl Grants {
     /// request, to its workload and sandbox, under this policy, that has not
     /// expired, and no two for one input. `disputed` says whether the store has
     /// two records of a user under one ID, so that neither says what was
-    /// granted.
+    /// granted. `now_ms` is `None` if the host's clock gives no time.
     pub(crate) fn allow(
         &self,
         event: &Event,
-        now_ms: u64,
+        now_ms: Option<u64>,
+        at: Instant,
         disputed: impl Fn(u32, u128) -> bool,
     ) -> bool {
         let Event::Intent {
@@ -64,6 +70,9 @@ impl Grants {
         } = event
         else {
             return true;
+        };
+        let Some(now_ms) = now_ms else {
+            return false;
         };
         let recipient = Holder {
             subject: launch.workload,
@@ -80,6 +89,7 @@ impl Grants {
                     && grant.recipient == recipient
                     && grant.policy_revision == launch.policy_revision
                     && now_ms < grant.expires_at_ms
+                    && at.saturating_duration_since(grant.since) < grant.left
             }) && !disputed(launch.caller, decision)
         })
     }
@@ -87,7 +97,7 @@ impl Grants {
     /// `said` is durable. If there is no room for its grant, the oldest one
     /// goes: of the sender's own if their share is full, and else of whoever
     /// holds the most.
-    pub(crate) fn kept(&mut self, sender: u32, said: &Said) {
+    pub(crate) fn kept(&mut self, sender: u32, said: &Said, now_ms: Option<u64>, at: Instant) {
         let Event::Decision(decision) = &said.event else {
             return;
         };
@@ -99,9 +109,12 @@ impl Grants {
         else {
             return;
         };
-        let Some(policy_revision) = decision.policy_revision else {
+        let (Some(policy_revision), Some(now_ms)) = (decision.policy_revision, now_ms) else {
             return;
         };
+        // Never longer than from the decision to the expiry, also if the clock
+        // is behind the one that the decision was made by.
+        let from = now_ms.max(decision.decided_at_ms.unwrap_or(0));
         let mine = self.users.get(&sender);
         if mine.is_some_and(|all| all.iter().any(|g| g.event_id == said.event_id)) {
             return;
@@ -121,6 +134,8 @@ impl Grants {
             recipient: decision.recipient,
             policy_revision,
             expires_at_ms,
+            since: at,
+            left: Duration::from_millis(expires_at_ms.saturating_sub(from)),
         });
         self.held += 1;
     }
@@ -145,7 +160,6 @@ impl Grants {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     use zcage_protocol::message::audit::{Correlation, Decision, Launched};
     use zcage_protocol::message::{Command, Rights};
 
@@ -190,6 +204,26 @@ mod tests {
     }
 
     fn allows(grants: &Grants, caller: u32, decision: u128) -> bool {
+        allows_at(grants, caller, decision, Some(100), start())
+    }
+
+    /// One instant for a whole test run.
+    fn start() -> Instant {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *START.get_or_init(Instant::now)
+    }
+
+    fn keep(grants: &mut Grants, sender: u32, said: &Said) {
+        grants.kept(sender, said, Some(100), start());
+    }
+
+    fn allows_at(
+        grants: &Grants,
+        caller: u32,
+        decision: u128,
+        now_ms: Option<u64>,
+        at: Instant,
+    ) -> bool {
         let intent = Event::Intent {
             launch: Launched {
                 request_id: 9,
@@ -205,7 +239,7 @@ mod tests {
             decisions: vec![decision],
             command: Command::new(vec!["/probe".to_owned()]).unwrap(),
         };
-        grants.allow(&intent, 100, |_, _| false)
+        grants.allow(&intent, now_ms, at, |_, _| false)
     }
 
     fn held(grants: &Grants, user: u32) -> Vec<u128> {
@@ -218,9 +252,9 @@ mod tests {
     #[test]
     fn a_full_share_drops_its_own_oldest() {
         let mut grants = Grants::of(2, 10);
-        grants.kept(7, &said(1, 1000));
+        keep(&mut grants, 7, &said(1, 1000));
         for id in 1..=3 {
-            grants.kept(8, &said(id, 1000));
+            keep(&mut grants, 8, &said(id, 1000));
         }
         assert_eq!(held(&grants, 7), [1]);
         assert_eq!(held(&grants, 8), [2, 3]);
@@ -228,10 +262,10 @@ mod tests {
         assert!(!allows(&grants, 8, 1));
         assert!(allows(&grants, 8, 3));
         // Sent again, it is remembered again.
-        grants.kept(8, &said(1, 1000));
+        keep(&mut grants, 8, &said(1, 1000));
         assert_eq!(held(&grants, 8), [3, 1]);
         // One that is held is not held twice.
-        grants.kept(8, &said(1, 1000));
+        keep(&mut grants, 8, &said(1, 1000));
         assert_eq!(held(&grants, 8), [3, 1]);
         assert_eq!(grants.held, 3);
     }
@@ -241,13 +275,37 @@ mod tests {
     fn a_full_whole_drops_from_the_largest_share() {
         let mut grants = Grants::of(3, 4);
         for id in 1..=3 {
-            grants.kept(7, &said(id, 1000));
+            keep(&mut grants, 7, &said(id, 1000));
         }
-        grants.kept(8, &said(1, 1000));
-        grants.kept(9, &said(1, 1000));
+        keep(&mut grants, 8, &said(1, 1000));
+        keep(&mut grants, 9, &said(1, 1000));
         assert_eq!(held(&grants, 7), [2, 3]);
         assert_eq!(held(&grants, 8), [1]);
         assert_eq!(held(&grants, 9), [1]);
         assert_eq!(grants.held, 4);
+    }
+
+    /// SEC-AUTH-004: a clock that is set back, or gives no time, revives
+    /// nothing.
+    #[test]
+    fn a_grant_ends_however_the_clock_is_set() {
+        let after = |ms| start() + Duration::from_millis(ms);
+        let mut grants = Grants::default();
+        keep(&mut grants, 7, &said(1, 1000));
+        assert!(allows_at(&grants, 7, 1, Some(100), after(899)));
+        // Its time has passed, though the clock does not show it.
+        assert!(!allows_at(&grants, 7, 1, Some(100), after(900)));
+        assert!(!allows_at(&grants, 7, 1, Some(1000), after(0)));
+        assert!(!allows_at(&grants, 7, 1, None, after(0)));
+
+        // Got while the clock was behind the decision's: no longer than from
+        // the decision, at 1, to the expiry.
+        grants.kept(8, &said(1, 1000), Some(0), start());
+        assert!(allows_at(&grants, 8, 1, Some(0), after(998)));
+        assert!(!allows_at(&grants, 8, 1, Some(0), after(999)));
+
+        // With no time, nothing is remembered.
+        grants.kept(9, &said(1, 1000), None, start());
+        assert!(held(&grants, 9).is_empty());
     }
 }

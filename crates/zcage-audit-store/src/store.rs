@@ -14,8 +14,8 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-/// What became of a record. Each gives its log position, and each says that the
-/// record is on disk.
+/// What became of a record. Each but [`Appended::Refused`] gives its log
+/// position and says that the record is on disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Appended {
     Stored(u64),
@@ -23,6 +23,9 @@ pub enum Appended {
     Again(u64),
     /// The sender has another record under this event ID. Both are kept.
     Conflicting(u64),
+    /// Only from [`Store::append_if`]: the store does not have the record, and
+    /// the caller did not allow it. Nothing was written.
+    Refused,
 }
 
 /// A record's digest without `ingestion`, and its log position.
@@ -155,16 +158,6 @@ impl Store {
         self.held.get(&key).is_some_and(|all| all.len() > 1)
     }
 
-    /// Whether the store has this record from `sender` already, so that
-    /// [`append`](Store::append) would answer `Again`.
-    pub fn holds(&self, sender: u32, record: &Value) -> bool {
-        let facts = record::facts(record.to_string().as_bytes());
-        facts.is_ok_and(|facts| {
-            self.position(&(sender, facts.event_id), &facts.content)
-                .is_some()
-        })
-    }
-
     fn position(&self, key: &(u32, String), content: &[u8; 32]) -> Option<u64> {
         let same = self.held.get(key)?.iter().find(|(c, _)| c == content);
         same.map(|&(_, position)| position)
@@ -177,6 +170,19 @@ impl Store {
     /// unless the same sender sent it before. Two records are the same when they
     /// differ in `ingestion` only.
     pub fn append(&mut self, sender: u32, record: &Value) -> Result<Appended, Error> {
+        self.append_if(sender, record, |_| true)
+    }
+
+    /// As [`append`](Store::append), but a record that the store does not have
+    /// is written only if `allowed` says so. It is not asked about one that is
+    /// there, nor by a store that can take nothing, so a refusal always means
+    /// that the record is nowhere in the store.
+    pub fn append_if(
+        &mut self,
+        sender: u32,
+        record: &Value,
+        allowed: impl FnOnce(&Store) -> bool,
+    ) -> Result<Appended, Error> {
         if self.stopped {
             return Err(Error::Stopped);
         }
@@ -201,6 +207,9 @@ impl Store {
         let position = self.next_position;
         if facts.position != position {
             return Err(Error::Record("its log position is not the next one".into()));
+        }
+        if !allowed(self) {
+            return Ok(Appended::Refused);
         }
         self.write(&format::frame(sender, &bytes))?;
         self.next_position += 1;
@@ -568,6 +577,26 @@ mod tests {
             // another if nothing was interrupted.
             assert!(seen_as_complete >= if interrupt { 1 } else { 2 });
         }
+    }
+
+    /// SEC-AUD-005: a refusal says that nothing of the record is there, so a
+    /// store that cannot know that does not ask.
+    #[test]
+    fn a_store_that_takes_nothing_refuses_nothing() {
+        let asked = |store: &mut Store, event| {
+            let record = record(event, store.next_position());
+            store.append_if(1, &record, |_| panic!("it was asked"))
+        };
+        // The whole record may be in the file.
+        let (_dir, mut store) = made();
+        store.fault = Some(Fault::NoSync);
+        assert!(keep(&mut store, 1).is_err());
+        store.fault = None;
+        assert!(matches!(asked(&mut store, 1), Err(Error::Stopped)));
+
+        let (_dir, mut store) = made();
+        store.next_position = MAX_NUMBER + 1;
+        assert!(matches!(asked(&mut store, 1), Err(Error::Record(_))));
     }
 
     #[test]
