@@ -23,6 +23,9 @@ const NEW: &str = "usage.new";
 const MOST: u64 = 2 << 20;
 const FORMAT: u64 = 1;
 const DAY: Duration = Duration::from_secs(86_400);
+/// How often the file is written while nothing happens but time passing, which
+/// a crash must not take from anybody.
+const AGAIN: Duration = Duration::from_secs(600);
 
 /// Where the allowances are kept, and what they are worked out from.
 pub struct Allowances {
@@ -125,7 +128,8 @@ fn parse(file: &Value) -> Option<Stored> {
             launches: Balance::of(member["launches"].as_i64()?, at),
             questions: Balance::of(member["questions"].as_i64()?, at),
             counted,
-            since: (time(&member["since_ns"])?, member["since_day"].as_u64()?),
+            since: (at, member["since_day"].as_u64()?),
+            waited: time(&member["waited_ns"])?,
         };
         Some((user, member))
     };
@@ -146,12 +150,21 @@ fn parse(file: &Value) -> Option<Stored> {
     })
 }
 
+/// How long the computer has been on since the member's count began.
+fn age(member: &Member, now: Duration) -> Duration {
+    member
+        .waited
+        .saturating_add(now.saturating_sub(member.since.0))
+}
+
 /// The allowances of a running collector.
 pub(crate) struct Account {
     ledger: Ledger,
     allowances: Allowances,
     /// The store's ID.
     store: u128,
+    /// When the last picture of the file was taken.
+    written: Duration,
 }
 
 impl Account {
@@ -201,6 +214,7 @@ impl Account {
             ledger,
             allowances,
             store,
+            written: now,
         };
         (account, through)
     }
@@ -235,27 +249,30 @@ impl Account {
         self.ledger.note(sender, record, length, now, charged);
     }
 
-    /// The counts that have been waiting a day for their record, with the time
-    /// of day at which each began.
-    pub(crate) fn due(&self) -> Vec<(u32, Counted, Duration)> {
+    /// The first member from `from` on whose count has waited, with the
+    /// computer on, a day for its record, with the time of day at which the
+    /// count began.
+    pub(crate) fn due(&self, from: u32) -> Option<(u32, Counted, Duration)> {
         let now = self.now();
-        let waited = |member: &Member| now.saturating_sub(member.since.0) >= DAY;
-        let members = self.ledger.members.iter();
-        members
-            .filter(|(_, member)| !member.counted.is_empty() && waited(member))
-            .map(|(&user, member)| (user, member.counted, Duration::from_secs(member.since.1)))
-            .collect()
+        let mut members = self.ledger.members.range(from..);
+        members.find_map(|(&user, member)| {
+            let due = !member.counted.is_empty() && age(member, now) >= DAY;
+            due.then(|| (user, member.counted, Duration::from_secs(member.since.1)))
+        })
     }
 
-    /// The file as it should be now, if it is behind. `through` is the last
+    /// The file as it should be now, if it is behind: after a change, and now
+    /// and then while time still counts for somebody. `through` is the last
     /// position of the log. Nothing is written here, so that nobody waits for
     /// the disk.
     pub(crate) fn picture(&mut self, through: u64) -> Option<Vec<u8>> {
-        if !std::mem::take(&mut self.ledger.changed) {
-            return None;
-        }
         let now = self.now();
         let sizes = self.ledger.sizes;
+        let waited = now.saturating_sub(self.written) >= AGAIN && self.time_counts(now);
+        if !std::mem::take(&mut self.ledger.changed) && !waited {
+            return None;
+        }
+        self.written = now;
         // After a day everybody who is new has all of both again.
         let recent = |then: &Duration| now.saturating_sub(*then) < DAY;
         self.ledger.emptied = self.ledger.emptied.filter(recent);
@@ -271,7 +288,7 @@ impl Account {
                     "results": counted.results,
                     "reads": counted.reads,
                 },
-                "since_ns": nanos(member.since.0),
+                "waited_ns": nanos(age(member, now)),
                 "since_day": member.since.1,
             })
         };
@@ -295,8 +312,23 @@ impl Account {
         write(folder, picture)
     }
 
-    /// The file is behind, because a writing failed.
-    pub(crate) fn not_saved(&mut self) {
+    /// Whether it matters how long the computer goes on: an allowance fills up,
+    /// or a count waits.
+    fn time_counts(&mut self, now: Duration) -> bool {
+        let sizes = self.ledger.sizes;
+        let recent = |then: Duration| now.saturating_sub(then) < DAY;
+        let mut members = self.ledger.members.values_mut();
+        self.ledger.emptied.is_some_and(recent)
+            || members.any(|member| {
+                member.launches.left(sizes.launches, now) < sizes.launches.cast_signed()
+                    || member.questions.left(sizes.questions, now) < sizes.questions.cast_signed()
+                    || !member.counted.is_empty()
+            })
+    }
+
+    /// The file is behind: a writing failed, or the collector stops and the
+    /// time up to now is to be in it.
+    pub(crate) fn behind(&mut self) {
         self.ledger.changed = true;
     }
 }

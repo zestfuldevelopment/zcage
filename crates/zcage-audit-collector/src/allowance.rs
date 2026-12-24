@@ -141,6 +141,9 @@ pub(crate) struct Member {
     /// When the count began: on the clock of the allowances, and as a time of
     /// day in seconds since 1970 for its record.
     pub since: (Duration, u64),
+    /// How long the computer had been on with this count before that reading
+    /// of the clock, which starts again with the computer.
+    pub waited: Duration,
 }
 
 pub(crate) struct Ledger {
@@ -180,6 +183,7 @@ impl Ledger {
                 questions: start(sizes.questions),
                 counted: Counted::default(),
                 since: (now, 0),
+                waited: Duration::ZERO,
             }
         })
     }
@@ -209,6 +213,7 @@ impl Ledger {
         let wait = balance.wait(next.max(needed).min(size), size, now);
         if member.counted.is_empty() {
             member.since = (now, day);
+            member.waited = Duration::ZERO;
         }
         let count = match need {
             Need::Session | Need::Launch(_) => &mut member.counted.launches,
