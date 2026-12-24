@@ -63,7 +63,7 @@ fn the_service_stays_down_once_it_has_ended_and_needs_both_sockets() {
             ("Service", "ProtectSystem", "strict"),
             ("Service", "ReadWritePaths", "/var/lib/zcage/audit"),
             ("Service", "ProtectHome", "yes"),
-            ("Service", "PrivateTmp", "yes"),
+            ("Service", "InaccessiblePaths", "/tmp /var/tmp"),
             ("Service", "PrivateNetwork", "yes"),
             ("Install", "WantedBy", "multi-user.target"),
         ],
