@@ -1,0 +1,729 @@
+//! SEC-AUD-005 and SEC-RES-004: the installer's words for a new store, as the
+//! program says them. Ordinary folders, and nothing here is root.
+#![cfg(target_os = "linux")]
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions, Permissions};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use zcage_audit_collector::usage::init;
+use zcage_audit_collector::words::{self, NEEDED, Stop};
+use zcage_audit_store::{Follows, Store, check, follows, identity, previous, record_digest};
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_zcage-audit-collector");
+
+/// A store in use with its evidence, the folders of a new one as the installer
+/// makes them, and the folder of the file of usage.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("zc-w-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        let folder = Folder(path);
+        Store::init(&folder.old()).unwrap();
+        for name in ["old-evidence", "new", "new-evidence", "usage"] {
+            fs::create_dir(folder.at(name)).unwrap();
+            fs::set_permissions(folder.at(name), Permissions::from_mode(0o700)).unwrap();
+        }
+        folder
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn old(&self) -> PathBuf {
+        self.at("old")
+    }
+
+    fn id(&self) -> u128 {
+        u128::from_be_bytes(identity(&self.old()).unwrap())
+    }
+
+    /// A store with a run of the collector's around one of a member's, which is
+    /// a decision and the end of that run, at positions 2 and 3.
+    fn used() -> Folder {
+        let folder = Folder::new();
+        let mut store = open(&folder.old());
+        let mut add = |kind, role, sequence| {
+            say(&mut store, kind, role, sequence, "2026-03-04");
+        };
+        add("producer.epoch_started", "collector", 1);
+        add("authorization.decision", "launcher", 1);
+        add("producer.epoch_closed", "launcher", 2);
+        add("producer.epoch_closed", "collector", 2);
+        folder
+    }
+
+    /// The file of usage as a collector leaves it that counted `store` up to
+    /// `through`, for a member who still has something.
+    fn usage(&self, store: u128, through: u64) {
+        let file = json!({
+            "format": 1,
+            "boot": format!("{:032x}", 7),
+            "store": format!("{store:032x}"),
+            "at_ns": 5_000_000_000u64,
+            "through": through,
+            "booted": 0,
+            "freed": 0,
+            "unknown": null,
+            "members": [{
+                "user": 1001,
+                "launches": 4096,
+                "questions": 512,
+                "counted": { "launches": 3, "results": 1, "reads": 0 },
+                "waited_ns": 9,
+                "since_day": 20_000,
+            }],
+        });
+        fs::write(self.at("usage/usage"), file.to_string()).unwrap();
+    }
+
+    fn file_of_usage(&self) -> Value {
+        serde_json::from_slice(&fs::read(self.at("usage/usage")).unwrap()).unwrap()
+    }
+
+    fn next_words(&self, more: &[&str]) -> Vec<String> {
+        let paths = ["old", "new", "new-evidence", "usage"];
+        let paths = paths.map(|name| self.at(name).to_str().unwrap().to_owned());
+        let mut words = vec!["next".to_owned()];
+        words.extend(paths);
+        words.extend(more.iter().map(|word| (*word).to_owned()));
+        words
+    }
+
+    /// Runs `next` to its end, and gives its line.
+    fn next(&self, more: &[&str]) -> String {
+        let done = run(&self.next_words(more));
+        assert_eq!(done.code, 0, "{}", done.messages);
+        done.said
+    }
+
+    fn close(&self) -> Done {
+        run(&["close".into(), self.old().to_str().unwrap().into()])
+    }
+
+    fn about(&self, store: &str, evidence: &str) -> Done {
+        let paths = [self.at(store), self.at(evidence)];
+        let paths = paths.map(|path| path.to_str().unwrap().to_owned());
+        run(&["about".into(), paths[0].clone(), paths[1].clone()])
+    }
+
+    /// As the installer leaves the folders of a new store before `next`.
+    fn empty_the_new(&self) {
+        for name in ["new", "new-evidence"] {
+            fs::remove_dir_all(self.at(name)).unwrap();
+            fs::create_dir(self.at(name)).unwrap();
+            fs::set_permissions(self.at(name), Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn open(dir: &Path) -> Store {
+    Store::open(dir).unwrap().0
+}
+
+/// Appends a record of one of two runs, the collector's or a member's.
+fn say(store: &mut Store, kind: &str, role: &str, sequence: u64, day: &str) {
+    let position = store.next_position();
+    let epoch = if role == "collector" { 1 } else { 2 };
+    let record = json!({
+        "schema_version": zcage_audit_store::RECORD_SCHEMA,
+        "event_id": format!("event-{position}"),
+        "event_type": kind,
+        "producer": {
+            "id": role,
+            "role": role,
+            "epoch": format!("00000000-0000-0000-0000-{epoch:012x}"),
+            "sequence": sequence,
+        },
+        "ingestion": {
+            "log_position": position,
+            "ingested_at": format!("{day}T10:00:00.000000000Z"),
+        },
+        "body": {},
+    });
+    store.append(0, &record).unwrap();
+}
+
+struct Done {
+    code: i32,
+    /// The one line, without its end.
+    said: String,
+    messages: String,
+}
+
+fn start(words: &[String]) -> Child {
+    let mut command = Command::new(PROGRAM);
+    command.args(words).env_clear().current_dir("/");
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    command.stderr(Stdio::piped()).spawn().unwrap()
+}
+
+/// Runs the program with its input closed, and holds it to one line at most.
+fn run(words: &[String]) -> Done {
+    let mut child = start(words);
+    drop(child.stdin.take());
+    let done = child.wait_with_output().unwrap();
+    let out = String::from_utf8(done.stdout).unwrap();
+    let said = match out.strip_suffix('\n') {
+        Some(line) => line.to_owned(),
+        None => {
+            assert!(out.is_empty(), "{out:?}");
+            out
+        }
+    };
+    assert!(!said.contains('\n'), "{said:?}");
+    Done {
+        code: done.status.code().unwrap(),
+        said,
+        messages: String::from_utf8_lossy(&done.stderr).into_owned(),
+    }
+}
+
+/// Every file of a folder with its bytes.
+fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let entries = fs::read_dir(dir).unwrap().map(Result::unwrap);
+    entries
+        .map(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            (name, fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+/// The records' files, without the one that is being made.
+fn records(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = files(dir);
+    files.remove("new-file");
+    files
+}
+
+/// What the store's files take on the disk.
+fn taken(dir: &Path) -> u64 {
+    let entries = fs::read_dir(dir).unwrap().map(Result::unwrap);
+    entries.map(|e| e.metadata().unwrap().blocks() * 512).sum()
+}
+
+fn kinds(dir: &Path) -> Vec<String> {
+    let mut kinds = Vec::new();
+    zcage_audit_store::read(dir, |_, bytes| {
+        let record: Value = serde_json::from_slice(bytes).unwrap();
+        kinds.push(record["event_type"].as_str().unwrap().to_owned());
+    })
+    .unwrap();
+    kinds
+}
+
+fn space_of(folder: &Folder) -> [u64; 3] {
+    let words = ["space".to_owned()];
+    let paths = [folder.old(), folder.0.clone()];
+    let paths = paths.map(|path| path.to_str().unwrap().to_owned());
+    let done = run(&[words.as_slice(), &paths].concat());
+    assert_eq!(done.code, 0, "{}", done.messages);
+    let numbers: Vec<u64> = done.said.split(' ').map(|n| n.parse().unwrap()).collect();
+    assert_eq!(
+        done.said,
+        numbers
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    numbers.try_into().unwrap()
+}
+
+#[test]
+fn space_says_what_is_free_what_the_old_store_gives_back_and_what_a_new_one_needs() {
+    let folder = Folder::used();
+    let before = (files(&folder.old()), taken(&folder.old()));
+    let [free, back, needed] = space_of(&folder);
+    assert!(free > 0);
+    assert_eq!(needed, NEEDED);
+    assert_eq!(NEEDED, 129 << 20);
+    // The segment that was kept ready, and all but 64 KiB behind the last one.
+    assert!(back > 127 << 20, "{back}");
+    assert!(back < before.1, "{back}");
+    assert_eq!((files(&folder.old()), taken(&folder.old())), before);
+    // Also while the store is in use.
+    let store = open(&folder.old());
+    assert!(space_of(&folder)[1] > 127 << 20);
+    drop(store);
+
+    // Without the old store, and with one that nobody can look into.
+    fs::set_permissions(folder.old(), Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(space_of(&folder)[1], 0);
+    fs::set_permissions(folder.old(), Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir_all(folder.old()).unwrap();
+    assert_eq!(space_of(&folder)[1], 0);
+}
+
+#[test]
+fn next_makes_a_store_that_says_which_it_follows_and_leaves_the_old_one() {
+    let folder = Folder::used();
+    let before = records(&folder.old());
+    let mut last = None;
+    zcage_audit_store::read(&folder.old(), |_, bytes| {
+        last = Some(record_digest(bytes));
+    })
+    .unwrap();
+
+    let line = folder.next(&[]);
+    let new = u128::from_be_bytes(identity(&folder.at("new")).unwrap());
+    assert_eq!(line, format!("{new:032x} read empty"));
+    assert_ne!(new, folder.id());
+    assert_eq!(records(&folder.old()), before);
+    assert_eq!(
+        kinds(&folder.at("new")),
+        [
+            "producer.epoch_started",
+            "store.began",
+            "producer.epoch_closed"
+        ]
+    );
+    assert!(check(&folder.at("new")).unwrap().complete());
+    // Both segments are there for the collector that starts on it.
+    assert!(taken(&folder.at("new")) >= 128 << 20);
+    assert!(files(&folder.at("new-evidence")).is_empty());
+    let said = previous(&folder.at("new")).unwrap().unwrap();
+    assert_eq!(said.store.map(u128::from_be_bytes), Some(folder.id()));
+    assert_eq!(
+        said.last.map(|l| (l.position, l.digest)),
+        last.map(|d| (4, d))
+    );
+    // The old one has no record of its end yet.
+    let fits = follows(&folder.at("new"), &folder.old()).unwrap();
+    assert_eq!(fits, Follows::Yes { ended: false });
+}
+
+#[test]
+fn next_keeps_the_old_store_locked_until_its_input_ends() {
+    let folder = Folder::used();
+    let mut child = start(&folder.next_words(&[]));
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.ends_with(" read empty\n"), "{line:?}");
+    assert!(matches!(
+        Store::open(&folder.old()),
+        Err(zcage_audit_store::Error::InUse)
+    ));
+    assert!(child.try_wait().unwrap().is_none());
+    // Whatever comes on it is not looked at.
+    child.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    drop(child.stdin.take());
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "");
+    assert!(child.wait().unwrap().success());
+    drop(open(&folder.old()));
+}
+
+#[test]
+fn next_takes_nothing_from_a_store_that_is_in_use() {
+    let folder = Folder::used();
+    let store = open(&folder.old());
+    let done = run(&folder.next_words(&[]));
+    assert_eq!(
+        (done.code, done.said.as_str()),
+        (1, ""),
+        "{}",
+        done.messages
+    );
+    let done = run(&folder.next_words(&["broken"]));
+    assert_eq!(
+        (done.code, done.said.as_str()),
+        (1, ""),
+        "{}",
+        done.messages
+    );
+    assert!(files(&folder.at("new")).is_empty());
+    drop(store);
+}
+
+/// Damages the header of the first segment, so that nobody can read the store.
+fn damage(dir: &Path) {
+    let path = dir.join("segment-0000000000000001");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes[20] ^= 1;
+    fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn next_goes_on_with_a_store_that_cannot_be_read_only_when_told() {
+    let folder = Folder::used();
+    let id = folder.id();
+    folder.usage(id, 4);
+    damage(&folder.old());
+    let before = (files(&folder.old()), folder.file_of_usage());
+    let done = run(&folder.next_words(&[]));
+    assert_eq!(
+        (done.code, done.said.as_str()),
+        (3, ""),
+        "{}",
+        done.messages
+    );
+    assert!(files(&folder.at("new")).is_empty());
+    assert!(files(&folder.at("new-evidence")).is_empty());
+    assert_eq!((files(&folder.old()), folder.file_of_usage()), before);
+
+    let line = folder.next(&["broken"]);
+    assert!(line.ends_with(" unread empty"), "{line}");
+    assert_eq!(records(&folder.old()), {
+        let mut was = before.0;
+        was.remove("new-file");
+        was
+    });
+    // It could still say which store it was.
+    let said = previous(&folder.at("new")).unwrap().unwrap();
+    assert_eq!(said.store.map(u128::from_be_bytes), Some(id));
+    assert_eq!(said.last, None);
+    assert_eq!(
+        follows(&folder.at("new"), &folder.old()).unwrap(),
+        Follows::Unknown
+    );
+}
+
+/// The two cases that the installer can't tell the collector of otherwise: there
+/// is no old store, and there is one that its user can't open.
+#[test]
+fn next_with_broken_makes_a_store_without_an_old_one() {
+    for missing in [true, false] {
+        let folder = Folder::used();
+        match missing {
+            true => fs::remove_dir_all(folder.old()).unwrap(),
+            false => fs::set_permissions(folder.old(), Permissions::from_mode(0)).unwrap(),
+        }
+        let done = run(&folder.next_words(&[]));
+        assert_eq!(done.code, 3, "{}", done.messages);
+        let line = folder.next(&["broken"]);
+        assert!(line.ends_with(" unread empty"), "{line}");
+        let said = previous(&folder.at("new")).unwrap().unwrap();
+        assert_eq!((said.store, said.last), (None, None));
+        assert!(check(&folder.at("new")).unwrap().complete());
+        let _ = fs::set_permissions(folder.old(), Permissions::from_mode(0o700));
+    }
+}
+
+#[test]
+fn next_with_give_back_has_the_old_store_give_its_space_first() {
+    let folder = Folder::used();
+    let (before, bytes) = (taken(&folder.old()), records(&folder.old()));
+    let line = folder.next(&["give-back"]);
+    assert!(line.ends_with(" read empty"), "{line}");
+    assert!(before >= 128 << 20, "{before}");
+    let after = taken(&folder.old());
+    assert!(after < 1 << 20, "{after}");
+    // 64 KiB stay for its last records.
+    assert!(after >= 64 << 10, "{after}");
+    assert_eq!(records(&folder.old()), bytes);
+    assert!(!folder.old().join("new-file").exists());
+}
+
+#[test]
+fn next_says_how_it_was_asked_wrong_and_does_nothing() {
+    let folder = Folder::used();
+    let before = files(&folder.old());
+    for more in [
+        &["broken", "give-back"][..],
+        &["all"],
+        &["give-back", "give-back"],
+    ] {
+        let done = run(&folder.next_words(more));
+        assert_eq!((done.code, done.said.as_str()), (1, ""), "{more:?}");
+    }
+    assert_eq!(files(&folder.old()), before);
+    assert!(files(&folder.at("new")).is_empty());
+}
+
+/// **The allowances go on if the file has all that members did.** Otherwise they
+/// begin empty, and what was counted stays.
+#[test]
+fn next_keeps_the_allowances_if_the_file_has_every_record_of_a_member() {
+    // Everything: up to the member's record, and the collector's end after it.
+    for through in [3, 4] {
+        let folder = Folder::used();
+        folder.usage(folder.id(), through);
+        let before = folder.file_of_usage();
+        let line = folder.next(&[]);
+        assert!(line.ends_with(" read kept"), "{through}: {line}");
+        assert_eq!(folder.file_of_usage(), before);
+    }
+    // A member's record is later, or the file is of another store.
+    for (store, through) in [(true, 2), (false, 99)] {
+        let folder = Folder::used();
+        folder.usage(if store { folder.id() } else { 5 }, through);
+        let line = folder.next(&[]);
+        assert!(line.ends_with(" read empty"), "{store} {through}: {line}");
+        let file = folder.file_of_usage();
+        assert_eq!(file["boot"], format!("{:032x}", 0));
+        assert_eq!(file["unknown"], json!({ "launches": 0, "questions": 0 }));
+        let member = &file["members"][0];
+        assert_eq!(member["launches"], 0);
+        assert_eq!(member["questions"], 0);
+        assert_eq!(
+            member["counted"],
+            json!({ "launches": 3, "results": 1, "reads": 0 })
+        );
+        assert_eq!(member["waited_ns"], 9);
+    }
+    // Another store's file and no record of a member in the old one.
+    let folder = Folder::new();
+    folder.usage(5, 99);
+    let line = folder.next(&[]);
+    assert!(line.ends_with(" read kept"), "{line}");
+}
+
+#[test]
+fn next_leaves_a_file_of_usage_that_is_missing_or_not_understood() {
+    let folder = Folder::used();
+    let line = folder.next(&[]);
+    assert!(line.ends_with(" read empty"), "{line}");
+    assert!(files(&folder.at("usage")).is_empty());
+
+    folder.empty_the_new();
+    fs::write(folder.at("usage/usage"), "{}").unwrap();
+    let line = folder.next(&[]);
+    assert!(line.ends_with(" read empty"), "{line}");
+    assert_eq!(fs::read(folder.at("usage/usage")).unwrap(), b"{}");
+
+    // A new installation's: it counts no store yet.
+    folder.empty_the_new();
+    init(&folder.at("usage")).unwrap();
+    let line = folder.next(&[]);
+    assert!(line.ends_with(" read empty"), "{line}");
+    assert_eq!(folder.file_of_usage()["unknown"]["launches"], 0);
+}
+
+#[test]
+fn close_ends_the_old_store_once_and_gives_back_its_space() {
+    let folder = Folder::used();
+    folder.next(&[]);
+    let done = folder.close();
+    assert_eq!(
+        (done.code, done.said.as_str()),
+        (0, ""),
+        "{}",
+        done.messages
+    );
+    let after = records(&folder.old());
+    let all = kinds(&folder.old());
+    assert_eq!(
+        all[4..],
+        ["producer.epoch_started", "producer.epoch_closed"]
+    );
+    assert!(check(&folder.old()).unwrap().complete());
+    assert!(!folder.old().join("new-file").exists());
+    assert!(taken(&folder.old()) < 64 << 10, "{}", taken(&folder.old()));
+    assert_eq!(
+        follows(&folder.at("new"), &folder.old()).unwrap(),
+        Follows::Yes { ended: true }
+    );
+
+    // Again: no further run, and no space taken.
+    let done = folder.close();
+    assert_eq!(
+        (done.code, done.said.as_str()),
+        (0, ""),
+        "{}",
+        done.messages
+    );
+    assert_eq!(records(&folder.old()), after);
+    assert!(taken(&folder.old()) < 64 << 10);
+}
+
+#[test]
+fn close_says_that_it_cannot_read_a_store() {
+    let folder = Folder::used();
+    damage(&folder.old());
+    let before = files(&folder.old());
+    let done = folder.close();
+    assert_eq!(
+        (done.code, done.said.as_str()),
+        (3, ""),
+        "{}",
+        done.messages
+    );
+    assert_eq!(files(&folder.old()), before);
+}
+
+#[test]
+fn about_says_how_many_records_from_which_days_and_how_much_evidence() {
+    let folder = Folder::new();
+    let done = folder.about("old", "old-evidence");
+    assert_eq!((done.code, done.said.as_str()), (0, "0 - - 0"));
+
+    let mut store = open(&folder.old());
+    // A clock that was set back: the first and last days are not these two.
+    for (sequence, day) in ["2026-05-02", "2026-07-09", "2026-01-31", "2026-05-03"]
+        .iter()
+        .enumerate()
+    {
+        let sequence = sequence as u64 + 1;
+        say(
+            &mut store,
+            "authorization.decision",
+            "launcher",
+            sequence,
+            day,
+        );
+    }
+    for n in 0..3 {
+        fs::write(folder.at("old-evidence").join(format!("{n:032x}")), "x").unwrap();
+    }
+    // While the store is in use.
+    let done = folder.about("old", "old-evidence");
+    assert_eq!(done.code, 0, "{}", done.messages);
+    assert_eq!(done.said, "4 2026-01-31 2026-07-09 3");
+    drop(store);
+
+    damage(&folder.old());
+    let done = folder.about("old", "old-evidence");
+    assert_eq!(
+        (done.code, done.said.as_str()),
+        (3, ""),
+        "{}",
+        done.messages
+    );
+    let done = folder.about("new", "new-evidence");
+    assert_eq!(done.code, 3, "{}", done.messages);
+}
+
+/// Runs `word` and ends it before its change number `at`. Whether it got that
+/// far, so that there is more to try.
+fn stopped_before(at: usize, word: impl FnOnce(words::Step) -> Result<(), Stop>) -> bool {
+    let mut change = 0;
+    let done = word(&mut || {
+        change += 1;
+        match change > at {
+            true => Err(io::Error::other("stopped here")),
+            false => Ok(()),
+        }
+    });
+    match done {
+        Ok(()) => false,
+        Err(stop) => {
+            assert!(stop.why().contains("stopped here"), "{}", stop.why());
+            true
+        }
+    }
+}
+
+/// **Whatever `next` is stopped at, the old store is whole,** with every byte,
+/// and it can be done again with empty folders.
+#[test]
+fn a_next_that_is_stopped_at_any_change_leaves_the_old_store_whole() {
+    let mut at = 0;
+    loop {
+        let folder = Folder::used();
+        folder.usage(folder.id(), 1);
+        let (bytes, usage) = (records(&folder.old()), folder.file_of_usage());
+        let more = stopped_before(at, |step| {
+            let paths = ["old", "new", "new-evidence", "usage"];
+            let [old, new, evidence, file] = paths.map(|name| folder.at(name));
+            words::next(&old, &new, &evidence, &file, true, false, step).map(drop)
+        });
+        if !more {
+            break;
+        }
+        assert_eq!(records(&folder.old()), bytes, "before change {at}");
+        assert!(check(&folder.old()).unwrap().complete(), "{at}");
+        // The allowances are the last change, so nothing took them.
+        assert_eq!(folder.file_of_usage(), usage, "before change {at}");
+        folder.empty_the_new();
+        let line = folder.next(&["give-back"]);
+        assert!(line.ends_with(" read empty"), "{at}: {line}");
+        at += 1;
+    }
+    // The space, the store, the evidence, the opening, three records, the file.
+    assert_eq!(at, 8);
+}
+
+/// **Whatever `close` is stopped at, the old store keeps every byte,** and the
+/// next one ends it.
+#[test]
+fn a_close_that_is_stopped_at_any_change_can_be_done_again() {
+    let mut at = 0;
+    loop {
+        let folder = Folder::used();
+        folder.next(&[]);
+        let bytes = records(&folder.old());
+        let more = stopped_before(at, |step| words::close(&folder.old(), step));
+        if !more {
+            break;
+        }
+        for (name, was) in &bytes {
+            let is = fs::read(folder.old().join(name)).unwrap();
+            assert!(is.starts_with(was), "before change {at}: {name}");
+        }
+        let fits = follows(&folder.at("new"), &folder.old()).unwrap();
+        assert!(matches!(fits, Follows::Yes { .. }), "{at}: {fits:?}");
+        let done = folder.close();
+        assert_eq!(done.code, 0, "{at}: {}", done.messages);
+        assert_eq!(
+            follows(&folder.at("new"), &folder.old()).unwrap(),
+            Follows::Yes { ended: true },
+            "{at}"
+        );
+        assert!(taken(&folder.old()) < 64 << 10, "{at}");
+        at += 1;
+    }
+    // The opening, two records, the space.
+    assert_eq!(at, 4);
+}
+
+/// A check of two stores, on everything that can be wrong between them.
+#[test]
+fn the_check_of_two_stores_says_what_does_not_fit() {
+    let folder = Folder::used();
+    folder.next(&[]);
+    let new = folder.at("new");
+    let fits = |old: &Path| follows(&new, old).unwrap();
+    let other = Folder::used();
+    assert_eq!(fits(&other.old()), Follows::OtherStore);
+    assert_eq!(follows(&folder.old(), &new).unwrap(), Follows::NotSaid);
+
+    // A record after the last one, of a member's.
+    let copy = |name: &str| {
+        let to = folder.at(name);
+        fs::create_dir(&to).unwrap();
+        for (file, bytes) in records(&folder.old()) {
+            fs::write(to.join(file), bytes).unwrap();
+        }
+        to
+    };
+    let more = copy("more");
+    let mut store = open(&more);
+    say(
+        &mut store,
+        "authorization.decision",
+        "launcher",
+        2,
+        "2026-03-05",
+    );
+    drop(store);
+    assert_eq!(fits(&more), Follows::More);
+
+    // The last one is gone.
+    let less = copy("less");
+    let segment = less.join("segment-0000000000000001");
+    let length = fs::metadata(&segment).unwrap().len();
+    let file = OpenOptions::new().write(true).open(segment).unwrap();
+    file.set_len(length - 1).unwrap();
+    assert_eq!(fits(&less), Follows::Missing);
+}

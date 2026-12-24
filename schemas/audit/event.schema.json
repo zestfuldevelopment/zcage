@@ -19,7 +19,8 @@
         "producer.epoch_closed",
         "audit.read",
         "requests.counted",
-        "evidence.expired"
+        "evidence.expired",
+        "store.began"
       ]
     },
     "phase": true,
@@ -81,6 +82,10 @@
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "evidence.expired" } } },
       "then": { "$ref": "#/$defs/evidence_expired" }
+    },
+    {
+      "if": { "required": ["event_type"], "properties": { "event_type": { "const": "store.began" } } },
+      "then": { "$ref": "#/$defs/store_began" }
     }
   ],
   "$defs": {
@@ -1762,6 +1767,46 @@
         "body": { "$ref": "#/$defs/expired_body" },
         "caller_statements": false
       }
+    },
+    "store_began": {
+      "description": "Which store the one with this record follows, and with which record that one ended when this one was made.",
+      "properties": {
+        "phase": { "const": "standalone" },
+        "producer": { "properties": { "role": { "const": "collector" } } },
+        "request_id": false,
+        "caused_by": false,
+        "who": false,
+        "where": false,
+        "why": false,
+        "workload_statements": false,
+        "body": { "$ref": "#/$defs/began_body" },
+        "caller_statements": false
+      }
+    },
+    "began_body": {
+      "type": "object",
+      "required": ["previous_store", "last_position", "last_digest"],
+      "properties": {
+        "previous_store": {
+          "description": "The old store's ID.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }, "reason": { "enum": ["unknown"] } },
+          "x-sensitivity": "routine"
+        },
+        "last_position": {
+          "description": "The log position of the old store's last record.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/positive" }, "reason": { "enum": ["not_applicable", "unknown"] } },
+          "x-sensitivity": "routine"
+        },
+        "last_digest": {
+          "description": "The SHA-256 of that record as the old store holds it.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "value": { "$ref": "#/$defs/digest" }, "reason": { "enum": ["not_applicable", "unknown"] } },
+          "x-sensitivity": "routine"
+        }
+      },
+      "additionalProperties": false
     },
     "requests_counted": {
       "description": "Requests of one user's that were refused because an allowance had no room, and have no records of their own.",

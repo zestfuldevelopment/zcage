@@ -87,6 +87,7 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
 | `requests.counted` | standalone | Requester, since, counts | |
 | `evidence.expired` | standalone | Evidence, referring event, retention days | |
+| `store.began` | standalone | Previous store, its last position and that record's digest, each or why it is absent | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 

@@ -127,9 +127,24 @@ impl Store {
     /// As [`open`](Store::open), and hands each record to `visit`, with its
     /// sender, in the order of the log. What it was given counts only if the
     /// store opens.
-    pub fn open_with(
+    pub fn open_with(dir: &Path, visit: impl FnMut(u32, &[u8])) -> Result<(Store, Report), Error> {
+        Store::opened(dir, visit, true)
+    }
+
+    /// As [`open_with`](Store::open_with), for a store that a new one has
+    /// replaced and that gets its last records. **No space is taken** for a next
+    /// segment, so it gets none back that it gave.
+    pub fn open_replaced(
+        dir: &Path,
+        visit: impl FnMut(u32, &[u8]),
+    ) -> Result<(Store, Report), Error> {
+        Store::opened(dir, visit, false)
+    }
+
+    fn opened(
         dir: &Path,
         mut visit: impl FnMut(u32, &[u8]),
+        takes_space: bool,
     ) -> Result<(Store, Report), Error> {
         scan::identity(dir)?;
         let lock = File::open(dir.join(FORMAT_FILE))?;
@@ -183,7 +198,8 @@ impl Store {
             limit: format::SEGMENT_LIMIT,
             ready: None,
             aside: 0,
-            cannot: false,
+            // What it cannot do it does not try.
+            cannot: !takes_space,
             wait: 0,
             again: AGAIN,
             failed: None,

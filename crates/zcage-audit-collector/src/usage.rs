@@ -120,6 +120,33 @@ fn read(folder: &Path) -> Result<Stored, String> {
         .ok_or_else(|| "it is not understood".to_owned())
 }
 
+/// The ID of the store that the file counts for, and the position of the last
+/// record of it that it has taken off. `None` if the file is missing or not
+/// understood.
+pub(crate) fn taken(folder: &Path) -> Option<(u128, u64)> {
+    let stored = read(folder).ok()?;
+    Some((stored.store, stored.through))
+}
+
+/// Writes the file again so that every allowance begins empty. What was counted
+/// stays. It names no start of the computer, so the next one that reads it fills
+/// from then on, whatever clock it has.
+pub(crate) fn empty_all(folder: &Path) -> io::Result<()> {
+    let unread = |e: String| io::Error::new(io::ErrorKind::InvalidData, e);
+    let file = File::open(folder.join(FILE))?;
+    let mut value: Value = serde_json::from_reader(file.take(MOST))?;
+    parse(&value).ok_or_else(|| unread("the file of usage is not understood".into()))?;
+    let empty = json!({ "launches": 0, "questions": 0 });
+    value["boot"] = format!("{:032x}", 0).into();
+    // Also for who is not in the file yet.
+    value["unknown"] = empty;
+    for member in value["members"].as_array_mut().into_iter().flatten() {
+        member["launches"] = 0.into();
+        member["questions"] = 0.into();
+    }
+    write(folder, value.to_string().as_bytes())
+}
+
 fn parse(file: &Value) -> Option<Stored> {
     let id = |value: &Value| u128::from_str_radix(value.as_str()?, 16).ok();
     let time = |value: &Value| value.as_u64().map(Duration::from_nanos);

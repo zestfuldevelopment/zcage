@@ -1,0 +1,32 @@
+{
+  "body": {
+    "last_digest": {
+      "reason": "unknown",
+      "status": "absent"
+    },
+    "last_position": {
+      "reason": "unknown",
+      "status": "absent"
+    },
+    "previous_store": {
+      "reason": "unknown",
+      "status": "absent"
+    }
+  },
+  "event_id": "00000000-0000-0000-0000-00000000012a",
+  "event_time": "2026-01-01T00:00:01.250000000Z",
+  "event_type": "store.began",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-01T00:00:01.250000000Z",
+    "log_position": 2
+  },
+  "phase": "standalone",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000800",
+    "id": "zcage-collector",
+    "role": "collector",
+    "sequence": 2
+  },
+  "schema_version": "zcage.audit/v1"
+}

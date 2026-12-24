@@ -6,7 +6,14 @@
 //! zcage-audit-collector init <store folder> <evidence folder> <key folder>
 //! zcage-audit-collector new-key <key folder>
 //! zcage-audit-collector count <store folder> <evidence folder> <key folder>
+//! zcage-audit-collector space <old store> <folder of the new one>
+//! zcage-audit-collector next <old store> <new store> <new evidence> <usage>
+//!                            [give-back] [broken]
+//! zcage-audit-collector close <old store>
+//! zcage-audit-collector about <store folder> <evidence folder>
 //! ```
+//!
+//! The last four are the installer's, for a new store (`words`).
 //!
 //! It runs until SIGTERM or SIGINT, or until the store takes nothing more. A
 //! store that is missing or not understood is left as it is, and every message
@@ -31,14 +38,74 @@ mod program {
     use zcage_audit_collector::evidence::{Evidence, Files, Keys, unused};
     use zcage_audit_collector::service::{Compared, Limits, start, user_of};
     use zcage_audit_collector::setting;
+    use zcage_audit_collector::words::{self, Stop};
     use zcage_audit_store::Store;
     use zcage_protocol::message::Label;
 
-    pub fn run(arguments: &[OsString]) -> Result<(), String> {
+    pub fn run(arguments: &[OsString]) -> Result<(), (u8, String)> {
         // What root writes here, the collector's user could no longer.
         if rustix::process::geteuid().is_root() {
-            return Err("the collector does not run as root".into());
+            return Err((1, "the collector does not run as root".into()));
         }
+        let word = arguments.first().and_then(|word| word.to_str());
+        match word {
+            Some("space" | "next" | "close" | "about") => {
+                new_store(arguments).map_err(|stop| (stop.code(), stop.why().to_owned()))
+            }
+            _ => other(arguments).map_err(|why| (1, why)),
+        }
+    }
+
+    /// The installer's words. Each answers with one line, but `close`.
+    fn new_store(arguments: &[OsString]) -> Result<(), Stop> {
+        // No step is ever ended here: a kill does that.
+        let step: words::Step = &mut || Ok(());
+        let path = |at: usize| Path::new(&arguments[at]);
+        let word = arguments[0].to_str().unwrap_or_default();
+        match (word, arguments.len()) {
+            ("space", 3) => answer(&words::space(path(1), path(2))?),
+            ("next", 5..=7) => {
+                let how: Vec<&str> = arguments[5..].iter().filter_map(|w| w.to_str()).collect();
+                let (give_back, broken) = match how[..] {
+                    [] if arguments.len() == 5 => (false, false),
+                    ["give-back"] => (true, false),
+                    ["broken"] => (false, true),
+                    ["give-back", "broken"] => (true, true),
+                    _ => return Err(usage()),
+                };
+                let made =
+                    words::next(path(1), path(2), path(3), path(4), give_back, broken, step)?;
+                answer(&made.line)?;
+                // The old store stays locked until the installer has put the
+                // new one in its place, or is gone.
+                let waited = io::copy(&mut io::stdin().lock(), &mut io::sink());
+                drop(made);
+                waited
+                    .map(drop)
+                    .map_err(|e| Stop::Failed(format!("the input: {e}")))
+            }
+            ("close", 2) => words::close(path(1), step),
+            ("about", 3) => answer(&words::about(path(1), path(2))?),
+            _ => Err(usage()),
+        }
+    }
+
+    fn answer(line: &str) -> Result<(), Stop> {
+        let mut out = io::stdout().lock();
+        let said = writeln!(out, "{line}").and_then(|()| out.flush());
+        said.map_err(|e| Stop::Failed(format!("the answer: {e}")))
+    }
+
+    fn usage() -> Stop {
+        Stop::Failed(
+            "arguments: space <old store> <folder>, or: next <old store> <new store> \
+             <new evidence> <usage> [give-back] [broken], or: close <old store>, or: \
+             about <store> <evidence>"
+                .into(),
+        )
+    }
+
+    fn other(arguments: &[OsString]) -> Result<(), String> {
         match arguments {
             [word, store, evidence, keys] if word == "init" => {
                 init(store.as_ref(), evidence.as_ref(), keys.as_ref())
@@ -174,8 +241,8 @@ mod program {
 
 #[cfg(not(target_os = "linux"))]
 mod program {
-    pub fn run(_: &[std::ffi::OsString]) -> Result<(), String> {
-        Err("the collector runs on Linux only".into())
+    pub fn run(_: &[std::ffi::OsString]) -> Result<(), (u8, String)> {
+        Err((1, "the collector runs on Linux only".into()))
     }
 }
 
@@ -183,9 +250,9 @@ fn main() -> std::process::ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     match program::run(&arguments) {
         Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(why) => {
+        Err((code, why)) => {
             eprintln!("zcage-audit-collector: {why}");
-            std::process::ExitCode::FAILURE
+            std::process::ExitCode::from(code)
         }
     }
 }

@@ -235,9 +235,9 @@ pub fn count(store: &Path, evidence: &Path) -> Result<(u64, u64), Error> {
     Ok((records, pieces(evidence)?))
 }
 
-/// The files of `folder` whose name is a piece's. Anything that is not evidence
-/// is refused, as in a store.
-fn pieces(folder: &Path) -> Result<u64, Error> {
+/// How many files of `folder` have a piece's name. Anything that is not evidence
+/// is refused, as in a store. No piece is opened.
+pub fn pieces(folder: &Path) -> Result<u64, Error> {
     let unreadable = |e| Error::Unreadable(format!("the folder of evidence {folder:?}: {e}"));
     let is_name = |name: &str| name.len() == 32 && hex(name).is_some();
     let mut count = 0;

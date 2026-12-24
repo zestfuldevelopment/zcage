@@ -27,3 +27,5 @@ pub mod setting;
 mod turns;
 #[cfg(unix)]
 pub mod usage;
+#[cfg(unix)]
+pub mod words;
