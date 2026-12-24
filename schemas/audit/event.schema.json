@@ -18,6 +18,7 @@
         "producer.epoch_started",
         "producer.epoch_closed",
         "audit.read",
+        "requests.counted",
         "evidence.expired"
       ]
     },
@@ -72,6 +73,10 @@
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "audit.read" } } },
       "then": { "$ref": "#/$defs/audit_read" }
+    },
+    {
+      "if": { "required": ["event_type"], "properties": { "event_type": { "const": "requests.counted" } } },
+      "then": { "$ref": "#/$defs/requests_counted" }
     },
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "evidence.expired" } } },
@@ -1757,6 +1762,58 @@
         "body": { "$ref": "#/$defs/expired_body" },
         "caller_statements": false
       }
+    },
+    "requests_counted": {
+      "description": "Requests of one user's that were refused because an allowance had no room, and have no records of their own.",
+      "properties": {
+        "phase": { "const": "standalone" },
+        "producer": { "properties": { "role": { "const": "collector" } } },
+        "request_id": false,
+        "caused_by": false,
+        "who": false,
+        "where": false,
+        "why": false,
+        "workload_statements": false,
+        "body": { "$ref": "#/$defs/counted_body" },
+        "caller_statements": false
+      }
+    },
+    "counted_body": {
+      "type": "object",
+      "required": ["requester", "since", "counts"],
+      "properties": {
+        "requester": {
+          "description": "Whose requests they were.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/identity" } },
+          "x-sensitivity": "protected"
+        },
+        "since": {
+          "description": "When the first of them was. The record's event time ends the span.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/timestamp" } },
+          "x-sensitivity": "routine"
+        },
+        "counts": {
+          "description": "At least this many of each kind: launches, refused results and reads.",
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "status": { "const": "present" },
+            "value": {
+              "type": "object",
+              "required": ["launches", "results", "reads"],
+              "properties": {
+                "launches": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
+                "results": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
+                "reads": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "x-sensitivity": "routine"
+        }
+      },
+      "additionalProperties": false
     },
     "expired_body": {
       "type": "object",
