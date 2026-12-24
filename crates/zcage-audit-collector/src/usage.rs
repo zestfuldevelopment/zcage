@@ -7,7 +7,7 @@
 //! **A start never gives more than was there.** Without the file, or with one
 //! that is not understood, every allowance is empty.
 
-use crate::allowance::{Balance, Counted, Ledger, Member, Need, Sizes};
+use crate::allowance::{Balance, Counted, Ledger, Member, Need, Short, Sizes};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -126,6 +126,8 @@ fn parse(file: &Value) -> Option<Stored> {
             questions: Balance::of(member["questions"].as_i64()?, at),
             counted,
             since: (time(&member["since_ns"])?, member["since_day"].as_u64()?),
+            // Worked out from the store.
+            used: 0,
         };
         Some((user, member))
     };
@@ -219,7 +221,22 @@ impl Account {
         let day = day.unwrap_or_default().as_secs();
         let now = self.now();
         let room = self.ledger.room(user, need, now, day);
-        room.map_err(Why::OverLimit)
+        room.map_err(|short| match short {
+            Short::Wait(seconds) => Why::OverLimit(seconds),
+            Short::Full => Why::StorePartFull,
+        })
+    }
+
+    pub(crate) fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    pub(crate) fn set_room(&mut self, epoch: u128, user: u32, connection: u64) {
+        self.ledger.set_room(epoch, user, connection);
+    }
+
+    pub(crate) fn release(&mut self, connection: u64) {
+        self.ledger.release(connection);
     }
 
     /// Whether the end of this session is paid for.

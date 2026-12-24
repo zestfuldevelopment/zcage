@@ -259,7 +259,18 @@ impl Store {
     /// As [`append`](Store::append), for a record that what was
     /// [set aside](Store::set_aside) is for.
     pub fn append_end(&mut self, sender: u32, record: &Value) -> Result<Appended, Error> {
-        self.keep(sender, record, 0, |_| true)
+        self.append_end_if(sender, record, |_| true)
+    }
+
+    /// As [`append_end`](Store::append_end), with the question of
+    /// [`append_if`](Store::append_if).
+    pub fn append_end_if(
+        &mut self,
+        sender: u32,
+        record: &Value,
+        allowed: impl FnOnce(&Store) -> bool,
+    ) -> Result<Appended, Error> {
+        self.keep(sender, record, 0, allowed)
     }
 
     fn keep(

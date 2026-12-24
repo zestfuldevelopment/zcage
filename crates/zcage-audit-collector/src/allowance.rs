@@ -1,12 +1,13 @@
-//! How much each member may still have recorded (SEC-RES-004), as
-//! [the design](../../../docs/design/zb-m1-users.md#4-the-allowance) has it.
+//! How much each member may still have recorded (SEC-RES-004), and how much of
+//! the store is theirs, as [the design](../../../docs/design/zb-m1-users.md)
+//! has it.
 //!
 //! It reads no clock and no file: the time is handed in, on a clock that nobody
 //! can set, and what was recorded comes from [`Ledger::note`], whether it is
 //! being written or was read from the store.
 
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 /// Each record is charged with its length, and at least this.
@@ -18,6 +19,14 @@ const LAUNCH: u64 = 11 * RECORD;
 /// What an intent is charged with besides itself and its evidence: the record
 /// that the evidence expired and the launch's file.
 const LATER: u64 = 2 * RECORD;
+/// What is set aside for the records of one launch, and the most that they may
+/// come to.
+const RECORDS: u64 = 96 << 10;
+/// What is set aside in a member's part for one launch: its records, its file,
+/// its evidence and the record that this expired.
+pub(crate) const ROOM: u64 = 108 << 10;
+/// As many launches as have room at once: 6 MiB of a segment.
+pub(crate) const ROOMS: usize = 64;
 /// The collector's own part of the store.
 const OWN: u64 = 64 << 20;
 const HELPER: u32 = 0;
@@ -41,16 +50,23 @@ pub(crate) fn intent(record: usize, evidence: u64) -> u64 {
 pub(crate) struct Sizes {
     pub launches: u64,
     pub questions: u64,
+    /// What one member may ever use of the store.
+    pub part: u64,
+    /// And all of them together.
+    pub total: u64,
 }
 
 impl Sizes {
     /// From the size of the audit store and the number of members. A part is
     /// never less than one launch, and one question has a record.
     pub(crate) fn of(audit_bytes: u64, members: u32) -> Sizes {
-        let part = audit_bytes.saturating_sub(OWN) / u64::from(members.max(1));
+        let total = audit_bytes.saturating_sub(OWN);
+        let part = total / u64::from(members.max(1));
         Sizes {
             launches: (part / 8).clamp(LAUNCH, 128 << 20),
             questions: (part / 64).clamp(RECORD, 8 << 20),
+            part: part.max(ROOM),
+            total,
         }
     }
 }
@@ -131,6 +147,10 @@ pub(crate) enum Need {
     Result,
     /// The record of a `read`.
     Read,
+    /// Room for a launch, before there is a record of it.
+    Room,
+    /// An intent with no room, of this charge, which gets its room with it.
+    Intent(u64),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -141,6 +161,30 @@ pub(crate) struct Member {
     /// When the count began: on the clock of the allowances, and as a time of
     /// day in seconds since 1970 for its record.
     pub since: (Duration, u64),
+    /// What the store holds that is charged to them.
+    pub used: u64,
+}
+
+/// What is set aside for one launch, the helper's session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Room {
+    pub user: u32,
+    /// What its records have come to.
+    records: u64,
+    /// And what else was charged with its intent.
+    rest: u64,
+    /// The connection that asked, until the session has started: the room ends
+    /// with it.
+    held: Option<u64>,
+}
+
+/// Why there is no room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Short {
+    /// There is in this many seconds.
+    Wait(u32),
+    /// The member's part of the store, or the total, has no more.
+    Full,
 }
 
 pub(crate) struct Ledger {
@@ -150,6 +194,13 @@ pub(crate) struct Ledger {
     pub emptied: Option<Duration>,
     /// The launchers' sessions whose end is paid for, by user and epoch.
     paid: HashSet<(u32, u128)>,
+    /// What all members together have used of the store.
+    used: u64,
+    /// By the epoch of the helper's session.
+    rooms: BTreeMap<u128, Room>,
+    /// What the records of a helper's session without room came to so far.
+    /// They name nobody.
+    unnamed: HashMap<u128, u64>,
     /// Whether the file of usage is behind.
     pub changed: bool,
 }
@@ -161,6 +212,9 @@ impl Ledger {
             members: BTreeMap::new(),
             emptied: None,
             paid: HashSet::new(),
+            used: 0,
+            rooms: BTreeMap::new(),
+            unnamed: HashMap::new(),
             changed: false,
         }
     }
@@ -180,12 +234,13 @@ impl Ledger {
                 questions: start(sizes.questions),
                 counted: Counted::default(),
                 since: (now, 0),
+                used: 0,
             }
         })
     }
 
-    /// Whether `user` has room for `need`. If not, the request is counted, and
-    /// the seconds until there is room for a launch or a question are given.
+    /// Whether `user` has room for `need`: in their part of the store and in
+    /// the total, and in the allowance for it. If not, the request is counted.
     /// `day` is the time of day.
     pub(crate) fn room(
         &mut self,
@@ -193,36 +248,108 @@ impl Ledger {
         need: Need,
         now: Duration,
         day: u64,
-    ) -> Result<(), u32> {
+    ) -> Result<(), Short> {
         let sizes = self.sizes;
+        // Waiting does not help where the store has no more.
+        let stored = match need {
+            Need::Session => LAUNCH,
+            Need::Launch(bytes) => bytes,
+            Need::Result | Need::Read => RECORD,
+            Need::Room => ROOM,
+            Need::Intent(bytes) => bytes.max(ROOM),
+        };
+        let full = !self.fits(user, stored);
         let member = self.member(user, now);
         let (balance, size, needed, next) = match need {
-            Need::Session => (&mut member.launches, sizes.launches, LAUNCH, LAUNCH),
-            Need::Launch(bytes) => (&mut member.launches, sizes.launches, bytes, LAUNCH),
+            Need::Session | Need::Room => (&mut member.launches, sizes.launches, LAUNCH, LAUNCH),
+            Need::Launch(bytes) | Need::Intent(bytes) => {
+                (&mut member.launches, sizes.launches, bytes, LAUNCH)
+            }
             Need::Result | Need::Read => (&mut member.questions, sizes.questions, RECORD, RECORD),
         };
         // More than the whole allowance could never be had.
         let needed = needed.min(size);
-        if balance.wait(needed, size, now) == 0 {
-            return Ok(());
-        }
-        let wait = balance.wait(next.max(needed).min(size), size, now);
+        let short = match (full, balance.wait(needed, size, now)) {
+            (true, _) => Short::Full,
+            (false, 0) => return Ok(()),
+            (false, _) => Short::Wait(balance.wait(next.max(needed).min(size), size, now)),
+        };
         if member.counted.is_empty() {
             member.since = (now, day);
         }
         let count = match need {
-            Need::Session | Need::Launch(_) => &mut member.counted.launches,
             Need::Result => &mut member.counted.results,
             Need::Read => &mut member.counted.reads,
+            _ => &mut member.counted.launches,
         };
         *count = count.saturating_add(1);
         self.changed = true;
-        Err(wait)
+        Err(short)
+    }
+
+    /// Whether `bytes` more fit into the member's part and into the total, with
+    /// what is set aside counted as used.
+    fn fits(&self, user: u32, bytes: u64) -> bool {
+        let aside = |room: &Room| ROOM.saturating_sub(room.records.saturating_add(room.rest));
+        let used = self.members.get(&user).map_or(0, |member| member.used);
+        let rooms = self.rooms.values();
+        let mine = rooms.clone().filter(|room| room.user == user);
+        let mine: u64 = mine.map(aside).sum();
+        let all: u64 = rooms.map(aside).sum();
+        let within = |used: u64, aside: u64, most: u64| {
+            used.saturating_add(aside).saturating_add(bytes) <= most
+        };
+        within(used, mine, self.sizes.part) && within(self.used, all, self.sizes.total)
+    }
+
+    /// What the store has to keep free for the records of the launches that have
+    /// room.
+    pub(crate) fn aside(&self) -> u64 {
+        let rest = |room: &Room| RECORDS.saturating_sub(room.records);
+        self.rooms.values().map(rest).sum()
+    }
+
+    /// The launch of the session `epoch`, if it has room.
+    pub(crate) fn has_room(&self, epoch: u128) -> Option<&Room> {
+        self.rooms.get(&epoch)
+    }
+
+    /// As many have room as can at once.
+    pub(crate) fn no_more_rooms(&self) -> bool {
+        self.rooms.len() >= ROOMS
+    }
+
+    /// Sets room aside for the session `epoch` of `user`'s launch. The room is
+    /// the connection's until the session starts.
+    pub(crate) fn set_room(&mut self, epoch: u128, user: u32, connection: u64) {
+        let room = self.rooms.entry(epoch).or_insert(Room {
+            user,
+            records: 0,
+            rest: 0,
+            held: Some(connection),
+        });
+        // Asked again on another connection, it is that one's.
+        if room.held.is_some() {
+            room.held = Some(connection);
+        }
+    }
+
+    /// The connection ended: what it had for sessions that never started is
+    /// free.
+    pub(crate) fn release(&mut self, connection: u64) {
+        self.rooms.retain(|_, room| room.held != Some(connection));
+    }
+
+    /// Whether a record of `length` bytes is more than the launch of `epoch` may
+    /// have recorded.
+    pub(crate) fn over_quota(&self, epoch: u128, length: usize) -> bool {
+        let over = |room: &Room| room.records.saturating_add(charge(length)) > RECORDS;
+        self.rooms.get(&epoch).is_some_and(over)
     }
 
     /// `record` of `length` bytes, from `sender`, is stored. With `charged` it
-    /// is new to the allowances; without, they hold it already and only the
-    /// open sessions are kept.
+    /// is new to the allowances; without, they hold it already. What it takes of
+    /// the store counts either way.
     pub(crate) fn note(
         &mut self,
         sender: u32,
@@ -239,12 +366,16 @@ impl Ledger {
             let Some(user) = user(&record["body"]["requester"]) else {
                 return;
             };
-            if !charged {
-                return;
-            }
             match kind {
-                "audit.read" => self.member(user, now).questions.take(charge(length)),
-                "requests.counted" => {
+                // The asker's.
+                "audit.read" => {
+                    self.take(user, charge(length), now);
+                    if !charged {
+                        return;
+                    }
+                    self.member(user, now).questions.take(charge(length));
+                }
+                "requests.counted" if charged => {
                     let numbers = &record["body"]["counts"]["value"];
                     let number = |name: &str| numbers[name].as_u64().unwrap_or(0);
                     let counted = &mut self.member(user, now).counted;
@@ -258,9 +389,17 @@ impl Ledger {
             return;
         }
         let (user, cost) = if sender == HELPER {
-            // The start and end of its session name nobody, and are the
-            // collector's own.
+            if kind == "producer.epoch_started"
+                && let Some(room) = epoch.and_then(|epoch| self.rooms.get_mut(&epoch))
+            {
+                room.held = None;
+            }
             let Some(user) = user(&record["who"]["caller"]) else {
+                // The start and end of its session name nobody. They are the
+                // member's whose launch it is, and take no allowance.
+                if let Some(epoch) = epoch {
+                    self.unnamed(epoch, kind, charge(length), now);
+                }
                 return;
             };
             let cost = match kind {
@@ -270,6 +409,23 @@ impl Ledger {
                 }
                 _ => charge(length),
             };
+            if kind == "launch.intent"
+                && let Some(epoch) = epoch
+            {
+                let before = self.unnamed.remove(&epoch).unwrap_or(0);
+                self.take(user, before, now);
+                // An intent in the store has its room, also after a restart.
+                self.rooms.entry(epoch).or_insert(Room {
+                    user,
+                    records: before,
+                    rest: 0,
+                    held: None,
+                });
+            }
+            if let Some(room) = epoch.and_then(|epoch| self.rooms.get_mut(&epoch)) {
+                room.records = room.records.saturating_add(charge(length));
+                room.rest = room.rest.saturating_add(cost - charge(length));
+            }
             (user, cost)
         } else {
             let session = epoch.map(|epoch| (sender, epoch));
@@ -284,9 +440,45 @@ impl Ledger {
             };
             (sender, cost)
         };
+        self.take(user, cost, now);
         if charged && cost > 0 {
             self.member(user, now).launches.take(cost);
             self.changed = true;
+        }
+    }
+
+    /// `bytes` of the store are `user`'s.
+    fn take(&mut self, user: u32, bytes: u64, now: Duration) {
+        if bytes == 0 {
+            return;
+        }
+        let member = self.member(user, now);
+        member.used = member.used.saturating_add(bytes);
+        self.used = self.used.saturating_add(bytes);
+    }
+
+    /// A record of the helper's that names nobody.
+    fn unnamed(&mut self, epoch: u128, kind: &str, bytes: u64, now: Duration) {
+        let closed = kind == "producer.epoch_closed";
+        match self.rooms.get_mut(&epoch) {
+            Some(room) => {
+                room.records = room.records.saturating_add(bytes);
+                let user = room.user;
+                self.take(user, bytes, now);
+                if closed {
+                    // What was not used is free.
+                    self.rooms.remove(&epoch);
+                }
+            }
+            // Not yet a launch of anybody's. If none comes, they stay the
+            // collector's own.
+            None if !closed => {
+                let so_far = self.unnamed.entry(epoch).or_default();
+                *so_far = so_far.saturating_add(bytes);
+            }
+            None => {
+                self.unnamed.remove(&epoch);
+            }
         }
     }
 
@@ -314,6 +506,8 @@ mod tests {
     const SIZES: Sizes = Sizes {
         launches: SIZE,
         questions: 8 << 20,
+        part: 1 << 30,
+        total: 4 << 30,
     };
 
     fn at(seconds: u64) -> Duration {
@@ -323,7 +517,9 @@ mod tests {
     #[test]
     fn the_sizes_are_those_of_the_design() {
         const GIB: u64 = 1 << 30;
-        assert_eq!(Sizes::of(4 * GIB, 1), SIZES);
+        let alone = Sizes::of(4 * GIB, 1);
+        assert_eq!((alone.launches, alone.questions), (SIZE, 8 << 20));
+        assert_eq!((alone.part, alone.total), (4032 << 20, 4032 << 20));
         // 504 MiB each.
         let of_eight = Sizes::of(4 * GIB, 8);
         assert_eq!(of_eight.launches, 63 << 20);
@@ -332,9 +528,12 @@ mod tests {
         let least = Sizes {
             launches: LAUNCH,
             questions: RECORD,
+            part: ROOM,
+            total: 0,
         };
         assert_eq!(Sizes::of(0, 0), least);
-        assert_eq!(Sizes::of(128 << 20, u32::MAX), least);
+        let total = 64 << 20;
+        assert_eq!(Sizes::of(128 << 20, u32::MAX), Sizes { total, ..least });
         assert_eq!(LAUNCH, 44 << 10);
     }
 
@@ -380,17 +579,32 @@ mod tests {
         let mut ledger = Ledger::new(SIZES);
         ledger.member(1001, at(0)).launches = Balance::of(0, at(0));
         // 128 MiB in a day: 44 KiB take a little over 29 seconds.
-        assert_eq!(ledger.room(1001, Need::Session, at(0), 7), Err(30));
-        assert_eq!(ledger.room(1001, Need::Session, at(29), 7), Err(1));
+        assert_eq!(
+            ledger.room(1001, Need::Session, at(0), 7),
+            Err(Short::Wait(30))
+        );
+        assert_eq!(
+            ledger.room(1001, Need::Session, at(29), 7),
+            Err(Short::Wait(1))
+        );
         assert_eq!(ledger.room(1001, Need::Session, at(30), 7), Ok(()));
         // One record needs less, and hears when a launch can start.
         ledger.member(1001, at(0)).launches = Balance::of(0, at(30));
-        assert_eq!(ledger.room(1001, Need::Launch(RECORD), at(30), 7), Err(30));
+        assert_eq!(
+            ledger.room(1001, Need::Launch(RECORD), at(30), 7),
+            Err(Short::Wait(30))
+        );
         assert_eq!(ledger.room(1001, Need::Launch(RECORD), at(33), 7), Ok(()));
         // A question's record: 8 MiB in a day is one in 43 seconds.
         ledger.member(1001, at(0)).questions = Balance::of(0, at(33));
-        assert_eq!(ledger.room(1001, Need::Result, at(33), 7), Err(43));
-        assert_eq!(ledger.room(1001, Need::Read, at(33), 7), Err(43));
+        assert_eq!(
+            ledger.room(1001, Need::Result, at(33), 7),
+            Err(Short::Wait(43))
+        );
+        assert_eq!(
+            ledger.room(1001, Need::Read, at(33), 7),
+            Err(Short::Wait(43))
+        );
         let counted = Counted {
             launches: 3,
             results: 1,
@@ -409,7 +623,10 @@ mod tests {
         let mut ledger = Ledger::new(SIZES);
         ledger.member(1001, at(0)).launches = Balance::of(0, at(0));
         for day in [2 * YEAR, 3 * YEAR, YEAR, 0] {
-            assert_eq!(ledger.room(1001, Need::Session, at(0), day), Err(30));
+            assert_eq!(
+                ledger.room(1001, Need::Session, at(0), day),
+                Err(Short::Wait(30))
+            );
         }
     }
 
@@ -504,5 +721,53 @@ mod tests {
         });
         ledger.note(1234, &read, 100, at(0), true);
         assert_eq!(used(&mut ledger, 1001).1, RECORD);
+    }
+
+    fn record(role: &str, kind: &str, caller: Option<u32>) -> Value {
+        let mut record = json!({
+            "event_type": kind,
+            "producer": { "role": role, "epoch": format!("{:032x}", 7) },
+        });
+        if let Some(caller) = caller {
+            let id = json!({ "value": { "id": format!("uid-{caller}") } });
+            record["who"] = json!({ "caller": id });
+            record["body"] = json!({ "requester": id });
+        }
+        record
+    }
+
+    /// The helper's records that name nobody are the member's whose launch it
+    /// is, also when they were read before the intent.
+    #[test]
+    fn a_launch_counts_the_same_to_the_part_before_and_after_a_restart() {
+        let records = [
+            record("helper", "producer.epoch_started", None),
+            record("helper", "launch.intent", Some(1001)),
+            record("helper", "execution.outcome", Some(1001)),
+            record("helper", "producer.epoch_closed", None),
+        ];
+        // Four records of 400 KiB, and with the intent its evidence and what
+        // comes later.
+        let used = 4 * 100 * RECORD + RECORD + LATER;
+        for asked in [false, true] {
+            let mut ledger = Ledger::new(SIZES);
+            if asked {
+                ledger.set_room(7, 1001, 1);
+            }
+            for record in &records {
+                ledger.note(HELPER, record, 100 * RECORD as usize, at(0), false);
+            }
+            assert_eq!(ledger.members[&1001].used, used, "{asked}");
+            assert_eq!(ledger.used, used);
+            assert!(ledger.rooms.is_empty() && ledger.unnamed.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_read_takes_of_the_askers_part() {
+        let mut ledger = Ledger::new(SIZES);
+        let read = record("collector", "audit.read", Some(1001));
+        ledger.note(0, &read, 100, at(0), false);
+        assert_eq!((ledger.members[&1001].used, ledger.used), (RECORD, RECORD));
     }
 }
