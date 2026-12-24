@@ -98,12 +98,17 @@ mod program {
                         eprintln!("evidence {} is {what}", named.object);
                     }
                 }
+                for (named, error) in &held.unread {
+                    eprintln!("evidence {} cannot be read: {error}", named.object);
+                }
                 eprintln!(
                     "the evidence was checked: {} there and right, {} lost, {} damaged, \
-                     {expired} expired, and {} files that no record names",
+                     {} that cannot be read, {expired} expired, and {} files that no record \
+                     names",
                     held.kept,
                     held.lost.len(),
                     held.damaged.len(),
+                    held.unread.len(),
                     held.unnamed.len()
                 );
             }
