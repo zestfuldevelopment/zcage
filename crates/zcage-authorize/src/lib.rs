@@ -141,6 +141,13 @@ impl Store {
         self.profile.rights
     }
 
+    /// The backend that the profile names, if it is not the one there is. Then no launch
+    /// from this store gets an order (SEC-ISO-001).
+    pub fn other_backend(&self) -> Option<&str> {
+        let named = self.profile.backend.as_str();
+        (named != BACKEND).then_some(named)
+    }
+
     /// The name of the profile that a launch from this store is for, for its
     /// record.
     pub fn profile(&self) -> &str {
@@ -163,6 +170,9 @@ impl Store {
     }
 }
 
+/// The only backend there is. Nothing chooses another one.
+pub const BACKEND: &str = "gvisor";
+
 /// Who the workload is to the policy, and what it needs.
 pub struct Profile {
     /// The subject name that policy rules use.
@@ -175,6 +185,8 @@ pub struct Profile {
     pub rights: RightSet,
     /// The resources a launch must have. Any other input may be left out.
     pub required: Vec<String>,
+    /// What has to isolate the workload. Any name but [`BACKEND`] refuses every launch.
+    pub backend: String,
     /// The most that a task may use. Others may only ask for less.
     pub limits: Limits,
 }
@@ -334,6 +346,8 @@ pub enum Why {
     /// The host could not issue an ID.
     NoId,
     Store(StoreError),
+    /// The profile names this backend, and there is no such one.
+    Backend(String),
     /// The caller named a profile that the owner did not choose.
     Profile,
     /// The caller gave 0 for this limit.
@@ -484,6 +498,10 @@ fn judge(
     mut clock: Clock<impl FnMut() -> Option<Timestamp>>,
     decisions: &mut Vec<Decided>,
 ) -> Result<(PolicyRevision, Timestamp, Vec<Input>), Why> {
+    // The order has no place for a backend, so there must be none with another one.
+    if let Some(other) = store.other_backend() {
+        return Err(Why::Backend(other.to_owned()));
+    }
     let (bindings, resources) = bind(store).map_err(Why::Store)?;
     let inputs = asked.inputs;
     narrows(&store.profile, asked)?;

@@ -390,6 +390,27 @@ fn a_launch_that_would_be_refused_is_reported_with_the_reason() {
     assert!(text.contains("settings.json\"  is not there"), "{text}");
 }
 
+/// SEC-ISO-001: the person sees which name is wrong, with and without an input.
+#[test]
+fn another_backend_is_named_in_the_refusal() {
+    let w = World::new("backend");
+    let path = w.0.join(STORE).join("profiles.json");
+    let good = fs::read_to_string(path).unwrap();
+    let named = good.replacen(r#""rights":"#, r#""backend":"runc","rights":"#, 1);
+    assert_ne!(good, named);
+    w.put("profiles.json", &named);
+    for arguments in ["", "--input source"] {
+        let (json, code) = w.json(arguments);
+        assert_eq!(code, 1);
+        assert_eq!(json["refused"]["reason"], "backend_unsupported");
+        let text = json["refused"]["message"].as_str().unwrap();
+        assert!(text.contains(r#""runc""#), "{text}");
+        assert_eq!(json["unsupported"], json!(["gvisor_backend"]));
+        assert_eq!(json["inputs"], json!([]));
+        assert!(w.run(arguments).out.contains(text));
+    }
+}
+
 /// The file would refuse the launch if anybody opened it.
 #[test]
 fn the_file_of_an_input_that_may_only_be_written_is_not_counted() {

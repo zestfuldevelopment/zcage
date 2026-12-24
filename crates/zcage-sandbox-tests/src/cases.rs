@@ -16,7 +16,9 @@ use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_authorize::authorize;
+use zcage_helper::evaluated::SYSTEMS;
 use zcage_helper::order::CAPS;
+use zcage_helper::preflight::Facts;
 use zcage_helper::spec::WORKLOAD;
 use zcage_launcher::helper::End;
 use zcage_launcher::inputs::{Source, Unsent, Why, send};
@@ -68,6 +70,8 @@ pub fn run_all() -> Outcome<bool> {
         _ => return Err("it takes three arguments".to_owned()),
     };
     crate::peers::with_a_marked_variable()?;
+    let system = crate::system::lines(&Facts::of_system("explorer"), SYSTEMS);
+    eprint!("{system}");
     let listed = parse(LIST)?;
     let mut all = new(out)?;
     all.statuses()?;
@@ -96,7 +100,7 @@ pub fn run_all() -> Outcome<bool> {
     };
     all.case("teardown.nothing-left", left);
 
-    let mut table = String::new();
+    let mut table = system;
     for case in &all.ran {
         let wanted = listed.get(case.name).unwrap_or(&"not listed");
         let (verdict, seen) = match &case.observed {
@@ -460,10 +464,13 @@ impl All {
     /// Launches and wants exactly this refusal, with nothing started.
     fn refused(&mut self, asked: &Asked, reason: Reason) -> Outcome<String> {
         let ran = self.launch(asked, || ())?;
-        want(
-            matches!(ran.end, End::Refused(r) if r == reason),
-            format!("{:?} and not {}", ran.end, reason.name()),
-        )?;
+        // Of the machine's conditions it has to be the only one that fails.
+        let same = match &ran.end {
+            End::Refused(r) => *r == reason,
+            End::NotReady(found) => found.failed().map(|(_, r)| r).eq([reason]),
+            _ => false,
+        };
+        want(same, format!("{:?} and not {}", ran.end, reason.name()))?;
         nothing_started(&ran.log, &ran.records)?;
         Ok(reason.name().to_owned())
     }
