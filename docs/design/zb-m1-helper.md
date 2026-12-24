@@ -69,7 +69,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 **The helper and `runsc`.** The helper stays in `<unit>/helper`. A new process is where its parent is, so the helper goes to `setup` for as long as it takes to start a `runsc`, and back.
 
-**Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. [`own_view.rs`](../../crates/zcage-helper/src/own_view.rs) makes it. **It has not run yet.** If it fails, work stops, and what changed on the machine is reported before anything else is built.
+**Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. [`own_view.rs`](../../crates/zcage-helper/src/own_view.rs) makes it. The kernel has one filesystem for all control groups, also in such a namespace, and refuses to mount one at a place where it already is (`do_add_mount`, read at Linux 7.0; the first real run was refused there). So the helper mounts it in its own folder and moves it to `/sys/fs/cgroup`. At the end it takes it away and looks whether the machine's own is there again. **`runsc` has not run in such a namespace yet.** If that fails, work stops, and what changed on the machine is reported before anything else is built.
 
 ## Who may ask
 

@@ -16,7 +16,7 @@ use crate::identity::{self, Seen};
 use crate::launch_file::{Folder, LaunchFile, Name};
 use crate::launch_state::{Opened, UnitGroup};
 use crate::machine::{Groups, Held, boot_id};
-use crate::own_view::{self, WORK};
+use crate::own_view::{self, View, WORK};
 use crate::places::{self, Free, Places, SLOTS, Shares};
 use crate::preflight::{Facts, judge, may_go_on};
 use crate::question::{Answer, Question, Status};
@@ -128,6 +128,8 @@ struct Task {
     folder: PathBuf,
     /// The name of the helper's unit.
     unit: String,
+    /// The mounts that only the helper sees.
+    view: View,
     /// The unit's own group, which is the top of what the helper sees.
     top: Group,
     /// The helper itself is in here. systemd removes it with the unit.
@@ -358,21 +360,24 @@ impl Task {
     fn prepare(unit: &Unit, name: Name, slot: u16) -> Result<Task, Reason> {
         // First, because its own view needs it as well and could not name the reason.
         mount::can_do_without_swap()?;
-        own_view::enter(unit).map_err(|why| {
-            note("its own view of the machine", format!("{why:?}"));
+        let view = own_view::enter(unit).map_err(|why| {
+            match &why {
+                own_view::Refused::Failed(what, why) => note(what, why),
+                _ => note("its own view of the machine", format!("{why:?}")),
+            }
             match why {
                 own_view::Refused::OtherGroup => Reason::ControlGroups,
                 _ => Reason::HostFailure,
             }
         })?;
-        Task::named(unit, name, slot).inspect_err(|_| {
-            if let Err(e) = own_view::leave() {
+        Task::named(unit, name, slot, view.clone()).inspect_err(|_| {
+            if let Err(e) = view.leave() {
                 note("unmount its own view", e);
             }
         })
     }
 
-    fn named(unit: &Unit, whose: Name, slot: u16) -> Result<Task, Reason> {
+    fn named(unit: &Unit, whose: Name, slot: u16, view: View) -> Result<Task, Reason> {
         let states = Path::new(WORK).join("state");
         let made = DirBuilder::new().mode(0o755).create(states);
         made.map_err(host("a folder"))?;
@@ -395,6 +400,7 @@ impl Task {
             },
             folder: Path::new(WORK).join("task"),
             unit: name,
+            view,
             top: Group::at(group::ROOT.into()),
             helper: part(Part::Helper),
             setup: part(Part::Setup),
@@ -949,7 +955,7 @@ impl Task {
         );
         did("end the setup", Left::PROCESSES, self.end_setup(watch));
         did("remove the setup group", Left::GROUPS, self.setup.remove());
-        did("unmount its own view", Left::MOUNTS, own_view::leave());
+        did("unmount its own view", Left::MOUNTS, self.view.leave());
         // Looked up and not only assumed.
         let mounts = fs::read_to_string("/proc/self/mountinfo").and_then(|mounts| {
             let any = mount::any_left(&mounts, WORK);
@@ -1195,6 +1201,7 @@ mod tests {
             },
             folder,
             unit: "a-test.service".to_owned(),
+            view: View::default(),
             top: nowhere(),
             helper: nowhere(),
             setup: nowhere(),
