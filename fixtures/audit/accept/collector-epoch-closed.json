@@ -1,0 +1,25 @@
+{
+  "body": {
+    "reason": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "shutdown"
+    }
+  },
+  "event_id": "00000000-0000-0000-0000-000000000122",
+  "event_time": "2026-01-01T00:00:41.250000000Z",
+  "event_type": "producer.epoch_closed",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-01T00:00:41.250000000Z",
+    "log_position": 51
+  },
+  "phase": "standalone",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000800",
+    "id": "zcage-collector",
+    "role": "collector",
+    "sequence": 2
+  },
+  "schema_version": "zcage.audit/v1alpha1"
+}

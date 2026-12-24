@@ -301,3 +301,124 @@ fn a_writer_that_went_away_is_noticed() {
     let unsent = sent_to(&at, CAPS, to).unwrap_err();
     assert_eq!(unsent.why, Why::NotTaken(io::ErrorKind::BrokenPipe));
 }
+
+/// A folder `in` beside a file `outside`, which it holds no name of yet.
+fn beside(name: &str) -> (PathBuf, PathBuf) {
+    let outer = folder(name);
+    let at = outer.join("in");
+    fs::create_dir_all(at.join("d")).unwrap();
+    fs::write(outer.join("outside"), "elsewhere").unwrap();
+    (at, outer.join("outside"))
+}
+
+#[test]
+fn a_file_that_also_has_a_name_outside_is_refused() {
+    let (at, outside) = beside("named-outside");
+    fs::write(at.join("a"), "mine").unwrap();
+    fs::hard_link(&outside, at.join("d/x")).unwrap();
+    refused(&at, "d/x", Why::NamedOutside);
+
+    // More names inside make no difference. The first one is named.
+    fs::hard_link(&outside, at.join("b")).unwrap();
+    fs::hard_link(&outside, at.join("d/y")).unwrap();
+    refused(&at, "b", Why::NamedOutside);
+
+    // Once the one outside is gone, all of them are inside.
+    fs::remove_file(&outside).unwrap();
+    assert!(sent_to(&at, CAPS, Vec::new()).is_ok());
+}
+
+#[test]
+fn several_files_are_counted_apart() {
+    let (at, outside) = beside("counted-apart");
+    // Two files with two names each: one all inside, one not.
+    fs::write(at.join("a"), "mine").unwrap();
+    fs::hard_link(at.join("a"), at.join("d/a")).unwrap();
+    assert!(sent_to(&at, CAPS, Vec::new()).is_ok());
+    fs::hard_link(&outside, at.join("z")).unwrap();
+    refused(&at, "z", Why::NamedOutside);
+}
+
+#[test]
+fn a_link_with_a_second_name_outside_is_refused_too() {
+    let (at, outside) = beside("link-outside");
+    let link = outside.with_file_name("link");
+    symlink("somewhere", &link).unwrap();
+    // This gives the link itself another name, not what it points to.
+    fs::hard_link(&link, at.join("l")).unwrap();
+    refused(&at, "l", Why::NamedOutside);
+}
+
+#[test]
+fn a_refused_name_leaves_an_unfinished_stream() {
+    let (at, outside) = beside("unfinished");
+    fs::hard_link(&outside, at.join("x")).unwrap();
+    let mut stream = Vec::new();
+    let unsent = sent_to(&at, CAPS, &mut stream).err().unwrap();
+    assert_eq!(unsent.why, Why::NamedOutside);
+    let received = receive(&mut &stream[..], CAPS, &mut Log::default());
+    assert_eq!(received, Err(Refused::CutShort));
+}
+
+#[test]
+fn a_name_that_comes_or_goes_during_the_copy_is_refused() {
+    type Change = fn(&Path, &Path);
+    // `a` is read while each change happens. `m` and `d/n` come after it.
+    let changes: [(&str, &str, Why, Change); 5] = [
+        // The file being read gets a name outside.
+        ("name-added", "a", Why::Changed, |at, outside| {
+            fs::hard_link(at.join("a"), outside.with_file_name("new")).unwrap();
+        }),
+        // The file being read loses the name outside.
+        ("name-removed", "a", Why::Changed, |at, outside| {
+            fs::remove_file(outside.with_file_name("a2")).unwrap();
+            assert!(at.join("a").exists());
+        }),
+        // A name of a later file appears outside.
+        ("later-added", "m", Why::NamedOutside, |at, outside| {
+            fs::hard_link(at.join("m"), outside.with_file_name("new")).unwrap();
+        }),
+        // One of two names goes away, and the other one is outside.
+        ("moved-out", "d", Why::Changed, |at, outside| {
+            fs::rename(at.join("d/n"), outside.with_file_name("n")).unwrap();
+            fs::remove_dir(at.join("d")).unwrap();
+        }),
+        // A folder that comes later gets one more file from outside.
+        ("later-linked", "d/x", Why::NamedOutside, |at, outside| {
+            fs::hard_link(outside, at.join("d/x")).unwrap();
+        }),
+    ];
+    for (name, entry, why, change) in changes {
+        let (at, outside) = beside(name);
+        fs::write(at.join("a"), vec![b'b'; 40_000]).unwrap();
+        if name == "name-removed" {
+            fs::hard_link(at.join("a"), outside.with_file_name("a2")).unwrap();
+        }
+        fs::write(at.join("m"), "").unwrap();
+        fs::write(at.join("d/n"), "").unwrap();
+        let to = Then {
+            marker: b"bbbb",
+            act: Some(|| change(&at, &outside)),
+            seen: Vec::new(),
+        };
+        let unsent = sent_to(&at, CAPS, to).err().expect(name);
+        let entry = entry.as_bytes().to_vec();
+        assert_eq!((unsent.entry, unsent.why), (entry, why), "{name}");
+    }
+}
+
+#[test]
+fn one_name_that_moves_is_not_counted_twice() {
+    let (at, outside) = beside("moved");
+    fs::create_dir(at.join("c")).unwrap();
+    // Two names, one of them inside. Moved ahead of the walk it is met twice.
+    fs::hard_link(&outside, at.join("c/x")).unwrap();
+    fs::write(at.join("cc"), "start").unwrap();
+    let to = Then {
+        marker: b"start",
+        act: Some(|| fs::rename(at.join("c/x"), at.join("d/x")).unwrap()),
+        seen: Vec::new(),
+    };
+    let unsent = sent_to(&at, CAPS, to).err().unwrap();
+    assert_eq!((unsent.entry, unsent.why), (b"d/x".to_vec(), Why::Changed));
+}

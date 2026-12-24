@@ -19,6 +19,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 mod linux {
     use rustix::fs::{Mode, OFlags};
+    use std::io::ErrorKind;
     use std::process::ExitCode;
     use zcage_helper::copies;
     use zcage_protocol::stream::Refused;
@@ -61,6 +62,9 @@ mod linux {
             .then_some(())?;
         match copies::write(&mut std::io::stdin().lock(), into, entries, bytes) {
             Ok(()) => Some(DONE),
+            // The folder was empty and nobody else writes to it. So the stream
+            // itself brought the name twice, or went on through a link.
+            Err(Refused::Sink(e)) if e.kind() == ErrorKind::AlreadyExists => Some(REFUSED),
             Err(Refused::Sink(_)) => Some(FAILED),
             Err(_) => Some(REFUSED),
         }
