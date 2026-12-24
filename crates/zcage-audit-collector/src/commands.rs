@@ -112,7 +112,7 @@ impl Commands {
             return expired;
         }
         // Without the setting, the age that is allowed is not known.
-        let days = setting::evidence_days(&evidence.setting);
+        let days = setting::evidence_days(&evidence.setting, evidence.owner);
         let (Some(days), Some(now)) = (days, now) else {
             return unavailable;
         };
@@ -178,6 +178,8 @@ mod tests {
     use crate::evidence::{Files, Keys};
     use serde_json::json;
     use std::fs;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use zcage_protocol::message::Command;
     use zcage_protocol::message::audit::Redacted;
@@ -218,8 +220,12 @@ mod tests {
             fs::create_dir(&folder).unwrap();
             Files::init(&folder.join("ev")).unwrap();
             Keys::init(&folder.join("keys")).unwrap();
+            fs::set_permissions(&folder, Permissions::from_mode(0o755)).unwrap();
             let [files, keys, setting] = ["ev", "keys", "audit.json"].map(|n| folder.join(n));
-            let evidence = Evidence::at(&files, &keys, &setting);
+            let evidence = Evidence {
+                owner: rustix::process::getuid().as_raw(),
+                ..Evidence::at(&files, &keys, &setting)
+            };
             let command = Command::new(vec!["/bin/tool".to_owned()]).unwrap();
             let command = Redacted::of(&command);
             let content = records::evidence(&command).to_string();
@@ -260,6 +266,8 @@ mod tests {
         fn keeps(&self, days: u32) {
             let text = format!(r#"{{"format": 1, "evidence_days": {days}}}"#);
             fs::write(&self.evidence.setting, text).unwrap();
+            let mode = Permissions::from_mode(0o644);
+            fs::set_permissions(&self.evidence.setting, mode).unwrap();
         }
     }
 

@@ -289,6 +289,9 @@ pub struct Evidence {
     pub keys: Keys,
     /// The file that says how long evidence is kept.
     pub setting: PathBuf,
+    /// Who that file and its folder belong to: root, and in a test the test's
+    /// own user.
+    pub owner: u32,
 }
 
 /// What a record says of a file that was written.
@@ -306,6 +309,7 @@ impl Evidence {
             files: Files::at(files),
             keys: Keys::at(keys),
             setting: setting.to_owned(),
+            owner: 0,
         }
     }
 

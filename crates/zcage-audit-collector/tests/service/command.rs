@@ -269,7 +269,11 @@ fn decided_again() -> Event {
 #[test]
 fn a_setting_that_cannot_be_read_shows_nothing() {
     let setting = |text: &'static str| {
-        after(move |folder, _, _| fs::write(folder.0.join("audit.json"), text).unwrap())
+        after(move |folder, _, _| {
+            let path = folder.0.join("audit.json");
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        })
     };
     let newer = setting(r#"{"format": 2, "evidence_days": 30}"#);
     assert_eq!(newer, Content::Unavailable);

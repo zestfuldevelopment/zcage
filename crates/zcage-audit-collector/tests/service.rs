@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,15 +44,19 @@ impl Folder {
         Store::init(&path.join("s")).unwrap();
         Files::init(&path.join("ev")).unwrap();
         Keys::init(&path.join("keys")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         Folder(path)
     }
 
     fn evidence(&self) -> Evidence {
-        Evidence::at(
-            &self.0.join("ev"),
-            &self.0.join("keys"),
-            &self.0.join("audit.json"),
-        )
+        Evidence {
+            owner: rustix::process::getuid().as_raw(),
+            ..Evidence::at(
+                &self.0.join("ev"),
+                &self.0.join("keys"),
+                &self.0.join("audit.json"),
+            )
+        }
     }
 
     fn store(&self) -> PathBuf {
