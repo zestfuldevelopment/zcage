@@ -16,7 +16,7 @@ use zcage_helper::launch_file::{
     Content, Disk, Folder, LaunchFile, Look, Name, Stopped, Taken, read,
 };
 use zcage_helper::launch_state::{Entry, Kind, Message, Opened, UnitGroup};
-use zcage_helper::settle::{End, Host, Recovered, Settler};
+use zcage_helper::settle::{End, Halted, Host, Recovered, Settler};
 use zcage_helper::stops::Stops;
 use zcage_protocol::message::audit::{self, Event, Launched, Outcome, Said};
 use zcage_protocol::message::own::Fate;
@@ -660,7 +660,19 @@ fn what_cannot_be_ended_is_unresolved_once_and_settled_later() {
             w.group.set(group);
             let case = format!("{upto} {group:?}");
             for _ in 0..3 {
-                assert_eq!(w.settle(1), End::Remains, "{case}");
+                let mut log = Vec::new();
+                let end = w.settler().settle(name(1), &mut log);
+                assert_eq!(end, End::Remains, "{case}");
+                // The process is named, or why nobody knows.
+                let why = match group {
+                    Group::Stuck => "[42]",
+                    _ => "permission denied",
+                };
+                let start = name(1).text();
+                assert!(
+                    log[0].starts_with(&start) && log[0].contains(why),
+                    "{log:?}"
+                );
                 // Its slot is kept, and it is not over.
                 assert_eq!(*w.slots.borrow(), [(SLOT, name(1))], "{case}");
                 assert!(w.has_mark(1), "{case}");
@@ -767,7 +779,8 @@ fn a_file_of_another_version_stops_recover_before_it_changes_anything() {
         let before: Vec<_> = (1..=3).map(|id| fs::read(w.path(id)).unwrap()).collect();
         let until = Instant::now() + Duration::from_secs(20);
         let stopped = w.settler().recover(None, usize::MAX, until).unwrap_err();
-        assert!(matches!(stopped, Stopped::Version(n, 9) if n == name(other)));
+        assert!(matches!(stopped.why, Stopped::Version(n, 9) if n == name(other)));
+        assert_eq!(stopped.before, Recovered::default());
         assert_eq!(w.settle(other), End::Version(9));
         let after: Vec<_> = (1..=3).map(|id| fs::read(w.path(id)).unwrap()).collect();
         assert_eq!(before, after);
@@ -781,7 +794,13 @@ fn a_file_of_another_version_stops_recover_before_it_changes_anything() {
     w.changes.set(Some(2));
     let until = Instant::now() + Duration::from_secs(20);
     let stopped = w.settler().recover(None, usize::MAX, until).unwrap_err();
-    assert!(matches!(stopped, Stopped::Version(n, 9) if n == name(2)));
+    let Halted { why, before } = *stopped;
+    assert!(matches!(why, Stopped::Version(n, 9) if n == name(2)));
+    // What was done before that is not lost.
+    assert_eq!(before.done, [(name(1), End::Over)]);
+    assert_eq!(before.left, [name(3)]);
+    let version = format!("{}: of version 9", name(2).text());
+    assert_eq!(before.log, [version]);
     assert_eq!((w.ended.get(), w.slots.borrow().len()), (1, 2));
 }
 

@@ -2,7 +2,7 @@
 
 Design for part P5 of the [ZB-M1 plan](zb-m1-plan.md): the helper as a system service, its cleanup, its installer and its threats (SEC-ISO-005, SEC-FS-002, SEC-AUTH-002, SEC-AUD-005, SEC-PLAT-007).
 
-**Three parts are built: P5-1, and P5-2a and P5-3a, which nothing uses yet.** Everything else here is a plan. These words say how far each fact is known:
+**P5-1 is built and in use. The [table of parts](#order-of-work) says which others are built, and nothing uses those yet.** Everything else here is a plan. These words say how far each fact is known:
 
 - **Seen:** tried with harmless user units on systemd 255.4, without root. Not tried with the real helper, with gVisor or as a system unit.
 - **Read:** found in the source of systemd v255, gVisor `release-20261222.0` or Linux 6.8.
@@ -186,7 +186,7 @@ If a process survives, or the group cannot be looked at, the outcome is `unresol
 - The first look reads only the start of each file and takes no lock. A lock that is held only for a look could make a `settle` give up.
 - It skips a file whose lock is held, because that launch is running or being settled.
 - A damaged file is named and keeps its slot. So is one that the system does not let it read, with the system's error and not as damage. The others go on.
-- A file of an unknown version stops everything. No file is changed, and no launch is accepted. If one appears while others are being settled, it stops there.
+- A file of an unknown version stops everything. No file is changed, and no launch is accepted. If one appears while others are being settled, it stops there and says what it had done before.
 - The next launch begins after its own name in the order of the names and goes round. Otherwise four launches that cannot be settled would always take the four places.
 - A collector that did not answer once is not asked again for the other launches. Their records wait.
 - At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds. How long the next launch may spend on others is decided when the helper uses it.
@@ -298,7 +298,7 @@ Any instance answers from the launch files. So this works when the program that 
 
 **No mark stays.** `settle` takes it away after it has written `settled`. Whoever leaves one looks at the launch again afterwards, and takes it away if that is over by then. So one of the two always sees the other.
 
-**Limits:** a list has 64 launches at most and reads 256 files at most. A list that reaches one of these limits, or the 5 seconds, says that it is not whole. So does one that found a file that is damaged, of another version or not readable, because that launch may still run. Files of launches that are over cost no reading, but their names are looked at. They are never deleted. Measured once on one computer, with a release build and the names already in memory:
+**Limits:** a list has 64 launches at most and reads 256 files at most. A list that reaches one of these limits, or the 5 seconds, says that it is not whole. So does one that found a file that is damaged, of another version or not readable, because that launch may still run. Files of launches that are over cost no reading, but their names and lengths are looked at. **Their length alone says that they are over,** because no open launch's file is so short. If something else had cut one to just that length, a list would leave it out, but `ended` and `stop` are not answered for it, and `recover` names it. Reading the start of each file was tried: the first list with 100,000 of them took 1.8 seconds, and with 300,000 it ran past the 5 seconds. They are never deleted. Measured once on one computer, with a release build and the names already in memory:
 
 | Finished launches | A list for their user | A list for another user |
 | --- | --- | --- |

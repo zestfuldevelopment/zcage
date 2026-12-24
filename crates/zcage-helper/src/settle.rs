@@ -73,6 +73,14 @@ pub struct Recovered {
     pub log: Log,
 }
 
+/// Why [`Settler::recover`] stopped. **No launch may be accepted.**
+#[derive(Debug)]
+pub struct Halted {
+    pub why: Stopped,
+    /// What it had already done. The launch that stopped it is unchanged and not in here.
+    pub before: Recovered,
+}
+
 pub struct Settler<'a, H> {
     pub launches: &'a Folder,
     pub stops: &'a Stops,
@@ -109,16 +117,19 @@ impl<H: Host> Settler<'_, H> {
     }
 
     /// Settles up to `most` launches, beginning after `from` and going round. So a few that
-    /// cannot be settled do not always take the places of all others. An error means that
-    /// nothing more was changed, **and no launch may be accepted.**
+    /// cannot be settled do not always take the places of all others. After an
+    /// error it changes nothing more, and says what it had changed before.
     pub fn recover(
         &self,
         from: Option<Name>,
         most: usize,
         until: Instant,
-    ) -> Result<Recovered, Stopped> {
-        let choice = self.launches.choose()?;
+    ) -> Result<Recovered, Box<Halted>> {
         let mut all = Recovered::default();
+        let choice = match self.launches.choose() {
+            Ok(choice) => choice,
+            Err(why) => return Err(Box::new(Halted { why, before: all })),
+        };
         for text in choice.strange {
             all.log.push(format!("not a launch: {text:?}"));
         }
@@ -132,7 +143,11 @@ impl<H: Host> Settler<'_, H> {
             let Some(name) = names.next() else { break };
             let end = self.take(name, &mut within, &mut all.log);
             match end {
-                End::Version(other) => return Err(Stopped::Version(name, other)),
+                End::Version(other) => {
+                    all.left = names.collect();
+                    let why = Stopped::Version(name, other);
+                    return Err(Box::new(Halted { why, before: all }));
+                }
                 End::Running => continue,
                 End::Over | End::Records | End::Remains | End::Unusable => {}
             }
@@ -206,10 +221,11 @@ impl<H: Host> Settler<'_, H> {
         let to_do = file.state().to_do();
         let (missing, slot) = (to_do.outcome, to_do.slot);
         if let Some(group) = to_do.end {
-            let gone = self.gone(group).unwrap_or_else(|why| {
+            let ended = self.end(group);
+            let gone = ended.is_ok();
+            if let Err(why) = ended {
                 log.push(format!("{}: {why}", name.text()));
-                false
-            });
+            }
             // Before the slot is free, and before anything is sent.
             if let Some(word) = missing.and_then(|missing| missing.word(gone)) {
                 write_outcome(file, word)?;
@@ -233,24 +249,24 @@ impl<H: Host> Settler<'_, H> {
         Ok(true)
     }
 
-    /// Ends the group **if it is still the one that the file names.** `Ok(false)` never
-    /// comes alone: whatever keeps it from being sure is an error with its reason.
-    fn gone(&self, group: &UnitGroup) -> Result<bool, String> {
+    /// Ends the group **if it is still the one that the file names.** An error says why
+    /// something of it may still run.
+    fn end(&self, group: &UnitGroup) -> Result<(), String> {
         let host = |e: io::Error| format!("the unit's group: {e}");
         if self.host.boot_id().map_err(host)? != group.boot_id {
-            return Ok(true);
+            return Ok(());
         }
         match self.host.group(&group.unit).map_err(host)? {
             Some((held, inode)) if inode == group.inode => {
                 let until = Instant::now() + EMPTY;
                 let rest = self.host.end(&held, until).map_err(host)?;
                 match rest.is_empty() {
-                    true => Ok(true),
+                    true => Ok(()),
                     false => Err(format!("processes that could not be ended: {rest:?}")),
                 }
             }
             // Another launch's, or none.
-            _ => Ok(true),
+            _ => Ok(()),
         }
     }
 

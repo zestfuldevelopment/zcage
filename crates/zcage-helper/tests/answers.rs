@@ -398,6 +398,18 @@ fn a_damaged_launch_of_ones_own_is_no_answer() {
     };
     assert_eq!(told.answer, nothing);
     assert_eq!(told.log.len(), 3, "{:?}", told.log);
+
+    // A launch that runs, cut to exactly the length of one that is over. A list leaves it
+    // out, but everything that names it finds the damage.
+    drop(w.launch(BOB, 20, RUNNING));
+    let cut = fs::read(w.path(BOB, 20)).unwrap()[..50].to_vec();
+    fs::write(w.path(BOB, 20), cut).unwrap();
+    for question in [Question::Stop(20), Question::Ended(20)] {
+        assert_eq!(w.told(BOB, question), Answer::NotAnswered);
+    }
+    let work = w.launches.choose().unwrap().work;
+    assert!(work.contains(&name(BOB, 20)));
+    assert!(matches!(w.launches.take(name(BOB, 20)), Taken::Fault(_)));
 }
 
 #[test]
