@@ -370,10 +370,21 @@ pub enum StoreError {
     /// This resource is the same directory as another, so what is denied under
     /// one name could be read under the other.
     SameDirectory(String),
+    /// Everything that is wrong with the inputs that were asked for. Never empty.
+    Forbidden(Vec<Forbidden>),
+}
+
+/// A folder that no input may be, whatever the policy says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Forbidden {
+    /// This input is one of zcage's own folders, lies in one or contains one.
+    OfZcage(String),
+    /// Another resource of the store lies in this input, and could be read through it.
+    HoldsAnother { input: String, other: String },
 }
 
 /// Why the host could not identify a resource (SEC-PLAT-004).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unresolved {
     /// The store has no resource by that name.
     NotNamed,
@@ -386,10 +397,6 @@ pub enum Unresolved {
     Unavailable,
     /// Another directory is at the path.
     Replaced,
-    /// It is one of zcage's own folders, lies in one or contains one.
-    OfZcage,
-    /// This other resource of the store lies in it, and could be read through it.
-    HoldsAnother(String),
 }
 
 /// Decides whether to launch over the resources called `inputs`, and if so
@@ -477,6 +484,21 @@ fn judge(
     let matching = |resource| rules_for(&loaded, store.profile.subject, resource);
     let rules: Vec<Vec<String>> = resources.iter().map(|&r| matching(r)).collect();
 
+    // All of them before the core is asked about any. A folder that no input may be is a
+    // mistake in the store and no answer of the policy, so then nothing is decided.
+    let (mut all, mut forbidden) = (Vec::new(), Vec::new());
+    for &name in inputs {
+        let found = store.resources.iter().position(|r| r.name == name);
+        let opened = match found {
+            None => Err(Unresolved::NotNamed),
+            Some(at) => resolve(store, at, &mut forbidden),
+        };
+        all.push((name, found, opened));
+    }
+    if !forbidden.is_empty() {
+        return Err(Why::Store(StoreError::Forbidden(forbidden)));
+    }
+
     let id = || host::fresh_id().ok_or(Why::NoId);
     // One launcher asks for one workload, whatever the number of inputs.
     let launcher = Holder {
@@ -495,12 +517,7 @@ fn judge(
     };
 
     let mut granted = Vec::new();
-    for &name in inputs {
-        let found = store.resources.iter().position(|r| r.name == name);
-        let opened = match found {
-            None => Err(Unresolved::NotNamed),
-            Some(at) => resolve(store, at),
-        };
+    for (name, found, opened) in all {
         let resource = found.filter(|_| opened.is_ok()).map(|at| resources[at]);
         let parent = AuthorityId::new(id()?);
         let now = clock.now();
@@ -545,14 +562,17 @@ fn judge(
             recipient: request.recipient,
             grant_id: request.grant_id,
             resource,
-            unresolved: opened.as_ref().err().cloned(),
+            unresolved: opened.as_ref().err().copied(),
             requested: request.rights.0,
             requested_delegable: request.delegable.0,
             requested_expires_at: request.expires_at,
             decided_at: request.now,
             generation,
             policy_revision,
-            rules: found.map_or_else(Vec::new, |at| rules[at].clone()),
+            // None matches a resource that the core did not get.
+            rules: found
+                .filter(|_| resource.is_some())
+                .map_or_else(Vec::new, |at| rules[at].clone()),
             answer,
         };
         let in_full = decided.in_full();
@@ -602,14 +622,19 @@ fn judge(
     Ok((policy_revision, expires_at, granted))
 }
 
-/// Opens the resource at this place in the store, if the workload may have it at all.
+/// Opens the resource at this place in the store, and adds to `forbidden` why it must not
+/// be an input.
 #[cfg(target_os = "linux")]
-fn resolve(store: &Store, at: usize) -> Result<host::Directory, Unresolved> {
+fn resolve(
+    store: &Store,
+    at: usize,
+    forbidden: &mut Vec<Forbidden>,
+) -> Result<host::Directory, Unresolved> {
     let chosen = &store.resources[at];
     let directory = host::open(&chosen.path, chosen.device, chosen.inode, chosen.created)?;
     let up = place::way_up(&directory).map_err(|_| Unresolved::Unavailable)?;
     if store.own.touches(&up) {
-        return Err(Unresolved::OfZcage);
+        forbidden.push(Forbidden::OfZcage(chosen.name.clone()));
     }
     // Whatever the policy says about the inner one. The core decides one resource at a
     // time, so nobody could tell a wanted overlap from a forgotten one.
@@ -620,14 +645,21 @@ fn resolve(store: &Store, at: usize) -> Result<host::Directory, Unresolved> {
         let inside = other.path.starts_with(&chosen.path)
             || place::way_up_from(&other.path).is_some_and(|other| other.contains(&up[0]));
         if inside {
-            return Err(Unresolved::HoldsAnother(other.name.clone()));
+            forbidden.push(Forbidden::HoldsAnother {
+                input: chosen.name.clone(),
+                other: other.name.clone(),
+            });
         }
     }
     Ok(directory)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn resolve(store: &Store, at: usize) -> Result<host::Directory, Unresolved> {
+fn resolve(
+    store: &Store,
+    at: usize,
+    _: &mut Vec<Forbidden>,
+) -> Result<host::Directory, Unresolved> {
     let chosen = &store.resources[at];
     host::open(&chosen.path, chosen.device, chosen.inode, chosen.created)
 }

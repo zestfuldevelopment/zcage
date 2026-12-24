@@ -155,7 +155,7 @@ These records are still `zcage.audit/v1alpha1`, a draft version. It changes in p
 - **Large integers** are decimal strings, because JSON readers round them. Times stay in the milliseconds the core was given.
 - **Policy rules** come from the host, because the core does not report them. `why.policy_rules` lists every rule that matches the recipient's subject and the resource. It is empty when none does.
 
-**`resource_unresolved` says that the host gave the core no resource.** Either it could not identify the folder, or it found that the folder must not be an input, because it touches one of zcage's own or contains another resource ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)). The record does not say which. Only the launcher knows.
+**`resource_unresolved` says that the host gave the core no resource.** It could not identify the folder: for example, it is missing, or another one is in its place. Then no rule matches, and `why.policy_rules` is empty. A folder that must not be an input at all is no such case. It refuses the launch before any decision, with `prerequisite_unmet` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)).
 
 Some contradictions are visible in one record, because the contract fixes what a grant contains and the order of the reasons. They are refused:
 

@@ -113,10 +113,21 @@ impl Ground {
     }
 
     fn store(&self, allowed: &[&str], write: &[&str], required: &[&str]) -> Store {
+        self.store_at(["source", "notes"], allowed, write, required)
+    }
+
+    /// `folders` says where `source` and `notes` are.
+    fn store_at(
+        &self,
+        folders: [&str; 2],
+        allowed: &[&str],
+        write: &[&str],
+        required: &[&str],
+    ) -> Store {
         let mut resources = Vec::new();
         let mut rules = Vec::new();
         for (key, name) in (7..).zip(["source", "notes"]) {
-            let path = self.0.join(name);
+            let path = self.0.join(folders[usize::from(name == "notes")]);
             fs::create_dir_all(&path).unwrap();
             let path = fs::canonicalize(path).unwrap();
             let facts = fs::metadata(&path).unwrap();
@@ -397,21 +408,46 @@ fn a_profile_that_this_version_cannot_enforce_is_recorded_with_what_is_missing()
     assert_eq!(*said.get("value").unwrap_or(said), Value::from(unmet));
 }
 
-/// The core gets no resource if the host could not find the folder, or found that it
-/// must not be an input. The record says the same for both.
+/// SEC-POL-004: a mistake in the owner's store, so no decision is recorded, and the
+/// refusal says which kind it is.
+#[test]
+fn a_folder_that_no_input_may_be_is_recorded_as_a_missing_prerequisite() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    let store = ground.store_at(["source", "source/deep"], &["source"], &[], &[]);
+    let refusal = authorize(&store, &["source"]).unwrap_err();
+    records.refused(&refusal, "explorer").unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    let refused = "launch.refused prerequisite_unmet";
+    assert_eq!(told(&stored), [STARTED, refused]);
+    let said = stored[1]["body"]["unmet"].to_string();
+    assert!(said.contains("input_without_other_resource"), "{said}");
+    let report = check(&ground.0.join("s")).unwrap();
+    assert!(report.conflicts.is_empty(), "{report:?}");
+}
+
 #[test]
 fn an_input_without_a_resource_is_recorded_as_unresolved() {
     let ground = Ground::new();
     let running = ground.collector();
     fs::create_dir_all(ground.0.join("source")).unwrap();
     let mut records = ground.records();
-    let refusal = ground.ask(&["absent"], &["source"], &[]).unwrap_err();
+    // The policy has a rule for `source`, and a link is there now.
+    let store = ground.store(&["source"], &[], &[]);
+    fs::rename(ground.0.join("source"), ground.0.join("moved")).unwrap();
+    std::os::unix::fs::symlink("moved", ground.0.join("source")).unwrap();
+    let refusal = authorize(&store, &["source"]).unwrap_err();
     records.refused(&refusal, "explorer").unwrap();
     running.stop().unwrap();
     let stored = ground.stored();
     assert_eq!(told(&stored), [STARTED, DENIED]);
     let said = stored[1]["body"].to_string();
     assert!(said.contains("resource_unresolved"), "{said}");
+    // No rule matches a resource that nobody knows.
+    let rules = |record: &Value| record["why"]["policy_rules"]["value"].clone();
+    assert_eq!(rules(&stored[1]), Value::Array(Vec::new()));
     let report = check(&ground.0.join("s")).unwrap();
     assert!(report.conflicts.is_empty(), "{report:?}");
 }

@@ -166,7 +166,7 @@ mod linux {
             panic!("one decision")
         };
         match decided.answer {
-            Answer::Denied(reason) => (reason, decided.unresolved.clone()),
+            Answer::Denied(reason) => (reason, decided.unresolved),
             Answer::Granted { .. } => panic!("granted"),
         }
     }
@@ -356,6 +356,8 @@ mod linux {
         let left_out: Vec<_> = order.left_out().collect();
         assert_eq!(left_out[0].unresolved, Some(Unresolved::Replaced));
         assert!(left_out[0].resource.is_none());
+        // The policy has a rule for `notes`, but not for a folder nobody knows.
+        assert!(left_out[0].rules.is_empty());
     }
 
     #[test]

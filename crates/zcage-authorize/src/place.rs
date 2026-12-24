@@ -13,8 +13,8 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 use rustix::process::{getegid, geteuid, getgid, getuid};
-use std::fs::File;
-use std::io::Read;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
@@ -252,7 +252,8 @@ fn id(facts: &Stat) -> Id {
 }
 
 /// One of the installed folders. The user may not be allowed into it, so the way up
-/// begins above it. Links are followed: what counts is where it is.
+/// begins above it. Links are followed: what counts is where it is. The folders above
+/// a link count as well, because the next version may be installed there.
 fn installed(at: &Path) -> Result<Way, Errno> {
     let open = |path: &Path| match openat2(CWD, path, FOLDER, Mode::empty(), ResolveFlags::empty())
     {
@@ -260,17 +261,28 @@ fn installed(at: &Path) -> Result<Way, Errno> {
         Err(Errno::NOENT) => Ok(None),
         Err(e) => Err(e),
     };
-    let folder = match open(at)? {
-        Some(folder) => Some(id(&fstat(folder)?)),
-        None => None,
-    };
-    for above in at.ancestors().skip(1) {
-        if let Some(above) = open(above)? {
-            let above = way_up(&above)?;
-            return Ok(Way { folder, above });
+    let mut places = vec![at.to_owned()];
+    let mut folder = None;
+    match fs::canonicalize(at) {
+        Ok(real) => {
+            folder = Some(id(&fstat(open(&real)?.ok_or(Errno::NOENT)?)?));
+            places.push(real);
+        }
+        // Nothing there at all. A link that leads nowhere is an error instead, because
+        // nobody can say where the folder will be.
+        Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(at).is_err() => {}
+        Err(e) => return Err(Errno::from_io_error(&e).unwrap_or(Errno::IO)),
+    }
+    let mut above = Vec::new();
+    for place in places {
+        for parent in place.ancestors().skip(1) {
+            if let Some(parent) = open(parent)? {
+                above.extend(way_up(&parent)?);
+                break;
+            }
         }
     }
-    Err(Errno::NOENT)
+    Ok(Way { folder, above })
 }
 
 /// This folder and each one above it. A second mount of a folder shows the same

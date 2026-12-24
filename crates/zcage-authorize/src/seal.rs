@@ -41,7 +41,7 @@
 //! use zcage_authorize::Input;
 //! use zcage_policy::Authority;
 //! fn construct(name: String, authority: Authority) -> Input {
-//!     Input { name, authority, directory: todo!(), others: todo!() }
+//!     Input { name, authority, directory: todo!(), #[cfg(target_os = "linux")] others: todo!() }
 //! }
 //! ```
 //! Widen:
@@ -97,7 +97,7 @@
 //! fn construct(policy: Vec<u8>, profile: Profile) -> Store {
 //!     let (others, resources) = (Vec::new(), Vec::new());
 //!     let (settings, own) = (todo!(), todo!());
-//!     Store { policy, profile, others, resources, settings, files: Vec::new(), own }
+//!     Store { policy, profile, others, resources, settings, files: Vec::new(), #[cfg(target_os = "linux")] own }
 //! }
 //! ```
 //! Change:

@@ -106,7 +106,7 @@ Everything except `format` may be left out. It has no `messages`, because that n
 
 A resource is refused if it is a folder of zcage's, lies in one, or contains one. This covers the user's `.config/zcage`, `/etc/zcage`, `/opt/zcage`, `/var/lib/zcage` and `/run/zcage`.
 
-The check uses open folders, not the text of paths. It goes up from the resource to `/`, and from each of zcage's folders too, and compares device and inode. The resource is refused if it is one of zcage's folders, if one of them is above it, or if it is above one of them. A bind mount shows the same two numbers, so another path to the same folder is found. The launcher also never crosses a mount point, so a store that is mounted somewhere inside a resource is not copied either. Each input is checked when it is opened for a launch, before the core is asked. Links to zcage's installed folders are followed for this, because it only matters where a folder really is. One that is not there yet counts by the folders above it. So `/opt` is refused before zcage is installed too.
+The check uses open folders, not the text of paths. It goes up from the resource to `/`, and from each of zcage's folders too, and compares device and inode. The resource is refused if it is one of zcage's folders, if one of them is above it, or if it is above one of them. A bind mount shows the same two numbers, so another path to the same folder is found. The launcher also never crosses a mount point, so a store that is mounted somewhere inside a resource is not copied either. All inputs of a launch are opened and checked before the core is asked about any. Links to zcage's installed folders are followed for this, because it only matters where a folder really is. The folders above the link count too. A link that leads nowhere refuses the launch. One that is not there yet counts by the folders above it. So `/opt` is refused before zcage is installed too.
 
 So a home folder cannot be a resource. **Published limit:** a filesystem that shows the same files under other numbers, such as an overlay, FUSE or a second network mount, is not recognized. Neither is a second mount of a folder inside one of zcage's installed folders, which only root can make. In ZB-M1 a workload could at most read the owner's files that way, because it only gets copies.
 
@@ -115,6 +115,8 @@ So a home folder cannot be a resource. **Published limit:** a filesystem that sh
 - **By name:** its `directory` lies below the input's, compared part by part. So it also counts if it was deleted, made again or is not mounted now. For this, `directory` must be absolute, without `.` and `..`.
 - **By where its path leads,** if it can be opened. That finds one whose path goes through a link.
 - **During the walk:** if the launcher meets a folder with the device, inode and creation time of another resource, it stops. That finds one that was moved into the input. A copy of it is another folder and is not found.
+
+**Either of the two refuses the whole launch, also if the input is optional.** It is a mistake in `resources.json` and no answer of the policy, so the owner should notice it. Nothing is decided then. `launch.refused` says `prerequisite_unmet`, and `unmet` names `input_outside_zcage`, `input_without_other_resource` or both, for all inputs of the launch. A resource that no launch asks for changes nothing. What only the walk finds is `input_refused`, because the grant is there by then.
 
 ## Where else device and inode are trusted
 
