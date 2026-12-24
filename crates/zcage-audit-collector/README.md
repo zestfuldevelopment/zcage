@@ -39,7 +39,15 @@ nothing may start.
 **An intent that is stored already is answered `Kept`** without that check, which
 it passed when it was written. So the helper can send it again after a lost
 answer, also after a restart or after a grant expired. The helper checks the
-expiry itself before the start.
+expiry itself before the start. After a failed sync the store cannot say what it
+has, and every answer is `NotKept`.
+
+A grant also ends when, on a clock that nobody sets and that runs during sleep,
+the time it had when the collector got it has passed. So setting the host's clock
+back does not make a kept grant last longer. **The limit:** after a restart, or
+once a grant was forgotten, the launcher can send the decision again, and with a
+clock that was set back it is valid once more, for its original time at most.
+Only root can set the clock.
 
 An event ID that the store has two records of one user under is no grant, also
 after a restart.
