@@ -16,7 +16,9 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zcage_authorize::{Answer as CoreAnswer, Decided, LaunchOrder, Refusal, Why as NoOrder};
+use zcage_authorize::{
+    Answer as CoreAnswer, Decided, LaunchOrder, LeftOut, Refusal, Why as NoOrder,
+};
 use zcage_policy::{Holder, Reason, Right, RightSet};
 use zcage_protocol::message::audit::{
     self, Answer, Connection, Correlation, Decision, Denial, Event, Refused, Said, Verdict, Why,
@@ -162,6 +164,15 @@ impl Records {
         self.send()
     }
 
+    /// Records that this version of zcage cannot enforce the profile. The core was not
+    /// asked. `unmet` is what [`unsupported`](crate::order::unsupported) gives.
+    pub fn unsupported(&mut self, profile: &str, unmet: Vec<String>) -> Result<(), NotRecorded> {
+        let request = random().map_err(NotRecorded::NotKept)?;
+        let reason = Refused::ProfileUnsupported { unmet };
+        self.refusal(request, reason, Some(label(profile)?), None)?;
+        self.send()
+    }
+
     /// Ends the session. The launcher says nothing after it.
     pub fn close(&mut self) -> Result<(), NotRecorded> {
         if self.sequence == 0 {
@@ -209,8 +220,17 @@ impl Records {
             NoOrder::NotCommitted(_) => unmet("committed_grant", last()),
             NoOrder::Store(_) => unmet("usable_store", None),
             NoOrder::NoId => unmet("fresh_id", last()),
-            NoOrder::NoInput | NoOrder::Repeated(_) | NoOrder::Missing(_) => {
-                Ok(Some((Refused::InvalidRequest, None)))
+            NoOrder::Profile
+            | NoOrder::Zero(_)
+            | NoOrder::NoInput
+            | NoOrder::Repeated(_)
+            | NoOrder::Missing(_) => Ok(Some((Refused::InvalidRequest, None))),
+            NoOrder::Repository { input, .. } | NoOrder::LeftOut(LeftOut { input, .. }) => {
+                let after = of(input).ok_or(NotRecorded::Unfit("no decision"))?;
+                let reason = Refused::InputRefused {
+                    after: after.event_id,
+                };
+                Ok(Some((reason, Some(after))))
             }
             NoOrder::Unsupported => Err(NotRecorded::Unfit("an ID on another system")),
         }

@@ -53,11 +53,17 @@ fn run(
         others: Vec::new(),
         resources: vec![resource("a", 1), resource("b", 2)],
         settings: Settings::default(),
+        files: Vec::new(),
         own: place::Own::none(),
     };
     let mut readings = readings.iter();
     let mut read = 0;
-    let result = authorize_at(&store, inputs, || {
+    let asked = Asked {
+        inputs,
+        ..Asked::default()
+    };
+    let mut report = Report::new(&store, &asked);
+    let result = authorize_at(&store, &asked, &mut report, || {
         read += 1;
         readings.next().copied().flatten().map(Timestamp)
     });

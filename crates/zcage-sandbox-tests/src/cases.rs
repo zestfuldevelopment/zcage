@@ -461,7 +461,7 @@ impl All {
 
     fn denied(&mut self) -> Outcome<()> {
         let folder = self.folder("denied")?;
-        let policy = match authorize(&store(&folder, false)?, &["source"]) {
+        let policy = match authorize(&store(&folder, false, LIMITS)?, &["source"]) {
             Err(refusal) => Ok(format!("no order: {:?}", refusal.why())),
             Ok(_) => Err("there is an order".to_owned()),
         };

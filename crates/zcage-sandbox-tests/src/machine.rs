@@ -187,12 +187,12 @@ impl Machine {
     /// An order for `folder` from a policy that allows reading it, changed by
     /// `change` afterwards. The core decided everything that `change` leaves.
     pub fn order(&self, asked: &Asked) -> Outcome<(Launch, File, Others)> {
-        let order = authorize(&store(asked.folder, true)?, &["source"])
+        let order = authorize(&store(asked.folder, true, asked.limits)?, &["source"])
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
         let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
-        let mut asks = message(&order, fresh_id()?, command, asked.limits)
-            .map_err(|why| format!("not asked: {why:?}"))?;
+        let mut asks =
+            message(&order, fresh_id()?, command).map_err(|why| format!("not asked: {why:?}"))?;
         (asked.change)(&mut asks);
         (asked.meanwhile)()?;
         // The handle that was checked, and never the path again.
@@ -397,7 +397,7 @@ impl<'a> Asked<'a> {
 
 /// A store with the one resource `source`. Without `allowed` its policy has a rule
 /// for another resource only.
-pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
+pub fn store(folder: &Path, allowed: bool, limits: Limits) -> Outcome<Store> {
     let facts = at("the folder", fs::metadata(folder))?;
     let mut resources = vec![Resource {
         name: "source".to_owned(),
@@ -429,7 +429,7 @@ pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
         lifetime: Duration::from_secs(300),
         rights: RightSet::none().with(Right::Read),
         required: vec!["source".to_owned()],
-        limits: LIMITS,
+        limits,
     };
     Ok(Store::fixture(policy.into_bytes(), profile, resources))
 }

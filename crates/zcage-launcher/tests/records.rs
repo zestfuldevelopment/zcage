@@ -16,14 +16,16 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Store as AuditStore, check};
-use zcage_authorize::{LaunchOrder, Profile, Refusal, Resource, Store, authorize};
+use zcage_authorize::{
+    Asked, LaunchOrder, Profile, Refusal, Resource, SomeLimits, Store, authorize, authorize_as,
+};
 use zcage_launcher::order;
 use zcage_launcher::records::{NotRecorded, Records, Stopped};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
     Answer, Connection, Event, Launched, Said, Why, encode_answer,
 };
-use zcage_protocol::message::{Command, Label, Limits as Task, read_greeting, write_greeting};
+use zcage_protocol::message::{Command, Label, read_greeting, write_greeting};
 
 const USER: u32 = 1001;
 /// Long enough for a busy runner, where the collector answers.
@@ -107,6 +109,10 @@ impl Ground {
         write: &[&str],
         required: &[&str],
     ) -> Result<LaunchOrder, Refusal> {
+        authorize(&self.store(allowed, write, required), asked)
+    }
+
+    fn store(&self, allowed: &[&str], write: &[&str], required: &[&str]) -> Store {
         let mut resources = Vec::new();
         let mut rules = Vec::new();
         for (key, name) in (7..).zip(["source", "notes"]) {
@@ -155,10 +161,7 @@ impl Ground {
                 input_entries: 100,
             },
         };
-        authorize(
-            &Store::fixture(policy.into_bytes(), profile, resources),
-            asked,
-        )
+        Store::fixture(policy.into_bytes(), profile, resources)
     }
 
     fn order(&self) -> LaunchOrder {
@@ -201,16 +204,7 @@ fn the_collector_takes_an_intent_for_the_decision_that_the_launcher_recorded() {
         panic!("one input, one decision");
     };
     let command = Command::new(vec!["/probe".to_owned()]).unwrap();
-    let task = Task {
-        cpu_thousandths: 500,
-        memory_bytes: 1 << 28,
-        processes: 32,
-        scratch_bytes: 1 << 20,
-        wall_ms: 1000,
-        input_bytes: 1000,
-        input_entries: 10,
-    };
-    let launch = order::message(&order, decision, command, task).unwrap();
+    let launch = order::message(&order, decision, command).unwrap();
     let granted = &launch.granted;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let said = |event_id, sequence, event| Said {
@@ -325,6 +319,101 @@ fn a_refusal_records_each_decision_and_a_reason_only_where_they_do_not_say_all()
         let report = check(&ground.0.join("s")).unwrap();
         assert!(report.conflicts.is_empty(), "{name}: {report:?}");
     }
+}
+
+/// SEC-POL-004: the file is refused, or it leaves out an input that nothing starts
+/// without. The record names the decision about that input, and not the last one.
+#[test]
+fn a_repository_file_that_ends_a_launch_is_recorded_with_its_input() {
+    let head = r#"{"format":"zcage.repository/v1alpha1""#;
+    for (input, rest) in [
+        ("source", r#","rights":["write"]}"#),
+        ("notes", r#","leave_out":["source"]}"#),
+    ] {
+        let ground = Ground::new();
+        let running = ground.collector();
+        fs::create_dir(ground.0.join(input)).unwrap();
+        let file = ground.0.join(input).join(".zcage.json");
+        fs::write(file, format!("{head}{rest}")).unwrap();
+        let both = ["source", "notes"];
+        let refusal = ground.ask(&both, &both, &["source"]).unwrap_err();
+        let mut records = ground.records();
+        records.refused(&refusal, "explorer").unwrap();
+        records.close().unwrap();
+        running.stop().unwrap();
+        let stored = ground.stored();
+        let refused = "launch.refused input_refused";
+        assert_eq!(told(&stored), [STARTED, GRANTED, GRANTED, refused, CLOSED]);
+        let after = &stored[3]["body"]["authorization_event_id"]["value"];
+        assert_eq!(*after, stored[1]["event_id"], "{input}");
+        assert_eq!(stored[1]["body"]["committed"]["value"], true);
+        let report = check(&ground.0.join("s")).unwrap();
+        assert!(report.conflicts.is_empty(), "{report:?}");
+    }
+}
+
+/// SEC-POL-004: the caller asks for what only the owner can choose.
+#[test]
+fn a_caller_that_asks_for_more_is_recorded_as_an_invalid_request() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let store = ground.store(&["source"], &[], &["source"]);
+    let mut records = ground.records();
+    let ask = |profile, wall_ms| {
+        let asked = Asked {
+            inputs: &["source"],
+            profile,
+            limits: SomeLimits {
+                wall_ms,
+                ..SomeLimits::default()
+            },
+            messages: None,
+        };
+        authorize_as(&store, &asked).0
+    };
+    for refused in [ask(Some("builder"), None), ask(None, Some(0))] {
+        records.refused(&refused.unwrap_err(), "explorer").unwrap();
+    }
+    running.stop().unwrap();
+    let invalid = "launch.refused invalid_request";
+    assert_eq!(told(&ground.stored()), [STARTED, invalid, invalid]);
+}
+
+#[test]
+fn a_profile_that_this_version_cannot_enforce_is_recorded_with_what_is_missing() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    let unmet = vec!["explorer_profile".to_owned(), "read_only_inputs".to_owned()];
+    records.unsupported("builder", unmet.clone()).unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    assert_eq!(
+        told(&stored),
+        [STARTED, "launch.refused profile_unsupported"]
+    );
+    assert_eq!(stored[1]["body"]["profile"]["value"], "builder");
+    let said = &stored[1]["body"]["unmet"];
+    assert_eq!(*said.get("value").unwrap_or(said), Value::from(unmet));
+}
+
+/// The core gets no resource if the host could not find the folder, or found that it
+/// must not be an input. The record says the same for both.
+#[test]
+fn an_input_without_a_resource_is_recorded_as_unresolved() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    fs::create_dir_all(ground.0.join("source")).unwrap();
+    let mut records = ground.records();
+    let refusal = ground.ask(&["absent"], &["source"], &[]).unwrap_err();
+    records.refused(&refusal, "explorer").unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    assert_eq!(told(&stored), [STARTED, DENIED]);
+    let said = stored[1]["body"].to_string();
+    assert!(said.contains("resource_unresolved"), "{said}");
+    let report = check(&ground.0.join("s")).unwrap();
+    assert!(report.conflicts.is_empty(), "{report:?}");
 }
 
 #[test]

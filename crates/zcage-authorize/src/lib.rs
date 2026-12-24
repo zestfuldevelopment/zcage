@@ -26,7 +26,10 @@ mod place;
 #[cfg(all(test, target_os = "linux"))]
 mod place_tests;
 mod record;
+#[cfg(target_os = "linux")]
+mod repository;
 mod seal;
+mod settings;
 #[cfg(all(test, target_os = "linux"))]
 mod time_tests;
 mod unusable;
@@ -35,6 +38,7 @@ pub use commit::NotCommitted;
 pub use formats::{Messages, Settings, SomeLimits};
 pub use others::Others;
 pub use record::{Answer, Decided};
+pub use settings::{Applied, Asked, LeftOut, Report, Source};
 pub use unusable::{Fault, Unusable};
 
 use std::collections::BTreeSet;
@@ -59,6 +63,8 @@ pub struct Store {
     others: Vec<Profile>,
     resources: Vec<Resource>,
     settings: Settings,
+    /// Where each store is, and its version if it is there.
+    files: Vec<(PathBuf, Option<&'static str>)>,
     /// zcage's own folders, which no input may touch.
     #[cfg(target_os = "linux")]
     own: place::Own,
@@ -94,6 +100,10 @@ impl Store {
         let there = |n: usize, bytes: Option<Vec<u8>>| {
             bytes.ok_or_else(|| Unusable::new(at(n), Fault::Missing))
         };
+        let versions = formats::VERSIONS.into_iter().enumerate();
+        // Only the settings may be missing.
+        let files = versions.map(|(n, v)| (at(n), (n != 3 || settings.is_some()).then_some(v)));
+        let files = files.collect();
         let policy = there(0, policy)?;
         let resources =
             formats::resources(&there(1, resources)?).map_err(|why| Unusable::new(at(1), why))?;
@@ -109,6 +119,7 @@ impl Store {
             others,
             resources,
             settings,
+            files,
             own: found.own,
         })
     }
@@ -121,6 +132,11 @@ impl Store {
     /// The owner's settings. Without a file they are all left out.
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// The rights that a launch from this store asks for on each input.
+    pub fn rights(&self) -> RightSet {
+        self.profile.rights
     }
 
     /// The name of the profile that a launch from this store is for, for its
@@ -138,6 +154,7 @@ impl Store {
             others: Vec::new(),
             resources,
             settings: Settings::default(),
+            files: Vec::new(),
             #[cfg(target_os = "linux")]
             own: place::Own::none(),
         }
@@ -184,6 +201,7 @@ pub struct LaunchOrder {
     profile: String,
     policy_revision: PolicyRevision,
     expires_at: Timestamp,
+    limits: Limits,
     inputs: Vec<Input>,
     decisions: Vec<Decided>,
 }
@@ -209,6 +227,12 @@ impl LaunchOrder {
         self.expires_at
     }
 
+    /// The most that the workload may use: the smallest that the profile, the owner's
+    /// settings, a repository file and the caller give.
+    pub fn limits(&self) -> Limits {
+        self.limits
+    }
+
     /// What the workload gets, never empty, in the order asked for.
     pub fn inputs(&self) -> &[Input] {
         &self.inputs
@@ -219,9 +243,11 @@ impl LaunchOrder {
         &self.decisions
     }
 
-    /// The optional inputs that were asked for and are not in the order.
+    /// The optional inputs that were asked for and are not in the order, because they
+    /// were not granted in full or a repository file leaves them out.
     pub fn left_out(&self) -> impl Iterator<Item = &Decided> {
-        self.decisions.iter().filter(|d| !d.in_full())
+        let there = |d: &Decided| self.inputs.iter().any(|i| i.name == d.input);
+        self.decisions.iter().filter(move |d| !there(d))
     }
 }
 
@@ -279,7 +305,7 @@ impl Input {
 /// Why there is no order, with every decision that was made.
 #[derive(Debug)]
 pub struct Refusal {
-    why: Why,
+    why: Box<Why>,
     request_id: Option<u128>,
     decisions: Vec<Decided>,
 }
@@ -306,6 +332,10 @@ pub enum Why {
     /// The host could not issue an ID.
     NoId,
     Store(StoreError),
+    /// The caller named a profile that the owner did not choose.
+    Profile,
+    /// The caller gave 0 for this limit.
+    Zero(&'static str),
     /// No input was asked for. Nothing launches without a decision.
     NoInput,
     /// An input was asked for twice.
@@ -315,6 +345,14 @@ pub enum Why {
     /// This input was not granted in full, and it is required or no input was.
     /// Its decision says what the core answered.
     Denied(String),
+    /// The repository file of this input cannot be used, so nobody knows what it
+    /// wanted to narrow.
+    Repository {
+        input: String,
+        why: Fault,
+    },
+    /// A repository file leaves out this input, and it is required or no other is left.
+    LeftOut(LeftOut),
     /// No usable time to check the grants against.
     NoTime,
     /// This input's grant expired before the order was made.
@@ -359,19 +397,43 @@ pub enum Unresolved {
 ///
 /// Each input is one request to the core, for the profile's rights with nothing
 /// to pass on. The order holds every required input or does not exist. An
-/// optional input that is not granted in full is left out.
+/// optional input that is not granted in full is left out. A repository file in a
+/// granted input can leave out more and lower the limits.
 pub fn authorize(store: &Store, inputs: &[&str]) -> Result<LaunchOrder, Refusal> {
-    authorize_at(store, inputs, system_time)
+    let asked = Asked {
+        inputs,
+        ..Asked::default()
+    };
+    authorize_as(store, &asked).0
+}
+
+/// [`authorize`] with everything that a caller can ask for, and which value of each
+/// setting applies. If there is no order, the report may lack the repository files.
+pub fn authorize_as(store: &Store, asked: &Asked) -> (Result<LaunchOrder, Refusal>, Report) {
+    let mut report = Report::new(store, asked);
+    let order = authorize_at(store, asked, &mut report, system_time);
+    (order, report)
+}
+
+/// Which value of each setting applies before any input is chosen. It asks the core
+/// nothing and opens no input, but the policy must be valid.
+pub fn report(store: &Store, asked: &Asked) -> Result<Report, Why> {
+    let mut report = Report::new(store, asked);
+    let (bindings, _) = bind(store).map_err(Why::Store)?;
+    narrows(&store.profile, asked)?;
+    report.policy_revision = Some(load(store, &bindings)?.policy().revision.get());
+    Ok(report)
 }
 
 /// [`authorize`], with the clock that it reads.
 fn authorize_at(
     store: &Store,
-    inputs: &[&str],
+    asked: &Asked,
+    report: &mut Report,
     clock: impl FnMut() -> Option<Timestamp>,
 ) -> Result<LaunchOrder, Refusal> {
     let refuse = |why, request_id, decisions| Refusal {
-        why,
+        why: Box::new(why),
         request_id,
         decisions,
     };
@@ -382,12 +444,13 @@ fn authorize_at(
         return Err(refuse(Why::NoId, None, Vec::new()));
     };
     let mut decisions = Vec::new();
-    match judge(store, inputs, Clock::new(clock), &mut decisions) {
+    match judge(store, asked, report, Clock::new(clock), &mut decisions) {
         Ok((policy_revision, expires_at, granted)) => Ok(LaunchOrder {
             request_id,
             profile: store.profile.name.clone(),
             policy_revision,
             expires_at,
+            limits: report.applied(store.profile.limits),
             inputs: granted,
             decisions,
         }),
@@ -399,15 +462,18 @@ fn authorize_at(
 /// `decisions` as it is made.
 fn judge(
     store: &Store,
-    inputs: &[&str],
+    asked: &Asked,
+    report: &mut Report,
     mut clock: Clock<impl FnMut() -> Option<Timestamp>>,
     decisions: &mut Vec<Decided>,
 ) -> Result<(PolicyRevision, Timestamp, Vec<Input>), Why> {
     let (bindings, resources) = bind(store).map_err(Why::Store)?;
+    let inputs = asked.inputs;
+    narrows(&store.profile, asked)?;
     check(&store.profile, inputs)?;
-    let loaded = zcage_policy_loader::load(Origin::Owner, &store.policy, &bindings)
-        .map_err(|e| Why::Store(StoreError::Policy(e)))?;
+    let loaded = load(store, &bindings)?;
     let policy_revision = loaded.policy().revision;
+    report.policy_revision = Some(policy_revision.get());
     let matching = |resource| rules_for(&loaded, store.profile.subject, resource);
     let rules: Vec<Vec<String>> = resources.iter().map(|&r| matching(r)).collect();
 
@@ -509,9 +575,24 @@ fn judge(
     if let Some(denied) = decisions.iter().find(required) {
         return Err(Why::Denied(denied.input.clone()));
     }
-    let Some(first_to_expire) = granted.iter().min_by_key(|i| i.authority.expires_at.0) else {
+    if granted.is_empty() {
         // Every input was optional and none was granted.
         return Err(Why::Denied(inputs[0].to_owned()));
+    }
+    // Only now, because each of these grants is committed.
+    report.narrow(store, asked, &repositories(&granted, &store.profile.name)?);
+    let needed = store.profile.required.iter().map(String::as_str);
+    let first = granted[0].name.clone();
+    granted.retain(|i| report.leaves_out(&i.name).is_none());
+    let nothing_left = granted.is_empty().then_some(first.as_str());
+    if let Some(left_out) = needed
+        .chain(nothing_left)
+        .find_map(|i| report.leaves_out(i))
+    {
+        return Err(Why::LeftOut(left_out.clone()));
+    }
+    let Some(first_to_expire) = granted.iter().min_by_key(|i| i.authority.expires_at.0) else {
+        return Err(Why::NoInput);
     };
     let expires_at = first_to_expire.authority.expires_at;
     let now = clock.now().ok_or(Why::NoTime)?;
@@ -549,6 +630,46 @@ fn resolve(store: &Store, at: usize) -> Result<host::Directory, Unresolved> {
 fn resolve(store: &Store, at: usize) -> Result<host::Directory, Unresolved> {
     let chosen = &store.resources[at];
     host::open(&chosen.path, chosen.device, chosen.inode, chosen.created)
+}
+
+/// The repository file of each input that has one.
+#[cfg(target_os = "linux")]
+fn repositories(
+    granted: &[Input],
+    chosen: &str,
+) -> Result<Vec<(String, formats::Repository)>, Why> {
+    let mut files = Vec::new();
+    for input in granted {
+        let file = repository::read(input.directory(), chosen, || ());
+        let file = file.map_err(|why| Why::Repository {
+            input: input.name.clone(),
+            why,
+        })?;
+        files.extend(file.map(|file| (input.name.clone(), file)));
+    }
+    Ok(files)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn repositories(_: &[Input], _: &str) -> Result<Vec<(String, formats::Repository)>, Why> {
+    Err(Why::Unsupported)
+}
+
+fn load(store: &Store, bindings: &Bindings) -> Result<LoadedPolicy, Why> {
+    zcage_policy_loader::load(Origin::Owner, &store.policy, bindings)
+        .map_err(|e| Why::Store(StoreError::Policy(e)))
+}
+
+/// Whether the caller asks for nothing that only the owner can choose.
+fn narrows(profile: &Profile, asked: &Asked) -> Result<(), Why> {
+    if asked.profile.is_some_and(|name| name != profile.name) {
+        return Err(Why::Profile);
+    }
+    let mut limits = settings::LIMITS.into_iter().zip(asked.limits.each());
+    match limits.find(|(_, value)| *value == Some(0)) {
+        Some((name, _)) => Err(Why::Zero(name)),
+        None => Ok(()),
+    }
 }
 
 /// What can be refused before any policy is read.

@@ -6,6 +6,8 @@ The only road from a request to a launch order.
 pub fn authorize(store: &Store, inputs: &[&str]) -> Result<LaunchOrder, Refusal>
 ```
 
+`authorize_as` takes everything that a caller can ask for, and also returns the report on which value of each setting applies. `report` gives that without any input.
+
 It loads the policy, opens each named directory, asks [`zcage-policy`](../zcage-policy/README.md) about each, commits each grant and returns the order. It is the first piece of the [ZB-M1 plan](../../docs/design/zb-m1-plan.md#5-where-the-core-sits). No program calls it yet, so it protects nothing yet. It is not covered by the proof.
 
 - The order holds every input the profile requires, or does not exist. An optional input that is not granted is left out. An order never holds no input.
@@ -25,6 +27,9 @@ It loads the policy, opens each named directory, asks [`zcage-policy`](../zcage-
 - A store that others can write, that lies behind a link, that has a second name, that is no regular file or that changes while it is read is refused. So is one in an unknown format or one that cannot be read, also with a good older copy beside it. No byte of the owner's folder changes.
 - An input that is one of zcage's folders, lies in one, contains one, or contains another resource of the store is refused.
 - A folder that was deleted and made again is not taken for the chosen one.
+- Each limit of the order is the smallest that the profile, the owner's settings, a repository file and the caller give, and the report names its source and every value without effect. `messages` comes from the first source that has it.
+- A profile that the owner did not choose is refused, also one that allows nothing more.
+- A repository file is opened only after its input's grant was committed. It can lower limits and leave out inputs. One with any fault refuses the launch, and no message or report shows its text.
 
 **What it does not do.**
 
@@ -32,7 +37,6 @@ It loads the policy, opens each named directory, asks [`zcage-policy`](../zcage-
 - **A directory handle confines nothing.** `..` and links under it lead outside. Whoever walks it must stay beneath it.
 - **It enforces nothing.** Whatever acts on an order must check its expiry again, and refuse a right it cannot enforce.
 - **Nothing is recorded.** No audit record is written.
-- **No narrowing by the caller or a repository file.**
 - **A directory is identified by its device, its inode and the second in which it was made.** One that is deleted and made again within that second passes. So does any other with the same device and inode on a filesystem that does not know the time.
 - **Only an owner who is another user shows the check of the owner.** The tests cannot make a file of another user without root, so they pretend that the program's user is another one.
 - **The clock is trusted.** A clock that went backwards between runs is not noticed ([GAP-14](../../docs/threat-model.md#gap-14)).

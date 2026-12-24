@@ -3,6 +3,7 @@
 //!
 //! The version is looked at first. Each file is accepted whole or not at all.
 
+use crate::settings::LIMITS;
 use crate::unusable::Fault;
 use crate::{Profile, Resource};
 use sha2::{Digest, Sha256};
@@ -15,6 +16,11 @@ use zcage_protocol::message::{Label, Limits};
 const RESOURCES: &str = "zcage.resources/v1alpha1";
 const PROFILES: &str = "zcage.profiles/v1alpha1";
 const SETTINGS: &str = "zcage.settings/v1alpha1";
+const REPOSITORY: &str = "zcage.repository/v1alpha1";
+/// The version of each store, in the order of `place::FILES`.
+pub(crate) const VERSIONS: [&str; 4] = ["zcage.policy/v1alpha1", RESOURCES, PROFILES, SETTINGS];
+/// The most inputs that a repository file can leave out.
+const MOST_LEFT_OUT: usize = 64;
 /// The most resources, and the most entries of every other list.
 const MOST: usize = 1024;
 
@@ -133,16 +139,47 @@ pub(crate) fn settings(bytes: &[u8]) -> Result<Settings, Fault> {
     Ok(Settings { messages, limits })
 }
 
+/// What a repository file wants to narrow.
+pub(crate) struct Repository {
+    pub limits: SomeLimits,
+    /// Names of inputs. They are the writer's text, so no message may show one that is
+    /// no input.
+    pub leave_out: Vec<String>,
+}
+
+/// A repository file for a launch with the profile `chosen`.
+pub(crate) fn repository(bytes: &[u8], chosen: &str) -> Result<Repository, Fault> {
+    let root = root(bytes, REPOSITORY)?;
+    let may = ["profile", "limits", "leave_out"];
+    let ([_], [profile, limits, list]) = members(&root, "", ["format"], may)?;
+    if let Some(profile) = profile
+        && label(profile, "/profile")? != chosen
+    {
+        return Err(wrong("/profile", "is not the profile that the owner chose"));
+    }
+    let limits = limits.map(|node| some_limits(node, "/limits"));
+    let mut leave_out = Vec::new();
+    let list = list.map(|node| items(node, "/leave_out")).transpose()?;
+    let list = list.unwrap_or_default();
+    if list.len() > MOST_LEFT_OUT {
+        return Err(wrong("/leave_out", "has too many entries"));
+    }
+    for (n, node) in list.iter().enumerate() {
+        let at = format!("/leave_out/{n}");
+        let name = label(node, &at)?;
+        if leave_out.contains(&name) {
+            return Err(wrong(&at, "is there twice"));
+        }
+        leave_out.push(name);
+    }
+    Ok(Repository {
+        limits: limits.transpose()?.unwrap_or_default(),
+        leave_out,
+    })
+}
+
 fn some_limits(node: &Node, at: &str) -> Result<SomeLimits, Fault> {
-    let names = [
-        "cpu_thousandths",
-        "memory_bytes",
-        "processes",
-        "scratch_bytes",
-        "wall_ms",
-        "input_bytes",
-        "input_entries",
-    ];
+    let names = LIMITS;
     let ([], found) = members(node, at, [], names)?;
     let large = |n: usize| {
         let at = format!("{at}/{}", names[n]);

@@ -2,7 +2,7 @@
 
 Design for part P7 of the [ZB-M1 plan](zb-m1-plan.md): where the owner's policy, resources, profiles and settings lie, how they are read, and which value of a setting applies (SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-POL-001).
 
-**The first part is built, and no program uses it yet:** [`Store::load`](../../crates/zcage-authorize/src/lib.rs) reads the four files. The settings, the repository file and the report are still a plan. "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
+**The first two parts are built, and no program uses them yet:** [`Store::load`](../../crates/zcage-authorize/src/lib.rs) reads the four files, and `authorize_as` settles the settings, reads the repository files and gives the report. The program is still a plan. "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
 
 ## Where they lie
 
@@ -62,7 +62,7 @@ All are strict JSON like the policy: every member is required unless it says oth
 - **`created` is new: device and inode are not enough.** On ext4, a folder that was deleted and made again had the same two numbers in 20 of 20 tries (seen). So today's check takes the new folder for the old one. `created` is the folder's creation time in whole seconds, and `stat -c '%d %i %W' <folder>` prints all three. It is 0 if the filesystem does not know it, and then this gap stays. **One more stays open:** a folder that is deleted and made again within the second in which it was first made has the same three numbers (seen). The owner would have to note them in that same second. Two entries with the same device and inode are refused as one folder, whatever their `created` says.
 - **A device number can change with a restart** on some disks and filesystems. zcage then refuses and shows the new numbers. It never corrects the file.
 - **IDs are not in the files.** The key of a resource is a SHA-256 over its device, inode and creation time, cut to 128 bits. A profile's is one over the user ID and its name. So records of different launches can be compared, and nobody has to invent a number. Two equal keys are refused, as today.
-- `profiles.json` can hold several profiles, so a policy can have rules for each. `use` is the owner's choice. A launch also needs a profile that this version of zcage can enforce, and so far that is `explorer`.
+- `profiles.json` can hold several profiles, so a policy can have rules for each. `use` is the owner's choice. A launch also needs a profile that this version of zcage can enforce, and so far that is `explorer` with only `read`. The launcher checks this before the core is asked, and `launch.refused` says `profile_unsupported`.
 - In `settings.json`, `messages` (`text` or `json`) and each limit may be left out.
 
 ## Which value applies
@@ -75,6 +75,8 @@ All are strict JSON like the policy: every member is required unless it says oth
 | Inputs | The caller names them, the repository file can leave some out | What both want, and the policy grants. Without a required one nothing starts |
 | `messages` | The caller, then `settings.json`, then the default `text` | The first that has it |
 | Rights, `required`, `grant_ms`, `use` | The profile only | Nobody else can set them |
+
+The order holds the limits that apply, and the message to the helper takes them from there. So no caller can hand over others.
 
 For limits, tighter always means smaller, and 0 is refused. If two sources give the same smallest value, the report names the first in the table's order.
 
@@ -96,7 +98,7 @@ Everything except `format` may be left out. It has no `messages`, because that n
 
 **What it can do** is lower a limit or drop an input, so no new decision is needed. While `read` is the only right that an input can have, leaving it out is also the only way to ask for fewer rights. If several inputs have such a file, all of them apply. **One input's file can leave out another input.** That only takes something away, but it can change what a task finds. So the report always says which file left out which input. A name in `leave_out` that is no input of the launch has no effect. The report gives its place in the file and not the name.
 
-**What the records say.** The decision about an input that was left out stays a committed grant. That alone never means that the task had the input: `launch.intent` names in `authorization_event_ids` the decisions that the launch acted on, and **the one about a left-out input is not among them.** The records do not say why it is missing. Only the report does. If a required input is left out, or its file is refused, nothing starts, and `launch.refused` says `input_refused` and names the decision about that input. The [audit schema](audit-schema.md#launch-requests) says this today for refused files of an input. It gets one sentence for the left-out one.
+**What the records say.** The decision about an input that was left out stays a committed grant. That alone never means that the task had the input: `launch.intent` names in `authorization_event_ids` the decisions that the launch acted on, and **the one about a left-out input is not among them.** The records do not say why it is missing. Only the report does. If a required input is left out, or none remains, or an input's file is refused, nothing starts, and `launch.refused` says `input_refused` and names the decision about that input. The [audit schema](audit-schema.md#launch-requests) says this today for refused files of an input. It says the same for the left-out one.
 
 **The report** (`zcage settings`, as text or JSON) names the four stores with their versions, the policy's digest, the profile, each value with its source, and each value that had no effect. With `--input`, it asks the core as a launch does, and starts nothing. Messages about a store or a repository file give the file, the kind of fault and its place, but no text from the file. The policy's rejections still quote up to 64 characters of the owner's own policy. **A file outside the grant is never opened,** so nothing from it can show.
 
