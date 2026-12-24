@@ -15,6 +15,11 @@
       "status": "present",
       "value": "order_refused"
     },
+    "detail": {
+      "status": "present",
+      "value": "over_cap",
+      "source": "host_observed"
+    },
     "requested_at": {
       "reason": "not_observed",
       "status": "absent"
@@ -60,7 +65,7 @@
     "sequence": 12
   },
   "request_id": "00000000-0000-0000-0000-000000000100",
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "where": {
     "backend": {
       "reason": "not_yet_known",

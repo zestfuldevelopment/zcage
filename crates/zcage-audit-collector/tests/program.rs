@@ -70,6 +70,8 @@ impl Folder {
             .args(["-c", &script, "sh", PROGRAM])
             .args([
                 self.path.join("s"),
+                self.path.join("ev"),
+                self.path.join("keys"),
                 self.path.join("h"),
                 self.path.join("l"),
             ])

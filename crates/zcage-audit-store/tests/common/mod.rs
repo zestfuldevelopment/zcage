@@ -99,7 +99,7 @@ pub const OUTCOME: &str = "execution.outcome";
 impl R {
     pub fn at(&self, position: u64) -> Value {
         let mut record = json!({
-            "schema_version": "zcage.audit/v1alpha1",
+            "schema_version": "zcage.audit/v1",
             "event_id": uuid(self.event),
             "event_type": self.kind,
             "producer": {
@@ -140,7 +140,7 @@ pub fn collected(event: u32, session: u32, inside: Vec<(u32, R)>) -> Vec<(u32, R
 
 pub fn format_text() -> String {
     let id: String = ID.iter().map(|b| format!("{b:02x}")).collect();
-    format!("zcage audit store 1\nrecords zcage.audit/v1alpha1\nstore {id}\n")
+    format!("zcage audit store 1\nrecords zcage.audit/v1\nstore {id}\n")
 }
 
 /// The header of a segment after one that ended well at `previous_end`.

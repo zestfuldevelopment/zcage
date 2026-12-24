@@ -1,13 +1,14 @@
 # Audit event schema
 
-**Design for [SEC-AUD-001](../requirements.md#sec-aud-001) · ZB-M0 · Version `zcage.audit/v1alpha1`**
+**Design for [SEC-AUD-001](../requirements.md#sec-aud-001) · ZB-M0 · Version `zcage.audit/v1`**
 
-This defines what one stored audit record must contain and which records a reader must refuse. There is no audit writer yet: collection, storage and admission are SEC-AUD-002 to SEC-AUD-006 at ZB-M1.
+This defines what one stored audit record must contain and which records a reader must refuse. Collection, storage and admission are SEC-AUD-002 to SEC-AUD-006 at ZB-M1, and their rows in the [verification matrix](../verification-matrix.md) are Pending. The [collector's page](../../crates/zcage-audit-collector/README.md) says what of it is unfinished.
 
 | File | Purpose |
 | --- | --- |
 | [`envelope.schema.json`](../../schemas/audit/envelope.schema.json) | What a reader can check without knowing the event type |
 | [`event.schema.json`](../../schemas/audit/event.schema.json) | The full rules for known event types |
+| [`evidence.schema.json`](../../schemas/audit/evidence.schema.json) | The protected evidence that a record refers to |
 | [`schemas/audit/check`](../../schemas/audit/check) | The checker, a development tool |
 | [`fixtures/audit`](../../fixtures/audit) | Accepted, unrecognised, rejected and malformed records, all synthetic |
 
@@ -59,7 +60,13 @@ Workload statements appear only under `workload_statements`, and caller statemen
 
 A host-triggered cancellation has no `requested_by` either. If the trigger is unknown, these fields may be unknown too.
 
+Two triggers name a process that is gone. With `launcher_gone` it is zcage's own launcher. With `caller_gone` it is the program that asked for the launch: from ZB-M3 on, zcage stops a program that has a budget or credentials when that happens. Nothing writes `caller_gone` before ZB-M3.
+
+`input_tokens` in the cost of an outcome counts all input: new, read from a cache and written to a cache.
+
 **Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
+
+**What a task could use, and what ended it.** `root_image` is the name and version of the image from the reviewed list, and `limits` gives each limit of the task by its name, such as `memory_bytes`. `detail` is the helper's reason in a refusal, and in an outcome why the task did not start or the name of the limit that ended it, as `limits` has it. The names are not closed lists, so a new limit or reason needs no new version. They are zcage's own, from the lists in the code. No text from the caller, the task or the machine goes there: a message holds numbers and codes, and no name. **No writer knows the root image yet,** so `root_image` is `not_observed`. So is `detail` where the reason did not reach the writer.
 
 ## Event types and mandatory fields
 
@@ -68,18 +75,19 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | Event type | Phase | Must be present | May be absent with a reason |
 | --- | --- | --- | --- |
 | `authorization.decision` | standalone | Operation, decision, committed, grant ID, parent, requester, recipient, rights vocabulary, requested rights, generation, requested expiry | Input, request time, decision time, prompt and tool input references, resource, reason, held, delegable and withheld rights, expiry |
-| `launch.refused` | standalone | Reason | Request time, unmet prerequisites, profile, authorization event, caller, workload, sandbox |
-| `launch.intent` | intent | Authorization events, profile, arguments, guest visibility | Executable, working directory |
+| `launch.refused` | standalone | Reason | Request time, the helper's reason (`detail`), unmet prerequisites, profile, authorization event, caller, workload, sandbox |
+| `launch.intent` | intent | Authorization events, profile, guest visibility | Root image, limits, command, working directory |
 | `execution.started` | progress | Intent link | Start time |
 | `cancellation.request` | progress | Intent link | Trigger, requester |
-| `execution.outcome` | outcome | Intent link, result | Exit status, cause, cancellation link, start, end, elapsed time, guest visibility, each cost |
+| `execution.outcome` | outcome | Intent link, result | Exit status, cause, `detail`, cancellation link, start, end, elapsed time, guest visibility, each cost |
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
-| `audit.read` | standalone | Requester, operation, decision | Target, for `check` only |
+| `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
+| `evidence.expired` | standalone | Evidence, intent event, retention days | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
-See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last three types are not workload events.
+See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last four types are not workload events.
 
 The contract's dimensions map to the record as follows.
 
@@ -136,7 +144,7 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 
 `authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and the record gives the reason for what the core was given. If the loader rejects the document and the host supplies no accepted policy, the reason is `policy_unavailable`, with no policy revision. If the core receives a policy that holds an unknown right, the reason is `policy_invalid`, with that policy's revision.
 
-These records are still `zcage.audit/v1alpha1`, a draft version. It changes in place, and no store outside a throwaway machine holds it. It becomes `zcage.audit/v1` with the last schema change in ZB-M1.
+Version `zcage.audit/v1` is fixed. A new event type may be added to it. A change to an existing type needs a new version.
 
 | Contract field | In the record |
 | --- | --- |
@@ -177,14 +185,15 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 
 ## Reads of the store
 
-`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. So far the collector writes one for each `result` that it refuses. A user's own result and a `check` of the user's own sessions are not protected evidence, and are not recorded.
+`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. So far the collector writes one for each `result` that it refuses, and there is no `read` yet. A user's own result and a `check` of the user's own sessions are not protected evidence, and are not recorded.
 
 | Field | What it holds |
 | --- | --- |
 | `requester` | The user the kernel named. Protected |
 | `operation` | `result`, `check` or `read` |
-| `target` | What was asked for: `request_id` for `result`, `store` and `object` for `read`, and nothing for `check`. It need not exist |
+| `target` | What was asked for: `request_id` for `result` and `read`, and nothing for `check`. It need not exist. A `read` that gave content names the evidence too, in `store` and `object` |
 | `decision` | `allowed` or `denied` |
+| `content` | What an allowed `read` gave: `given`, `expired`, `unavailable` or `nothing_recorded`. Otherwise `not_applicable` |
 
 There is no reason for a denial, so a request for something that does not exist looks like one for another user's record. An administrator can still tell them apart, by looking for the target in the store.
 
@@ -216,27 +225,35 @@ A producer that never restarts and has no open intent can still lose its last re
 
 ## Arguments and paths
 
+**No record holds an argument.** `launch.intent` names the command in `body.command`, a [reference to evidence](#protected-evidence), and the evidence holds `executable` and `arguments`. The forms below are those of the evidence and of `working_directory`.
+
 | Convention | Authoritative form | Encodings |
 | --- | --- | --- |
 | `posix` | The argument vector, including argument zero | `utf8`, or `base64` of the raw bytes |
 | `windows` | The command line, as segments that concatenate to the exact string | `utf8`, or `utf16le_base64` for unpaired surrogates |
 
-A Windows process receives one string, so its vector is always derived. `method` says whether the launcher held the vector and quoted it, or which parser split the string. `utf8` is required whenever the text is well formed, so equal arguments have equal records and readable text cannot hide behind base64.
+A Windows process receives one string, so its vector is always derived. `method` says whether the launcher held the vector and quoted it, or which parser split the string. `utf8` is required whenever the text is well formed, so equal arguments are written the same way and readable text cannot hide behind base64.
 
 The schema checks base64 syntax only. The checker also decodes each argument and path. It refuses a NUL, half a UTF-16 code unit, base64 that is not canonical, and text that should have been `utf8`. Any other reader or collector must do the same.
 
 A sensitive argument is replaced in place by `{"encoding": "withheld", "withheld_reason": …}`. Position and count survive, and its length and digest are not recorded. The reasons are `suspected_credential`, `declared_sensitive`, `capture_policy` and `exceeds_limit`. On Windows, an argument withheld from the vector must also be withheld from the command line, and the reverse.
 
-Detecting credentials in arguments is best effort. An undetected one will be recorded, so arguments are always in the protected class.
+Detecting credentials in arguments is best effort. An undetected one will be kept, so arguments are only ever in protected evidence.
 
 ## Sensitivity
 
 Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it. `fixtures/audit/protected-fields.json` lists the protected fields, and the checker fails if the schema differs.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester (of a decision, a cancellation or a read), snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all caller and workload statements.
+- `protected` fields stay in the evidence store: caller, requester (of a decision, a cancellation or a read), snapshot digest, destination, working directory, command, prompt and tool input references, requested rights, and all caller and workload statements.
 
 Credentials belong in neither class.
+
+## Protected evidence
+
+`body.command` of `launch.intent` is present with `store`, `object`, `digest`, `size_bytes` and `omissions`, or absent with `capture_policy` where capture is switched off. The digest and size are of the stored, encrypted file, so a check of them needs no key and the digest confirms no guess about the content. The collector writes the file before the record and takes no intent without it. The helper's own log, which it writes while nothing connects it to the collector, keeps no evidence and says `capture_policy`.
+
+The file's content is the document of `evidence.schema.json`: `schema_version`, `executable` and `arguments`. [The design](zb-m1-evidence.md) says how it is encrypted, bound to its record and expired. `evidence.expired` names the evidence, the intent's event and the retention time.
 
 ## Prompts and tool inputs
 

@@ -9,6 +9,11 @@
       "status": "present",
       "value": "setup_failed"
     },
+    "detail": {
+      "status": "present",
+      "value": "sandbox_failed",
+      "source": "host_observed"
+    },
     "cost": {
       "cpu_time_us": {
         "reason": "not_applicable",
@@ -80,7 +85,7 @@
     "sequence": 5
   },
   "request_id": "00000000-0000-0000-0000-000000000100",
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "where": {
     "backend": {
       "source": "host_observed",

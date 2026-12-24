@@ -173,6 +173,7 @@ impl Made<'_> {
                 sandbox: None,
                 policy_revision: None,
                 rules: Vec::new(),
+                detail: None,
             })),
             _ => Event::Decision(Box::new(Decision {
                 request_id: request,
@@ -192,7 +193,7 @@ impl Made<'_> {
         {
             launch.request_id = request;
             if self.dice.one_in(6) {
-                *outcome = Outcome::NotStarted;
+                *outcome = Outcome::NotStarted(None);
             }
         }
         self.send(at, event, Some(user), Some(request));

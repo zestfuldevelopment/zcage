@@ -58,7 +58,7 @@ If one of the last two fails, it is named and everything in the next table is "n
 - **Access lists** are no condition of a launch, because whoever got this far has connected. The units set them at the start of the sockets and fail if they can't.
 - **Whether `io` is needed** is decided with the first run of the helper in its unit. If so, it joins the controllers.
 - P8 shows all this as `zcage capabilities`.
-- **Published limit: `check` costs something.** Each one mounts a filesystem, makes a group and reads gVisor and the image. Every member can ask as often as they like, until P10 limits it.
+- **Published limit: `check` costs something.** Each one mounts a filesystem, makes a group and reads gVisor and the image. Every member can ask as often as they like, until [P10](zb-m1-users.md#4-the-allowance) limits it to one at a time for each.
 
 **A tested system.** The [backend decision](../decisions/0001-linux-backend.md#what-evaluated-means) allows only evaluated configurations, and wants a mismatch refused. A new list, `evaluated`, has one entry for each: kernel series (such as `7.0`), CPU, page size, gVisor version and profile. The helper's build is part of it by itself, because the list is compiled in. **The list is empty until P13** has reviewed results. Until then only the test build has entries, for GitHub's machines. **So a normal build refuses everywhere until then,** and the first complete test of a normal build comes only after P13. The guard for disposable machines leaves later still.
 
@@ -144,7 +144,7 @@ Today a file is read, checked and later opened again by its path. A replacement 
 - **The root image.** The helper copies each file once into a filesystem in memory and takes the digest of the bytes that it writes. Then it makes the filesystem read-only. The sandbox gets the copy. The image has 24 MB, and every launch reads all of it today already.
 - **Writing into a program in place** keeps the same file. The kernel refuses it while the program runs. Before each start of `runsc` and before the workload starts, the helper compares size and times of the open handle with those at the check. If they differ, nothing starts.
 
-**Published limits.** Root can set clocks, write to memory and replace the helper itself. This closes mistakes and races, such as an update at the wrong moment, and not an attack by root. Each launch needs about 25 MB more memory outside the task's limit. It is counted in the group of the helper's own unit, not in the task's. The unit has no limit on memory today. If it gets one, it must leave room for this, or a launch would fail. P10 adds it for each slot.
+**Published limits.** Root can set clocks, write to memory and replace the helper itself. This closes mistakes and races, such as an update at the wrong moment, and not an attack by root. Each launch needs about 25 MB more memory outside the task's limit. It is counted in the group of the helper's own unit, not in the task's. The unit has no limit on memory today. If it gets one, it must leave room for this, or a launch would fail. [P10](zb-m1-users.md#6-places-and-memory) adds it for each launch.
 
 *Left out:* copying gVisor into memory too, because its programs are much larger than the image. `fs-verity`: not every filesystem has it. One image file with a filesystem in it: it needs a loop device, or an annotation that we forbid (GV7).
 

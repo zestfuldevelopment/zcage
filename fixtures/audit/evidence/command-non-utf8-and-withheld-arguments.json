@@ -1,0 +1,39 @@
+{
+  "schema_version": "zcage.audit/v1",
+  "executable": {
+    "status": "present",
+    "value": {
+      "convention": "posix",
+      "string": {
+        "encoding": "utf8",
+        "data": "/usr/bin/rg"
+      }
+    },
+    "source": "host_observed"
+  },
+  "arguments": {
+    "status": "present",
+    "value": {
+      "convention": "posix",
+      "vector": [
+        {
+          "encoding": "utf8",
+          "data": "rg"
+        },
+        {
+          "encoding": "base64",
+          "data": "Zm//bw=="
+        },
+        {
+          "encoding": "withheld",
+          "withheld_reason": "suspected_credential"
+        },
+        {
+          "encoding": "utf8",
+          "data": "src"
+        }
+      ]
+    },
+    "source": "host_observed"
+  }
+}

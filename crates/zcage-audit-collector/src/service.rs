@@ -1,16 +1,22 @@
 //! Takes messages from two sockets and writes the store (SEC-AUD-002,
 //! SEC-AUD-004). A thread for each connection, one writer for the store.
 //!
+//! The command of an intent goes to protected evidence before its record is
+//! written, so without evidence there is no intent, and nothing starts
+//! (SEC-AUD-006).
+//!
 //! The caller makes the sockets, so their folder, owners and modes are its
 //! work. Nothing is read from a connection until the user behind it is known to
 //! be one that its socket takes.
 
 use crate::answers::Answers;
+use crate::evidence::{Bound, Evidence};
 use crate::grants::Grants;
 use crate::random;
-use crate::records::{Own, Received, Socket, admit, record, uuid};
+use crate::records::{self, Own, Received, Socket, admit, record, uuid};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use std::collections::VecDeque;
+use serde_json::Value;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::num::NonZeroU64;
@@ -20,9 +26,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zcage_audit_store::{Appended, Error, Report, Store};
+use zcage_audit_store::{Appended, Error, Held, Report, Store};
 use zcage_protocol::message::audit::{
-    Answer, Checked, Found, Said, Sent, Why, encode_answer, encode_checked, encode_reply, read_sent,
+    Answer, Checked, Event, Found, Said, Sent, Why, encode_answer, encode_checked, encode_reply,
+    read_sent,
 };
 use zcage_protocol::message::{Label, Unread, read_greeting, write_greeting};
 use zcage_protocol::time::{self, Until};
@@ -85,6 +92,9 @@ pub struct Running {
     /// What the store held at the start. `None` if it could not be understood,
     /// and then nothing is written and every message is refused.
     pub found: Option<Report>,
+    /// What the folder of evidence held at the start, against the store. `None`
+    /// if the store could not be understood.
+    pub held: Option<io::Result<Held>>,
 }
 
 struct Shared {
@@ -93,6 +103,7 @@ struct Shared {
     /// The store takes nothing more. Read without waiting for the writer, which
     /// a sender that never pauses can keep busy.
     stopped: AtomicBool,
+    evidence: Evidence,
     host: Label,
     limits: Limits,
 }
@@ -106,31 +117,71 @@ struct Writer {
     user: u32,
     grants: Grants,
     answers: Answers,
+    commands: Commands,
+}
+
+/// What the stored intents name as their commands, by the sender and the
+/// intent's event ID, each with the user that the launch was for. More than one
+/// if two records have that ID.
+#[derive(Default)]
+struct Commands(HashMap<(u32, u128), Vec<(u32, Value)>>);
+
+impl Commands {
+    /// `record`, from `sender`, is stored, and was not before.
+    fn note(&mut self, sender: u32, record: &Value) {
+        if record["event_type"] != "launch.intent" {
+            return;
+        }
+        let number = |text: &str| u128::from_str_radix(&text.replace('-', ""), 16).ok();
+        let event_id = record["event_id"].as_str().and_then(number);
+        let user = record["who"]["caller"]["value"]["id"]
+            .as_str()
+            .and_then(|id| id.strip_prefix("uid-")?.parse().ok());
+        if let (Some(event_id), Some(user)) = (event_id, user) {
+            let member = record["body"]["command"].clone();
+            self.0
+                .entry((sender, event_id))
+                .or_default()
+                .push((user, member));
+        }
+    }
 }
 
 /// Opens the store, writes the start of the collector's session and takes
-/// messages until [`stop`](Running::stop).
+/// messages until [`stop`](Running::stop). The evidence is checked against the
+/// store first. A folder or key that cannot be used does not stop the start: it
+/// refuses the intents that would need it.
 ///
 /// A store that is missing or not understood is left as it is, and the collector
 /// still answers, so that senders are told why (SEC-CFG-002). Another error,
 /// such as a second collector, is returned.
 pub fn start(
     store: &Path,
+    evidence: Evidence,
     sockets: Sockets,
     host: Label,
     user_of: UserOf,
     limits: Limits,
 ) -> Result<Running, Error> {
     let mut answers = Answers::default();
+    let mut commands = Commands::default();
+    let mut intents = Vec::new();
     let note = |sender, record: &[u8]| {
         // The store took it as a record, so it reads as JSON.
-        if let Ok(record) = serde_json::from_slice(record) {
+        if let Ok(record) = serde_json::from_slice::<Value>(record) {
             answers.note(sender, &record);
+            commands.note(sender, &record);
+            let id = record["event_id"].as_str();
+            if let (Some(says), Some(id)) = (zcage_audit_store::referred(&record), id) {
+                intents.push((sender, id.to_owned(), says));
+            }
         }
     };
+    let mut held = None;
     let (writer, found) = match Store::open_with(store, note) {
         Ok((store, found)) => {
             answers.lost = found.may_have_lost();
+            held = Some(zcage_audit_store::compare(evidence.files.folder(), intents));
             let mut writer = Writer {
                 store,
                 epoch: random()?,
@@ -138,6 +189,7 @@ pub fn start(
                 user: rustix::process::geteuid().as_raw(),
                 grants: Grants::default(),
                 answers,
+                commands,
             };
             let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
             let previous = latest.and_then(|s| {
@@ -156,6 +208,7 @@ pub fn start(
         writer: Mutex::new(writer),
         stopping: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
+        evidence,
         host,
         limits,
     });
@@ -167,6 +220,7 @@ pub fn start(
         shared,
         accepting,
         found,
+        held,
     })
 }
 
@@ -403,7 +457,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         arch: std::env::consts::ARCH,
     };
     let now_ms = clock.map(|at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
-    let record = match record(said, &from) {
+    let mut record = match record(said, &from) {
         Ok(record) => record,
         Err(why) => return Answer::Refused(why),
     };
@@ -414,15 +468,60 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         store,
         grants,
         answers,
+        commands,
         ..
     } = writer;
-    let allowed = |store: &Store| {
+    let allows = |grants: &Grants, store: &Store| {
         let disputed = |user, decision| store.disputed(user, &uuid(decision));
         grants.allow(&said.event, now_ms, uptime(), disputed)
     };
-    match store.append_if(sender, &record, allowed) {
+    // The record of an intent names its evidence, which is on disk first.
+    if let Event::Intent {
+        launch, command, ..
+    } = &said.event
+    {
+        let of = Bound {
+            store: u128::from_be_bytes(store.id()),
+            evidence: 0,
+            intent: said.event_id,
+            user: launch.caller,
+        };
+        let content = records::evidence(command).to_string();
+        let earlier = commands.0.get(&(sender, said.event_id));
+        let member = match earlier.and_then(|all| as_before(&shared.evidence, all, of, &content)) {
+            Some(member) => member,
+            None => {
+                // Nothing is written for an intent that would be refused.
+                if store.stopped() {
+                    return Answer::Refused(Why::NotKept);
+                }
+                if !allows(grants, store) {
+                    return Answer::Refused(Why::NotDecided);
+                }
+                let written =
+                    shared
+                        .evidence
+                        .keep(of.store, of.intent, of.user, content.as_bytes());
+                match written {
+                    Ok(w) => records::reference(of.store, w.evidence, &w.digest, w.size, command),
+                    Err(e) => {
+                        eprintln!("the evidence of an intent was not written: {e}");
+                        // `EvidenceUnavailable` says that nothing of the intent
+                        // is stored, which is not so if one has this ID.
+                        return Answer::Refused(match earlier {
+                            Some(_) => Why::NotKept,
+                            None => Why::EvidenceUnavailable,
+                        });
+                    }
+                }
+            }
+        };
+        record["body"]["command"] = member;
+    }
+    match store.append_if(sender, &record, |store| allows(grants, store)) {
         Ok(Appended::Stored(_)) => {
             answers.note(sender, &record);
+            commands.note(sender, &record);
             grants.kept(sender, said, now_ms, uptime());
             Answer::Kept
         }
@@ -432,6 +531,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         }
         Ok(Appended::Conflicting(_)) => {
             answers.note(sender, &record);
+            commands.note(sender, &record);
             Answer::Conflicting
         }
         Ok(Appended::Refused) => Answer::Refused(Why::NotDecided),
@@ -440,6 +540,38 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
             Answer::Refused(Why::NotKept)
         }
     }
+}
+
+/// The command of an intent that may be stored already, as its record has it: of
+/// the stored one whose evidence holds `content`, or of one whose evidence cannot
+/// be opened, for whatever reason, so that only the rest is compared. `None` for
+/// a command that is none of those stored. `of` is what the evidence is bound to,
+/// but for its ID.
+fn as_before(
+    evidence: &Evidence,
+    stored: &[(u32, Value)],
+    of: Bound,
+    content: &str,
+) -> Option<Value> {
+    let mut unread = None;
+    for (user, member) in stored {
+        // Another user's launch is another intent.
+        if *user != of.user {
+            continue;
+        }
+        let object = member["value"]["object"].as_str();
+        let id = object.and_then(|hex| u128::from_str_radix(hex, 16).ok());
+        let held = id.and_then(|id| {
+            let bound = Bound { evidence: id, ..of };
+            evidence.read(&bound).ok()
+        });
+        match held {
+            Some(held) if held == content.as_bytes() => return Some(member.clone()),
+            Some(_) => {}
+            None => unread = Some(member),
+        }
+    }
+    unread.cloned()
 }
 
 /// The writer, for a question that `socket` may ask of it. A collector that can
@@ -558,6 +690,7 @@ mod tests {
             writer: Mutex::new(None),
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(true),
+            evidence: Evidence::at(Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
         };

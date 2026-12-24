@@ -162,6 +162,11 @@ impl Store {
         self.stopped
     }
 
+    /// The store's own ID, as in its `format` file.
+    pub fn id(&self) -> [u8; 16] {
+        self.id
+    }
+
     /// The log position that the next new record must carry.
     pub fn next_position(&self) -> u64 {
         self.next_position

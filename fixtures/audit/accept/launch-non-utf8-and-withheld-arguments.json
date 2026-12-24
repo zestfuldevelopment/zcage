@@ -1,5 +1,5 @@
 {
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "event_id": "00000000-0000-4000-8000-000000000006",
   "event_type": "launch.intent",
   "phase": "intent",
@@ -128,38 +128,32 @@
       "value": "readonly",
       "source": "host_observed"
     },
-    "executable": {
+    "root_image": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
+    "limits": {
       "status": "present",
       "value": {
-        "convention": "posix",
-        "string": {
-          "encoding": "utf8",
-          "data": "/usr/bin/rg"
-        }
+        "cpu_thousandths": 1000,
+        "memory_bytes": 268435456,
+        "processes": 64,
+        "scratch_bytes": 67108864,
+        "wall_ms": 60000,
+        "input_bytes": 1048576,
+        "input_entries": 1000
       },
       "source": "host_observed"
     },
-    "arguments": {
+    "command": {
       "status": "present",
       "value": {
-        "convention": "posix",
-        "vector": [
-          {
-            "encoding": "utf8",
-            "data": "rg"
-          },
-          {
-            "encoding": "base64",
-            "data": "Zm//bw=="
-          },
-          {
-            "encoding": "withheld",
-            "withheld_reason": "suspected_credential"
-          },
-          {
-            "encoding": "utf8",
-            "data": "src"
-          }
+        "store": "store-fixture",
+        "object": "evidence-command-non-utf8-and-withheld-arguments",
+        "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "size_bytes": 412,
+        "omissions": [
+          "suspected_credential"
         ]
       },
       "source": "host_observed"

@@ -21,5 +21,5 @@
     "role": "collector",
     "sequence": 2
   },
-  "schema_version": "zcage.audit/v1alpha1"
+  "schema_version": "zcage.audit/v1"
 }
