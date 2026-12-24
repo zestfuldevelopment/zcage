@@ -215,8 +215,8 @@ fn the_collector_takes_an_intent_for_the_decision_that_the_launcher_recorded() {
         panic!("one input, one decision");
     };
     let command = Command::new(vec!["/probe".to_owned()]).unwrap();
-    let launch = order::message(&order, decision, command).unwrap();
-    let granted = &launch.granted;
+    let launch = order::message(&order, &[decision], command).unwrap();
+    let granted = &launch.granted[0];
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let said = |event_id, sequence, event| Said {
         event_id,
@@ -234,8 +234,8 @@ fn the_collector_takes_an_intent_for_the_decision_that_the_launcher_recorded() {
             request_id: launch.request_id,
             caller: USER,
             parent: Some(granted.parent),
-            workload: granted.recipient.subject,
-            sandbox: granted.recipient.sandbox,
+            workload: launch.recipient.subject,
+            sandbox: launch.recipient.sandbox,
             gvisor: Label::new("release-fixture").unwrap(),
             policy_revision: launch.policy_revision,
             rules: granted.rules.clone(),
@@ -248,6 +248,51 @@ fn the_collector_takes_an_intent_for_the_decision_that_the_launcher_recorded() {
     records.close().unwrap();
     running.stop().unwrap();
     assert_eq!(told(&ground.stored()), [STARTED, GRANTED, CLOSED]);
+}
+
+#[test]
+fn the_collector_takes_an_intent_for_the_decisions_of_two_inputs() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let both = ["notes", "source"];
+    let order = ground.ask(&both, &both, &[]).unwrap();
+    let mut records = ground.records();
+    let ids = records.ordered(&order).unwrap();
+    let command = Command::new(vec!["/probe".to_owned()]).unwrap();
+    let launch = order::message(&order, &ids, command).unwrap();
+    let granted = &launch.granted;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let said = |event_id, sequence, event| Said {
+        event_id,
+        epoch: 0x900,
+        sequence,
+        at: now,
+        event,
+    };
+    let stream = UnixStream::connect(ground.0.join("h")).unwrap();
+    let mut helper = Connection::open(stream).unwrap();
+    let started = said(1, 1, Event::SessionStarted);
+    assert_eq!(helper.tell(&started).unwrap(), Answer::Kept);
+    let intent = Event::Intent {
+        launch: Launched {
+            request_id: launch.request_id,
+            caller: USER,
+            // Each has an authority of its own.
+            parent: None,
+            workload: launch.recipient.subject,
+            sandbox: launch.recipient.sandbox,
+            gvisor: Label::new("release-fixture").unwrap(),
+            policy_revision: launch.policy_revision,
+            rules: granted.iter().flat_map(|g| g.rules.clone()).collect(),
+        },
+        profile: launch.profile.clone(),
+        decisions: granted.iter().map(|g| g.event_id).collect(),
+        command: launch.command.clone(),
+    };
+    assert_eq!(helper.tell(&said(2, 2, intent)).unwrap(), Answer::Kept);
+    records.close().unwrap();
+    running.stop().unwrap();
+    assert_eq!(told(&ground.stored()), [STARTED, GRANTED, GRANTED, CLOSED]);
 }
 
 #[test]
@@ -426,6 +471,25 @@ fn a_folder_that_no_input_may_be_is_recorded_as_a_missing_prerequisite() {
     assert!(said.contains("input_without_other_resource"), "{said}");
     let report = check(&ground.0.join("s")).unwrap();
     assert!(report.conflicts.is_empty(), "{report:?}");
+}
+
+#[test]
+fn too_many_inputs_are_an_unmet_limit() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    let names: Vec<String> = (0..17).map(|n| format!("i{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let refusal = ground.ask(&names, &["source"], &[]).unwrap_err();
+    records.refused(&refusal, "explorer").unwrap();
+    records.close().unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    let refused = "launch.refused prerequisite_unmet";
+    assert_eq!(told(&stored), [STARTED, refused, CLOSED]);
+    let said = &stored[1]["body"]["unmet"];
+    let unmet = Value::from(vec!["inputs_within_limit"]);
+    assert_eq!(*said.get("value").unwrap_or(said), unmet);
 }
 
 #[test]

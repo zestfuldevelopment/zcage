@@ -2,7 +2,10 @@
 //! SEC-AUTH-005).
 
 use crate::calls;
-use zcage_protocol::message::{Launch, Limits, Reason, Rights};
+use std::collections::BTreeSet;
+use zcage_protocol::message::{
+    Granted, INPUTS_MAX, Label, Launch, Limits, RULES_MAX, Reason, Rights,
+};
 
 /// The most that any order may ask for. A larger value is refused, never lowered.
 pub const CAPS: Limits = Limits {
@@ -39,33 +42,50 @@ pub fn check(order: &Launch, now_ms: u64) -> Result<(), Reason> {
         return Err(Reason::OverCap);
     }
 
-    let g = &order.granted;
+    let all = &order.granted;
     let within = |a: Rights, b: Rights| (!a.read || b.read) && (!a.write || b.write);
     let both = |a: Rights, b: Rights| Rights {
         read: a.read && b.read,
         write: a.write && b.write,
     };
     // The decision contract. The audit schema refuses a record that breaks it.
-    let consistent = within(g.held, g.requested)
-        // The core gives exactly these on, never fewer.
-        && g.delegable == both(g.requested_delegable, g.held)
-        // A right comes from a rule, and an owner's rule IDs are unique.
-        && !g.rules.is_empty()
-        && (1..g.rules.len()).all(|n| !g.rules[..n].contains(&g.rules[n]))
-        && g.grant_id != g.parent
-        && g.decided_at_ms < g.expires_at_ms
-        && g.expires_at_ms <= g.requested_expires_at_ms;
-    if !consistent {
+    let consistent = |g: &Granted| {
+        within(g.held, g.requested)
+            // The core gives exactly these on, never fewer.
+            && g.delegable == both(g.requested_delegable, g.held)
+            // A right comes from a rule.
+            && !g.rules.is_empty()
+            && g.decided_at_ms < g.expires_at_ms
+            && g.expires_at_ms <= g.requested_expires_at_ms
+    };
+    // An owner's rule IDs are unique, and a rule names one resource. So none is there
+    // twice, also not for two inputs.
+    let rules: Vec<&str> = all
+        .iter()
+        .flat_map(|g| g.rules.iter().map(Label::as_str))
+        .collect();
+    let sound = (1..=INPUTS_MAX).contains(&all.len())
+        && all.iter().all(consistent)
+        && differ(all.iter().map(|g| g.input.as_str()))
+        && differ(all.iter().map(|g| g.event_id))
+        && differ(all.iter().map(|g| g.resource))
+        && differ(all.iter().map(|g| g.grant_id))
+        // No grant comes from itself or from another one of this launch.
+        && !all.iter().any(|g| all.iter().any(|other| other.parent == g.grant_id))
+        && rules.len() <= RULES_MAX
+        && differ(rules);
+    // Without an input there is none, and that is not sound.
+    let Some(first_end) = all.iter().map(|g| g.expires_at_ms).min().filter(|_| sound) else {
         return Err(Reason::InvalidOrder);
-    }
-    if now_ms >= g.expires_at_ms {
+    };
+    if now_ms >= first_end {
         return Err(Reason::Expired);
     }
-    if now_ms.saturating_add(l.wall_ms.into()) > g.expires_at_ms {
+    if now_ms.saturating_add(l.wall_ms.into()) > first_end {
         return Err(Reason::OutlastsGrant);
     }
     // The sandbox gets copies, so a right to write could not be honoured.
-    if !g.held.read || g.held.write {
+    if all.iter().any(|g| !g.held.read || g.held.write) {
         return Err(Reason::RightNotEnforced);
     }
     // Each profile that can be enforced has a list of system calls (SEC-ISO-003).
@@ -73,4 +93,10 @@ pub fn check(order: &Launch, now_ms: u64) -> Result<(), Reason> {
         return Err(Reason::RightNotEnforced);
     }
     Ok(())
+}
+
+/// Whether no two of them are the same.
+fn differ<T: Ord>(all: impl IntoIterator<Item = T>) -> bool {
+    let mut seen = BTreeSet::new();
+    all.into_iter().all(|one| seen.insert(one))
 }

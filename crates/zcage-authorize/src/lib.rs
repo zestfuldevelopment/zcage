@@ -53,6 +53,8 @@ use zcage_policy::{
 };
 use zcage_policy_loader::{Bindings, DuplicateName, LoadedPolicy, Origin, Rejection};
 use zcage_protocol::message::Limits;
+/// The most inputs of one launch, and the most rules that may match them together.
+pub use zcage_protocol::message::{INPUTS_MAX, RULES_MAX};
 
 /// What the owner allows.
 pub struct Store {
@@ -338,6 +340,8 @@ pub enum Why {
     Zero(&'static str),
     /// No input was asked for. Nothing launches without a decision.
     NoInput,
+    /// So many inputs were asked for, and no message or record holds that many.
+    TooManyInputs(usize),
     /// An input was asked for twice.
     Repeated(String),
     /// A required input was not asked for.
@@ -374,13 +378,16 @@ pub enum StoreError {
     Forbidden(Vec<Forbidden>),
 }
 
-/// A folder that no input may be, whatever the policy says.
+/// What is wrong with the inputs that were asked for, whatever the core would say.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Forbidden {
     /// This input is one of zcage's own folders, lies in one or contains one.
     OfZcage(String),
     /// Another resource of the store lies in this input, and could be read through it.
     HoldsAnother { input: String, other: String },
+    /// So many rules of the policy match the inputs together, and one record of the
+    /// launch could not name them all.
+    TooManyRules(usize),
 }
 
 /// Why the host could not identify a resource (SEC-PLAT-004).
@@ -495,6 +502,11 @@ fn judge(
             Some(at) => resolve(store, at, &mut forbidden),
         };
         all.push((name, found, opened));
+    }
+    let matching = all.iter().filter_map(|&(_, found, _)| found);
+    let matching = matching.map(|at| rules[at].len()).sum();
+    if matching > RULES_MAX {
+        forbidden.push(Forbidden::TooManyRules(matching));
     }
     if !forbidden.is_empty() {
         return Err(Why::Store(StoreError::Forbidden(forbidden)));
@@ -715,6 +727,10 @@ fn narrows(profile: &Profile, asked: &Asked) -> Result<(), Why> {
 fn check(profile: &Profile, inputs: &[&str]) -> Result<(), Why> {
     if inputs.is_empty() {
         return Err(Why::NoInput);
+    }
+    // Before any folder is opened.
+    if inputs.len() > INPUTS_MAX {
+        return Err(Why::TooManyInputs(inputs.len()));
     }
     let mut asked = BTreeSet::new();
     if let Some(&twice) = inputs.iter().find(|&&name| !asked.insert(name)) {

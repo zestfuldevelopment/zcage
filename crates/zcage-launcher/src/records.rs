@@ -227,6 +227,7 @@ impl Records {
                 )))
             }
             NoOrder::NoId => unmet("fresh_id", last()),
+            NoOrder::TooManyInputs(_) => unmet("inputs_within_limit", None),
             NoOrder::Profile
             | NoOrder::Zero(_)
             | NoOrder::NoInput
@@ -464,6 +465,7 @@ fn of_store(why: &StoreError) -> Vec<String> {
     let name = |one: &Forbidden| match one {
         Forbidden::OfZcage(_) => "input_outside_zcage",
         Forbidden::HoldsAnother { .. } => "input_without_other_resource",
+        Forbidden::TooManyRules(_) => "rules_within_limit",
     };
     // Each kind once, however many inputs have it.
     let names: BTreeSet<&str> = all.iter().map(name).collect();
@@ -507,6 +509,10 @@ mod tests {
             (vec![of_zcage()], vec![outside]),
             (vec![holds(), holds()], vec![without]),
             (vec![holds(), of_zcage()], vec![outside, without]),
+            (
+                vec![holds(), Forbidden::TooManyRules(65)],
+                vec![without, "rules_within_limit"],
+            ),
         ] {
             assert_eq!(of_store(&StoreError::Forbidden(all)), names);
         }

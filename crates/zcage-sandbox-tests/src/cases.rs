@@ -19,7 +19,7 @@ use zcage_authorize::authorize;
 use zcage_helper::order::CAPS;
 use zcage_helper::spec::WORKLOAD;
 use zcage_launcher::helper::End;
-use zcage_launcher::inputs::{Unsent, Why, send};
+use zcage_launcher::inputs::{Source, Unsent, Why, send};
 use zcage_protocol::message::{Ending, Left, Reason, Reply, VERSION, write_greeting};
 use zcage_protocol::stream::{Caps, Name, Sender, Target};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
@@ -73,6 +73,7 @@ pub fn run_all() -> Outcome<bool> {
     all.workload()?;
     all.tools()?;
     all.inputs()?;
+    all.several()?;
     all.host_side()?;
     all.denied()?;
     all.changed_files()?;
@@ -473,7 +474,7 @@ impl All {
         let command = ["/probe", LAST];
         let mut asked = Asked::new(&folder, &command);
         asked.change = |order| {
-            let g = &mut order.granted;
+            let g = &mut order.granted[0];
             g.decided_at_ms -= 1_000_000;
             g.requested_expires_at_ms -= 1_000_000;
             g.expires_at_ms -= 1_000_000;
@@ -536,14 +537,14 @@ impl All {
     }
 
     /// It refuses with 2 before it reads anything. The same user without group 0
-    /// gets as far as the input, which is empty, and ends with 1.
+    /// gets as far as the helper's names, which are missing, and ends with 3.
     fn writer_group0(&mut self) -> Outcome<String> {
         let writer = format!("{INSTALLED}/own/zcage-copy-writer");
         let mut seen = Vec::new();
         for (what, groups, wanted) in [
             ("its own group", &["--regid", "0", "--clear-groups"][..], 2),
             ("an extra group", &["--regid", "65533", "--groups", "0"], 2),
-            ("no group 0", &["--regid", "65533", "--clear-groups"], 1),
+            ("no group 0", &["--regid", "65533", "--clear-groups"], 3),
         ] {
             let folder = self.machine.base.join(format!("empty-{}", seen.len()));
             at("a folder", fs::create_dir(&folder))?;
@@ -655,6 +656,13 @@ impl All {
         self.case("deny.stream-absolute-name", seen);
         let seen = self.stream_through_link();
         self.case("deny.stream-through-link", seen);
+        // The helper named one input, `source`.
+        let mut other = stream(b"zz")?;
+        let place = other.windows(6).position(|w| w == b"source");
+        let place = place.ok_or("the name")?;
+        other[place..place + 6].copy_from_slice(b"SOURCE");
+        let seen = self.stream_refused(&other, Reason::InputRefused);
+        self.case("deny.stream-other-input", seen);
         let whole = stream(b"zz")?;
         let seen = self.stream_refused(&whole[..whole.len() - 1], Reason::InputRefused);
         self.case("deny.stream-cut-short", seen);
@@ -812,6 +820,7 @@ impl All {
             ("trace.launcher-gone", self.trace_launcher_gone()),
             ("trace.time-limit", self.trace_time_limit()),
             ("trace.tool", self.trace_tool()),
+            ("trace.several-inputs", self.trace_several()),
         ];
         // Every trace that can be used had both controls.
         let control = traces.iter().find_map(|(_, seen)| seen.as_ref().err());
@@ -977,17 +986,24 @@ impl All {
         folder: &Path,
         look: &mut dyn FnMut(),
     ) -> Outcome<(Helper, Result<(), Unsent>)> {
-        let (order, held, others) = self.machine.order(&Asked::new(folder, &["/probe"]))?;
+        let (order, folders) = self.machine.order(&Asked::new(folder, &["/probe"]))?;
+        let names: Vec<_> = order.granted.iter().map(|g| g.input.clone()).collect();
         let helper = self.machine.helper(&[])?;
         let mut to = Sender::new(helper.ask(order)?);
         look();
-        let name = Name::new(b"source").ok_or("a name")?;
+        let sources = names.iter().zip(&folders);
+        let sources = sources.map(|(name, (folder, others))| Source {
+            name,
+            folder: folder.as_fd(),
+            others,
+        });
+        let sources: Vec<_> = sources.collect();
         let mut left = Caps {
             entries: LIMITS.input_entries.into(),
             depth: 8,
             bytes: LIMITS.input_bytes,
         };
-        let sent = send(held.as_fd(), &others, name, &mut left, &mut to);
+        let sent = send(&sources, &mut left, &mut to);
         // A stream without its end is lost, and the writer refuses it.
         if sent.is_ok() {
             at("a stream", to.end())?;
@@ -1007,7 +1023,7 @@ impl All {
 
     /// Traces a whole launch of `folder`. `launch` gets something to call while the
     /// copies are there. What is in `others` afterwards is the task's as well.
-    fn traced_in(
+    pub fn traced_in(
         &mut self,
         name: &str,
         folder: &Path,

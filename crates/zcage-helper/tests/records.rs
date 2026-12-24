@@ -47,7 +47,7 @@ fn all() -> Vec<(&'static str, Value)> {
     let mut r = records(&order);
     let mut all = vec![
         ("epoch-started", r.epoch_started(stamp(0x110, 0))),
-        ("decision", r.decision(at(1))),
+        ("decision", r.decision(&order.granted[0], at(1))),
         ("intent", r.intent(stamp(INTENT, 2))),
         ("time-limit", r.time_limit(stamp(LIMIT, 23), INTENT)),
     ];
@@ -157,6 +157,44 @@ fn the_records_name_each_other() {
         assert_eq!(record["producer"]["sequence"], n + 1);
         assert_eq!(record["ingestion"]["log_position"], n + 1);
     }
+}
+
+/// SEC-AUD-002: what the launch acts on is in the intent, for each input.
+#[test]
+fn several_inputs_have_a_decision_each_and_one_intent() {
+    let mut order = order();
+    let mut second = order.granted[0].clone();
+    second.event_id = 0x106;
+    second.input = label("notes");
+    (second.parent, second.grant_id, second.resource) = (0x303, 0x304, 0x402);
+    second.rules = vec![label("rule-notes")];
+    order.granted.push(second);
+    let mut r = records(&order);
+    let [first, second] = [0, 1].map(|n| r.decision(&order.granted[n], at(1)));
+    let value = |record: &Value, at: &str| record.pointer(at).unwrap()["value"].clone();
+    for (record, input, parent, rule) in [
+        (&first, "source", "301", "rule-read"),
+        (&second, "notes", "303", "rule-notes"),
+    ] {
+        assert_eq!(value(record, "/body/input"), input);
+        assert_eq!(value(record, "/who/parent"), format!("{parent:0>32}"));
+        assert_eq!(value(record, "/why/policy_rules"), json!([rule]));
+    }
+    let intent = r.intent(stamp(INTENT, 2));
+    let named = value(&intent, "/body/authorization_event_ids");
+    assert_eq!(named, json!([first["event_id"], second["event_id"]]));
+    assert_eq!(value(&intent, "/caused_by"), first["event_id"]);
+    let rules = value(&intent, "/why/policy_rules");
+    assert_eq!(rules, json!(["rule-read", "rule-notes"]));
+    // Two authorities are behind it, so it names none.
+    let none = json!({ "status": "absent", "reason": "not_applicable" });
+    assert_eq!(intent["who"]["parent"], none);
+    assert_eq!(intent["why"]["delegation_chain"], none);
+
+    // One that is behind both is named.
+    order.granted[1].parent = order.granted[0].parent;
+    let intent = records(&order).intent(stamp(INTENT, 2));
+    assert_eq!(value(&intent, "/who/parent"), format!("{:0>32}", "301"));
 }
 
 #[test]

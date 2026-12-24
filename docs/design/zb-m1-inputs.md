@@ -1,8 +1,8 @@
 # More than one input for a launch
 
-**Status:** a design for P7 (b) (ZCAG-73). Nothing of it is built. Today the message to the helper holds one input, and `zcage settings --input` answers `one_input_only` for two. It touches SEC-POL-001, SEC-CFG-001, SEC-AUTH-005, SEC-AUD-002, SEC-AUD-003, SEC-FS-001 and SEC-RES-001, and completes none of them.
+**Status:** P7 (b) (ZCAG-73), built. No command starts a launch yet, so the message to the owner about a failed input is only a function so far. The cases with a second user are still to come. It touches SEC-POL-001, SEC-CFG-001, SEC-AUTH-005, SEC-AUD-002, SEC-AUD-003, SEC-FS-001 and SEC-RES-001, and completes none of them.
 
-`zcage-authorize`, the audit format and the collector can already handle several inputs. The gap is the launcher, the message, the helper and the sandbox tests.
+`zcage-authorize`, the audit format and the collector could already handle several inputs. The gap was the launcher, the message, the helper and the sandbox tests.
 
 ## How many, and what counts together
 
@@ -28,7 +28,7 @@ The copies are one folder in memory with one size, as today, and `/in` is one re
 
 **Version 3.** Any change to a message is a new version, and both sides refuse another one. The launcher, the helper and the collector are installed together.
 
-| Part | Today | New |
+| Part | Version 2 | Version 3 |
 | --- | --- | --- |
 | The input and its grant (`Granted`) | One | A list of 1 to 16, in the order in which the owner asked |
 | Who asks and who receives (`requester`, `recipient`) | In `Granted` | Once, for the launch. One launcher asks for one workload, so two inputs can't name different ones |
@@ -53,17 +53,17 @@ So the two fit together in either order. Whoever comes second changes these five
 - **The rules of all inputs together are 64 at most, and none is there twice.** A rule names one resource, so it can't match two inputs. Without this check the record of the intent would fail only after the copies are made, with `audit_unavailable`, which is the wrong reason.
 - **No grant is the parent of another input's grant.**
 
-Each grant carries its own expiry. Today the launcher writes the earliest of the order there, which is the same for one input. The helper compares the time with the earliest one.
+Each grant carries its own expiry. The helper compares the time with the earliest one.
 
 ## Copying
 
 **One stream for all inputs,** one folder after the other. The format of the stream doesn't change. The launcher sends them in the order of the message.
 
-**New: the writer knows the names.** Today it takes whatever folder comes first. It gets the list of names and refuses anything at the top that is not the next name, is no folder or is missing at the end. So `/in` always holds exactly the inputs that the records name. What is in each folder is still only the launcher's word.
+**The writer knows the names.** Before, it took whatever folder came first. It gets the list of names and refuses anything at the top that is not the next name, is no folder or is missing at the end. So `/in` always holds exactly the inputs that the records name. What is in each folder is still only the launcher's word.
 
-**The names come through the pipe that the writer has already,** before the stream: their number (1), then each as its length (2) and its bytes. The helper writes them once the writer is in its group, and only then gives the sending end to the launcher. So they always come first, and the launcher can't change them. They take at most 2,081 bytes, which fit into an empty pipe, so root waits for nobody here. As arguments, every user of the machine could read them while the writer runs. The owner's own `zcage` command still shows the names it is given.
+**The names come through the pipe that the writer has already,** before the stream: their number (1), then each as its length (2) and its bytes. The helper writes them once the writer is in its group, and only then gives the sending end to the launcher. So they always come first, and the launcher can't change them. They take at most 2,081 bytes, which fit into an empty pipe, so root waits for nobody here. As arguments, every user of the machine could read them while the writer runs. The owner's own `zcage` command still shows the names it is given. If the names are missing or wrong, the writer ends with a status of its own, because that is no fault of the launcher's.
 
-**If one input fails, nothing starts.** If several would, the first in the order asked for is named, because the launcher stops there. That also counts for an optional one: it was granted, so the task would find less than the records say. The launcher stops at once and names the input and the entry. Today its error has only the path below the input, so it gets the input's name as well. The helper refuses with `input_refused` and removes all copies. `launch.refused` names the decision about that input.
+**If one input fails, nothing starts.** If several would, the first in the order asked for is named, because the launcher stops there. That also counts for an optional one: it was granted, so the task would find less than the records say. The launcher stops at once and names the input and the entry. So its error has the input's name beside the path below it. The helper refuses with `input_refused` and removes all copies. `launch.refused` names the decision about that input.
 
 **The message to the owner says what they can do:** fix that entry, or start again without the input if it is optional. For an optional one it also says why nothing started: "optional" is about what the policy allows, and this input was allowed.
 
@@ -92,9 +92,9 @@ If the launcher meets another resource only while it copies, it stops with `inpu
 
 ## One limit for the rules
 
-A policy may have 1,024 rules, but a message names at most 64 for one decision, and a record of the launch at most 64 for all of it. Today `zcage settings --input` knows nothing of that, so it could promise a launch that then fails.
+A policy may have 1,024 rules, but a message names at most 64 for one decision, and a record of the launch at most 64 for all of it. `zcage settings --input` has to know that, or it could promise a launch that then fails.
 
-**The limit moves to `zcage-authorize`,** which both use: the rules that match the inputs asked for may be 64 together. More refuse the launch before the core is asked, because such a decision couldn't be recorded. `launch.refused` says `prerequisite_unmet` with `rules_within_limit`, and the report names the number. More than 16 inputs are refused with `inputs_within_limit`, before any folder is opened. Both names are in the [audit schema](audit-schema.md#launch-requests). This settles the note for P8.
+**The limit is in `zcage-authorize`,** which both use: the rules that match the inputs asked for may be 64 together. More refuse the launch before the core is asked, because such a decision couldn't be recorded. `launch.refused` says `prerequisite_unmet` with `rules_within_limit`, and the report names the number. More than 16 inputs are refused with `inputs_within_limit`, before any folder is opened, so nothing else that is wrong with them is named then. Both names are in the [audit schema](audit-schema.md#launch-requests). This settles the note for P8.
 
 ## The audit records
 
@@ -102,7 +102,7 @@ A policy may have 1,024 rules, but a message names at most 64 for one decision, 
 
 ## What the owner sees
 
-`zcage settings --input a --input b` gives the answer of a launch. `one_input_only` goes away. A launch and the report take their answer from the same code.
+`zcage settings --input a --input b` gives the answer of a launch. The answer `one_input_only` is gone. A launch and the report take their answer from the same code.
 
 ## Tests
 

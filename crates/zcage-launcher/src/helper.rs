@@ -6,7 +6,7 @@
 //! stays without one is the caller's: a slow input folder, and whoever takes the
 //! output.
 
-use crate::inputs::{self, Unsent, Why};
+use crate::inputs::{self, Source, Unsent, Why};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::Errno;
@@ -21,10 +21,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zcage_authorize::Others;
 use zcage_protocol::message::{
-    Ask, Ending, Launch, Left, Reason, Reply, Unread, decode_reply_message, read_greeting,
+    Ask, Ending, Label, Launch, Left, Reason, Reply, Unread, decode_reply_message, read_greeting,
     write_ask, write_greeting,
 };
-use zcage_protocol::stream::{Caps, Name, Sender};
+use zcage_protocol::stream::{Caps, Sender};
 use zcage_protocol::time::{AFTER_TASK, OUTPUT, TO_GREETING, TO_INPUT, TO_READY, Until, left};
 
 /// How deep an input may be, with the folder that is named after it.
@@ -97,18 +97,28 @@ pub const WAITS: Waits = Waits {
     output: OUTPUT,
 };
 
-/// Runs `order` over the one input `folder`, which must hold none of `others`. `going_ahead` is called when every
+/// Runs `order` over `folders`: for each of its inputs, in its order, the open folder and
+/// the resources that must not lie in it. `going_ahead` is called when every
 /// limit is in force and before the workload starts. If it fails, nothing starts.
 pub fn launch(
     helper: UnixStream,
     waits: Waits,
     order: Launch,
-    folder: BorrowedFd,
-    others: &Others,
+    folders: &[(BorrowedFd, &Others)],
     output: Output<impl Write + Send, impl Write + Send>,
     going_ahead: impl FnOnce() -> io::Result<()>,
 ) -> Told {
-    let name = order.granted.input.clone();
+    if folders.len() != order.granted.len() {
+        return NOT_STARTED.into();
+    }
+    let names: Vec<Label> = order.granted.iter().map(|g| g.input.clone()).collect();
+    let sources = names.iter().zip(folders);
+    let sources = sources.map(|(name, &(folder, others))| Source {
+        name,
+        folder,
+        others,
+    });
+    let sources: Vec<Source> = sources.collect();
     let mut left = Caps {
         entries: order.limits.input_entries.into(),
         depth: DEPTH,
@@ -137,11 +147,7 @@ pub fn launch(
         return NOT_STARTED.into();
     };
     let mut to = Sender::new(to_writer);
-    // A policy's name is never a path, so it is always one name here.
-    let Some(name) = Name::new(name.as_str().as_bytes()) else {
-        return NOT_STARTED.into();
-    };
-    let sent = inputs::send(folder, others, name, &mut left, &mut to);
+    let sent = inputs::send(&sources, &mut left, &mut to);
     // Either the end of the stream, or its loss. Both close it.
     let unsent = match sent {
         Ok(()) => {

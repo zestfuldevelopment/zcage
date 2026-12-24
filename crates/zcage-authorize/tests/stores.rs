@@ -814,6 +814,48 @@ fn a_forbidden_input_refuses_the_launch_also_if_it_is_optional() {
     assert_eq!(refusal.why(), &Why::Store(StoreError::Forbidden(two)));
 }
 
+/// SEC-PLAT-002: the refusal names all that is wrong with the inputs.
+#[test]
+fn too_many_rules_are_named_with_the_other_mistakes() {
+    let w = World::new("rules");
+    fs::create_dir_all(w.0.join("opt/zcage")).unwrap();
+    let named = [
+        ("source", "work/source"),
+        ("output", "work/output"),
+        ("notes", "opt/zcage"),
+    ];
+    w.put("resources.json", w.resources(&named).as_bytes());
+    let rule = |n: usize| {
+        format!(
+            r#"{{"id":"r{n}","subject":"builder","resource":{{"kind":"file_tree","name":"source"}},"allow":["read"]}}"#
+        )
+    };
+    let rules: Vec<_> = (0..=RULES_MAX).map(rule).collect();
+    let rules = rules.join(",");
+    let policy = format!(r#"{{"format":"zcage.policy/v1alpha1","rules":[{rules}]}}"#);
+    w.put("policy.json", policy.as_bytes());
+    let store = w.load().unwrap();
+    let many = Forbidden::TooManyRules(RULES_MAX + 1);
+    for (inputs, why) in [
+        (&["source"][..], vec![many.clone()]),
+        (
+            &["source", "notes"],
+            vec![Forbidden::OfZcage("notes".into()), many],
+        ),
+    ] {
+        let refusal = authorize(&store, inputs).unwrap_err();
+        assert_eq!(refusal.why(), &Why::Store(StoreError::Forbidden(why)));
+        assert!(refusal.decisions().is_empty());
+    }
+    // It is refused before a folder is looked at, so its mistakes are not named.
+    let more: Vec<_> = (0..INPUTS_MAX - 1).map(|n| format!("i{n}")).collect();
+    let mut inputs = vec!["source", "notes"];
+    inputs.extend(more.iter().map(String::as_str));
+    let refusal = authorize(&store, &inputs).unwrap_err();
+    assert_eq!(refusal.why(), &Why::TooManyInputs(INPUTS_MAX + 1));
+    assert!(refusal.decisions().is_empty());
+}
+
 /// A policy may have rules for each profile of the file.
 #[test]
 fn a_rule_for_another_profile_loads_and_gives_this_one_nothing() {
