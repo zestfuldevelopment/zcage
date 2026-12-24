@@ -1,0 +1,18 @@
+[Unit]
+Description=Where zcage asks for a sandbox
+# What a restart interrupted is settled first.
+Requires=zcage-recover.service
+After=zcage-recover.service
+
+[Socket]
+ListenStream=/run/zcage/helper.sock
+SocketUser=root
+SocketGroup=zcage
+SocketMode=0660
+Accept=yes
+MaxConnections=64
+# Otherwise one member could make the socket fail for everybody.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

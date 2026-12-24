@@ -35,6 +35,19 @@ pub const OTHER: Duration = Duration::from_secs(30);
 /// deleted and everything else is removed.
 pub const CLEAN: Duration = Duration::from_secs(60);
 
+/// The longest that a task may run.
+pub const TASK: Duration = Duration::from_secs(600);
+/// How often the helper tells systemd that its main loop goes on, while it waits.
+pub const REPORT: Duration = Duration::from_secs(5);
+/// How long systemd lets the helper live without such a report.
+pub const WATCHDOG: Duration = Duration::from_secs(30);
+/// Handing a record to the collector.
+pub const DELIVERY: Duration = Duration::from_secs(10);
+/// How long systemd lets the stop command settle a launch.
+pub const STOP: Duration = Duration::from_secs(60);
+/// How long one helper may live at all. This stands behind the watchdog.
+pub const RUN: Duration = Duration::from_secs(1200);
+
 /// How long the launcher waits for the helper's greeting.
 pub const TO_GREETING: Duration = Duration::from_secs(15);
 /// From the order to the request for the input, or to a refusal.

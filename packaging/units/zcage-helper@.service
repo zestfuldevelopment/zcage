@@ -1,0 +1,27 @@
+[Unit]
+Description=One launch of zcage
+CollectMode=inactive-or-failed
+
+[Service]
+Type=notify
+# No program that the helper starts can report for it.
+NotifyAccess=main
+ExecStart=/opt/zcage/own/zcage-helper
+ExecStopPost=/opt/zcage/own/zcage-helper settle
+Slice=zcage.slice
+
+# The connection is the only handle that comes from outside.
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+
+WatchdogSec=30
+WatchdogSignal=SIGKILL
+RuntimeMaxSec=1200
+TimeoutStopSec=60
+KillSignal=SIGKILL
+KillMode=control-group
+
+Delegate=cpu memory pids io
+# A task at its memory limit must not end its helper.
+OOMPolicy=continue
