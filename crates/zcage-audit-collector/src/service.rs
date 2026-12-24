@@ -55,6 +55,10 @@ pub struct Limits {
     pub launchers: usize,
     /// And of them for one user.
     pub each_user: usize,
+    /// How long a launcher's connection is used at most. Its user was looked up
+    /// when it was made, so somebody taken out of the group since is refused
+    /// after this (SEC-AUTH-002).
+    pub launcher_age: Duration,
     /// How long a connection is held open, taking nothing more, after a result
     /// that was refused. Then it ends. It keeps its place meanwhile, so one
     /// user can have only so many refusals recorded in a time. That is no limit
@@ -78,6 +82,7 @@ impl Default for Limits {
             helpers: 256,
             launchers: 64,
             each_user: 8,
+            launcher_age: Duration::from_secs(60),
             refused: Duration::from_millis(100),
             turn: time::RECORD,
             check_waits: None,
@@ -194,6 +199,7 @@ pub fn start_limited(
     limits: Limits,
     allowances: Option<Allowances>,
 ) -> Result<Running, Error> {
+    let limited = allowances.is_some();
     let mut account = match allowances {
         Some(allowances) => account_of(zcage_audit_store::identity(store), allowances)?,
         None => None,
@@ -221,6 +227,7 @@ pub fn start_limited(
     let mut unplaced = false;
     let (writer, found) = match Store::open_with(store, note) {
         Ok((store, found)) => {
+            limits_hold(limited, account.is_some())?;
             answers.lost = found.may_have_lost();
             // Before any connection is taken, so that no file of a new intent
             // is among them.
@@ -323,30 +330,27 @@ pub fn start_limited(
 
 impl Running {
     /// Whether it can do no more: the store failed to sync, or the thread that
-    /// takes connections has ended.
+    /// takes connections or the one that writes the file of usage has ended.
     pub fn failed(&self) -> bool {
-        self.shared.stopped.load(Ordering::SeqCst) || self.accepting.is_finished()
+        let keeping = self.keeping.as_ref();
+        self.shared.stopped.load(Ordering::SeqCst)
+            || self.accepting.is_finished()
+            || keeping.is_some_and(JoinHandle::is_finished)
     }
 
     /// Takes no more messages, lets a record that is being written finish and
     /// its sender be told, and then ends the collector's session. That is the
-    /// last record.
+    /// last record, also if a thread has failed, which is said afterwards.
     pub fn stop(self) -> Result<(), Error> {
         self.shared.stopping.store(true, Ordering::SeqCst);
         // It has joined every connection when it returns.
-        if self.accepting.join().is_err() {
-            return Err(io::Error::other("a thread of the collector failed").into());
-        }
+        let mut sound = self.accepting.join().is_ok();
         if let Some(keeping) = self.keeping {
             keeping.thread().unpark();
-            if keeping.join().is_err() {
-                return Err(io::Error::other("a thread of the collector failed").into());
-            }
+            sound &= keeping.join().is_ok();
         }
-        if let Some(comparing) = self.comparing
-            && comparing.join().is_err()
-        {
-            return Err(io::Error::other("a thread of the collector failed").into());
+        if let Some(comparing) = self.comparing {
+            sound &= comparing.join().is_ok();
         }
         // Every connection has ended, so nobody waits.
         let mut writer = self.shared.writer.take(Who::End);
@@ -365,7 +369,11 @@ impl Running {
         {
             eprintln!("the file of usage was not written: {e}");
         }
-        closed
+        closed?;
+        match sound {
+            true => Ok(()),
+            false => Err(io::Error::other("a thread of the collector failed").into()),
+        }
     }
 }
 
@@ -460,6 +468,17 @@ fn keep_usage(shared: &Shared, folder: &Path, every: Duration) {
             eprintln!("the file of usage was not written: {e}");
         }
         last = Instant::now();
+    }
+}
+
+/// A store that was not there when its ID was read, and is now, has no account.
+/// A collector that is to limit its members does not run on it.
+fn limits_hold(limited: bool, account: bool) -> Result<(), Error> {
+    match limited && !account {
+        true => Err(Error::Unreadable(
+            "it was made while the collector started: start it again".into(),
+        )),
+        false => Ok(()),
     }
 }
 
@@ -666,6 +685,7 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
     };
     // Room that this connection has and no session yet.
     let mut held: Option<Asking> = None;
+    let since = Instant::now();
     loop {
         let mut message = Timed {
             stream,
@@ -674,8 +694,13 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
             until: None,
         };
         let mut pause = None;
+        let sent = read_sent(&mut message);
+        // Nothing of it is done. The sender connects again, and is looked up again.
+        if socket == Socket::Launcher && since.elapsed() >= shared.limits.launcher_age {
+            return;
+        }
         // A refused question ends its connection.
-        let (answer, more) = match read_sent(&mut message) {
+        let (answer, more) = match sent {
             Ok(Sent::Record(said)) => {
                 // The helper's session names nobody, but its connection may
                 // have asked for its room.
@@ -1800,7 +1825,7 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         Store::init(&folder.join("s")).unwrap();
         let (store, _) = Store::open(&folder.join("s")).unwrap();
-        crate::usage::init(&folder).unwrap();
+        crate::usage::init(&folder, &folder.join("s")).unwrap();
         let allowances = Allowances {
             folder: folder.clone(),
             audit_bytes: 1 << 30,

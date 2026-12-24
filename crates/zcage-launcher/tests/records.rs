@@ -69,7 +69,7 @@ impl Ground {
     fn limited_collector(&self) -> Running {
         let folder = self.0.join("usage");
         fs::create_dir(&folder).unwrap();
-        init(&folder).unwrap();
+        init(&folder, &self.0.join("s")).unwrap();
         self.collector_with(Some(Allowances {
             folder,
             audit_bytes: (64 << 20) + (800 << 10),

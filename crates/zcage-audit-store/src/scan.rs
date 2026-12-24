@@ -56,6 +56,18 @@ pub(crate) struct Scanned {
     pub last: Option<Last>,
 }
 
+impl Scanned {
+    /// Where the next record of the log goes.
+    pub(crate) fn next_position(&self) -> u64 {
+        let after = self
+            .records
+            .iter()
+            .map(|(_, r)| r.position.saturating_add(1));
+        let first = self.last.as_ref().map(|l| l.first);
+        after.chain(first).max().unwrap_or(1)
+    }
+}
+
 /// The store ID of the folder `dir`, from its `format` file.
 pub(crate) fn identity(dir: &Path) -> Result<[u8; 16], Error> {
     let path = dir.join(FORMAT_FILE);
