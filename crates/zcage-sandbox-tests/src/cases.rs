@@ -94,6 +94,7 @@ pub fn run_all() -> Outcome<bool> {
     all.traces()?;
     all.guards(plain)?;
     all.users()?;
+    all.settling()?;
     all.units();
     all.records_valid(checker);
     all.left.sort();
@@ -874,7 +875,7 @@ impl All {
     fn sink_lost(&mut self, folder: &Path) -> Outcome<String> {
         let command = ["/probe", "ids", "wait=10", "exit=7"];
         let mut asked = Asked::new(folder, &command);
-        asked.left = Left::RECORDS;
+        asked.left = Some(Left::RECORDS);
         let other = self.machine.another();
         let stopped = Mutex::new(Err("the task wrote nothing".to_owned()));
         let ran = self.machine.launch_and_watch(
@@ -1298,8 +1299,8 @@ impl All {
         ))
     }
 
-    /// The store's own check of a copy: nothing is missing or in conflict, and one
-    /// intent has no outcome, that of `fail.sink-lost`. The collector is stopped
+    /// The store's own check of a copy: nothing is missing or in conflict, and every
+    /// intent has its outcome, also that of `fail.sink-lost`. The collector is stopped
     /// for the copy, because records of a session without its end count as not
     /// covered.
     fn check_store(&self) -> Outcome<String> {
@@ -1317,10 +1318,10 @@ impl All {
             && report.short_segments.is_empty()
             && report.uncovered.is_empty();
         want(
-            whole && report.open_intents.len() == 1,
+            whole && report.open_intents.is_empty(),
             format!("{report:?}"),
         )?;
-        Ok("the store has no gap or conflict, and one open intent".to_owned())
+        Ok("the store has no gap or conflict, and no open intent".to_owned())
     }
 
     fn copy_store(&self, to: &Path) -> Outcome<()> {

@@ -633,7 +633,7 @@ fn a_recover_that_dies_is_finished_by_the_next_one() {
     let die_after = |steps: usize| {
         let w = copy(steps);
         let later = Instant::now() + Duration::from_secs(60);
-        let recover = || w.settler().recover(None, usize::MAX, later).unwrap();
+        let recover = || w.settler().recover(None, usize::MAX, later, || ()).unwrap();
         w.steps_left.set(steps);
         let first = catch_unwind(AssertUnwindSafe(recover));
         w.steps_left.set(usize::MAX);
@@ -763,7 +763,10 @@ fn recover_leaves_out_what_runs_and_goes_past_what_is_damaged() {
     fs::remove_file(w.path(4)).unwrap();
     fs::create_dir(w.path(4)).unwrap();
     let later = || Instant::now() + Duration::from_secs(20);
-    let recovered = w.settler().recover(None, usize::MAX, later()).unwrap();
+    let recovered = w
+        .settler()
+        .recover(None, usize::MAX, later(), || ())
+        .unwrap();
     let wanted = [
         (name(1), End::Over),
         (name(3), End::Unusable),
@@ -799,7 +802,10 @@ fn a_file_of_another_version_stops_recover_before_it_changes_anything() {
         w.make_another_version(other);
         let before: Vec<_> = (1..=3).map(|id| fs::read(w.path(id)).unwrap()).collect();
         let until = Instant::now() + Duration::from_secs(20);
-        let stopped = w.settler().recover(None, usize::MAX, until).unwrap_err();
+        let stopped = w
+            .settler()
+            .recover(None, usize::MAX, until, || ())
+            .unwrap_err();
         assert!(matches!(stopped.why, Stopped::Version(n, 9) if n == name(other)));
         assert_eq!(stopped.before, Recovered::default());
         assert_eq!(w.settle(other), End::Version(9));
@@ -814,7 +820,10 @@ fn a_file_of_another_version_stops_recover_before_it_changes_anything() {
     }
     w.changes.set(Some(2));
     let until = Instant::now() + Duration::from_secs(20);
-    let stopped = w.settler().recover(None, usize::MAX, until).unwrap_err();
+    let stopped = w
+        .settler()
+        .recover(None, usize::MAX, until, || ())
+        .unwrap_err();
     let Halted { why, before } = *stopped;
     assert!(matches!(why, Stopped::Version(n, 9) if n == name(2)));
     // What was done before that is not lost.
@@ -836,7 +845,7 @@ fn recover_keeps_to_its_limits_and_lets_everybody_have_a_turn() {
     let ids = |r: &Recovered| -> Vec<u128> { r.done.iter().map(|d| d.0.request_id).collect() };
     let left = |r: &Recovered| -> Vec<u128> { r.left.iter().map(|n| n.request_id).collect() };
     let later = Instant::now() + Duration::from_secs(20);
-    let from = |id| w.settler().recover(id, 2, later).unwrap();
+    let from = |id| w.settler().recover(id, 2, later, || ()).unwrap();
     let none = from(None);
     assert_eq!((ids(&none), left(&none)), (vec![1, 2], vec![3, 4, 5, 6]));
     let four = from(Some(name(4)));
@@ -850,7 +859,7 @@ fn recover_keeps_to_its_limits_and_lets_everybody_have_a_turn() {
     // The one that it had begun is finished, however long it takes, and no other is begun.
     w.takes.set(Duration::from_millis(300));
     let soon = Instant::now() + Duration::from_millis(100);
-    let one = w.settler().recover(None, 4, soon).unwrap();
+    let one = w.settler().recover(None, 4, soon, || ()).unwrap();
     assert_eq!((ids(&one), left(&one)), (vec![1], vec![2, 3, 4, 5, 6]));
     w.takes.set(Duration::ZERO);
 
@@ -858,7 +867,7 @@ fn recover_keeps_to_its_limits_and_lets_everybody_have_a_turn() {
     w.ended.set(0);
     let late = w
         .settler()
-        .recover(None, usize::MAX, Instant::now())
+        .recover(None, usize::MAX, Instant::now(), || ())
         .unwrap();
     assert_eq!((late.done.len(), late.left.len()), (0, 6));
     assert_eq!(w.ended.get(), 0);
@@ -872,7 +881,10 @@ fn a_collector_that_does_not_answer_is_asked_once_by_recover() {
     }
     w.collector.set(Collector::Away);
     let later = || Instant::now() + Duration::from_secs(20);
-    let recovered = w.settler().recover(None, usize::MAX, later()).unwrap();
+    let recovered = w
+        .settler()
+        .recover(None, usize::MAX, later(), || ())
+        .unwrap();
     assert!(recovered.done.iter().all(|d| d.1 == End::Records));
     let asked = w.asked.take();
     assert!(asked.len() == 1 && asked[0] <= RECORD && asked[0] > RECORD / 2);
@@ -884,7 +896,7 @@ fn a_collector_that_does_not_answer_is_asked_once_by_recover() {
         w.launch(id, 1);
     }
     w.settler()
-        .recover(Some(name(4)), usize::MAX, later())
+        .recover(Some(name(4)), usize::MAX, later(), || ())
         .unwrap();
     assert_eq!(w.asked.take().len(), 1);
 }
@@ -954,7 +966,7 @@ fn only_one_can_settle_at_a_time() {
     let before = fs::read(&path).unwrap();
     assert_eq!(w.settle(1), End::Running);
     let until = Instant::now() + Duration::from_secs(20);
-    let recovered = w.settler().recover(None, usize::MAX, until).unwrap();
+    let recovered = w.settler().recover(None, usize::MAX, until, || ()).unwrap();
     assert_eq!(recovered, Recovered::default());
     assert_eq!((fs::read(&path).unwrap(), w.ended.get()), (before, 0));
     drop(held);

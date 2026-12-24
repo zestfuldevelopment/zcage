@@ -14,6 +14,20 @@ use zcage_protocol::time;
 
 /// Section and setting, with the reason in the design.
 const SLICE: &[(&str, &str, &str)] = &[("Unit", "Description", "Everything of zcage")];
+/// No `RemainAfterExit`, or a second start would do nothing. No `Requires` or `Wants`, or it
+/// would start the collector.
+const RECOVERY: &[(&str, &str, &str)] = &[
+    (
+        "Unit",
+        "Description",
+        "Settles the launches of zcage that were interrupted",
+    ),
+    ("Unit", "After", "zcage-audit.service"),
+    ("Service", "Type", "oneshot"),
+    ("Service", "ExecStart", "/opt/zcage/zcage-helper recover"),
+    ("Service", "Slice", "zcage.slice"),
+    ("Service", "TimeoutStartSec", "180"),
+];
 const SOCKETS: &[(&str, &str, &str)] = &[
     ("Unit", "Description", "A socket for each member of zcage"),
     // Nobody can connect before what a restart interrupted is settled.
@@ -105,6 +119,7 @@ fn read(text: &str) -> Settings {
 fn each_setting_is_as_the_design_says() {
     let wanted = [
         ("zcage.slice", SLICE),
+        ("zcage-recover.service", RECOVERY),
         ("zcage-sockets.service", SOCKETS),
         ("zcage-helper@.socket", SOCKET),
         ("zcage-helper@.service", SERVICE),
@@ -146,7 +161,8 @@ fn the_files_are_what_the_code_makes() {
 /// The programs look for the same names, and the longest task is what an order may ask.
 #[test]
 fn the_units_and_the_programs_mean_the_same() {
-    let [slice, all, socket, service] = units::all().map(|(name, text)| (name, read(&text)));
+    let [slice, recover, all, socket, service] =
+        units::all().map(|(name, text)| (name, read(&text)));
     let get = |all: &Settings, name: &str| all[&("Socket".to_owned(), name.to_owned())].clone();
     let of_member = |text: String| text.replace("%i", "1000");
     let listens = of_member(get(&socket.1, "ListenStream"));
@@ -169,6 +185,8 @@ fn the_units_and_the_programs_mean_the_same() {
     let stop: u64 = stop.parse().unwrap();
     assert_eq!(time::STOPPED.as_secs(), 5 * stop);
     assert_eq!(time::STOPPED.as_secs(), 300);
+    let limit = &recover.1[&("Service".to_owned(), "TimeoutStartSec".to_owned())];
+    assert_eq!(*limit, time::RECOVERED.as_secs().to_string());
     let changes = |name: &str| name.starts_with("Timeout") && name != "TimeoutStopSec";
     assert!(!service.1.keys().any(|(_, name)| changes(name)));
     #[cfg(feature = "test-only")]
@@ -178,24 +196,13 @@ fn the_units_and_the_programs_mean_the_same() {
     }
 }
 
-/// Stands in for the unit that does not exist yet, as the design describes it.
-const RECOVER: &str = "\
-[Unit]
-After=zcage-audit.service
-
-[Service]
-Type=oneshot
-ExecStart=/bin/true
-";
-
 /// What `systemd-analyze` says about a start of these units. It reads files only, and
 /// starts nothing. `None` where the program is missing.
 fn verified(name: &str, socket: impl Fn(String) -> String) -> Option<String> {
     let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let _ = fs::remove_dir_all(&at);
     fs::create_dir_all(&at).unwrap();
-    fs::write(at.join("zcage-recover.service"), RECOVER).unwrap();
-    let mut files = vec![at.join("zcage-recover.service")];
+    let mut files = Vec::new();
     let packaged = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/units");
     for entry in fs::read_dir(packaged).unwrap() {
         let entry = entry.unwrap();

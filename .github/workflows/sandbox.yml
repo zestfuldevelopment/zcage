@@ -224,11 +224,25 @@ jobs:
             "$GITHUB_ACTIONS" "$RUNNER_ENVIRONMENT" > "$WORK/socket-tests.conf"
           sudo install -D -m 0644 "$WORK/socket-tests.conf" \
             /etc/systemd/system/zcage-audit-launcher.socket.d/tests.conf
+          # The recovery runs with each start of the collector. It has a file for its
+          # messages, and counts.
+          sudo install -d -m 0755 /run/zcage-tests
+          sudo install -m 0644 packaging/units/zcage.slice packaging/units/zcage-recover.service \
+            /etc/systemd/system/
+          { cat crates/zcage-sandbox-tests/units/recover-tests.conf
+            echo "Environment=GITHUB_ACTIONS=$GITHUB_ACTIONS RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT"
+          } > "$WORK/recover-tests.conf"
+          sudo install -D -m 0644 "$WORK/recover-tests.conf" \
+            /etc/systemd/system/zcage-recover.service.d/tests.conf
+          # What an installation writes. Without it, nothing starts.
+          sudo install -d -m 0755 /etc/zcage
+          printf '{"format": 1, "audit_bytes": 4294967296, "launches": 64}\n' > "$WORK/limits.json"
+          sudo install -m 0644 "$WORK/limits.json" /etc/zcage/limits.json
           sudo systemctl daemon-reload
-          sudo systemctl start zcage-audit.service
+          sudo systemctl start zcage-audit.service zcage-recover.service
 
       # The real units, with two additions for the tests: what the helper's guard asks
-      # for, and files for its messages and its exit status. The recovery is a stand-in.
+      # for, and files for its messages and its exit status.
       # Two ordinary users come with them: one is a member of the group, one is not.
       - name: Install the helper's units and start its sockets
         run: |
@@ -247,9 +261,8 @@ jobs:
           { cat "$tests/helper-tests.conf"; echo "$guard"; } > "$WORK/service-tests.conf"
           cd /etc/systemd/system
           units="$GITHUB_WORKSPACE/packaging/units"
-          sudo install -m 0644 "$units/zcage.slice" "$units/zcage-sockets.service" \
-            "$units/zcage-helper@.socket" "$units/zcage-helper@.service" \
-            "$GITHUB_WORKSPACE/$tests/zcage-recover.service" .
+          sudo install -m 0644 "$units/zcage-sockets.service" \
+            "$units/zcage-helper@.socket" "$units/zcage-helper@.service" .
           sudo install -D -m 0644 "$WORK/service-tests.conf" zcage-helper@.service.d/tests.conf
           printf '[Service]\n%s\n' "$guard" > "$WORK/sockets-tests.conf"
           sudo install -D -m 0644 "$WORK/sockets-tests.conf" zcage-sockets.service.d/tests.conf
@@ -342,7 +355,7 @@ jobs:
           sudo systemctl stop zcage-sockets.service 'zcage-helper@*.service' || failed=1
           test -z "$(ls -A /run/zcage/helper)" || failed=1
           sudo rm -r zcage-sockets.service zcage-sockets.service.d zcage-helper@.socket \
-            zcage-helper@.service zcage-helper@.service.d zcage-recover.service zcage.slice || failed=1
+            zcage-helper@.service zcage-helper@.service.d || failed=1
           sudo rm -rf /run/systemd/system/zcage-helper@.service.d || failed=1
           sudo systemctl daemon-reload || failed=1
           exit "$failed"
@@ -360,7 +373,10 @@ jobs:
           sudo systemctl stop zcage-audit.service || failed=1
           sudo rm /etc/systemd/system/zcage-audit.service \
             /etc/systemd/system/zcage-audit-helper.socket \
-            /etc/systemd/system/zcage-audit-launcher.socket || failed=1
+            /etc/systemd/system/zcage-audit-launcher.socket \
+            /etc/systemd/system/zcage-recover.service /etc/systemd/system/zcage.slice || failed=1
+          sudo cp /run/zcage-tests/recovery.log "$RUNNER_TEMP/evidence/" || failed=1
+          sudo rm -rf /etc/systemd/system/zcage-recover.service.d || failed=1
           sudo rm -rf /etc/systemd/system/zcage-audit-launcher.socket.d || failed=1
           sudo systemctl daemon-reload || failed=1
           exit "$failed"

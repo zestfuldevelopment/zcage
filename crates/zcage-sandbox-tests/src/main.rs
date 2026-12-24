@@ -23,6 +23,7 @@ mod network;
 #[cfg(target_os = "linux")]
 mod peers;
 #[cfg(target_os = "linux")]
+mod settling;
 mod several;
 #[cfg(target_os = "linux")]
 mod statuses;

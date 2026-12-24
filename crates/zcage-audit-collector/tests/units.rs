@@ -51,6 +51,8 @@ fn the_service_stays_down_once_it_has_ended_and_needs_both_sockets() {
             ("Unit", "Description", "zcage audit collector"),
             ("Unit", "Requires", SOCKETS),
             ("Unit", "After", SOCKETS),
+            // What waited for it is sent at each of its starts.
+            ("Unit", "Wants", "zcage-recover.service"),
             ("Service", "User", "zcage-audit"),
             ("Service", "Group", "zcage-audit"),
             ("Service", "Slice", "zcage.slice"),

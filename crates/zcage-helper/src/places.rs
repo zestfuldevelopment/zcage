@@ -11,7 +11,7 @@
 //! lock. The kernel frees the lock if a helper dies. **A slot goes only when nothing of its
 //! launch is left,** so a launch that cannot be ended goes on counting.
 //!
-//! **Not used yet.** The running helper still takes a number of its own.
+//! The IDs of a slot are still in a fixed range ([`TASKS`](zcage_protocol::members::TASKS)).
 
 use crate::facts::memory;
 use crate::launch_file::Name;

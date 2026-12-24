@@ -289,8 +289,8 @@ fn apart(one: &Side, other: &Side, host: &[String]) -> Outcome<String> {
 }
 
 /// The records of the helper's session that names a decision of `order`, and all others.
-/// Both launches write into one store at the same time.
-fn split(records: &[Value], order: &Launch) -> (Vec<Value>, Vec<Value>) {
+/// Several launches write into one store.
+pub fn split(records: &[Value], order: &Launch) -> (Vec<Value>, Vec<Value>) {
     let ours: Vec<String> = order.granted.iter().map(|g| uuid(g.event_id)).collect();
     let names = |record: &&Value| {
         let named = record["body"]["authorization_event_ids"]["value"].as_array();

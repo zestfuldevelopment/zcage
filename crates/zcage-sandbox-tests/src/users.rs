@@ -4,7 +4,7 @@
 //! The workflow makes two ordinary users: one is a member of the group, one is not.
 
 use crate::cases::All;
-use crate::machine::{Asked, GROUPS, INSTALLED, MEETING, Machine, Outcome, at, hosted};
+use crate::machine::{Asked, GROUPS, INSTALLED, MEETING, Machine, Outcome, RECOVERY, at, hosted};
 use crate::machine::{group, host, launchers_socket, snapshot, unit_ended, unit_logs, want};
 use crate::several::{Owner, STORE};
 use rustix::fs::lgetxattr;
@@ -137,17 +137,28 @@ impl All {
 
     /// After every other launch, because it is about all of them.
     pub fn units(&mut self) {
-        let recovered = at(
-            "the recovery",
-            fs::read_to_string(Path::new(MEETING).join("recovered")),
-        );
-        let recovered = recovered.and_then(|text| {
-            want(text == "ran\n", format!("{text:?}"))?;
-            Ok("once, when the sockets were started".to_owned())
-        });
-        self.case("unit.recovery-ran-once", recovered);
+        let recovered = self.recoveries();
+        self.case("unit.recovery-runs", recovered);
         let ends = self.ends();
         self.case("unit.gone-in-time", ends);
+    }
+
+    /// The workflow starts the collector once, and after it the sockets.
+    fn recoveries(&self) -> Outcome<String> {
+        let ran = fs::read_to_string(Path::new(MEETING).join("recovered"));
+        let ran = at("the recovery", ran)?.lines().count();
+        let asked = fs::read_to_string(self.machine.out.join("ran-as-root.txt"));
+        let asked = at("the commands", asked)?;
+        let starts = asked.lines().filter(|line| {
+            line.starts_with("systemctl start zcage-audit.service ") && line.contains(RECOVERY)
+        });
+        let starts = starts.count();
+        want(starts > 0, "no case started the collector")?;
+        want(ran == starts + 2, format!("{ran} times, {starts} starts"))?;
+        Ok(format!(
+            "{ran} times: at each of {} starts of the collector and once with the sockets",
+            starts + 1
+        ))
     }
 
     fn sockets_shown(&mut self) -> Outcome<String> {

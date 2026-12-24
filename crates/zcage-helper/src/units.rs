@@ -8,7 +8,7 @@
 //! log says so. So the tests compare sections as well.
 
 use crate::sockets::FOLDER;
-use zcage_protocol::time::{RUN, SOCKETS, STOP, WATCHDOG};
+use zcage_protocol::time::{RECOVERED, RUN, SOCKETS, STOP, WATCHDOG};
 
 /// The installed helper.
 pub const PROGRAM: &str = "/opt/zcage/zcage-helper";
@@ -20,9 +20,10 @@ const STARTS: u32 = 20;
 const STARTS_IN: u32 = 2;
 
 /// The name and the text of each file.
-pub fn all() -> [(&'static str, String); 4] {
+pub fn all() -> [(&'static str, String); 5] {
     [
         ("zcage.slice", slice()),
+        ("zcage-recover.service", recover()),
         ("zcage-sockets.service", sockets()),
         ("zcage-helper@.socket", socket()),
         ("zcage-helper@.service", service()),
@@ -35,6 +36,25 @@ fn slice() -> String {
 Description=Everything of zcage
 "
     .to_owned()
+}
+
+/// It stays "not running" after its end, so that each start of the collector runs it again.
+fn recover() -> String {
+    let limit = RECOVERED.as_secs();
+    format!(
+        "\
+[Unit]
+Description=Settles the launches of zcage that were interrupted
+# Only an order. Asking for the collector would start one that an administrator stopped.
+After=zcage-audit.service
+
+[Service]
+Type=oneshot
+ExecStart={PROGRAM} recover
+Slice=zcage.slice
+TimeoutStartSec={limit}
+"
+    )
 }
 
 fn sockets() -> String {

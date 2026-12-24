@@ -4,7 +4,8 @@
 //! **This runs as root and has only the test-only mode.** It never opens, reads
 //! or lists a copy. Everything it makes is noted in [`Task`] before it is used,
 //! so that [`Task::clean`] can remove it after any failure. If the helper itself
-//! dies, nothing is removed.
+//! dies, the unit's stop command goes on from the launch's file
+//! ([`settle`](crate::settle)).
 
 use crate::audit::{self, Audit, LAUNCHES, fresh_id, now};
 use crate::channel::Channel;
@@ -12,12 +13,15 @@ use crate::delivery::{Collector, NotSaid};
 use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
-use crate::launch_file::{Folder, LaunchFile};
+use crate::launch_file::{Folder, LaunchFile, Name};
 use crate::launch_state::{Opened, UnitGroup};
+use crate::machine::{Groups, Held, boot_id};
 use crate::own_view::{self, WORK};
+use crate::places::{self, Free, Places, SLOTS, Shares};
 use crate::preflight::{Facts, judge, may_go_on};
 use crate::question::{Answer, Question, Status};
 use crate::runsc::{Runsc, Streams};
+use crate::settle::BEFORE_A_LAUNCH;
 use crate::spec::{self, Ids, Place};
 use crate::unit_group::{Part, Unit};
 use crate::watchdog::Watchdog;
@@ -35,20 +39,22 @@ use std::time::{Duration, Instant};
 use zcage_artifacts::list::GVISOR;
 use zcage_protocol::message::audit::Outcome;
 use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
-use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, NOTE, QUESTION, READY, RECORD};
+use zcage_protocol::setting::Limits;
+use zcage_protocol::time::{
+    COPY, CREATE, DELETE, GONE, MESSAGE, NOTE, OTHERS, QUESTION, READY, RECORD,
+};
 
 /// Everything that root or the sandbox runs. Only root can change any of it.
 pub const INSTALLED: &str = "/opt/zcage";
 /// What exists only while a task runs.
 pub const RUNNING: &str = "/run/zcage";
-/// The first host user for tasks, and how many tasks may run at once.
+/// The first host user for tasks. Each slot has three.
 const FIRST_USER: u32 = 900_000;
-const TASKS: u32 = 10_000;
 
 // Neither the helper nor the collector listens to any of them.
 const _: () = {
     let all = zcage_protocol::members::TASKS;
-    assert!(*all.start() == FIRST_USER && *all.end() == FIRST_USER + 3 * TASKS - 1);
+    assert!(*all.start() == FIRST_USER && *all.end() >= FIRST_USER + 3 * SLOTS as u32 - 1);
 };
 
 /// Prints what the helper did. The caller of the helper sees it, never the
@@ -112,9 +118,12 @@ pub struct Trial {
 /// Everything that one launch made, noted before it is used.
 struct Task {
     id: String,
+    /// Whose launch it is.
+    name: Name,
     /// Holds the task's users for as long as it exists.
-    users: PathBuf,
     slot: u16,
+    /// Whether the slot was made.
+    taken: bool,
     ids: Ids,
     folder: PathBuf,
     /// The name of the helper's unit.
@@ -140,10 +149,12 @@ fn unrecorded(why: NotSaid) -> Reason {
 
 /// Serves one launcher and removes everything. `Err` means that something may be
 /// left on this machine, or that the collector does not have all the records.
+/// `members` is how many users share the machine's places.
 pub fn serve(
     mut channel: Channel,
     trial: Trial,
     unit: &Unit,
+    members: u32,
     watch: &mut Watchdog,
 ) -> io::Result<()> {
     let caller = channel.caller()?;
@@ -186,16 +197,32 @@ pub fn serve(
     if !may_go_on(found.answer()) {
         return channel.reply(Reply::NotReady(found), &[]);
     }
-    let mut task = match Task::prepare(unit) {
-        Ok(task) => task,
+    let name = Name {
+        user: caller,
+        request_id: launch.request_id,
+    };
+    // While the whole machine is still seen.
+    let mut held = match settle_others(name, watch) {
+        Ok(held) => held,
         Err(reason) => return refuse(&channel, reason),
+    };
+    let free = match find_place(&mut held.places, name, &launch, members) {
+        Ok(free) => free,
+        Err(reason) => return refuse(&channel, reason),
+    };
+    let mut task = match Task::prepare(unit, name, free.number()) {
+        Ok(task) => task,
+        Err(reason) => {
+            drop(free);
+            return refuse(&channel, reason);
+        }
     };
 
     task.trial = trial;
 
     let mut audit = None;
-    let result = task.run(&mut channel, &launch, caller, &mut audit, watch);
-    let mut left = task.clean(watch);
+    let result = task.run(&mut channel, &launch, free, &mut audit, watch);
+    let mut left = task.clean(&held.places, watch);
     let gone = !task.sandbox.exists();
     let result = match result {
         // Without this, a sandbox that is still there would count as ended.
@@ -252,6 +279,57 @@ fn reply_for(outcome: Outcome, left: Left) -> Reply {
     Reply::Ended(ending, left)
 }
 
+/// Settles a few launches of others whose helpers are gone. **It ends processes of theirs,**
+/// so it comes before anything of this launch exists. If it could not look at them all, or
+/// another zcage wrote one of them, nothing may start.
+fn settle_others(own: Name, watch: &mut Watchdog) -> Result<Held, Reason> {
+    let launches = Path::new(LAUNCHES);
+    audit::only_roots(launches)?;
+    let held = Groups::open()
+        .and_then(|groups| Held::open(groups, Path::new(RUNNING), launches))
+        .map_err(host("the launches of others"))?;
+    let until = Instant::now() + OTHERS;
+    let report = || {
+        // Every wait of one launch is shorter than the watchdog's time after this.
+        let _ = watch.until(Instant::now(), || Ok(Some(())));
+    };
+    let socket = Path::new(audit::SOCKET);
+    let done = held.recover(socket, Some(own), BEFORE_A_LAUNCH, until, report);
+    let (done, halted) = match done {
+        Ok(done) => (done, None),
+        Err(halted) => (halted.before, Some(halted.why)),
+    };
+    for line in done.log {
+        note("others", line);
+    }
+    for (name, end) in done.done {
+        note("settled", format!("{}: {end:?}", name.text()));
+    }
+    match halted {
+        None => Ok(held),
+        Some(why) => {
+            note("the launches of others", format!("{why:?}"));
+            Err(Reason::HostFailure)
+        }
+    }
+}
+
+/// A place for this launch among those of all members. It is not made yet.
+fn find_place<'a>(
+    places: &'a mut Places,
+    name: Name,
+    launch: &Launch,
+    members: u32,
+) -> Result<Free<'a>, Reason> {
+    let shares = Shares::read(Path::new(Limits::PATH), 0, Path::new("/proc"), members);
+    let shares = shares.map_err(|why| {
+        note("the limits", why);
+        Reason::SettingsUnusable
+    })?;
+    let needs = places::needs(&launch.limits, rustix::param::page_size() as u64);
+    places.find(name, needs, &shares, Instant::now() + MESSAGE)
+}
+
 /// The same launch, if its sandbox may still be there.
 fn unresolved(outcome: Outcome) -> Outcome {
     let (started, cancellation) = match outcome {
@@ -276,9 +354,8 @@ fn unresolved(outcome: Outcome) -> Outcome {
 }
 
 impl Task {
-    /// Names everything and takes the users. Nothing else exists yet, but for the
-    /// helper's own mounts.
-    fn prepare(unit: &Unit) -> Result<Task, Reason> {
+    /// Names everything. Nothing exists yet but the helper's own mounts.
+    fn prepare(unit: &Unit, name: Name, slot: u16) -> Result<Task, Reason> {
         // First, because its own view needs it as well and could not name the reason.
         mount::can_do_without_swap()?;
         own_view::enter(unit).map_err(|why| {
@@ -288,62 +365,45 @@ impl Task {
                 _ => Reason::HostFailure,
             }
         })?;
-        Task::named(unit).inspect_err(|_| {
+        Task::named(unit, name, slot).inspect_err(|_| {
             if let Err(e) = own_view::leave() {
                 note("unmount its own view", e);
             }
         })
     }
 
-    fn named(unit: &Unit) -> Result<Task, Reason> {
-        let running = Path::new(RUNNING);
-        for part in ["users", "work/state"] {
-            let made = DirBuilder::new()
-                .recursive(true)
-                .mode(0o755)
-                .create(running.join(part));
-            made.map_err(host("a folder"))?;
-        }
+    fn named(unit: &Unit, whose: Name, slot: u16) -> Result<Task, Reason> {
+        let states = Path::new(WORK).join("state");
+        let made = DirBuilder::new().mode(0o755).create(states);
+        made.map_err(host("a folder"))?;
         release::only_root_can_replace(Path::new(WORK))?;
         let name = unit.path().file_name().and_then(|name| name.to_str());
         let name = name.ok_or(Reason::ControlGroups)?.to_owned();
         let part = |part| Group::at(unit.seen_from_inside(part));
 
         let random = fresh_id().map_err(host("an ID"))?;
-        let id = format!("{random:032x}");
-        let first = u32::try_from(random % u128::from(TASKS)).unwrap_or(0);
-        for n in 0..TASKS {
-            let slot = (first + n) % TASKS;
-            let users = running.join("users").join(slot.to_string());
-            match fs::create_dir(&users) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(host("the task's users")(e)),
-                Ok(()) => {
-                    let user = FIRST_USER + 3 * slot;
-                    return Ok(Task {
-                        folder: Path::new(WORK).join("task"),
-                        users,
-                        slot: u16::try_from(slot).map_err(|_| Reason::HostFailure)?,
-                        ids: Ids {
-                            writer: user,
-                            files: user + 1,
-                            workload: user + 2,
-                        },
-                        unit: name,
-                        top: Group::at(group::ROOT.into()),
-                        helper: part(Part::Helper),
-                        setup: part(Part::Setup),
-                        writer: part(Part::Writer),
-                        sandbox: part(Part::Sandbox),
-                        id,
-                        mounted: false,
-                        created: false,
-                        trial: Trial::default(),
-                    });
-                }
-            }
-        }
-        Err(Reason::HostFailure)
+        let user = FIRST_USER + 3 * u32::from(slot);
+        Ok(Task {
+            id: format!("{random:032x}"),
+            name: whose,
+            slot,
+            taken: false,
+            ids: Ids {
+                writer: user,
+                files: user + 1,
+                workload: user + 2,
+            },
+            folder: Path::new(WORK).join("task"),
+            unit: name,
+            top: Group::at(group::ROOT.into()),
+            helper: part(Part::Helper),
+            setup: part(Part::Setup),
+            writer: part(Part::Writer),
+            sandbox: part(Part::Sandbox),
+            mounted: false,
+            created: false,
+            trial: Trial::default(),
+        })
     }
 
     fn copies(&self) -> PathBuf {
@@ -351,38 +411,25 @@ impl Task {
     }
 
     /// Makes the launch's file, with the unit that this launch runs in.
-    fn open_launch(&self, launch: &Launch, caller: u32) -> Result<LaunchFile, Reason> {
+    fn open_launch(&self) -> Result<LaunchFile, Reason> {
         let unavailable = |e| {
             note("the launch's file", e);
             Reason::AuditUnavailable
         };
-        let folder = Path::new(LAUNCHES);
-        if let Some(above) = folder.parent() {
-            // The collector's user has to get through here to its own folder.
-            let mut made = DirBuilder::new();
-            made.recursive(true).mode(0o755);
-            made.create(above).map_err(unavailable)?;
-        }
-        let mut made = DirBuilder::new();
-        made.recursive(true).mode(0o700);
-        made.create(folder).map_err(unavailable)?;
-        audit::only_roots(folder)?;
-        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(unavailable)?;
-        let boot_id = u128::from_str_radix(&boot.trim_end().replace('-', ""), 16);
         let group = self.top.path().metadata().map_err(unavailable)?;
         let opened = Opened {
-            user: caller,
-            request_id: launch.request_id,
+            user: self.name.user,
+            request_id: self.name.request_id,
             // The order does not name the caller's session yet.
             session: Label::new("unnamed").ok_or(Reason::HostFailure)?,
             slot: self.slot,
             group: UnitGroup {
                 unit: self.unit.clone(),
-                boot_id: boot_id.map_err(|e| unavailable(io::Error::other(e)))?,
+                boot_id: boot_id().map_err(unavailable)?,
                 inode: group.ino(),
             },
         };
-        let folder = Folder::open(folder).map_err(unavailable)?;
+        let folder = Folder::open(Path::new(LAUNCHES)).map_err(unavailable)?;
         folder.begin(opened).map_err(|why| {
             note("the launch's file", format!("{why:?}"));
             why.reason()
@@ -393,7 +440,7 @@ impl Task {
         &mut self,
         channel: &mut Channel,
         launch: &'a Launch,
-        caller: u32,
+        free: Free,
         audit: &mut Option<Audit<'a>>,
         watch: &mut Watchdog,
     ) -> Result<Outcome, Reason> {
@@ -404,12 +451,15 @@ impl Task {
         audit::only_roots(socket)
             .inspect_err(|_| note("refused", "the collector's socket is not there to use"))?;
         self.make_groups()?;
-        let file = self.open_launch(launch, caller)?;
+        // With the slot's number, so that whoever settles this knows it before it is taken.
+        let file = self.open_launch()?;
+        free.take().map_err(host("a slot"))?;
+        self.taken = true;
         let collector = Collector {
             socket,
             within: RECORD,
         };
-        let opened = Audit::new(collector, file, launch, caller, GVISOR);
+        let opened = Audit::new(collector, file, launch, self.name.user, GVISOR);
         let audit = audit.insert(opened.map_err(host("the records"))?);
         self.copy(channel, launch, watch)?;
 
@@ -814,7 +864,7 @@ impl Task {
 
     /// Step 14: ends and removes everything, in the opposite order. It goes on
     /// after a failure, and says at the end what is left.
-    fn clean(&self, watch: &mut Watchdog) -> Left {
+    fn clean(&self, places: &Places, watch: &mut Watchdog) -> Left {
         let mut left = Left::NOTHING;
         let mut did = |what: &'static str, part: Left, result: io::Result<()>| {
             if let Err(e) = result {
@@ -912,7 +962,13 @@ impl Task {
         if left != Left::NOTHING {
             return left.and(Left::USERS);
         }
-        if let Err(e) = fs::remove_dir(&self.users) {
+        // A slot that was never made has nothing to give back.
+        let given = if self.taken {
+            places.give_back(self.slot, self.name)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = given {
             note("give the users back", e);
             return Left::USERS;
         }
@@ -1109,15 +1165,29 @@ mod tests {
     #[test]
     fn what_stays_is_said_and_keeps_the_users() {
         let base = std::env::temp_dir().join(format!("zcage-clean-{}", std::process::id()));
-        let (folder, users) = (base.join("task"), base.join("users"));
-        fs::create_dir_all(&users).unwrap();
+        let (folder, slots) = (base.join("task"), base.join("ids"));
+        fs::create_dir_all(&slots).unwrap();
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("unexpected"), "").unwrap();
         let nowhere = || Group::at("/nonexistent/zcage".into());
+        let name = Name {
+            user: 1000,
+            request_id: 7,
+        };
+        let shares = Shares {
+            members: 1,
+            launches: 1,
+            memory: 1 << 30,
+            largest: 1 << 20,
+        };
+        let mut places = Places::open(&slots).unwrap();
+        let free = places.find(name, 1, &shares, Instant::now() + MESSAGE);
+        let slot = free.unwrap().take().unwrap();
         let task = Task {
             id: "a-test".to_owned(),
-            users: users.clone(),
-            slot: 0,
+            name,
+            slot,
+            taken: true,
             ids: Ids {
                 writer: 1,
                 files: 2,
@@ -1134,10 +1204,11 @@ mod tests {
             created: false,
             trial: Trial::default(),
         };
-        let left = task.clean(&mut Watchdog::unheard());
+        let left = task.clean(&places, &mut Watchdog::unheard());
         assert!(left.has(Left::FILES.and(Left::USERS)), "{left:?}");
         assert!(!left.has(Left::PROCESSES), "{left:?}");
-        assert!(users.exists(), "another task could get the users");
+        let there = fs::symlink_metadata(slots.join(slot.to_string()));
+        assert!(there.is_ok(), "another task could get the users");
         fs::remove_dir_all(&base).unwrap();
     }
 

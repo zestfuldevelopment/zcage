@@ -95,6 +95,17 @@ impl Unit {
     }
 }
 
+/// The unit that this process stops, from the text of `/proc/self/cgroup`. systemd runs the
+/// command for that in a group of its own below the unit's.
+pub fn stopped_by(text: &str, slice: &str) -> Option<String> {
+    let unit = text
+        .strip_prefix("0::")?
+        .strip_prefix(slice)?
+        .strip_prefix('/')?
+        .strip_suffix("/.control\n")?;
+    user_in(unit).map(|_| unit.to_owned())
+}
+
 /// The user in the name of an instance. `None`: no unit of the helper's has this name.
 pub(crate) fn user_in(unit: &str) -> Option<u32> {
     user_of(unit.strip_prefix(INSTANCE)?.strip_suffix(".service")?)
@@ -134,4 +145,33 @@ fn user_of(instance: &str) -> Option<u32> {
 /// Only as systemd writes it, so without a sign or a zero in front.
 pub(crate) fn number<T: FromStr + ToString>(text: &str) -> Option<T> {
     text.parse().ok().filter(|n: &T| n.to_string() == text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_stop_of_one_of_our_units_names_a_unit() {
+        let unit = "zcage-helper@7-42-1000.service";
+        let of = |text: &str| stopped_by(text, SLICE);
+        let text = format!("0::/zcage.slice/{unit}/.control\n");
+        assert_eq!(of(&text).as_deref(), Some(unit));
+        for (old, new) in [
+            ("/.control", ""),
+            ("/.control", "/helper"),
+            ("/.control", "/.control/x"),
+            ("/zcage.slice/", "/system.slice/"),
+            ("/zcage.slice/", "/zcage.slice/x/"),
+            ("/zcage.slice/", "/x/zcage.slice/"),
+            ("zcage-helper@7-42-1000", "zcage-audit"),
+            ("-1000", "-unknown"),
+            ("0::", "1:name=systemd:"),
+            ("\n", ""),
+            ("\n", "\n0::/\n"),
+        ] {
+            assert!(text.contains(old));
+            assert_eq!(of(&text.replacen(old, new, 1)), None, "{old} to {new}");
+        }
+    }
 }

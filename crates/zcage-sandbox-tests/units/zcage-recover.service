@@ -1,9 +1,0 @@
-# Stands in for the real one until ZCAG-71, for the sandbox tests only. It has the same
-# type, and it counts how often it ran.
-[Unit]
-Description=Stand-in for the recovery of zcage
-After=zcage-audit.service
-
-[Service]
-Type=oneshot
-ExecStart=/bin/sh -c 'echo ran >> /run/zcage-tests/recovered'

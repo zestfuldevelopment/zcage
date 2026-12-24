@@ -1,22 +1,24 @@
 //! What `zcage-helper` is, and nothing else: it serves the one connection that systemd gave
-//! it, or gives the members their sockets. The tests' own program is this with one change
+//! it, gives the members their sockets, or ends launches whose helpers are gone. The tests' own program is this with one change
 //! (SEC-NET-001, SEC-ISO-002).
 
 use crate::caller::{self, Accounts, COLLECTOR};
 use crate::channel::Channel;
 use crate::connection;
-use crate::task::{self, Trial};
-use crate::unit_group::{SLICE, Unit};
+use crate::machine::{Groups, Held, make_folders};
+use crate::settle::{End, Log};
+use crate::task::{self, RUNNING, Trial};
+use crate::unit_group::{SLICE, Unit, stopped_by};
 use crate::watchdog::Watchdog;
-use crate::{guard, sockets};
+use crate::{audit, guard, release, sockets};
 use rustix::fs::Mode;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Duration;
-use zcage_protocol::time::WATCHDOG;
+use std::time::{Duration, Instant};
+use zcage_protocol::time::{ANSWER, RECOVER, WATCHDOG};
 
 /// Where the collector listens for launchers.
 const COLLECTORS: &str = "/run/zcage/audit/launcher.sock";
@@ -61,6 +63,12 @@ fn run(
 
     let words: Option<Vec<String>> = arguments.map(|a| a.into_string().ok()).collect();
     let words = words.unwrap_or_else(|| vec![String::new()]);
+    // Before anything is read that these two can do without.
+    match &words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["settle"] => return settle(),
+        ["recover"] => return recover(),
+        _ => {}
+    }
     let users = fs::read_to_string("/etc/passwd")?;
     let groups = fs::read_to_string("/etc/group")?;
     let mut reserved = caller::numbers_of(COLLECTOR, &users);
@@ -92,6 +100,68 @@ fn run(
     serve(&open, &accounts, trial)
 }
 
+/// What is held for a word that has no launch of its own.
+fn held() -> io::Result<Held> {
+    let launches = Path::new(audit::LAUNCHES);
+    for folder in [Path::new(RUNNING), launches] {
+        let only_roots = release::only_root_can_replace(folder);
+        only_roots.map_err(|_| refused("others can change a folder of the launches"))?;
+    }
+    Held::open(Groups::open()?, Path::new(RUNNING), launches)
+}
+
+/// The stop command of a launch's unit. systemd runs it after every end of the helper, also
+/// a good one, and then there is nothing to do.
+fn settle() -> io::Result<()> {
+    let group = fs::read_to_string("/proc/self/cgroup")?;
+    let unit = stopped_by(&group, SLICE).ok_or_else(|| refused("no unit is being stopped"))?;
+    let mut log = Log::new();
+    let socket = Path::new(audit::SOCKET);
+    let done = held()?.settle_unit(socket, &unit, Instant::now() + ANSWER, &mut log);
+    for line in log {
+        eprintln!("helper: settle: {line}");
+    }
+    let Some((name, end)) = done? else {
+        eprintln!("helper: settle: nothing to do");
+        return Ok(());
+    };
+    eprintln!("helper: settle: {}: {end:?}", name.text());
+    match end {
+        End::Over | End::Records => Ok(()),
+        End::Running | End::Remains | End::Unusable | End::Version(_) => {
+            Err(refused("the launch is not settled"))
+        }
+    }
+}
+
+/// Settles all launches that a restart or a crash interrupted. **An error keeps every member
+/// from asking for a launch,** so it is one only if another zcage wrote a file, or if nobody
+/// could look. A launch that cannot be ended is named, and keeps its slot.
+fn recover() -> io::Result<()> {
+    make_folders(Path::new(RUNNING))?;
+    let held = held()?;
+    let until = Instant::now() + RECOVER;
+    let socket = Path::new(audit::SOCKET);
+    let done = held.recover(socket, None, usize::MAX, until, || ());
+    let (done, halted) = match done {
+        Ok(done) => (done, None),
+        Err(halted) => (halted.before, Some(halted.why)),
+    };
+    for line in done.log {
+        eprintln!("helper: recover: {line}");
+    }
+    for (name, end) in done.done {
+        eprintln!("helper: recover: {}: {end:?}", name.text());
+    }
+    for name in done.left {
+        eprintln!("helper: recover: {}: not looked at", name.text());
+    }
+    match halted {
+        None => Ok(()),
+        Some(why) => Err(refused(&format!("the launches: {why:?}"))),
+    }
+}
+
 /// Only fixed words and numbers get here, and nothing of the environment.
 fn systemctl(word: &str, units: &[String]) -> io::Result<()> {
     let mut command = Command::new("/usr/bin/systemctl");
@@ -121,7 +191,9 @@ fn serve(open: &[i32], accounts: &Accounts, trial: Trial) -> io::Result<()> {
         eprintln!("helper: refused: {why} for user {}", caller.user);
         return Ok(());
     }
-    task::serve(Channel::new(stream)?, trial, &unit, &mut watch)
+    let members = caller::members(accounts).map_err(|why| refused(why.name()))?;
+    let members = u32::try_from(members.users.len()).map_err(io::Error::other)?;
+    task::serve(Channel::new(stream)?, trial, &unit, members, &mut watch)
 }
 
 fn trial(arguments: &[String]) -> Option<Trial> {

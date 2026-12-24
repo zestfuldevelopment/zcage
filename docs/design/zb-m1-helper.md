@@ -164,7 +164,7 @@ If no slot is free, the launch is refused with `no_identity`. A user can also ha
 
 ## The launch's file
 
-**Built without root in P5-3a:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. [`delivery.rs`](../../crates/zcage-helper/src/delivery.rs) writes each message to it and sends it to the collector. Since P4d the test-only helper writes one for each launch ([`audit.rs`](../../crates/zcage-helper/src/audit.rs)). It settles only its own launch, and nothing settles another's yet. It has no unit, so `opened` names the task's own group and is written after the slot is taken and that group is made.
+**Built without root in P5-3a:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. [`delivery.rs`](../../crates/zcage-helper/src/delivery.rs) writes each message to it and sends it to the collector. Since P4d the test-only helper writes one for each launch ([`audit.rs`](../../crates/zcage-helper/src/audit.rs)). `opened` has the number of the slot and is written before the slot is made.
 
 `/var/lib/zcage/launches/<user>-<request ID>`, for root only. It starts with the version of its format. Each entry has its length and a SHA-256 and is synced before the step that it announces. A cut last entry is ignored, because its step was never taken. Everything else that is not as written is damage. Each sum also covers the one before. Otherwise a file without its `starting` entry would still read well, and would say that the task never ran.
 
@@ -191,7 +191,7 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 
 ### `settle`
 
-**Built without root in P5-3b (a), and not used yet:** [`settle.rs`](../../crates/zcage-helper/src/settle.rs) has all rules of `settle` and `recover`. What touches the machine is behind an interface: the boot ID, the control group, the slot and the collector. So far only a test fills it. In that test the helper dies after each entry of its file, and then `settle` dies at each of its own steps.
+**Built without root in P5-3b (a):** [`settle.rs`](../../crates/zcage-helper/src/settle.rs) has all rules of `settle` and `recover`. What touches the machine is behind an interface: the boot ID, the control group, the slot and the collector. In a test the helper dies after each entry of its file, and then `settle` dies at each of its own steps.
 
 1. Take the lock and read the file. An unknown version: change nothing, say so and fail.
 2. **Compare the boot ID and the inode number of the unit's group.** The counter in a unit's name starts again after a restart, so another launch can have the same name. If either differs, the old group is gone, and nothing is killed.
@@ -211,7 +211,7 @@ The unit's stop command knows no request ID. It finds the launch by the unit's n
 
 If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
 
-**Built without root in P5-3b (b), and not used yet:** [`machine.rs`](../../crates/zcage-helper/src/machine.rs) is the real side of that interface.
+**Built without root in P5-3b (b):** [`machine.rs`](../../crates/zcage-helper/src/machine.rs) is the real side of that interface. The words `settle` and `recover` use it, and so does the helper before its own launch. **None of that has run with real groups yet.**
 
 - It holds the root of the control groups open, and takes it only if it is the root of the whole machine. In any other view no unit of ours would be found, and each launch would be taken for one that is gone.
 - From there it opens the slice, the unit and each of the four groups one after the other, and follows no link. The inode number is read from the handle that is then used to end the group.
@@ -230,7 +230,8 @@ If a process survives, or the group cannot be looked at, the outcome is `unresol
 - The next launch begins after its own name in the order of the names and goes round. Otherwise four launches that cannot be settled would always take the four places.
 - A collector that did not answer once is not asked again for the other launches. Their records wait.
 - At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds.
-- A new launch settles 4 of others at most, and begins with none after 10 seconds. So one that cannot be ended costs each new launch 10 seconds, and all together 30 at most. **It has to report to the watchdog before each of them,** which comes with the units.
+- A new launch settles 4 of others at most, and begins with none after 10 seconds. So one that cannot be ended costs each new launch 10 seconds, and all together 30 at most. **It reports to the watchdog before each of them.** It does this while it still sees the whole machine, and before anything of its own launch exists. If a file has another version, or the folder cannot be read, the launch is refused with `host_failure`.
+- The boot unit also makes `/run/zcage/ids`, `stop` and `work`. If it fails, no member gets a socket. It does not fail because of one launch that cannot be ended: that one is named, and keeps its slot.
 
 ### It cannot touch what is not ours
 
@@ -409,8 +410,8 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | P5-2a | The connection, who may ask, the watchdog, the paths of the groups, and the text of the units. **Built, not used yet** | Nothing |
 | P5-2b | The helper in a unit: its use of P5-2a, a socket for each member, the collector's access list, mount namespace | Units, group, test users |
 | P5-3a | The launch's file, its lock, and what is still to do after a death. **Built, not used yet** | Nothing |
-| P5-3b (a) | The rules of `settle` and `recover`. **Built, not used yet** | Nothing |
-| P5-3b (b) | ID range and slots, `settle` in the unit, `zcage-recover.service` | `zcage-tasks` with its range |
+| P5-3b (a) | The rules of `settle` and `recover`. **Built** | Nothing |
+| P5-3b (b) | Slots, `settle` in the unit, `zcage-recover.service`. **Built, has not run as root.** The ID range is still to come | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
 | P5-5a | Used IDs, `list`, `stop` and `ended`: messages, answers and the mark. **Built, not used yet** | Nothing |
 | P5-5b | Their use in the helper and in `settle`, two sessions | Nothing new |
@@ -437,7 +438,7 @@ The plan's text changes with the part that each of these belongs to.
 - `useradd` with a set count of IDs.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
-- The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it, with a stand-in for `zcage-recover.service`.
+- The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it.
 - The unit files as system units. With a user's systemd they were tried with a stand-in for the helper that starts one `sleep`: a clean end, a kill, a helper that hangs, and two connections at once. For that, the group of the socket and `sysinit.target` were taken out, `zcage-recover.service` only counted how often it ran, and the watchdog's time was 2 seconds.
 - The numbers in the table of planned limits.
 

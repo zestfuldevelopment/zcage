@@ -50,10 +50,13 @@ const MEMORY: &str = "/dev/shm";
 pub const STORE: &str = "/var/lib/zcage/audit";
 /// Every command to systemd about the collector names its units in full.
 const COLLECTOR: &str = "zcage-audit.service";
+pub const RECOVERY: &str = "zcage-recover.service";
 const SOCKETS: [&str; 2] = ["zcage-audit-helper.socket", "zcage-audit-launcher.socket"];
 /// The length of a segment's header, before its first record.
 const SEGMENT_HEADER: u64 = 92;
 const PATIENCE: Duration = Duration::from_secs(90);
+/// As in `units/helper-tests.conf`.
+const ENDED: &str = "/bin/sh -c 'echo \"$$EXIT_CODE $$EXIT_STATUS\" > /run/zcage-tests/ended/%i'";
 static CONNECTS: Mutex<()> = Mutex::new(());
 
 pub const LIMITS: Limits = Limits {
@@ -85,8 +88,10 @@ pub struct Machine {
     /// Starts the tests' own helper, and not the installed one.
     pub instead: Option<Instead>,
     count: u32,
-    /// What the unit starts now, and with which variables.
-    starts: (String, Vec<String>),
+    /// Leaves what a helper that dies has left, as if the stop command had died too.
+    pub unsettled: bool,
+    /// The change of the unit that is installed now. Empty: none.
+    changed: String,
 }
 
 /// A place in the collector's store.
@@ -168,7 +173,8 @@ impl Machine {
             trial: Vec::new(),
             instead: None,
             count: 0,
-            starts: installed(),
+            unsettled: false,
+            changed: String::new(),
         };
         machine.root(["install", "-d", "-m", "0755", MEETING])?;
         Ok(machine)
@@ -182,7 +188,8 @@ impl Machine {
             trial: Vec::new(),
             instead: None,
             count: 0,
-            starts: installed(),
+            unsettled: false,
+            changed: String::new(),
         }
     }
 
@@ -191,7 +198,7 @@ impl Machine {
     /// neither of the two may change it for the other.
     pub fn two(&mut self) -> Outcome<[Machine; 2]> {
         self.count += 1;
-        self.start_with(HELPER, &[])?;
+        self.change_unit(String::new())?;
         Ok([1000, 2000].map(|from| Machine {
             count: self.count + from,
             ..self.another()
@@ -265,12 +272,15 @@ impl Machine {
         Ok(records)
     }
 
-    /// `start` or `stop` of the collector. Starting it starts its sockets. They
-    /// are named when it is stopped, so that they are gone when this returns.
+    /// `start` or `stop` of the collector. Starting it starts its sockets and the
+    /// recovery. They are named, so that the sockets are gone, or the recovery has ended,
+    /// when this returns.
     pub fn collector(&self, word: &str) -> Outcome<()> {
         let mut words = vec!["systemctl", word, COLLECTOR];
         if word == "stop" {
             words.extend(SOCKETS);
+        } else {
+            words.push(RECOVERY);
         }
         self.root(words).map(drop)
     }
@@ -288,35 +298,23 @@ impl Machine {
         Ok((done.status.code(), said))
     }
 
-    /// Has every later launch start `words` in its unit, with these variables more. The unit
-    /// itself comes from the workflow, and without it this does nothing.
-    fn start_with(&mut self, words: &str, variables: &[String]) -> Outcome<()> {
-        let wanted = (words.to_owned(), variables.to_vec());
-        if wanted == self.starts {
+    /// Changes the unit of every later launch. The unit itself comes from the workflow, and
+    /// without it this does nothing.
+    fn change_unit(&mut self, text: String) -> Outcome<()> {
+        if text == self.changed {
             return Ok(());
         }
-        // Anything else could mean something to systemd.
-        let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
-        want(
-            variables.iter().all(|v| v.chars().all(plain)),
-            "a variable that is not plain",
-        )?;
         let place = format!("/run/systemd/system/{INSTANCE}.service.d/trial.conf");
-        if wanted == installed() {
+        if text.is_empty() {
             self.root(["rm", &place])?;
         } else {
             let file = self.out.join("trial.conf");
-            let more: String = variables
-                .iter()
-                .map(|v| format!("Environment={v}\n"))
-                .collect();
-            let text = format!("[Service]\nExecStart=\nExecStart={words}\n{more}");
-            at("a unit's change", fs::write(&file, text))?;
+            at("a unit's change", fs::write(&file, &text))?;
             let words = ["install", "-D", "-m", "0644"].map(OsStr::new);
             self.root(words.into_iter().chain([file.as_ref(), place.as_ref()]))?;
         }
         self.root(["systemctl", "daemon-reload"])?;
-        self.starts = wanted;
+        self.changed = text;
         Ok(())
     }
 
@@ -333,8 +331,8 @@ impl Machine {
             words.push(HELPER);
             words.extend(&self.trial);
         }
-        let (words, variables) = (words.join(" "), variables.to_vec());
-        self.start_with(&words, &variables)?;
+        let change = change(&words.join(" "), variables, self.unsettled)?;
+        self.change_unit(change)?;
         // The helper has said nothing yet.
         let mark = self.mark()?;
         let own = rustix::process::getuid().as_raw();
@@ -450,7 +448,7 @@ impl Machine {
         let (log, status, records) = helper.finish()?;
         want(output_whole, "the output was not read to its end")?;
         // `All::after` looks for itself.
-        let expected = left == Some(asked.left);
+        let expected = left == asked.left;
         want(
             expected,
             format!("{end:?}, and it was told {left:?} is left"),
@@ -590,8 +588,8 @@ pub struct Asked<'a> {
     pub limits: Limits,
     /// Goes in front of the helper's own command.
     pub before: &'a [&'a str],
-    /// What the launcher is to be told is left.
-    pub left: Left,
+    /// What the launcher is to be told is left. `None`: nobody tells it.
+    pub left: Option<Left>,
     /// Asks this store for this, and not for `folder`.
     pub several: Option<(&'a Store, zcage_authorize::Asked<'a>)>,
     pub change: fn(&mut Launch),
@@ -606,7 +604,7 @@ impl<'a> Asked<'a> {
             command,
             limits: LIMITS,
             before: &[],
-            left: Left::NOTHING,
+            left: Some(Left::NOTHING),
             several: None,
             change: |_| (),
             meanwhile: &|| Ok(()),
@@ -764,9 +762,28 @@ pub fn unit_ended(name: &str) -> Outcome<(String, String)> {
     }
 }
 
-/// What the unit starts when no test has changed it.
-fn installed() -> (String, Vec<String>) {
-    (HELPER.to_owned(), Vec::new())
+/// The change of the unit that starts `words` with these variables more, and settles nothing
+/// if `unsettled`. Empty for the unit as it is installed.
+fn change(words: &str, variables: &[String], unsettled: bool) -> Outcome<String> {
+    // Anything else could mean something to systemd.
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
+    want(
+        variables.iter().all(|v| v.chars().all(plain)),
+        "a variable that is not plain",
+    )?;
+    let mut text = String::new();
+    if words != HELPER {
+        text += &format!("ExecStart=\nExecStart={words}\n");
+    }
+    text.extend(variables.iter().map(|v| format!("Environment={v}\n")));
+    if unsettled {
+        // The test's own line for how the helper ended stays.
+        text += &format!("ExecStopPost=\nExecStopPost={ENDED}\n");
+    }
+    Ok(match text.is_empty() {
+        true => text,
+        false => format!("[Service]\n{text}"),
+    })
 }
 
 /// Where the collector listens for launchers.
@@ -1020,5 +1037,22 @@ mod tests {
         assert_eq!(frames(rest).unwrap(), [record]);
         assert!(frames(&rest[..rest.len() - 1]).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_of_the_unit_has_only_what_differs() {
+        assert_eq!(change(HELPER, &[], false).unwrap(), "");
+        let variables = ["ZCAGE_TEST_X=a-1".to_owned()];
+        assert_eq!(
+            change("/x y", &variables, false).unwrap(),
+            "[Service]\nExecStart=\nExecStart=/x y\nEnvironment=ZCAGE_TEST_X=a-1\n"
+        );
+        assert!(change(HELPER, &["X=a b".to_owned()], false).is_err());
+        // Without the stop command, all of the tests' own file but its last line is there.
+        let text = change(HELPER, &[], true).unwrap();
+        let ours = include_str!("../units/helper-tests.conf");
+        let (kept, last) = ours.trim_end().rsplit_once('\n').unwrap();
+        assert_eq!(last, format!("ExecStopPost={HELPER} settle"));
+        assert!(kept.ends_with(text.strip_prefix("[Service]\n").unwrap().trim_end()));
     }
 }

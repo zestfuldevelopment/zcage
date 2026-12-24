@@ -7,19 +7,23 @@
 //! An error is never taken for "nothing is there". Otherwise a launch whose processes still
 //! run would be called over, and its user IDs would go to another.
 //!
-//! **Not used yet.** So far only made-up folders have taken the place of the kernel's.
+//! **It has to run where the whole machine is seen:** before the helper has its own view, or
+//! in a program without one.
 
 use crate::delivery::{Collector, NotSaid};
 use crate::group::ROOT;
-use crate::launch_file::{Disk, LaunchFile, Name};
+use crate::launch_file::{Disk, Folder, LaunchFile, Name};
+use crate::launch_state::UnitGroup;
 use crate::places::Places;
-use crate::settle::Host;
+use crate::settle::{End, Halted, Host, Log, Recovered, Settler};
+use crate::stops::Stops;
 use crate::unit_group::{Part, SLICE, user_in};
 use rustix::fs::{CWD, Dir, Mode, OFlags, fstat, fstatfs, openat, statat};
 use rustix::io::Errno;
-use std::fs::{self, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -59,6 +63,96 @@ impl Groups {
             Ok(_) => Err(io::Error::other("not the root of all control groups")),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+/// The slots, below the folder of what exists only until a restart.
+const SLOTS: &str = "ids";
+/// The marks of a stop.
+const STOPS: &str = "stop";
+/// Each launch mounts its files over this one.
+const WORK: &str = "work";
+
+/// Makes the folders that a restart has taken away. One that is there stays as it is.
+pub fn make_folders(running: &Path) -> io::Result<()> {
+    for name in [SLOTS, STOPS, WORK] {
+        match DirBuilder::new().mode(0o700).create(running.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
+/// Everything that belongs to the launches of all, held open.
+#[derive(Debug)]
+pub struct Held {
+    groups: Groups,
+    pub places: Places,
+    launches: Folder,
+    stops: Stops,
+}
+
+impl Held {
+    /// `running` has what [`make_folders`] made.
+    pub fn open(groups: Groups, running: &Path, launches: &Path) -> io::Result<Held> {
+        Ok(Held {
+            groups,
+            places: Places::open(&running.join(SLOTS))?,
+            launches: Folder::open(launches)?,
+            stops: Stops::open(&running.join(STOPS))?,
+        })
+    }
+
+    fn with<T>(&self, socket: &Path, work: impl FnOnce(&Settler<Machine>) -> T) -> T {
+        let collector = Collector {
+            socket,
+            within: Duration::ZERO,
+        };
+        work(&Settler {
+            launches: &self.launches,
+            stops: &self.stops,
+            host: &Machine {
+                groups: &self.groups,
+                places: &self.places,
+                collector,
+            },
+        })
+    }
+
+    /// As [`Settler::recover`]. `socket` is the collector's.
+    pub fn recover(
+        &self,
+        socket: &Path,
+        from: Option<Name>,
+        most: usize,
+        until: Instant,
+        before: impl FnMut(),
+    ) -> Result<Recovered, Box<Halted>> {
+        self.with(socket, |settler| settler.recover(from, most, until, before))
+    }
+
+    /// Settles the launch of the unit that this process stops, and finds it until `until`.
+    /// `Ok(None)`: the unit has none that is not over.
+    pub fn settle_unit(
+        &self,
+        socket: &Path,
+        unit: &str,
+        until: Instant,
+        log: &mut Log,
+    ) -> io::Result<Option<(Name, End)>> {
+        let user = user_in(unit).ok_or_else(|| io::Error::other("no unit of the helper's"))?;
+        self.with(socket, |settler| {
+            let group = settler.host.group(unit)?;
+            let (_, inode) = group.ok_or_else(|| io::Error::other("the unit has no group"))?;
+            let group = UnitGroup {
+                unit: unit.to_owned(),
+                boot_id: boot_id()?,
+                inode,
+            };
+            let name = settler.launch_of(user, &group, until)?;
+            Ok(name.map(|name| (name, settler.settle(name, log))))
+        })
     }
 }
 
@@ -732,5 +826,102 @@ mod tests {
             fstat(&groups.0).unwrap().st_ino,
             fs::metadata(ROOT).unwrap().ino()
         );
+    }
+
+    impl Made {
+        /// Its folder is also that of `/run/zcage`, with the slots under their real name.
+        fn all(&self) -> Held {
+            make_folders(&self.at).unwrap();
+            let root = openat(CWD, self.at.join("groups"), folder(), Mode::empty()).unwrap();
+            Held::open(Groups(root), &self.at, &self.at.join("launches")).unwrap()
+        }
+
+        /// A launch whose helper has died right after it had its slot.
+        fn launch(&self, held: &mut Held, user: u32, id: u128, unit: &str) -> Name {
+            group(&self.unit(unit).join("sandbox"), &[]);
+            let name = Name {
+                user,
+                request_id: id,
+            };
+            let mut opened = opened(id, boot_id().unwrap(), 0);
+            opened.user = user;
+            opened.group.unit = unit.to_owned();
+            opened.group.inode = fs::metadata(self.unit(unit)).unwrap().ino();
+            let shares = crate::places::Shares {
+                members: 1,
+                launches: 16,
+                memory: 1 << 40,
+                largest: 1 << 30,
+            };
+            let free = held.places.find(name, 1, &shares, Instant::now() + LONG);
+            let free = free.unwrap();
+            opened.slot = free.number();
+            drop(held.launches.begin(opened).unwrap());
+            free.take().unwrap();
+            name
+        }
+
+        fn slots(&self) -> usize {
+            fs::read_dir(self.at.join(SLOTS)).unwrap().count()
+        }
+    }
+
+    #[test]
+    fn a_stop_settles_the_launch_of_its_own_unit_only() {
+        let made = Made::new("stop");
+        let mut held = made.all();
+        let nobody = Path::new("/nonexistent");
+        let mut log = Log::new();
+        // The same user has two, and another user one.
+        const THIRD: &str = "zcage-helper@9-4244-1001.service";
+        let ours = made.launch(&mut held, 1000, 5, UNIT);
+        made.launch(&mut held, 1000, 6, OTHER);
+        made.launch(&mut held, 1001, 5, THIRD);
+        assert_eq!(made.slots(), 3);
+        let mut settle = |unit: &str| {
+            let until = Instant::now() + LONG;
+            held.settle_unit(nobody, unit, until, &mut log)
+        };
+        assert_eq!(settle(UNIT).unwrap(), Some((ours, End::Over)));
+        assert_eq!(made.slots(), 2);
+        // systemd also runs it after a helper that has done everything itself.
+        assert_eq!(settle(UNIT).unwrap(), None);
+        assert_eq!(made.slots(), 2);
+        // The unit that it stops always has a group, so without one nothing is sure.
+        assert!(settle("zcage-helper@1-1-1000.service").is_err());
+        assert!(settle("zcage-audit.service").is_err());
+        assert_eq!(made.slots(), 2);
+        assert_eq!(log, Log::new());
+    }
+
+    #[test]
+    fn a_recovery_settles_all_and_is_told_before_each() {
+        let made = Made::new("recover");
+        let mut held = made.all();
+        let names = [1, 2, 3].map(|id| made.launch(&mut held, 1000, id, UNIT));
+        let until = Instant::now() + LONG;
+        let mut told = 0;
+        let some = held.recover(Path::new("/nonexistent"), None, 2, until, || told += 1);
+        let some = some.unwrap();
+        assert_eq!(some.done, [(names[0], End::Over), (names[1], End::Over)]);
+        assert_eq!((some.left, told, made.slots()), (vec![names[2]], 2, 1));
+        // Twice is as good as once, and the folders stay as they are.
+        make_folders(&made.at).unwrap();
+        for wanted in [&names[2..], &[]] {
+            let rest = held.recover(Path::new("/nonexistent"), None, 9, until, || ());
+            let rest = rest.unwrap().done;
+            assert_eq!(rest.iter().map(|d| d.0).collect::<Vec<_>>(), wanted);
+            assert_eq!(made.slots(), 0);
+        }
+    }
+
+    #[test]
+    fn the_folders_are_made_for_root_only() {
+        let made = Made::new("folders");
+        fs::remove_dir(made.at.join("stop")).unwrap();
+        make_folders(&made.at).unwrap();
+        let mode = |name: &str| fs::metadata(made.at.join(name)).unwrap().mode() & 0o777;
+        assert_eq!([SLOTS, STOPS, WORK].map(mode), [0o700; 3]);
+        assert!(make_folders(&made.at.join("nothing")).is_err());
     }
 }

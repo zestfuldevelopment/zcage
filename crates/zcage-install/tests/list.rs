@@ -194,6 +194,14 @@ fn it_agrees_with_the_units() {
                         place.clone(),
                     ));
                 }
+                // One for each member, in a folder whose content nobody can list before.
+                "ListenStream" if value.contains('%') => {
+                    let (folder, file) = value.rsplit_once('/').unwrap();
+                    assert_eq!(file, "%i.sock", "{name}");
+                    assert_eq!(kind_of(folder), Some(Kind::Data), "{name}");
+                    assert_eq!((of("SocketUser"), standing), (Some("%i"), false), "{name}");
+                    assert_eq!(of("SocketMode"), Some("0600"), "{name}");
+                }
                 "ListenStream" => {
                     let who = ["SocketUser", "SocketGroup", "SocketMode"]
                         .map(|k| of(k).unwrap().to_owned());
@@ -213,7 +221,7 @@ fn it_agrees_with_the_units() {
                     );
                 }
                 "User" | "Group" => assert!(ACCOUNTS.contains(value), "{name}: {value}"),
-                "SocketUser" => assert_eq!(*value, "root"),
+                "SocketUser" => assert!(*value == "root" || *value == "%i" && !standing),
                 "SocketGroup" => assert!(["root", MEMBERS].contains(value), "{name}: {value}"),
                 "Requires" | "Wants" | "After" | "BindsTo" | "Slice" | "Sockets" | "Service" => {
                     let ours = words.filter(|w| w.starts_with("zcage"));
@@ -242,9 +250,8 @@ fn it_agrees_with_the_units() {
         )
     });
     assert_eq!(set(found), sockets);
-    // It comes with ZCAG-71. Then it has to be on the list, and this line goes.
-    let not_yet: Vec<&String> = mentioned.difference(&names).collect();
-    assert_eq!(not_yet, ["zcage-recover.service"]);
+    let missing: Vec<&String> = mentioned.difference(&names).collect();
+    assert_eq!(missing, Vec::<&String>::new());
 }
 
 #[test]

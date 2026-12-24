@@ -163,8 +163,13 @@ user.stores-of-another      neither test user can write, replace or remove one o
 
 # The unit of each launch (SEC-ISO-005, SEC-RES-002)
 unit.own-mounts             the machine's mounts are the same before, during and after a launch, and no process has the helper's afterwards. Above the unit, only cpu, io, memory and pids are turned on besides what was on before
-unit.recovery-ran-once      a stand-in for the recovery ran when the sockets were started, and at no launch or change of the group
+unit.recovery-runs          `zcage-recover.service` ended well at each start of the collector and once with the sockets, and ran at no launch or change of the group
 unit.gone-in-time           after every clean end of a helper, systemd removes the unit and its groups within 10 seconds
+
+# A helper that is killed while its task runs (SEC-RES-002, SEC-AUD-005). A process that
+# survives the first kill is not tested yet.
+settle.helper-killed        the launcher is told that the launch is lost. The unit's stop command ends the rest, gives the slot back and records that the task was ended and how is not known
+settle.by-the-next-launch   the same with a stop command that does nothing: only the slot is left. The next launch settles it before its own, with the same record, and then runs
 
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc

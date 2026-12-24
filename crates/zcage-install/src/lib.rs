@@ -30,7 +30,8 @@ pub enum Kind {
     /// Where it leads is on the list too.
     Link(&'static str),
     Socket,
-    /// A standing unit belongs to the installation. Any other belongs to one launch.
+    /// A standing unit belongs to the installation. Any other belongs to one launch
+    /// or to one member.
     Unit {
         standing: bool,
     },
