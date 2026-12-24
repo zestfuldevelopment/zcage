@@ -71,6 +71,9 @@ pub fn run(wanted: &Wanted, load: &dyn Fn() -> Result<Store, Unusable>) -> Said 
             refused: why,
         }
     };
+    if let (Some(name), None) = (store.other_backend(), &found.refused) {
+        found.refused = Some((words::BACKEND_UNSUPPORTED, words::backend(name)));
+    }
     if !found.unsupported.is_empty() && found.refused.is_none() {
         let text = "this version of zcage cannot enforce the profile".to_owned();
         found.refused = Some(("profile_unsupported", text));

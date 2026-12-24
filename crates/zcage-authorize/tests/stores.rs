@@ -874,6 +874,36 @@ fn a_rule_for_another_profile_loads_and_gives_this_one_nothing() {
     assert!(authorize(&store, &["source"]).is_ok());
 }
 
+/// SEC-ISO-001: nothing takes the place of a backend that is not there.
+#[test]
+fn a_profile_with_another_backend_gets_no_order() {
+    let w = World::new("backend");
+    let named = |json: &str| {
+        let member = format!(r#""name":"builder","backend":{json},"#);
+        let changed = PROFILES.replacen(r#""name":"builder","#, &member, 1);
+        assert_ne!(changed, PROFILES);
+        w.put("profiles.json", changed.as_bytes());
+        w.load()
+    };
+    let store = named(r#""gvisor""#).unwrap();
+    assert_eq!(store.other_backend(), None);
+    assert!(authorize(&store, &["source"]).is_ok());
+    for other in ["runc", "none", "auto", "gVisor", "gvisor.", "kata"] {
+        let store = named(&format!("{other:?}")).unwrap();
+        assert_eq!(store.other_backend(), Some(other));
+        // It is the first thing that is said, also if no input could be granted.
+        for input in ["source", "nowhere"] {
+            let refusal = authorize(&store, &[input]).unwrap_err();
+            assert_eq!(refusal.why(), &Why::Backend(other.into()));
+            // The core was asked nothing.
+            assert!(refusal.decisions().is_empty());
+        }
+    }
+    for wrong in ["null", "1", "[]", r#""""#, r#""a b""#, r#"["gvisor"]"#] {
+        assert!(named(wrong).is_err(), "{wrong}");
+    }
+}
+
 /// ext4 gives a new folder the device and inode of the one that was just deleted.
 #[test]
 fn a_folder_that_was_made_again_is_not_the_chosen_one() {

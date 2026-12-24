@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_authorize::{Others, Profile, Resource, Store, authorize, authorize_as};
+use zcage_authorize::{BACKEND, Others, Profile, Resource, Store, authorize, authorize_as};
 use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
@@ -465,6 +465,7 @@ pub fn store(folder: &Path, allowed: bool, limits: Limits) -> Outcome<Store> {
         lifetime: Duration::from_secs(300),
         rights: RightSet::none().with(Right::Read),
         required: vec!["source".to_owned()],
+        backend: BACKEND.to_owned(),
         limits,
     };
     Ok(Store::fixture(policy.into_bytes(), profile, resources))

@@ -13,19 +13,23 @@
 //! A message is its length (4), then its kind (1) and its fields. Numbers are
 //! big-endian. A list or text is its length (2) and then its content.
 
+use needs::{Answer, Found};
 use std::io::{self, Read, Write};
 
 pub mod audit;
+pub mod needs;
 pub mod own;
 mod redact;
 
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
+/// The longest reply, with its length: [`Reply::NotReady`].
+pub const REPLY_MAX: usize = 4 + 1 + needs::LENGTH;
 /// The most arguments, the program's own name included.
 pub const ARGUMENTS_MAX: usize = 64;
 /// The most rules that one record may name: for one decision, and for all inputs of a
@@ -40,6 +44,7 @@ const SEND_INPUT: u8 = 3;
 const READY: u8 = 4;
 const ENDED: u8 = 5;
 const REFUSED: u8 = 6;
+const NOT_READY: u8 = 7;
 
 /// A name that the policy format and the audit schema both accept: 1 to 128 ASCII
 /// letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit. So it
@@ -174,6 +179,9 @@ pub enum Reply {
     Ended(Ending, Left),
     /// Nothing ran. Also what the clean-up left.
     Refused(Reason, Left),
+    /// The machine lacks something that a launch needs. Nothing was made. It names all
+    /// that is missing, and all that was not checked.
+    NotReady(Found),
 }
 
 /// What a launch left on the machine, as far as the helper could see.
@@ -330,6 +338,16 @@ reasons! {
     ReleaseTooOld = 23 "release_too_old",
     /// A file was made for the other CPU.
     ReleaseWrongCpu = 24 "release_wrong_cpu",
+    /// There is nothing at all where gVisor should be.
+    BackendMissing = 25 "backend_missing",
+    /// zcage was not tested on such a system.
+    NotEvaluated = 26 "not_evaluated",
+    /// There are no user or group IDs for the task.
+    NoIdentity = 27 "no_identity",
+    /// The kernel lacks a kind of namespace, or allows none of it.
+    Namespaces = 28 "namespaces",
+    /// The kernel has no filters for system calls.
+    CallFilter = 29 "call_filter",
 }
 
 /// Why no message was read.
@@ -394,6 +412,11 @@ fn decode_reply(body: &[u8]) -> Result<Reply, Unread> {
         REFUSED => {
             let reason = Reason::from_code(f.byte()?)?;
             Some(Reply::Refused(reason, Left::from_bits(f.byte()?)?))
+        }
+        NOT_READY => {
+            let found = Found::from_bytes(f.array()?)?;
+            // It is a refusal, so something has to stand in the way.
+            (found.answer() != Answer::Available).then_some(Reply::NotReady(found))
         }
         _ => None,
     })
@@ -566,8 +589,9 @@ pub fn encode_reply(reply: Reply) -> Vec<u8> {
             vec![ENDED, how, code, left.0]
         }
         Reply::Refused(reason, left) => vec![REFUSED, reason.code(), left.0],
+        Reply::NotReady(found) => [&[NOT_READY][..], &found.to_bytes()].concat(),
     };
-    // At most four bytes.
+    const { assert!(REPLY_MAX <= 255) };
     let mut message = vec![0, 0, 0, body.len() as u8];
     message.extend(body);
     message

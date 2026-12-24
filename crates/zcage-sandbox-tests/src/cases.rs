@@ -460,10 +460,13 @@ impl All {
     /// Launches and wants exactly this refusal, with nothing started.
     fn refused(&mut self, asked: &Asked, reason: Reason) -> Outcome<String> {
         let ran = self.launch(asked, || ())?;
-        want(
-            matches!(ran.end, End::Refused(r) if r == reason),
-            format!("{:?} and not {}", ran.end, reason.name()),
-        )?;
+        // Of the machine's conditions it has to be the only one that fails.
+        let same = match &ran.end {
+            End::Refused(r) => *r == reason,
+            End::NotReady(found) => found.failed().map(|(_, r)| r).eq([reason]),
+            _ => false,
+        };
+        want(same, format!("{:?} and not {}", ran.end, reason.name()))?;
         nothing_started(&ran.log, &ran.records)?;
         Ok(reason.name().to_owned())
     }

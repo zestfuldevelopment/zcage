@@ -2,7 +2,8 @@
 //! character.
 
 use zcage_authorize::{
-    Answer, Decided, Forbidden, INPUTS_MAX, RULES_MAX, Refusal, Source, StoreError, Unresolved, Why,
+    Answer, BACKEND, Decided, Forbidden, INPUTS_MAX, RULES_MAX, Refusal, Source, StoreError,
+    Unresolved, Why,
 };
 
 /// The file at fault, and what is wrong.
@@ -50,6 +51,7 @@ pub fn refusal(why: &Why) -> String {
             }
             text
         }
+        Why::Backend(name) => backend(name),
         Why::Profile => "the owner chose another profile".into(),
         Why::Zero(limit) => format!("the limit {limit} is 0"),
         Why::NoInput => "no input was asked for".into(),
@@ -76,6 +78,13 @@ pub fn refusal(why: &Why) -> String {
     }
 }
 
+/// Of a launch whose profile names a backend that there is not.
+pub const BACKEND_UNSUPPORTED: &str = "backend_unsupported";
+
+pub fn backend(name: &str) -> String {
+    format!("the profile names the backend {name:?}, and zcage has only {BACKEND:?}")
+}
+
 /// The same for a program.
 pub fn code(refusal: &Refusal) -> &'static str {
     why_code(refusal.why())
@@ -90,6 +99,7 @@ pub fn why_code(why: &Why) -> &'static str {
             _ => "input_forbidden",
         },
         Why::Store(_) => "store_refused",
+        Why::Backend(_) => BACKEND_UNSUPPORTED,
         Why::Profile => "other_profile",
         Why::Zero(_) => "limit_is_zero",
         Why::NoInput => "no_input",
