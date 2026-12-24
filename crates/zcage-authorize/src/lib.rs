@@ -5,10 +5,10 @@
 //! one, and `seal` holds the compile tests that show it.
 //!
 //! **The [`Store`] is the weak spot.** It says what the owner allows, so whoever
-//! makes one decides what an order may cover. The loader of the owner's files is
-//! not built. Until it is, the only way to make a store is `Store::fixture`,
-//! behind the `fixtures` feature. That feature is off by default, and a release
-//! build with it does not compile.
+//! makes one decides what an order may cover. [`Store::load`] reads it from the
+//! owner's folder and takes no place from its caller. The other ways to make one are
+//! for tests, behind the `fixtures` feature. That feature is off by default, and a
+//! release build with it does not compile.
 //!
 //! This crate is outside the proof. The README beside it says what it does not
 //! yet do.
@@ -18,16 +18,28 @@
 compile_error!("`fixtures` lets the caller choose the policy, so a release build must not have it");
 
 mod commit;
+mod formats;
 mod host;
+mod others;
+#[cfg(target_os = "linux")]
+mod place;
+#[cfg(all(test, target_os = "linux"))]
+mod place_tests;
 mod record;
 mod seal;
 #[cfg(all(test, target_os = "linux"))]
 mod time_tests;
+mod unusable;
 
 pub use commit::NotCommitted;
+pub use formats::{Messages, Settings, SomeLimits};
+pub use others::Others;
 pub use record::{Answer, Decided};
+pub use unusable::{Fault, Unusable};
 
 use std::collections::BTreeSet;
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zcage_policy::{
@@ -36,15 +48,81 @@ use zcage_policy::{
     SandboxId, State, SubjectId, Timestamp, decide,
 };
 use zcage_policy_loader::{Bindings, DuplicateName, LoadedPolicy, Origin, Rejection};
+use zcage_protocol::message::Limits;
 
 /// What the owner allows.
 pub struct Store {
     policy: Vec<u8>,
+    /// The one that the owner chose.
     profile: Profile,
+    /// The owner's other profiles. A policy may have rules for them.
+    others: Vec<Profile>,
     resources: Vec<Resource>,
+    settings: Settings,
+    /// zcage's own folders, which no input may touch.
+    #[cfg(target_os = "linux")]
+    own: place::Own,
 }
 
 impl Store {
+    /// The stores of the user who runs this program, from the one place where they
+    /// may lie. **Nobody can name another,** and no variable is read.
+    #[cfg(target_os = "linux")]
+    pub fn load() -> Result<Store, Unusable> {
+        let user = place::user()?;
+        let passwd = std::fs::read("/etc/passwd")
+            .map_err(|e| Unusable::new("/etc/passwd", Fault::Unreadable(e.kind())))?;
+        let passwd = String::from_utf8_lossy(&passwd);
+        Store::of(place::read(Path::new("/"), user, &passwd, |_| ())?, user)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn load() -> Result<Store, Unusable> {
+        Err(Unusable::new("", Fault::Unsupported))
+    }
+
+    /// The stores in a made-up machine whose `/` is `root`.
+    #[cfg(all(feature = "fixtures", target_os = "linux"))]
+    pub fn load_in(root: &Path, user: u32, passwd: &str) -> Result<Store, Unusable> {
+        Store::of(place::read(root, user, passwd, |_| ())?, user)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn of(found: place::Found, user: u32) -> Result<Store, Unusable> {
+        let [policy, resources, profiles, settings] = found.bytes;
+        let at = |n: usize| found.folder.join(place::FILES[n].0);
+        let there = |n: usize, bytes: Option<Vec<u8>>| {
+            bytes.ok_or_else(|| Unusable::new(at(n), Fault::Missing))
+        };
+        let policy = there(0, policy)?;
+        let resources =
+            formats::resources(&there(1, resources)?).map_err(|why| Unusable::new(at(1), why))?;
+        let (mut others, chosen) = formats::profiles(&there(2, profiles)?, user)
+            .map_err(|why| Unusable::new(at(2), why))?;
+        let settings = match settings {
+            Some(bytes) => formats::settings(&bytes).map_err(|why| Unusable::new(at(3), why))?,
+            None => Settings::default(),
+        };
+        Ok(Store {
+            policy,
+            profile: others.remove(chosen),
+            others,
+            resources,
+            settings,
+            own: found.own,
+        })
+    }
+
+    /// The most that a launch from this store may use.
+    pub fn limits(&self) -> Limits {
+        self.profile.limits
+    }
+
+    /// The owner's settings. Without a file they are all left out.
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
     /// The name of the profile that a launch from this store is for, for its
     /// record.
     pub fn profile(&self) -> &str {
@@ -57,7 +135,11 @@ impl Store {
         Store {
             policy,
             profile,
+            others: Vec::new(),
             resources,
+            settings: Settings::default(),
+            #[cfg(target_os = "linux")]
+            own: place::Own::none(),
         }
     }
 }
@@ -74,6 +156,8 @@ pub struct Profile {
     pub rights: RightSet,
     /// The resources a launch must have. Any other input may be left out.
     pub required: Vec<String>,
+    /// The most that a task may use. Others may only ask for less.
+    pub limits: Limits,
 }
 
 /// A directory the owner chose.
@@ -83,10 +167,13 @@ pub struct Resource {
     pub key: ResourceKey,
     /// Absolute, with no link anywhere on it.
     pub path: PathBuf,
-    /// The device and inode of the directory the owner chose. Another directory
-    /// at the same path is refused.
+    /// The device and inode of the directory the owner chose.
     pub device: u64,
     pub inode: u64,
+    /// When it was made, in seconds since 1970, or 0 if its filesystem does not say.
+    /// Another directory at the same path is refused by this, because it can have the
+    /// same device and inode.
+    pub created: u64,
 }
 
 /// Leave to start one workload over the directories in [`inputs`](Self::inputs).
@@ -155,6 +242,8 @@ pub struct Input {
     name: String,
     authority: Authority,
     directory: host::Directory,
+    #[cfg(target_os = "linux")]
+    others: Others,
 }
 
 impl Input {
@@ -177,6 +266,13 @@ impl Input {
     #[cfg(target_os = "linux")]
     pub fn directory(&self) -> std::os::fd::BorrowedFd<'_> {
         std::os::fd::AsFd::as_fd(&self.directory)
+    }
+
+    /// What must not be found below the directory. Whoever walks it must ask this
+    /// about each folder, and refuse the input if it is one.
+    #[cfg(target_os = "linux")]
+    pub fn others(&self) -> &Others {
+        &self.others
     }
 }
 
@@ -239,7 +335,7 @@ pub enum StoreError {
 }
 
 /// Why the host could not identify a resource (SEC-PLAT-004).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unresolved {
     /// The store has no resource by that name.
     NotNamed,
@@ -252,6 +348,10 @@ pub enum Unresolved {
     Unavailable,
     /// Another directory is at the path.
     Replaced,
+    /// It is one of zcage's own folders, lies in one or contains one.
+    OfZcage,
+    /// This other resource of the store lies in it, and could be read through it.
+    HoldsAnother(String),
 }
 
 /// Decides whether to launch over the resources called `inputs`, and if so
@@ -333,10 +433,7 @@ fn judge(
         let found = store.resources.iter().position(|r| r.name == name);
         let opened = match found {
             None => Err(Unresolved::NotNamed),
-            Some(at) => {
-                let r = &store.resources[at];
-                host::open(&r.path, r.device, r.inode)
-            }
+            Some(at) => resolve(store, at),
         };
         let resource = found.filter(|_| opened.is_ok()).map(|at| resources[at]);
         let parent = AuthorityId::new(id()?);
@@ -382,7 +479,7 @@ fn judge(
             recipient: request.recipient,
             grant_id: request.grant_id,
             resource,
-            unresolved: opened.as_ref().err().copied(),
+            unresolved: opened.as_ref().err().cloned(),
             requested: request.rights.0,
             requested_delegable: request.delegable.0,
             requested_expires_at: request.expires_at,
@@ -402,6 +499,8 @@ fn judge(
                 name: name.to_owned(),
                 authority,
                 directory,
+                #[cfg(target_os = "linux")]
+                others: Others::than(found.unwrap_or(usize::MAX), &store.resources),
             });
         }
     }
@@ -420,6 +519,36 @@ fn judge(
         return Err(Why::Expired(first_to_expire.name.clone()));
     }
     Ok((policy_revision, expires_at, granted))
+}
+
+/// Opens the resource at this place in the store, if the workload may have it at all.
+#[cfg(target_os = "linux")]
+fn resolve(store: &Store, at: usize) -> Result<host::Directory, Unresolved> {
+    let chosen = &store.resources[at];
+    let directory = host::open(&chosen.path, chosen.device, chosen.inode, chosen.created)?;
+    let up = place::way_up(&directory).map_err(|_| Unresolved::Unavailable)?;
+    if store.own.touches(&up) {
+        return Err(Unresolved::OfZcage);
+    }
+    // Whatever the policy says about the inner one. The core decides one resource at a
+    // time, so nobody could tell a wanted overlap from a forgotten one.
+    let others = store.resources.iter().enumerate().filter(|(n, _)| *n != at);
+    for (_, other) in others {
+        // By name, because it may be deleted, made again or not mounted now. And by
+        // where its path leads, because that can go through a link.
+        let inside = other.path.starts_with(&chosen.path)
+            || place::way_up_from(&other.path).is_some_and(|other| other.contains(&up[0]));
+        if inside {
+            return Err(Unresolved::HoldsAnother(other.name.clone()));
+        }
+    }
+    Ok(directory)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn resolve(store: &Store, at: usize) -> Result<host::Directory, Unresolved> {
+    let chosen = &store.resources[at];
+    host::open(&chosen.path, chosen.device, chosen.inode, chosen.created)
 }
 
 /// What can be refused before any policy is read.
@@ -441,9 +570,11 @@ fn check(profile: &Profile, inputs: &[&str]) -> Result<(), Why> {
 /// The names the policy may use, and the ID of each resource in store order.
 fn bind(store: &Store) -> Result<(Bindings, Vec<ResourceId>), StoreError> {
     let mut bindings = Bindings::new();
-    bindings
-        .bind_subject(&store.profile.name, store.profile.subject)
-        .map_err(StoreError::DuplicateName)?;
+    for profile in std::iter::once(&store.profile).chain(&store.others) {
+        bindings
+            .bind_subject(&profile.name, profile.subject)
+            .map_err(StoreError::DuplicateName)?;
+    }
     let mut keys = BTreeSet::new();
     let mut directories = BTreeSet::new();
     let mut ids = Vec::with_capacity(store.resources.len());

@@ -2,7 +2,7 @@
 
 Design for part P7 of the [ZB-M1 plan](zb-m1-plan.md): where the owner's policy, resources, profiles and settings lie, how they are read, and which value of a setting applies (SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-POL-001).
 
-**Nothing here is built.** Today only a test can make a [`Store`](../../crates/zcage-authorize/src/lib.rs). "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
+**The first part is built, and no program uses it yet:** [`Store::load`](../../crates/zcage-authorize/src/lib.rs) reads the four files. The settings, the repository file and the report are still a plan. "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
 
 ## Where they lie
 
@@ -28,7 +28,7 @@ One folder for each user: `.config/zcage` in the home folder that `/etc/passwd` 
 2. **Each file** is opened from that folder without following a link and without waiting. It must be a regular file with one name that belongs to the user, and nobody else may write to it.
 3. **The checks are made on the open file,** and the bytes come from the same one. If the name is swapped in between, the new file is never read.
 4. It reads at most one byte more than the limit: 256 KiB for the policy and the resources, 64 KiB for the other two.
-5. **After all four are read,** each name must still lead to the same file with the same size and times. Otherwise the launch is refused with `changed`, so a mix of old and new files is not used.
+5. **After all four are read,** while they are still open, each name must still lead to the same file with the same size and times. A `settings.json` that was not there must still be missing. Otherwise the launch is refused with `changed`, so a mix of old and new files is not used.
 6. The policy's digest is that of exactly the bytes that were read and parsed.
 
 Any failure refuses the launch and names the store, the rule and, if it helps, the command that repairs it. Only a missing `settings.json` in a folder that passed counts as "not there". One that cannot be opened is an error.
@@ -104,15 +104,21 @@ Everything except `format` may be left out. It has no `messages`, because that n
 
 A resource is refused if it is a folder of zcage's, lies in one, or contains one. This covers the user's `.config/zcage`, `/etc/zcage`, `/opt/zcage`, `/var/lib/zcage` and `/run/zcage`.
 
-The check uses open folders, not the text of paths. It goes up from the resource to `/`, and from each of zcage's folders too, and compares device and inode. The resource is refused if it is one of zcage's folders, if one of them is above it, or if it is above one of them. A bind mount shows the same two numbers, so another path to the same folder is found. The launcher also never crosses a mount point, so a store that is mounted somewhere inside a resource is not copied either. Each input is checked when it is opened for a launch, before the core is asked.
+The check uses open folders, not the text of paths. It goes up from the resource to `/`, and from each of zcage's folders too, and compares device and inode. The resource is refused if it is one of zcage's folders, if one of them is above it, or if it is above one of them. A bind mount shows the same two numbers, so another path to the same folder is found. The launcher also never crosses a mount point, so a store that is mounted somewhere inside a resource is not copied either. Each input is checked when it is opened for a launch, before the core is asked. Links to zcage's installed folders are followed for this, because it only matters where a folder really is. The folders above the link count too. A link that leads nowhere refuses the launch. One that is not there yet counts by the folders above it. So `/opt` is refused before zcage is installed too.
 
-So a home folder cannot be a resource. **Published limit:** a filesystem that shows the same files under other numbers, such as an overlay, FUSE or a second network mount, is not recognized. In ZB-M1 a workload could at most read the owner's files that way, because it only gets copies.
+So a home folder cannot be a resource. **Published limit:** a filesystem that shows the same files under other numbers, such as an overlay, FUSE or a second network mount, is not recognized. Neither is a second mount of a folder inside one of zcage's installed folders, which only root can make. In ZB-M1 a workload could at most read the owner's files that way, because it only gets copies.
+
+**The same way up is used for a second rule: an input that contains another resource of the store is refused.** Otherwise a folder that the policy denies could be read through the one around it. It is refused whatever the policy says about the inner one, because the core decides one resource at a time, and nobody could tell a wanted overlap from a forgotten one. The inner one can still be used by itself. The refusal names both. Three looks find it:
+
+- **By name:** its `directory` lies below the input's, compared part by part. So it also counts if it was deleted, made again or is not mounted now. For this, `directory` must be absolute, without `.` and `..`.
+- **By where its path leads,** if it can be opened. That finds one whose path goes through a link.
+- **During the walk:** if the launcher meets a folder with the device, inode and creation time of another resource, it stops. That finds one that was moved into the input. A copy of it is another folder and is not found.
 
 ## Where else device and inode are trusted
 
 | Place | Finding |
 | --- | --- |
-| The owner's resource, `host::open` in `zcage-authorize` | **Not enough.** Its comment says that another folder at the same path is refused, and that is wrong for one that was made again. `created` closes it |
+| The owner's resource, `host::open` in `zcage-authorize` | **They were not enough.** Another folder at the same path should be refused, and one that was made again was not. `created` closes it |
 | The unit's control group, in the launch's file | **Enough, together with the boot ID that is stored beside it.** The number has 64 bits: a counter, and above it a second one that goes up whenever the first starts again. So no two groups get the same one until the machine restarts (read, Linux 5.15, 6.8, 6.12 and 6.18, `__kernfs_new_node`). Twelve units started one after the other under one name had twelve rising numbers (seen, Linux 7.0) |
 | Files of an input while they are read, `inputs.rs` in `zcage-launcher` | **Enough.** It also compares size, mode, count of names and both times, and it waits until a later change would show in the change time. That time cannot be set back by the file's owner |
 | The open folder of an input, from the decision to the last copy | **Enough.** The folder stays open, and while it is open its number is not given to another one |

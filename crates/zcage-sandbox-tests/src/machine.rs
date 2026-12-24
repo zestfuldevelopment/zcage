@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_authorize::{Profile, Resource, Store, authorize};
+use zcage_authorize::{Others, Profile, Resource, Store, authorize};
 use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
@@ -186,7 +186,7 @@ impl Machine {
 
     /// An order for `folder` from a policy that allows reading it, changed by
     /// `change` afterwards. The core decided everything that `change` leaves.
-    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, File)> {
+    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, File, Others)> {
         let order = authorize(&store(asked.folder, true)?, &["source"])
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
@@ -200,7 +200,7 @@ impl Machine {
             return Err("not one input".to_owned());
         };
         let folder = at("the folder", input.directory().try_clone_to_owned())?;
-        Ok((asks, folder.into()))
+        Ok((asks, folder.into(), input.others().clone()))
     }
 
     /// One whole launch. `look` is called while the sandbox exists and nothing in
@@ -218,7 +218,7 @@ impl Machine {
         running: impl FnOnce() + Send,
     ) -> Outcome<Ran> {
         // First, because the helper waits only a short time for a greeting.
-        let (order, folder) = self.order(asked)?;
+        let (order, folder, others) = self.order(asked)?;
         let helper = self.helper(asked.before)?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let output = Output {
@@ -233,10 +233,18 @@ impl Machine {
             end,
             left,
             output_whole,
-        } = launch(stream, WAITS, order, folder.as_fd(), output, || {
-            look();
-            Ok(())
-        });
+        } = launch(
+            stream,
+            WAITS,
+            order,
+            folder.as_fd(),
+            &others,
+            output,
+            || {
+                look();
+                Ok(())
+            },
+        );
         let (log, status, records) = helper.finish()?;
         want(output_whole, "the output was not read to its end")?;
         // `All::after` looks for itself.
@@ -397,6 +405,7 @@ pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
         path: folder.to_owned(),
         device: facts.dev(),
         inode: facts.ino(),
+        created: made(&facts)?,
     }];
     let named = if allowed { "source" } else { "other" };
     if !allowed {
@@ -408,6 +417,7 @@ pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
             path: parent.to_owned(),
             device: facts.dev(),
             inode: facts.ino(),
+            created: made(&facts)?,
         });
     }
     let policy = format!(
@@ -419,8 +429,18 @@ pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
         lifetime: Duration::from_secs(300),
         rights: RightSet::none().with(Right::Read),
         required: vec!["source".to_owned()],
+        limits: LIMITS,
     };
     Ok(Store::fixture(policy.into_bytes(), profile, resources))
+}
+
+/// When a folder was made, in seconds, or 0 if its filesystem does not say.
+fn made(facts: &fs::Metadata) -> Outcome<u64> {
+    let Ok(made) = facts.created() else {
+        return Ok(0);
+    };
+    let since = at("a time", made.duration_since(std::time::UNIX_EPOCH))?;
+    Ok(since.as_secs())
 }
 
 /// A helper that has one connection.

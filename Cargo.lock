@@ -403,6 +403,7 @@ dependencies = [
  "zcage-authorize",
  "zcage-policy",
  "zcage-policy-loader",
+ "zcage-protocol",
 ]
 
 [[package]]

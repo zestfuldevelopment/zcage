@@ -42,6 +42,7 @@ fn order(test: &str, asked: &[&str]) -> LaunchOrder {
             path,
             device: facts.dev(),
             inode: facts.ino(),
+            created: made(&facts),
         });
     }
     let policy = format!(
@@ -54,6 +55,7 @@ fn order(test: &str, asked: &[&str]) -> LaunchOrder {
         lifetime: Duration::from_secs(60),
         rights: RightSet::none().with(Right::Read),
         required: vec![],
+        limits: LIMITS,
     };
     let store = Store::fixture(policy.into_bytes(), profile, resources);
     authorize(&store, asked).unwrap()
@@ -92,4 +94,12 @@ fn the_message_says_what_was_granted() {
 fn an_order_with_two_inputs_is_not_cut_to_one() {
     let order = order("two", &["source", "notes"]);
     assert_eq!(ask(&order), Err(NotAsked::NotOneInput));
+}
+
+/// When it was made, as the owner's store says it.
+fn made(facts: &fs::Metadata) -> u64 {
+    let made = facts.created().ok();
+    made.map_or(0, |at| {
+        at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    })
 }

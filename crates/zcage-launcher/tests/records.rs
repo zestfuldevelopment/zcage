@@ -129,6 +129,7 @@ impl Ground {
                 path,
                 device: facts.dev(),
                 inode: facts.ino(),
+                created: made(&facts),
             });
         }
         let policy = format!(
@@ -144,6 +145,15 @@ impl Ground {
                 false => RightSet::none().with(Right::Read).with(Right::Write),
             },
             required: required.iter().map(|r| (*r).to_owned()).collect(),
+            limits: zcage_protocol::message::Limits {
+                cpu_thousandths: 1000,
+                memory_bytes: 1 << 28,
+                processes: 16,
+                scratch_bytes: 1 << 20,
+                wall_ms: 60_000,
+                input_bytes: 1 << 20,
+                input_entries: 100,
+            },
         };
         authorize(
             &Store::fixture(policy.into_bytes(), profile, resources),
@@ -468,4 +478,12 @@ fn nothing_is_said_before_there_is_something_to_say() {
     records.close().unwrap();
     let stopped = records.stopped(Stopped::Order, None);
     assert!(matches!(stopped, Err(NotRecorded::Unfit(_))), "{stopped:?}");
+}
+
+/// When it was made, as the owner's store says it.
+fn made(facts: &fs::Metadata) -> u64 {
+    let made = facts.created().ok();
+    made.map_or(0, |at| {
+        at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    })
 }
