@@ -767,6 +767,7 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
         refused(unmet(&["a", "a"])),
         refused(unmet(&["Not-a-token"])),
         refused(unmet(&["1a"])),
+        refused(unmet(&["a-b"])),
         refused(unmet(&[""])),
         refused(unmet(&[&long])),
         refused(unmet(&many)),
@@ -778,6 +779,19 @@ fn a_refusal_or_an_intent_that_no_record_could_hold_is_not_sent() {
             policy_revision: None,
             ..refusal(Refused::InvalidRequest)
         }),
+        refused(Refusal {
+            rules: vec![label("r"); 2],
+            ..refusal(Refused::InvalidRequest)
+        }),
+        Event::Intent {
+            launch: Launched {
+                rules: vec![label("r"); 2],
+                ..launch()
+            },
+            profile: label("explorer"),
+            decisions: vec![DECIDED],
+            command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        },
         // It names itself.
         refused(refusal(Refused::OrderRefused { after: 1 })),
         intent(vec![]),

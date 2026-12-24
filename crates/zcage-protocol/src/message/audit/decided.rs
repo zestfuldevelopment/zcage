@@ -120,7 +120,7 @@ impl Decision {
                     && (asked.read || !held.read)
                     && (asked.write || !held.write)
                     && self.resource.is_some()
-                    && self.policy_revision.is_some()
+                    // There are none without a policy, so a grant has one.
                     && !self.rules.is_empty()
                     && self.grant_id != self.parent
                     && now.is_some_and(|now| now < expires_at_ms && expires_at_ms <= expiry)

@@ -599,25 +599,27 @@ fn an_intent_is_taken_only_for_grants_that_allow_it() {
         verdict: verdict(u64::MAX, false),
         ..grant()
     };
+    assert_eq!(decide(&mut theirs, 1002, 2, grant()), KEPT);
+    // The expired one comes last: the next grant kept would drop it, and the
+    // check of its time would not be reached.
     for (n, decision) in (2..).zip([
         grant(),
         grant(),
         other_request,
         other_policy,
-        expired,
         not_committed,
+        expired,
     ]) {
         assert_eq!(decide(&mut mine, USER, n, decision), KEPT);
     }
-    assert_eq!(decide(&mut theirs, 1002, 2, grant()), KEPT);
     let stored = folder.records().len();
     for (name, decisions) in [
         ("no record of it", vec![id(USER, 99)]),
         ("another user's", vec![id(1002, 2)]),
         ("for another request", vec![id(USER, 4)]),
         ("under another policy", vec![id(USER, 5)]),
-        ("expired", vec![id(USER, 6)]),
-        ("not committed", vec![id(USER, 7)]),
+        ("not committed", vec![id(USER, 6)]),
+        ("expired", vec![id(USER, 7)]),
         ("one of two", vec![id(USER, 2), id(USER, 99)]),
     ] {
         assert_eq!(intent(&mut helper, 2, &decisions), REFUSED, "{name}");
