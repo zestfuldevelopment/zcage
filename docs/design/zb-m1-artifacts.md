@@ -224,20 +224,21 @@ What isn't there can't be started. This is from reading, so the first run with f
 | `/opt/zcage` | Folder | root, 0755 |
 | `/opt/zcage/zcage`, `zcage-helper`, `zcage-copy-writer`, `zcage-audit-collector`, `zcage-install` | Our programs. The last one is needed for the uninstall | root, 0755 |
 | `/opt/zcage/sums` | The digests of our programs and units | root, 0644 |
-| `/opt/zcage/gvisor` | The four files above | root, 0755 |
+| `/opt/zcage/gvisor` | gVisor's files: nine today, and [four](#4-gvisors-files) after P6-3 | root, 0755 |
+| `/opt/zcage/image` | Folder | root, 0755 |
 | `/opt/zcage/image/preview-1` | The root image | root, 0755 and 0644 |
 | `/usr/local/bin/zcage` | Link to `/opt/zcage/zcage` | |
 | `/etc/zcage` | Folder | root, 0755 |
 | `/etc/zcage/limits.json`, `audit.json` | The highest limits that an order may have (the [plan's](zb-m1-plan.md) ceilings), and [how long protected evidence is kept](zb-m1-evidence.md). Both are installed with their normal values | root, 0644 |
-| `/etc/systemd/system` | `zcage.slice`, `zcage-audit.service` and its two sockets, `zcage-recover.service`, `zcage-helper.socket`, `zcage-helper@.service` | root, 0644 |
-| `/etc/systemd/system/multi-user.target.wants` | Links to `zcage-audit.service` and `zcage-helper.socket` | |
+| `/etc/systemd/system/zcage.slice`, `zcage-audit.service`, `zcage-audit-helper.socket`, `zcage-audit-launcher.socket`, `zcage-helper.socket`, `zcage-helper@.service` | [Units](../../packaging/units) | root, 0644 |
+| `/etc/systemd/system/multi-user.target.wants/zcage-audit.service`, `zcage-helper.socket` | Links to these two units, so that the boot starts them | |
 | `/run/zcage`, `/run/zcage/audit` | Folders | root, 0755 |
 | `/run/zcage/helper.sock`, `audit/launcher.sock` | Sockets for members | `root:zcage`, 0660, and an access list with members only |
 | `/run/zcage/audit/helper.sock` | Socket for the helper | root, 0600 |
-| `/run/zcage/ids`, `stop`, `work` | Slots, marks of a stop, and where each launch mounts its own files | root, 0700 |
+| `/run/zcage/ids`, `stop`, `work` | Slots, marks of a stop, and where each launch mounts its own files. `zcage-recover.service` makes them, so they are there before the first launch and stay | root, 0700 |
 | `/var/lib/zcage` | Folder | root, 0755 |
 | `/var/lib/zcage/launches` | [Files of the launches](zb-m1-helper.md) | root, 0700 |
-| `/var/lib/zcage/audit`, `evidence`, `keys` | Records, evidence and keys | `zcage-audit`, 0700 |
+| `/var/lib/zcage/audit`, `evidence`, `keys`, `usage` | Records, evidence, keys, and [how much each member used](zb-m1-users.md) | `zcage-audit`, 0700 |
 | `/var/lib/zcage/installed` | The number of the newest list that was ever installed here, and the numbers of the account and group that an uninstall keeps | root, 0644 |
 
 | Account or group | For |
@@ -245,6 +246,8 @@ What isn't there can't be started. This is from reading, so the first run with f
 | Account and group `zcage-audit` | The collector. No login |
 | Account and group `zcage-tasks` | Owns 3,072 user IDs and 3,072 group IDs in `/etc/subuid` and `/etc/subgid`. No login |
 | Group `zcage` | Who may use zcage. Empty after the installation |
+
+`zcage-recover.service` doesn't exist yet. It joins the table and the list with its part (ZCAG-71).
 
 **Standing units** are the slice, the collector, its two sockets and the helper's socket. `install` starts them, and nothing starts them later except the boot and an administrator. `zcage-recover.service` runs once during `install` and then with each start of the collector. No unit, timer or log file exists that isn't on the list. Logs go to the journal.
 
@@ -261,7 +264,28 @@ What isn't there can't be started. This is from reading, so the first run with f
 5. It starts the standing units, and says in one sentence what the group `zcage` allows: its members can start sandboxes and read their own records.
 6. **The administrator adds the members.** The installer never does, and says how.
 
-**Reading archives.** Ubuntu's packages and gVisor's archive are compressed with Zstandard. The installer needs a reader for it, which is a **new package and needs approval:** `ruzstd` 0.9.1, MIT, written in Rust, without its optional parts and so without further packages. The two simple formats inside (`ar` and `tar`) are read by our own code, which takes only regular files with listed names. All input has passed its digest before, so a mistake in these readers can't be used by whoever sends a file. It could only make an installation fail. The helper gets neither reader.
+### Reading archives
+
+**Built** in [`unpack.rs`](../../crates/zcage-install/src/unpack.rs) (ZCAG-86), and not used by anything yet. Ubuntu's packages and gVisor's archive are compressed with Zstandard. The formats around and inside that, `ar` and `tar`, are read by our own code, which takes only regular files with listed names.
+
+- **The digest comes first.** The download is opened once, without following a link, and copied. Only a copy with the listed digest is read. So whoever can change the downloads can only make an installation fail.
+- **Our own limits:** a window of 8 MiB for a package and 128 MiB for gVisor's archive, which is what these files need. At most 64 and 256 MiB may come out. More is an error, and never looks like the end.
+- **Nothing half-made stays.** A new folder gets the files, and each is compared with its digest. Then the whole folder has to pass the check of a launch. If anything fails, the folder and the copy are gone.
+- **It writes in small parts,** so the largest archive needs little more memory than its window.
+
+**The outside package is `ruzstd` 0.9.1,** and only the installer has it. A test refuses it in any other program, and any other version or option of it. What we know of it from reading its source:
+
+| | |
+| --- | --- |
+| Licence, other packages | MIT, written in Rust. None, because its optional parts are off |
+| `unsafe` | 31 blocks in two files. They reserve memory for a ring of bytes and copy in it. We found no way past its checks, which is no proof |
+| Maintainer | One person publishes it, with a release every three to six months |
+| Known security report | GHSA-x3f4-45xf-rjm7, reads outside of the buffer, from 0.7.0 to before 0.7.3. This version isn't affected |
+| Output | It has no limit, so ours is around it. It can be up to 1 MiB further than what it gave out |
+| Damaged input | It can end the program with a panic. For an installation that is the same as being killed |
+| Checksum in the archive | It isn't compared. Our digests are |
+
+All input has passed its digest before, so a mistake in these readers can't be used by whoever sends a file. The helper gets none of them.
 
 *Left out:* the system's `tar`, `zstd` and `dpkg-deb`, run as root. They aren't on every system, and each would be one more program that root starts. Unpacked files from the user: it works, but the user's folder would then have to match the list by hand.
 
@@ -272,12 +296,12 @@ What isn't there can't be started. This is from reading, so the first run with f
 | Running launches | Refused with their names, or stopped if told so | The same |
 | Programs, image, units, sockets, `/run/zcage` | Removed | Removed |
 | `/etc/zcage` | Kept | Removed |
-| `launches`, `audit`, `evidence`, `keys`, `installed` | **Kept, all together** | Removed. It first says how many records and pieces of evidence are lost |
+| `launches`, `audit`, `evidence`, `keys`, `usage`, `installed` | **Kept, all together** | Removed. It first says how many records and pieces of evidence are lost |
 | `zcage-audit` | Kept, because its number owns the records | Removed |
 | `zcage-tasks` and its range | Removed, unless a process survived | The same |
 | Group `zcage` | Kept with its members, so that an update doesn't ask for them again. A new install says who is in it | Removed |
 
-- **Records, evidence and keys stay or go together.** Evidence without its key can't be read, and a key without evidence is of no use.
+- **Records, evidence and keys stay or go together.** Evidence without its key can't be read, and a key without evidence is of no use. `usage` goes with them, or a new install would give everybody a new allowance.
 - **What was kept is accepted at the next install only if it is exactly as expected:** owner, mode, format, and the numbers in `installed`. Anything else is refused and named. In `/etc/zcage` an administrator may have changed values. They are accepted if the file is valid.
 - **An older zcage is not installed over a newer one's data.** The installer compares its list's number with `/var/lib/zcage/installed` and refuses a smaller one. Otherwise going back would bring back a withdrawn gVisor. Whoever really wants to go back has to remove the data.
 - After `--remove-data` nothing on the list is left, and no process, mount or control group of ours. No file that was there before has changed, except for those that the system's account tools write.
@@ -288,7 +312,20 @@ What isn't there can't be started. This is from reading, so the first run with f
 
 ### The installation's own list
 
-`packaging/admin-install.toml` has exactly the entries of the two tables above, the downloads with their digests, and each file of the image. A test compares it with the list of files in both directions, and another compares it with a machine before and after ([helper's design](zb-m1-helper.md#the-installer)). It has nothing else in it. What only we need, such as the publisher and the minimum, is in the list of files.
+**Built** in [`zcage-install`](../../crates/zcage-install/src/lib.rs) (ZCAG-86). It installs nothing yet.
+
+- **[`entries.rs`](../../crates/zcage-install/src/entries.rs) is our own part:** each path of the tables above with its kind, owner and mode, and whether an ordinary uninstall keeps it. It holds data only, like the [list of files](#3-the-list-of-files), and will be compiled into the installer.
+- **gVisor's files and the image's come from the list of files.** Each is an entry of its own. So an installation and a launch can't differ.
+- **[`packaging/admin-install.toml`](../../packaging/admin-install.toml) is written from both,** for people and for other programs. It says what an installation adds to a machine, with each download's address and SHA-256, and nothing else. What only one CPU has says so in `targets`. The installer doesn't read it.
+- **`entries.rs` and `admin-install.toml` are proof files:** every change needs the proof owner's approval (SEC-GOV-004).
+
+**Tests compare in both directions,** each with something that was written separately: the file with what the program prints, the files of others with the list of files, the units with `packaging/units` and the sockets, links, programs and folders that these name, our programs with what we build, and every path, owner and mode with the table above. Another test will compare the list with a machine before and after ([helper's design](zb-m1-helper.md#the-installer)).
+
+`zcage-install downloads` prints what has to be fetched for this computer, with the digests. Each file keeps its publisher's name, which has the CPU in it. `curl --config` reads it, and takes nothing that doesn't come over https, also after a redirect.
+
+**If Ubuntu's server doesn't answer,** `zcage-install mirrors` prints the same packages with their address at Launchpad, in the same form. `curl` can't try a second address by itself. gVisor's download has only one. The list names these addresses as `mirrors`, and the same digest holds for all of them. A file with another digest is refused, wherever it came from. All 50 packages for both CPUs were fetched from Launchpad on 24 December 2026 and had the listed digest. Whoever changes the list has to try that again.
+
+*Left out:* a TOML reader in the installer. It would be a new package in a program that root runs, only for a text that we wrote ourselves.
 
 ## 7. What somebody needs to build the same bytes
 
@@ -325,7 +362,7 @@ All with made-up files or changed copies. The names are for `sandbox-cases.txt`.
 | `gvisor.four-files` | The whole list of cases with only four files | Sandbox |
 | A wrong digest, and two builds | The build fails. The bytes are the same. **Built** | Without root |
 | Contradictions in the list | Each is named. **Built** | Without root |
-| The installation's own list | It agrees with this one in both directions | Without root |
+| The installation's own list | It agrees with this one in both directions. **Built** | Without root |
 
 **For withdrawn and too old versions** the helper needs another list, and the installed one has no way to take one. So the [tests' own helper](zb-m1-peers.md#a-second-program-for-the-tests) gets one more word, `list`, with made-up entries that are compiled in. It is the same program and the same guard, and the words and lists never get into the installed file. The matrix asks to see that such a file never runs, and only a run in the sandbox shows that.
 
@@ -349,11 +386,11 @@ The [helper's design](zb-m1-helper.md) changes with the part that each of these 
 | P6-2 | Preflight: the conditions, the list in a refusal, the profile's `backend`. **Built** (ZCAG-78). The facts of the real machine and `check` follow | The mount and the group that `check` tries. The helper does both today for a launch |
 | P6-3 | Programs from their handles, the image in memory, four files of gVisor | Mounts in the helper's own mount namespace. The new word of the tests' helper |
 | P6-4 | `preview-1` and its cases. **Built** (ZCAG-79): its files as data, and the builder. The installed image and its cases follow | A second image in `/opt/zcage` |
-| P5-6 | The installer, with the tables of part 6 | All of it, as the helper's design says |
+| P5-6 | The installer, with the tables of part 6. **Its list is built** (ZCAG-86) | All of it, as the helper's design says |
 
 P6-1 and the first halves of P6-2 and P6-4 need only `main`. The others wait for the helper in its unit (P5-2b and P5-3b).
 
 ## What is still open
 
-1. **`ruzstd`.** Approved in principle, for the installer only. The final approval comes with P5-6, after its code was read and its `unsafe` parts were counted.
+1. **`ruzstd`.** Approved for the installer only, in exactly this version, after its code was read ([what we know of it](#reading-archives)).
 2. **For the project owner to know:** zcage refuses every system that wasn't tested, and the first image has no `git`, Python or Node. Both hold unless the project owner decides otherwise.
