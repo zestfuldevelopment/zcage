@@ -7,20 +7,24 @@
 //! systemd passes over a setting that it does not know in that section, and only its
 //! log says so. So the tests compare sections as well.
 
-use crate::caller::GROUP;
-use crate::connection::SOCKET;
-use zcage_protocol::time::{RUN, STOP, WATCHDOG};
+use crate::sockets::FOLDER;
+use zcage_protocol::time::{RUN, SOCKETS, STOP, WATCHDOG};
 
 /// The installed helper.
 pub const PROGRAM: &str = "/opt/zcage/zcage-helper";
-/// How many launches there can be at once.
-const CONNECTIONS: u32 = 64;
+/// How many connections one member can have at once: 16 for launches, and 8 that only
+/// questions are to use.
+const CONNECTIONS: u32 = 24;
+/// How many starts one member can cause in [`STARTS_IN`] seconds. More of them wait.
+const STARTS: u32 = 20;
+const STARTS_IN: u32 = 2;
 
 /// The name and the text of each file.
-pub fn all() -> [(&'static str, String); 3] {
+pub fn all() -> [(&'static str, String); 4] {
     [
         ("zcage.slice", slice()),
-        ("zcage-helper.socket", socket()),
+        ("zcage-sockets.service", sockets()),
+        ("zcage-helper@.socket", socket()),
         ("zcage-helper@.service", service()),
     ]
 }
@@ -33,36 +37,61 @@ Description=Everything of zcage
     .to_owned()
 }
 
+fn sockets() -> String {
+    let limit = SOCKETS.as_secs();
+    format!(
+        "\
+[Unit]
+Description=A socket for each member of zcage
+# What a restart interrupted is settled before anybody can connect.
+Requires=zcage-recover.service
+After=zcage-recover.service
+
+[Service]
+Type=oneshot
+# It counts as running, so that a stop of it stops every socket.
+RemainAfterExit=yes
+ExecStart={PROGRAM} sockets
+# After a change of the group.
+ExecReload={PROGRAM} sockets
+Slice=zcage.slice
+TimeoutStartSec={limit}
+
+[Install]
+WantedBy=multi-user.target
+"
+    )
+}
+
+/// The instance is the member's number.
 fn socket() -> String {
     format!(
         "\
 [Unit]
-Description=Where zcage asks for a sandbox
+Description=Where member %i asks zcage for a sandbox
+PartOf=zcage-sockets.service
 # By default, a socket comes before `sockets.target` and each service after it. This one
 # comes after a service, so at boot each would wait for the other.
 DefaultDependencies=no
-# What a restart interrupted is settled first.
-Requires=zcage-recover.service sysinit.target
+Requires=sysinit.target
 After=zcage-recover.service sysinit.target
 Conflicts=shutdown.target
 Before=shutdown.target
 
 [Socket]
-ListenStream={SOCKET}
-SocketUser=root
-SocketGroup={GROUP}
-SocketMode=0660
-# Each member by name, so that nobody has to log in again.
-ExecStartPost={PROGRAM} members
+ListenStream={FOLDER}/%i.sock
+SocketUser=%i
+SocketGroup=root
+SocketMode=0600
 Accept=yes
 # Otherwise the file stays behind.
 RemoveOnStop=yes
 MaxConnections={CONNECTIONS}
-# Otherwise one member could make the socket fail for everybody.
+# Otherwise a member could make their socket fail for good.
 TriggerLimitIntervalSec=0
-
-[Install]
-WantedBy=multi-user.target
+# Otherwise a member could keep systemd busy with starts.
+PollLimitIntervalSec={STARTS_IN}
+PollLimitBurst={STARTS}
 "
     )
 }

@@ -18,8 +18,8 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_authorize::{LaunchOrder, Others, Profile, Resource, Store, authorize, authorize_as};
-use zcage_helper::connection::SOCKET;
 use zcage_helper::own_view::WORK;
+use zcage_helper::sockets;
 use zcage_helper::unit_group::INSTANCE;
 use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
@@ -290,9 +290,10 @@ impl Machine {
         self.start_with(&words.join(" "))?;
         // The helper has said nothing yet.
         let mark = self.mark()?;
-        let ours = unit_of(std::process::id(), rustix::process::getuid().as_raw());
+        let own = rustix::process::getuid().as_raw();
+        let ours = unit_of(std::process::id(), own);
         let known = unit_logs(&ours)?;
-        let stream = at("the helper's socket", UnixStream::connect(SOCKET))?;
+        let stream = at("the helper's socket", UnixStream::connect(sockets::of(own)))?;
         let deadline = Instant::now() + Duration::from_secs(20);
         // systemd makes its log before it runs it.
         let name = loop {
@@ -499,7 +500,7 @@ impl Machine {
         for line in mounts.lines().filter(|l| l.contains("/run/zcage/")) {
             left.push(format!("a mount: {line}"));
         }
-        // The collector's sockets are its own.
+        // The sockets belong to units that stay.
         let files = self.root([
             "find",
             "/run/zcage",
@@ -508,6 +509,9 @@ impl Machine {
             "-not",
             "-path",
             "/run/zcage/audit/*",
+            "-not",
+            "-path",
+            "/run/zcage/helper/*.sock",
         ])?;
         left.extend(files.lines().map(|f| format!("a file: {f}")));
         for entry in at("the processes", fs::read_dir("/proc"))?.flatten() {

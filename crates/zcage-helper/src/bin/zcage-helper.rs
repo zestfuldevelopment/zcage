@@ -2,7 +2,12 @@
 //! as its standard input, and ends. The tests of the exit status give changes, as in
 //! `task::Trial`.
 //!
-//! `zcage-helper members`: names each member on both sockets. Each socket's unit runs it.
+//! `zcage-helper sockets`: gives each member a socket, and takes it from everybody else.
+//! `zcage-sockets.service` runs it.
+//!
+//! `zcage-helper members`: names the members with a socket on the collector's. That one's
+//! unit runs it. **It starts no unit,** because the helper's sockets wait for the
+//! collector.
 //!
 //! **Test-only.** It is built only with the feature `test-only`, which no release
 //! build can have, and it runs only on a GitHub-hosted machine.
@@ -28,14 +33,14 @@ mod linux {
     use std::fs;
     use std::io;
     use std::path::Path;
-    use std::process::ExitCode;
+    use std::process::{Command, ExitCode, Stdio};
     use std::time::Duration;
     use zcage_helper::caller::{self, Accounts, COLLECTOR};
     use zcage_helper::channel::Channel;
-    use zcage_helper::connection::{self, SOCKET};
+    use zcage_helper::connection;
     use zcage_helper::unit_group::{SLICE, Unit};
     use zcage_helper::watchdog::Watchdog;
-    use zcage_helper::{access, guard, task};
+    use zcage_helper::{guard, sockets, task};
     use zcage_protocol::time::WATCHDOG;
 
     /// Where the collector listens for launchers.
@@ -85,16 +90,36 @@ mod linux {
             groups: &groups,
             reserved: &reserved,
         };
-        if words == ["members"] {
+        if let [word @ ("members" | "sockets")] =
+            &words.iter().map(String::as_str).collect::<Vec<_>>()[..]
+        {
             let members = caller::members(&accounts).map_err(|why| refused(why.name()))?;
-            eprintln!("helper: members: {:?}", members.users);
             for (name, why) in &members.left_out {
                 eprintln!("helper: left out: {name:?}: {}", why.name());
             }
-            return access::set_both(Path::new(SOCKET), Path::new(COLLECTORS), &members.users);
+            let (folder, collector) = (Path::new(sockets::FOLDER), Path::new(COLLECTORS));
+            if *word == "members" {
+                let named = sockets::name_on(collector, folder, &members.users)?;
+                eprintln!("helper: named: {named:?}");
+                return Ok(());
+            }
+            let done = sockets::follow(folder, collector, &members.users, systemctl)?;
+            eprintln!("helper: sockets: {done:?}");
+            return Ok(());
         }
         let trial = trial(&words).ok_or_else(|| refused("these arguments mean nothing"))?;
         serve(&open, &accounts, trial)
+    }
+
+    /// Only fixed words and numbers get here, and nothing of the environment.
+    fn systemctl(word: &str, units: &[String]) -> io::Result<()> {
+        let mut command = Command::new("/usr/bin/systemctl");
+        command.env_clear().stdin(Stdio::null());
+        let ended = command.arg(word).arg("--").args(units).status()?;
+        match ended.success() {
+            true => Ok(()),
+            false => Err(io::Error::other(ended.to_string())),
+        }
     }
 
     fn refused(why: &str) -> io::Error {
@@ -104,15 +129,16 @@ mod linux {
     /// Whoever is refused in here has not been listened to, and hears nothing.
     fn serve(open: &[i32], accounts: &Accounts, trial: task::Trial) -> io::Result<()> {
         let variable = |name: &str| std::env::var_os(name);
-        let stream = connection::take(variable, open).map_err(|why| refused(why.name()))?;
+        let (stream, owner) =
+            connection::take(variable, open).map_err(|why| refused(why.name()))?;
         let caller = caller::of(&stream)?;
         let group = fs::read_to_string("/proc/self/cgroup")?;
         let unit = Unit::find(&group, SLICE, caller.user).map_err(|why| refused(why.name()))?;
         let mut watch = Watchdog::new(variable, std::process::id(), WATCHDOG)
             .map_err(|why| refused(why.name()))?;
         watch.ready()?;
-        if let Err(why) = caller::may_ask(caller, accounts) {
-            eprintln!("helper: refused: {} for user {}", why.name(), caller.user);
+        if let Err(why) = caller::may_ask_at(owner, caller, accounts) {
+            eprintln!("helper: refused: {why} for user {}", caller.user);
             return Ok(());
         }
         task::serve(Channel::new(stream)?, trial, &unit, &mut watch)

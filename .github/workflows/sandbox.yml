@@ -201,7 +201,7 @@ jobs:
       # The real units, with two additions for the tests: what the helper's guard asks
       # for, and files for its messages and its exit status. The recovery is a stand-in.
       # Two ordinary users come with them: one is a member of the group, one is not.
-      - name: Install the helper's units and start its socket
+      - name: Install the helper's units and start its sockets
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           for user in zcage-test-in zcage-test-out; do
@@ -218,13 +218,15 @@ jobs:
           { cat "$tests/helper-tests.conf"; echo "$guard"; } > "$WORK/service-tests.conf"
           cd /etc/systemd/system
           units="$GITHUB_WORKSPACE/packaging/units"
-          sudo install -m 0644 "$units/zcage.slice" "$units/zcage-helper.socket" \
-            "$units/zcage-helper@.service" "$GITHUB_WORKSPACE/$tests/zcage-recover.service" .
+          sudo install -m 0644 "$units/zcage.slice" "$units/zcage-sockets.service" \
+            "$units/zcage-helper@.socket" "$units/zcage-helper@.service" \
+            "$GITHUB_WORKSPACE/$tests/zcage-recover.service" .
           sudo install -D -m 0644 "$WORK/service-tests.conf" zcage-helper@.service.d/tests.conf
-          sudo install -D -m 0644 "$WORK/socket-tests.conf" zcage-helper.socket.d/tests.conf
+          printf '[Service]\n%s\n' "$guard" > "$WORK/sockets-tests.conf"
+          sudo install -D -m 0644 "$WORK/sockets-tests.conf" zcage-sockets.service.d/tests.conf
           sudo systemctl daemon-reload
-          sudo systemctl start zcage-helper.socket
-          stat -c '%n %U %G %a' /run/zcage/helper.sock | tee "$EVIDENCE/helper-socket.txt"
+          sudo systemctl start zcage-sockets.service
+          stat -c '%n %U %G %a' /run/zcage/helper/*.sock | tee "$EVIDENCE/helper-sockets.txt"
 
       # Before any case: the collector has no right that it should not have, and
       # its sockets and folders belong to whom they should.
@@ -299,16 +301,17 @@ jobs:
         run: rm -f "$RUNNER_TEMP"/evidence/cases/raw-trace-*.txt
 
       # Also after a failure, and before the collector, which every helper needs.
-      - name: Stop the helper's socket and what it started
+      - name: Stop the helper's sockets and what they started
         if: always()
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           cd /etc/systemd/system
-          test -e zcage-helper.socket || exit 0
+          test -e zcage-sockets.service || exit 0
           failed=0
-          sudo systemctl stop zcage-helper.socket 'zcage-helper@*.service' || failed=1
-          sudo rm -r zcage-helper.socket zcage-helper.socket.d zcage-helper@.service \
-            zcage-helper@.service.d zcage-recover.service zcage.slice || failed=1
+          sudo systemctl stop zcage-sockets.service 'zcage-helper@*.service' || failed=1
+          test -z "$(ls -A /run/zcage/helper)" || failed=1
+          sudo rm -r zcage-sockets.service zcage-sockets.service.d zcage-helper@.socket \
+            zcage-helper@.service zcage-helper@.service.d zcage-recover.service zcage.slice || failed=1
           sudo rm -rf /run/systemd/system/zcage-helper@.service.d || failed=1
           sudo systemctl daemon-reload || failed=1
           exit "$failed"

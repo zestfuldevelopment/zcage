@@ -1,4 +1,4 @@
-//! SEC-AUTH-002: the access list on the helper's socket, as the kernel took it. That it
+//! SEC-AUTH-002: the access list on the collector's socket, as the kernel took it. That it
 //! lets a member in and no stranger needs other users, so the sandbox tests show it.
 #![cfg(target_os = "linux")]
 
@@ -7,7 +7,7 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use zcage_helper::access::{set, set_both};
+use zcage_helper::access::set;
 
 const NO_ID: u32 = u32::MAX;
 
@@ -69,44 +69,6 @@ fn each_member_is_in_the_list_and_the_mode_stays() {
     fs::remove_file(&at).unwrap();
     let _new = listen(&at);
     assert_eq!(list(&at), None);
-}
-
-/// The users that the list names.
-fn named(at: &Path) -> Vec<u32> {
-    let all = list(at).unwrap_or_default();
-    let users = all.iter().filter(|(kind, ..)| *kind == 0x02);
-    users.map(|(.., user)| *user).collect()
-}
-
-#[test]
-fn the_collectors_socket_never_names_more_than_the_helpers() {
-    let folder = folder("a-both");
-    let [helper, collector] = ["h", "c"].map(|name| folder.join(name));
-    assert!(set_both(&helper, &collector, &[1000]).is_err());
-
-    // At boot the collector's comes first.
-    let _collector = listen(&collector);
-    set_both(&helper, &collector, &[1000, 1001]).unwrap();
-    assert_eq!(named(&collector), [1000, 1001]);
-    let listener = listen(&helper);
-    set_both(&helper, &collector, &[1001, 1002]).unwrap();
-    assert_eq!(named(&helper), [1001, 1002]);
-    assert_eq!(named(&collector), [1001, 1002]);
-    assert_eq!((mode(&helper), mode(&collector)), (0o660, 0o660));
-
-    // The helper's cannot be set, so nobody is named on the collector's.
-    drop(listener);
-    fs::remove_file(&helper).unwrap();
-    fs::write(&helper, "").unwrap();
-    assert!(set_both(&helper, &collector, &[1003]).is_err());
-    assert!(named(&collector).is_empty());
-
-    // Without the collector's, the helper's still gets its list.
-    fs::remove_file(&helper).unwrap();
-    fs::remove_file(&collector).unwrap();
-    let _helper = listen(&helper);
-    set_both(&helper, &collector, &[1003]).unwrap();
-    assert_eq!(named(&helper), [1003]);
 }
 
 #[test]

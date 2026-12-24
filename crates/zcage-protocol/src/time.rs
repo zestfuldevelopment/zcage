@@ -58,6 +58,8 @@ pub const STOPPED: Duration = Duration::from_secs(5 * STOP.as_secs());
 pub const RECOVER: Duration = Duration::from_secs(120);
 /// How long systemd lets it run. It can have begun one more right before its time.
 pub const RECOVERED: Duration = Duration::from_secs(180);
+/// How long systemd lets the sockets of all members be made, or follow the group.
+pub const SOCKETS: Duration = Duration::from_secs(60);
 /// How long one helper may live at all. This stands behind the watchdog.
 pub const RUN: Duration = Duration::from_secs(1200);
 

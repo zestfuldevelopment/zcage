@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use zcage_helper::connection::SOCKET;
+use zcage_helper::sockets;
 
 const MEMBER: &str = "zcage-test-in";
 const OTHER: &str = "zcage-test-out";
@@ -26,6 +26,25 @@ const LONGEST_END: u128 = 10_000;
 
 /// A user with no group but their own.
 const NO_GROUP: &str = "--clear-groups";
+
+/// The unit that makes every member's socket.
+const ALL_SOCKETS: &str = "zcage-sockets.service";
+
+fn own() -> u32 {
+    rustix::process::getuid().as_raw()
+}
+
+/// The helper's socket for `user`.
+fn socket_of(user: u32) -> String {
+    sockets::of(user).display().to_string()
+}
+
+/// Everything in the folder of the helper's sockets.
+fn all_sockets() -> Outcome<BTreeSet<String>> {
+    let entries = at("the sockets", fs::read_dir(sockets::FOLDER))?;
+    let paths = entries.flatten().map(|e| e.path().display().to_string());
+    Ok(paths.collect())
+}
 
 /// The number of an account, or of a group.
 fn number_in(file: &str, name: &str) -> Outcome<u32> {
@@ -101,9 +120,11 @@ impl All {
         self.case("user.stranger-refused", seen);
         let seen = self.removed();
         self.case("user.removed-member-refused", seen);
+        let seen = self.sockets_follow();
+        self.case("user.sockets-follow-the-group", seen);
         let root = ["env", "-i"].map(str::to_owned).into_iter().chain(hosted());
         let program = format!("{INSTALLED}/zcage-caller-test");
-        let words = [program, "connect".to_owned(), SOCKET.to_owned()];
+        let words = [program, "connect".to_owned(), socket_of(own())];
         let command: Vec<String> = root.chain(words).collect();
         let seen = self.unheard("caller_is_root", |machine| machine.root(&command));
         self.case("user.root-refused", seen);
@@ -122,7 +143,7 @@ impl All {
         );
         let recovered = recovered.and_then(|text| {
             want(text == "ran\n", format!("{text:?}"))?;
-            Ok("once, when the socket was started".to_owned())
+            Ok("once, when the sockets were started".to_owned())
         });
         self.case("unit.recovery-ran-once", recovered);
         let ends = self.ends();
@@ -130,30 +151,40 @@ impl All {
     }
 
     fn sockets_shown(&mut self) -> Outcome<String> {
-        for socket in [SOCKET, launchers_socket()] {
-            let facts = at("a socket", fs::symlink_metadata(socket))?;
-            let mode = facts.mode() & 0o7777;
+        let members = BTreeSet::from([own(), number_of(MEMBER)?]);
+        self.shown_for(&members)?;
+        Ok("one for each of the two members, theirs and 0600. The collector's is root's, 0660, its mask rw, with exactly the two by name".to_owned())
+    }
+
+    /// Exactly `members` have a socket, which is theirs alone, and the collector's names
+    /// them and nobody else.
+    fn shown_for(&self, members: &BTreeSet<u32>) -> Outcome<()> {
+        let wanted: BTreeSet<String> = members.iter().map(|&user| socket_of(user)).collect();
+        let seen = all_sockets()?;
+        want(seen == wanted, format!("{seen:?}"))?;
+        let theirs = members.iter().map(|&user| (socket_of(user), user, 0o600));
+        let collectors = (launchers_socket().to_owned(), 0, 0o660);
+        for (socket, user, mode) in theirs.chain([collectors]) {
+            let facts = at("a socket", fs::symlink_metadata(&socket))?;
+            let seen = (facts.uid(), facts.mode() & 0o7777);
             want(
-                facts.uid() == 0 && mode == 0o660,
-                format!("{socket}: {mode:o}"),
+                seen == (user, mode),
+                format!("{socket}: {} {:o}", seen.0, seen.1),
             )?;
         }
-        let own = rustix::process::getuid().as_raw();
-        let members = BTreeSet::from([own, number_of(MEMBER)?]);
-        for socket in [SOCKET, launchers_socket()] {
-            let users = named(socket)?;
-            want(
-                users == members,
-                format!("{socket}: {users:?}, not {members:?}"),
-            )?;
-        }
-        Ok("root 0660, the masks rw, and exactly the two members by name on both".to_owned())
+        let users = named(launchers_socket())?;
+        want(users == *members, format!("{users:?}, not {members:?}"))
     }
 
     fn member(&mut self) -> Outcome<String> {
         let member = number_of(MEMBER)?;
         let before = unit_logs("")?;
-        let said = as_user(&self.machine, member, NO_GROUP, &["connect", SOCKET])?;
+        let said = as_user(
+            &self.machine,
+            member,
+            NO_GROUP,
+            &["connect", &socket_of(member)],
+        )?;
         want(said == "connected: greeted\n", &said)?;
         let new = unit_logs("")?;
         let [name] = &new.difference(&before).collect::<Vec<_>>()[..] else {
@@ -170,22 +201,58 @@ impl All {
         Ok("both sockets connect and greet, without the group".to_owned())
     }
 
-    /// The kernel refuses them, so no helper starts.
+    /// The kernel refuses them, so no helper starts. A member gets no further at the
+    /// socket of another one.
     fn strangers(&mut self) -> Outcome<String> {
         let before = unit_logs("")?;
+        let member = number_of(MEMBER)?;
+        let [owns, members] = [own(), member].map(socket_of);
+        let mut tries = vec![(member, owns.clone())];
         for user in [number_of(OTHER)?].into_iter().chain(NOT_CALLERS) {
-            for socket in [SOCKET, launchers_socket()] {
-                let said = as_user(&self.machine, user, NO_GROUP, &["connect", socket])?;
-                let refused = said == "no connection: PermissionDenied\n";
-                want(refused, format!("{user} at {socket}: {said}"))?;
+            for socket in [&owns, &members, launchers_socket()] {
+                tries.push((user, socket.to_owned()));
             }
         }
+        for (user, socket) in &tries {
+            let said = as_user(&self.machine, *user, NO_GROUP, &["connect", socket])?;
+            let refused = said == "no connection: PermissionDenied\n";
+            want(refused, format!("{user} at {socket}: {said}"))?;
+        }
+        // With zcage's group as well: it opens no socket of the helper's.
+        let session = format!("--groups={}", group_number("zcage")?);
+        let said = as_user(&self.machine, member, &session, &["connect", &owns])?;
+        want(said == "no connection: PermissionDenied\n", &said)?;
         want(unit_logs("")? == before, "a helper was started")?;
-        Ok("four users at both sockets, and no helper started".to_owned())
+        Ok(format!(
+            "{} tries of five users, and no helper started",
+            tries.len() + 1
+        ))
     }
 
-    /// The kernel still lets them in at both sockets: by the access list, until a socket
-    /// starts again, and by the group of an old session. Neither program listens.
+    /// After a change of the group, an administrator runs this one step.
+    fn sockets_follow(&mut self) -> Outcome<String> {
+        let member = number_of(MEMBER)?;
+        let both = BTreeSet::from([own(), member]);
+        self.machine
+            .root(["gpasswd", "--delete", MEMBER, "zcage"])?;
+        let reload = ["systemctl", "reload", ALL_SOCKETS];
+        let seen = self.machine.root(reload).and_then(|_| {
+            self.shown_for(&BTreeSet::from([own()]))?;
+            let words = ["connect", launchers_socket()];
+            let said = as_user(&self.machine, member, NO_GROUP, &words)?;
+            want(said == "no connection: PermissionDenied\n", &said)
+        });
+        // Whatever was seen, for what follows.
+        self.machine.root(["usermod", "-aG", "zcage", MEMBER])?;
+        self.machine.root(reload)?;
+        seen?;
+        self.shown_for(&both)?;
+        Ok("gone for the one who left, there again for the same one as a new member, and the other's stayed".to_owned())
+    }
+
+    /// The kernel still lets them in at both sockets until the sockets follow the group: at
+    /// the helper's because it is theirs, and at the collector's by the access list and by
+    /// the group of an old session. Neither program listens.
     fn removed(&mut self) -> Outcome<String> {
         self.machine
             .root(["gpasswd", "--delete", MEMBER, "zcage"])?;
@@ -201,7 +268,7 @@ impl All {
         let mark = self.machine.mark()?;
         for groups in [NO_GROUP, &old_session] {
             self.unheard("caller_not_a_member", |machine| {
-                as_user(machine, member, groups, &["connect", SOCKET])
+                as_user(machine, member, groups, &["connect", &socket_of(member)])
             })?;
             let words = ["connect", launchers_socket()];
             let said = as_user(&self.machine, member, groups, &words)?;

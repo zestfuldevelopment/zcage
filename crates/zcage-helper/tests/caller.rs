@@ -2,7 +2,8 @@
 #![cfg(target_os = "linux")]
 
 use std::os::unix::net::UnixStream;
-use zcage_helper::caller::{self, Accounts, Caller, Refused, may_ask, members, numbers_of};
+use zcage_helper::caller::{self, Accounts, Caller, Refused, may_ask, may_ask_at};
+use zcage_helper::caller::{members, numbers_of};
 
 const USERS: &str = "\
 root:x:0:0:root:/root:/bin/bash
@@ -151,4 +152,30 @@ fn the_kernel_says_who_connected() {
         group: rustix::process::getegid().as_raw(),
     };
     assert_eq!(caller::of(&ours).unwrap(), wanted);
+}
+
+/// The name of a socket gives nobody a right. A removed member's own is still there until
+/// the sockets follow the group.
+#[test]
+fn a_socket_lets_only_its_own_member_ask() {
+    let ask = |owner, user, group, groups| {
+        let accounts = Accounts {
+            users: USERS,
+            groups,
+            reserved: &[990..=990, 200_000..=203_071],
+        };
+        may_ask_at(owner, Caller { user, group }, &accounts)
+    };
+    let both = &GROUPS.replace("zcage-audit,ann", "zcage-audit,ann,bob");
+    assert_eq!(ask(1000, 1000, 1000, both), Ok(()));
+    assert_eq!(ask(1001, 1001, 1001, both), Ok(()));
+    let another = Err("socket_of_another_user");
+    assert_eq!(ask(1001, 1000, 1000, both), another);
+    assert_eq!(ask(0, 1000, 1000, both), another);
+    // Whoever may not ask at all hears that reason, on their own socket and on any other.
+    for owner in [1000, 1001] {
+        let left = Err(Refused::NotAMember.name());
+        assert_eq!(ask(owner, 1001, 1001, GROUPS), left);
+        assert_eq!(ask(owner, 0, 0, both), Err(Refused::Root.name()));
+    }
 }

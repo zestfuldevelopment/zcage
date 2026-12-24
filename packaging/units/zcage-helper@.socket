@@ -1,0 +1,25 @@
+[Unit]
+Description=Where member %i asks zcage for a sandbox
+PartOf=zcage-sockets.service
+# By default, a socket comes before `sockets.target` and each service after it. This one
+# comes after a service, so at boot each would wait for the other.
+DefaultDependencies=no
+Requires=sysinit.target
+After=zcage-recover.service sysinit.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Socket]
+ListenStream=/run/zcage/helper/%i.sock
+SocketUser=%i
+SocketGroup=root
+SocketMode=0600
+Accept=yes
+# Otherwise the file stays behind.
+RemoveOnStop=yes
+MaxConnections=24
+# Otherwise a member could make their socket fail for good.
+TriggerLimitIntervalSec=0
+# Otherwise a member could keep systemd busy with starts.
+PollLimitIntervalSec=2
+PollLimitBurst=20

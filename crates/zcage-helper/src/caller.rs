@@ -14,3 +14,13 @@ pub fn of(connection: &UnixStream) -> io::Result<Caller> {
         group: seen.gid.as_raw(),
     })
 }
+
+/// Whether `caller` may ask on the socket of `owner`, or the name of the reason.
+pub fn may_ask_at(owner: u32, caller: Caller, accounts: &Accounts) -> Result<(), &'static str> {
+    may_ask(caller, accounts).map_err(|why| why.name())?;
+    // The kernel lets only root and the owner connect, so this is a second look.
+    if caller.user != owner {
+        return Err("socket_of_another_user");
+    }
+    Ok(())
+}

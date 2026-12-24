@@ -5,6 +5,7 @@
 //!
 //! **Nothing is read here,** so whoever is refused has not been listened to.
 
+use crate::sockets;
 use rustix::fs::{CWD, Dir, Mode, OFlags, openat};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketType, sockopt};
@@ -14,9 +15,6 @@ use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-
-/// Where launchers connect. The unit files use it too.
-pub const SOCKET: &str = "/run/zcage/helper.sock";
 
 /// systemd sets these when it passes handles in another way than the standard input.
 const PASSED: [&str; 4] = [
@@ -39,7 +37,7 @@ pub enum Unusable {
     /// It takes connections and is none itself.
     Listening,
     NotConnected,
-    /// It came in on another socket than ours.
+    /// It came in on another socket than one of ours.
     OtherSocket,
     /// The system did not say.
     Failed,
@@ -60,18 +58,19 @@ impl Unusable {
     }
 }
 
-/// The connection in the standard input, if it came in on [`SOCKET`] and is the only
-/// thing that this process was given. `open` are the handles that it has open.
+/// The connection in the standard input, if it came in on a member's socket and is the
+/// only thing that this process was given. `open` are the handles that it has open. The
+/// number is the user that the socket is for, and **not who connected**.
 ///
 /// **Afterwards the standard input is empty,** and what this returns is closed in every
 /// program that is started. So no program can keep the connection open or read from it.
 pub fn take(
     variable: impl Fn(&str) -> Option<OsString>,
     open: &[RawFd],
-) -> Result<UnixStream, Unusable> {
-    let stream = on_ours(stdin(), variable, open)?;
+) -> Result<(UnixStream, u32), Unusable> {
+    let taken = on_ours(stdin(), variable, open)?;
     empty_input()?;
-    Ok(stream)
+    Ok(taken)
 }
 
 /// The same with another socket, which only a test may name.
@@ -81,7 +80,7 @@ pub fn take_from(
     variable: impl Fn(&str) -> Option<OsString>,
     open: &[RawFd],
 ) -> Result<UnixStream, Unusable> {
-    let stream = check(stdin(), socket, variable, open)?;
+    let stream = check_from(stdin(), socket, variable, open)?;
     empty_input()?;
     Ok(stream)
 }
@@ -99,8 +98,8 @@ fn on_ours(
     input: BorrowedFd,
     variable: impl Fn(&str) -> Option<OsString>,
     open: &[RawFd],
-) -> Result<UnixStream, Unusable> {
-    check(input, Path::new(SOCKET), variable, open)
+) -> Result<(UnixStream, u32), Unusable> {
+    check(input, sockets::user_of, variable, open)
 }
 
 /// Only the check, of any handle and for any socket.
@@ -111,15 +110,17 @@ pub fn check_from(
     variable: impl Fn(&str) -> Option<OsString>,
     open: &[RawFd],
 ) -> Result<UnixStream, Unusable> {
-    check(input, socket, variable, open)
+    let only = |at: &Path| (at == socket).then_some(());
+    Ok(check(input, only, variable, open)?.0)
 }
 
-fn check(
+/// `ours` says what it knows about the socket at a path, if it is one of ours.
+fn check<T>(
     input: BorrowedFd,
-    socket: &Path,
+    ours: impl Fn(&Path) -> Option<T>,
     variable: impl Fn(&str) -> Option<OsString>,
     open: &[RawFd],
-) -> Result<UnixStream, Unusable> {
+) -> Result<(UnixStream, T), Unusable> {
     if PASSED.iter().any(|name| variable(name).is_some()) {
         return Err(Unusable::PassedHandles);
     }
@@ -147,10 +148,8 @@ fn check(
         Err(_) => return Err(Unusable::Failed),
     }
     let address = stream.local_addr().map_err(|_| Unusable::Failed)?;
-    if address.as_pathname() != Some(socket) {
-        return Err(Unusable::OtherSocket);
-    }
-    Ok(stream)
+    let known = address.as_pathname().and_then(ours);
+    Ok((stream, known.ok_or(Unusable::OtherSocket)?))
 }
 
 /// The numbers of all handles that this process has open, in order.
@@ -182,12 +181,14 @@ mod tests {
 
     #[test]
     fn a_connection_on_any_other_path_is_refused() {
-        assert_eq!(SOCKET, "/run/zcage/helper.sock");
-        let path = std::env::temp_dir().join(format!("zcage-other-{}", std::process::id()));
+        // The name is one of ours, and the folder is not.
+        let folder = std::env::temp_dir().join(format!("zcage-other-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("1000.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let _launcher = UnixStream::connect(&path).unwrap();
         let accepted = listener.accept().unwrap().0;
-        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
         // What the environment says about a path changes nothing.
         let variable = |name: &str| (!PASSED.contains(&name)).then(|| path.clone().into());
         let refused = on_ours(accepted.as_fd(), variable, &[0, 1, 2]).unwrap_err();

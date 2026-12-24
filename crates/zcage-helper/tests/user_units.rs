@@ -8,7 +8,8 @@
 //! afterwards. Without the variable, it only tests what needs no systemd: the list of
 //! open handles, and that a helper that dies ends its connection.
 //!
-//! What a user cannot have is taken out: the owner of the socket, and `sysinit.target`.
+//! What a user cannot have is taken out: the socket's group, and `sysinit.target`. The
+//! one member is the caller, or nobody. The collector's socket is only a file.
 //! The unit that settles after a restart only counts here how often it ran. The time for
 //! the watchdog is shorter.
 #![forbid(unsafe_code)]
@@ -33,10 +34,10 @@ mod linux {
     use std::process::{Child, Command, Stdio};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
-    use zcage_helper::access;
     use zcage_helper::caller::{self, Accounts, may_ask, members};
     use zcage_helper::connection::{open_handles, take_from};
     use zcage_helper::group::{self, Group};
+    use zcage_helper::sockets;
     use zcage_helper::unit_group::{Part, Unit};
     use zcage_helper::units;
     use zcage_helper::watchdog::Watchdog;
@@ -45,12 +46,15 @@ mod linux {
     /// How long the stand-in for `settle` takes. The connection has to outlast it.
     const SETTLE: Duration = Duration::from_millis(300);
     const RECOVER: &str = "zcage-recover.service";
-    const FILES: [&str; 4] = [
+    const FILES: [&str; 5] = [
         RECOVER,
         "zcage.slice",
-        "zcage-helper.socket",
+        ALL,
+        "zcage-helper@.socket",
         "zcage-helper@.service",
     ];
+    /// The unit that makes every member's socket.
+    const ALL: &str = "zcage-sockets.service";
 
     pub fn main() {
         let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -58,7 +62,7 @@ mod linux {
         match arguments[..] {
             ["helper", folder, slice] => helper(Path::new(folder), slice).unwrap(),
             ["settle", folder] => settle(Path::new(folder)).unwrap(),
-            ["members", folder] => name_members(Path::new(folder)).unwrap(),
+            ["sockets", folder] => make_sockets(Path::new(folder)).unwrap(),
             ["recover", folder] => recover(Path::new(folder)).unwrap(),
             ["alone", folder] => alone(Path::new(folder)).unwrap(),
             _ if std::env::var_os("ZCAGE_USER_UNITS").is_some_and(|v| v == "yes") => all(),
@@ -125,7 +129,7 @@ mod linux {
         let variable = |name: &str| std::env::var_os(name);
         let open = open_handles()?;
         let mut connection =
-            take_from(&folder.join("s"), variable, &open).map_err(|e| refused(e.name()))?;
+            take_from(&socket(folder), variable, &open).map_err(|e| refused(e.name()))?;
         let caller = caller::of(&connection)?;
         as_only_member(caller.user, |accounts| may_ask(caller, accounts))
             .map_err(|e| refused(e.name()))?;
@@ -183,14 +187,35 @@ mod linux {
         })
     }
 
-    /// What the socket's unit runs at each start.
-    fn name_members(folder: &Path) -> io::Result<()> {
-        let me = rustix::process::geteuid().as_raw();
-        let members = as_only_member(me, members);
-        access::set(
-            &folder.join("s"),
-            &members.map_err(|e| io::Error::other(e.name()))?.users,
-        )
+    fn me() -> u32 {
+        rustix::process::geteuid().as_raw()
+    }
+
+    /// The caller's own.
+    fn socket(folder: &Path) -> PathBuf {
+        folder.join("h").join(format!("{}.sock", me()))
+    }
+
+    /// What the unit of all sockets runs. The caller is a member, unless a file says no.
+    fn make_sockets(folder: &Path) -> io::Result<()> {
+        let mut users = as_only_member(me(), members)
+            .map_err(|e| io::Error::other(e.name()))?
+            .users;
+        if folder.join("nobody").exists() {
+            users.clear();
+        }
+        let done = sockets::follow(
+            &folder.join("h"),
+            &folder.join("c"),
+            &users,
+            |word, units| {
+                let mut command = Command::new("systemctl");
+                let ended = command.args(["--user", word]).args(units).status()?;
+                let ended = ended.success().then_some(());
+                ended.ok_or(io::Error::other("systemctl failed"))
+            },
+        )?;
+        fs::write(folder.join("done"), format!("{done:?}"))
     }
 
     /// Notes that it ran.
@@ -257,7 +282,7 @@ mod linux {
 
     impl Drop for Installed {
         fn drop(&mut self) {
-            for unit in ["zcage-helper.socket", "zcage.slice"] {
+            for unit in [ALL, "zcage.slice"] {
                 let _ = Command::new("systemctl")
                     .args(["--user", "stop", unit])
                     .status();
@@ -297,17 +322,13 @@ mod linux {
             "-.slice",
         ]);
         let changes = [
-            (
-                "Requires=zcage-recover.service sysinit.target\n",
-                format!("Requires={RECOVER}\n"),
-            ),
+            ("Requires=sysinit.target\n", String::new()),
             (
                 "After=zcage-recover.service sysinit.target\n",
                 format!("After={RECOVER}\n"),
             ),
-            ("SocketUser=root\n", String::new()),
-            ("SocketGroup=zcage\n", String::new()),
-            ("=/run/zcage/helper.sock\n", format!("={at}/s\n")),
+            ("SocketGroup=root\n", String::new()),
+            ("=/run/zcage/helper/%i.sock\n", format!("={at}/h/%i.sock\n")),
             (
                 "ExecStart=/opt/zcage/zcage-helper\n",
                 format!("ExecStart={me} helper {at} {top}/zcage.slice\n"),
@@ -317,8 +338,12 @@ mod linux {
                 format!("ExecStopPost={me} settle {at}\n"),
             ),
             (
-                "ExecStartPost=/opt/zcage/zcage-helper members\n",
-                format!("ExecStartPost={me} members {at}\n"),
+                "ExecStart=/opt/zcage/zcage-helper sockets\n",
+                format!("ExecStart={me} sockets {at}\n"),
+            ),
+            (
+                "ExecReload=/opt/zcage/zcage-helper sockets\n",
+                format!("ExecReload={me} sockets {at}\n"),
             ),
             (
                 "WatchdogSec=30\n",
@@ -339,7 +364,9 @@ mod linux {
             fs::write(installed.units.join(name), text).unwrap();
         }
         systemctl(&["daemon-reload"]);
-        systemctl(&["start", "zcage-helper.socket"]);
+        // The collector's is there first, as at boot.
+        drop(UnixListener::bind(installed.folder.join("c")).unwrap());
+        systemctl(&["start", ALL]);
         installed
     }
 
@@ -352,7 +379,7 @@ mod linux {
 
     impl Launch {
         fn new(folder: &Path) -> Launch {
-            let connection = UnixStream::connect(folder.join("s")).unwrap();
+            let connection = UnixStream::connect(socket(folder)).unwrap();
             let limit = Some(Duration::from_secs(20));
             connection.set_read_timeout(limit).unwrap();
             let mut connection = BufReader::new(connection);
@@ -398,22 +425,35 @@ mod linux {
     fn all() {
         let installed = install();
         let folder = &installed.folder;
-        let has_list = || {
-            let list = lgetxattr(
-                folder.join("s"),
-                "system.posix_acl_access",
-                &mut [0; 99][..],
-            );
-            // The version, and an entry for the owner, the member, the group, the mask
-            // and all others.
-            list.is_ok_and(|length| length == 4 + 5 * 8)
+        // Who has a socket, and whether the collector's list names them. The list has a
+        // version, and an entry for the owner, the member, the group, the mask and others.
+        let seen = || {
+            let mut list = [0; 99];
+            let list = lgetxattr(folder.join("c"), "system.posix_acl_access", &mut list[..]);
+            let named = (list.unwrap() - 4) / 8 - 4;
+            (sockets::have_one(&folder.join("h"), &[me()]).len(), named)
         };
         let recovered = || fs::read(folder.join("ran")).unwrap().len();
-        assert!(has_list());
-        assert_eq!(recovered(), 1);
-        systemctl(&["restart", "zcage-helper.socket"]);
-        assert!(has_list());
-        println!("ok: each start of the socket names the members on it");
+        assert_eq!((seen(), recovered()), ((1, 1), 1));
+        systemctl(&["restart", ALL]);
+        assert_eq!((seen(), recovered()), ((1, 1), 2));
+        println!("ok: the member has a socket of their own, also after a restart");
+
+        // As after a change of the group, with a launch that runs.
+        let mut runs = Launch::new(folder);
+        fs::write(folder.join("nobody"), "").unwrap();
+        systemctl(&["reload", ALL]);
+        assert_eq!(seen(), (0, 0));
+        assert!(!socket(folder).exists());
+        assert!(runs.is_there(), "the launch ended with the socket");
+        fs::remove_file(folder.join("nobody")).unwrap();
+        systemctl(&["reload", ALL]);
+        assert_eq!(seen(), (1, 1));
+        systemctl(&["reload", ALL]);
+        assert_eq!(seen(), (1, 1));
+        runs.connection.get_mut().write_all(b"q").unwrap();
+        assert_eq!(runs.end(folder), "success busy=0");
+        println!("ok: the socket follows the group, and a launch goes on meanwhile");
 
         let mut quits = Launch::new(folder);
         quits.connection.get_mut().write_all(b"q").unwrap();
@@ -445,16 +485,16 @@ mod linux {
             "--all",
             "--plain",
             "--no-legend",
-            "zcage-helper@*",
+            "zcage-helper@*.service",
         ]);
         assert_eq!(left.lines().collect::<BTreeSet<_>>(), BTreeSet::new());
         println!("ok: no unit of a launch is left");
 
-        // Once for each of the two starts of the socket, and never for a launch.
+        // Once for each of the two starts, and never for a launch or a reload.
         assert_eq!(recovered(), 2);
         println!("ok: no launch settled what a restart left");
-        systemctl(&["stop", "zcage-helper.socket"]);
-        assert!(!folder.join("s").exists());
-        println!("ok: the socket's file is gone after its stop");
+        systemctl(&["stop", ALL]);
+        assert!(!socket(folder).exists());
+        println!("ok: a stop of the one unit takes every socket and its file away");
     }
 }

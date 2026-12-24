@@ -34,6 +34,7 @@ pub mod question;
 pub mod release;
 pub mod runsc;
 pub mod settle;
+pub mod sockets;
 pub mod spec;
 pub mod stops;
 #[cfg(feature = "test-only")]

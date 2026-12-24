@@ -1,8 +1,9 @@
-//! Each member by name in the access list of the helper's socket (SEC-AUTH-002).
+//! Each member by name in the access list of the collector's socket (SEC-AUTH-002).
 //!
 //! A session gets its groups at login. With only the group on the socket, a user who
 //! was just added would have to log in again. The kernel looks at this list at each
-//! connection instead, also for old sessions.
+//! connection instead, also for old sessions. The helper needs none, because each member
+//! has a socket of their own ([`crate::sockets`]).
 //!
 //! **It only decides who gets as far as [`crate::caller::may_ask`],** which looks at the
 //! members as they are then. So a list that is out of date lets nobody ask who may not.
@@ -44,26 +45,6 @@ pub fn set(socket: &Path, users: &[u32]) -> io::Result<()> {
     let length = lgetxattr(socket, NAME, &mut now[..])?;
     if now[..length] != list {
         return Err(io::Error::other("the access list is another one"));
-    }
-    Ok(())
-}
-
-/// Lets `users` connect to both sockets, as [`set`] does. A socket that is not there now
-/// gets its list when it is made, but one of them has to be there.
-///
-/// **The collector's never has more than the helper's.** So it has nobody by name while the
-/// helper's changes, and also afterwards if that fails.
-pub fn set_both(helper: &Path, collector: &Path, users: &[u32]) -> io::Result<()> {
-    let there = |socket, users: &[u32]| match set(socket, users) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        done => done.map(|()| true),
-    };
-    let collectors = there(collector, &[])?;
-    if !there(helper, users)? && !collectors {
-        return Err(io::ErrorKind::NotFound.into());
-    }
-    if collectors {
-        set(collector, users)?;
     }
     Ok(())
 }
