@@ -6,6 +6,7 @@ use std::io;
 
 /// What became of taking space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) enum Space {
     Taken,
     /// The filesystem has no way to. The store works without the promise.

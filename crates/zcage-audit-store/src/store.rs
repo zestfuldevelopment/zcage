@@ -533,6 +533,7 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[derive(Clone, Copy)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(super) enum Fault {
         HalfWritten,
         NoSync,
