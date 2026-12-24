@@ -184,23 +184,30 @@ impl Machine {
         }
     }
 
-    /// An order for `folder` from a policy that allows reading it, changed by
-    /// `change` afterwards. The core decided everything that `change` leaves.
-    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, File, Others)> {
-        let order = authorize(&store(asked.folder, true, asked.limits)?, &["source"])
-            .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
+    /// An order for `folder` from a policy that allows reading it, or for what
+    /// `several` says, changed by `change` afterwards. The core decided everything that
+    /// `change` leaves. With it come the folder of each input and the resources that
+    /// must not lie in it.
+    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
+        let order = match asked.several {
+            Some((store, inputs)) => authorize(store, inputs),
+            None => authorize(&store(asked.folder, true, asked.limits)?, &["source"]),
+        };
+        let order = order.map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
         let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
+        let ids = order.decisions().iter().map(|_| fresh_id());
+        let ids = ids.collect::<Outcome<Vec<_>>>()?;
         let mut asks =
-            message(&order, fresh_id()?, command).map_err(|why| format!("not asked: {why:?}"))?;
+            message(&order, &ids, command).map_err(|why| format!("not asked: {why:?}"))?;
         (asked.change)(&mut asks);
         (asked.meanwhile)()?;
-        // The handle that was checked, and never the path again.
-        let [input] = order.inputs() else {
-            return Err("not one input".to_owned());
-        };
-        let folder = at("the folder", input.directory().try_clone_to_owned())?;
-        Ok((asks, folder.into(), input.others().clone()))
+        // The handles that were checked, and never the paths again.
+        let folders = order.inputs().iter().map(|input| {
+            let folder = at("the folder", input.directory().try_clone_to_owned())?;
+            Ok((folder.into(), input.others().clone()))
+        });
+        Ok((asks, folders.collect::<Outcome<_>>()?))
     }
 
     /// One whole launch. `look` is called while the sandbox exists and nothing in
@@ -218,7 +225,8 @@ impl Machine {
         running: impl FnOnce() + Send,
     ) -> Outcome<Ran> {
         // First, because the helper waits only a short time for a greeting.
-        let (order, folder, others) = self.order(asked)?;
+        let (order, folders) = self.order(asked)?;
+        let folders: Vec<_> = folders.iter().map(|(f, o)| (f.as_fd(), o)).collect();
         let helper = self.helper(asked.before)?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let output = Output {
@@ -233,18 +241,10 @@ impl Machine {
             end,
             left,
             output_whole,
-        } = launch(
-            stream,
-            WAITS,
-            order,
-            folder.as_fd(),
-            &others,
-            output,
-            || {
-                look();
-                Ok(())
-            },
-        );
+        } = launch(stream, WAITS, order, &folders, output, || {
+            look();
+            Ok(())
+        });
         let (log, status, records) = helper.finish()?;
         want(output_whole, "the output was not read to its end")?;
         // `All::after` looks for itself.
@@ -377,6 +377,8 @@ pub struct Asked<'a> {
     pub limits: Limits,
     /// Goes in front of the helper's own command.
     pub before: &'a [&'a str],
+    /// Asks this store for these inputs, and not for `folder`.
+    pub several: Option<(&'a Store, &'a [&'a str])>,
     pub change: fn(&mut Launch),
     /// Done after the folder was authorized and before anything in it is read.
     pub meanwhile: &'a dyn Fn() -> Outcome<()>,
@@ -389,6 +391,7 @@ impl<'a> Asked<'a> {
             command,
             limits: LIMITS,
             before: &[],
+            several: None,
             change: |_| (),
             meanwhile: &|| Ok(()),
         }
@@ -435,7 +438,7 @@ pub fn store(folder: &Path, allowed: bool, limits: Limits) -> Outcome<Store> {
 }
 
 /// When a folder was made, in seconds, or 0 if its filesystem does not say.
-fn made(facts: &fs::Metadata) -> Outcome<u64> {
+pub fn made(facts: &fs::Metadata) -> Outcome<u64> {
     let Ok(made) = facts.created() else {
         return Ok(0);
     };

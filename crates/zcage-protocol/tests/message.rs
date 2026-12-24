@@ -3,9 +3,9 @@
 
 use std::collections::BTreeSet;
 use zcage_protocol::message::{
-    ARGUMENTS_MAX, Ask, Command, Ending, Granted, Holder, Label, Launch, Left, Limits, MESSAGE_MAX,
-    RULES_MAX, Reason, Reply, Rights, Unread, VERSION, decode_reply_message, encode_ask,
-    encode_reply, read_ask, read_greeting, read_reply, write_greeting,
+    ARGUMENTS_MAX, Ask, Command, Ending, Granted, Holder, INPUTS_MAX, Label, Launch, Left, Limits,
+    MESSAGE_MAX, RULES_MAX, Reason, Reply, Rights, Unread, VERSION, decode_reply_message,
+    encode_ask, encode_reply, read_ask, read_greeting, read_reply, write_greeting,
 };
 
 fn label(text: &str) -> Label {
@@ -26,11 +26,11 @@ fn order() -> Launch {
         request_id: 1 << 100,
         profile: label("explorer"),
         policy_revision: std::array::from_fn(|i| i as u8),
-        granted: Granted {
+        requester: holder(3),
+        recipient: holder(5),
+        granted: vec![Granted {
             event_id: 2,
             input: label("source"),
-            requester: holder(3),
-            recipient: holder(5),
             parent: 7,
             grant_id: 8,
             resource: 9,
@@ -52,7 +52,7 @@ fn order() -> Launch {
             requested_expires_at_ms: 12,
             expires_at_ms: 13,
             rules: vec![label("rule-a"), label("rule-b")],
-        },
+        }],
         command: command(&["/probe", "", "sp ace", "é"]).unwrap(),
         limits: Limits {
             cpu_thousandths: 14,
@@ -296,9 +296,61 @@ fn an_order_too_long_to_read_is_not_sent() {
 
     let rules = |count| {
         let mut many = order();
-        many.granted.rules = vec![label("r"); count];
+        many.granted[0].rules = vec![label("r"); count];
         encode_ask(&Ask::Launch(Box::new(many)))
     };
     assert!(read_ask(&mut &rules(RULES_MAX).unwrap()[..]).is_ok());
     assert!(rules(RULES_MAX + 1).is_err());
+}
+
+#[test]
+fn a_launch_has_one_input_to_the_most() {
+    let with = |count| {
+        let mut many = order();
+        let one = many.granted[0].clone();
+        many.granted = (0..count)
+            .map(|n| Granted {
+                event_id: 100 + n as u128,
+                input: label(&format!("input-{n}")),
+                ..one.clone()
+            })
+            .collect();
+        many
+    };
+    let encode = |order| encode_ask(&Ask::Launch(Box::new(order)));
+    for count in [1, 2, INPUTS_MAX] {
+        let sent = encode(with(count)).unwrap();
+        let read = read_ask(&mut &sent[..]);
+        assert_eq!(read, Ok(Ask::Launch(Box::new(with(count)))), "{count}");
+    }
+    for count in [0, INPUTS_MAX + 1] {
+        assert!(encode(with(count)).is_err(), "{count}");
+    }
+    // Whoever sends another count is not read either. It stands before the first input.
+    let sent = encoded();
+    let first = [&2u128.to_be_bytes()[..], &[0, 6], b"source"].concat();
+    let at = sent.windows(first.len()).position(|w| w == first).unwrap() - 2;
+    assert_eq!(sent[at..at + 2], [0, 1]);
+    for count in [0, 2, INPUTS_MAX as u8 + 1] {
+        let mut wrong = sent.clone();
+        wrong[at + 1] = count;
+        assert_eq!(read_ask(&mut &wrong[..]), Err(Unread::Invalid), "{count}");
+    }
+}
+
+#[test]
+fn the_longest_names_and_rules_of_all_inputs_leave_room_for_the_command() {
+    let long = |n: usize| label(&format!("{n:0>128}"));
+    let mut most = order();
+    let one = most.granted[0].clone();
+    let each = RULES_MAX / INPUTS_MAX;
+    most.granted = (0..INPUTS_MAX)
+        .map(|n| Granted {
+            input: long(n),
+            rules: (0..each).map(|rule| long(n * each + rule)).collect(),
+            ..one.clone()
+        })
+        .collect();
+    let sent = encode_ask(&Ask::Launch(Box::new(most))).unwrap();
+    assert!(sent.len() < 13 * 1024, "{}", sent.len());
 }

@@ -258,7 +258,7 @@ fn with_inputs_it_says_what_each_gets_and_what_a_repository_file_changed() {
     let before = w.picture();
     let options = "--input source --input notes --input secret";
     let said = w.run(options);
-    assert_eq!((said.code, &*said.err), (1, ""));
+    assert_eq!((said.code, &*said.err), (0, ""));
     let end = r#"
 Inputs:
   "source" granted
@@ -267,7 +267,7 @@ Inputs:
   "secret" not granted: the policy does not allow it
   no effect: /leave_out/0 in the file .zcage.json of input "source" names no input
 
-A launch would be refused: this version of zcage takes one input for each launch
+zcage would make a launch order for this.
 "#;
     assert!(said.out.ends_with(end), "{}", said.out);
     let wall = "wall_ms         7             from the file .zcage.json of input \"source\"";
@@ -279,14 +279,14 @@ A launch would be refused: this version of zcage takes one input for each launch
         { "name": "secret", "granted": false, "reason": "no_common_rights",
           "message": "the policy does not allow it", "left_out_by": [] },
     ]);
-    assert_eq!((code, &json["inputs"]), (1, &inputs));
-    assert_eq!(json["refused"]["reason"], "one_input_only");
+    assert_eq!((code, &json["inputs"]), (0, &inputs));
+    assert_eq!(json["refused"], Value::Null);
     assert_eq!(json["repository_files_counted"], true);
     let place = json!([{ "input": "source", "place": "/leave_out/0" }]);
     assert_eq!(json["leave_out_without_effect"], place);
     let source = json!({ "kind": "repository", "input": "source" });
     assert_eq!(json["settings"]["wall_ms"]["source"], source);
-    // One input is what this version takes.
+    // The same for one input.
     let said = w.run("--input source");
     assert_eq!((said.code, &*said.err), (0, ""));
     let end = "\n\nzcage would make a launch order for this.\n";
@@ -461,4 +461,72 @@ fn an_input_that_contains_another_resource_is_named_with_it() {
     let (json, _) = w.json("--input source --input secret");
     let two = r#"resources.json: the folder of input "source" contains the resource "notes", and the folder of input "secret" touches one of zcage's own"#;
     assert_eq!(json["refused"]["message"], two);
+}
+
+/// SEC-AUD-002: a launch with more could not be recorded, so nobody is promised one.
+#[test]
+fn the_limits_of_a_launch_are_those_of_the_report() {
+    let w = World::new("many");
+    let rules = |counts: [usize; 2]| {
+        let of = |name: &str, count| {
+            let one = |n| {
+                json!({
+                    "id": format!("{name}-{n}"), "subject": "explorer", "allow": ["read"],
+                    "resource": { "kind": "file_tree", "name": name },
+                })
+            };
+            (0..count).map(one).collect::<Vec<_>>()
+        };
+        let rules = [of("source", counts[0]), of("notes", counts[1])].concat();
+        let policy = json!({ "format": "zcage.policy/v1alpha1", "rules": rules });
+        w.put("policy.json", &policy.to_string());
+    };
+    let both = "--input source --input notes";
+    for (counts, inputs, count) in [
+        ([64, 1], "--input source", None),
+        ([65, 1], "--input source", Some(65)),
+        ([32, 32], both, None),
+        ([32, 33], both, Some(65)),
+        // Rules for what is not asked for don't count.
+        ([1, 1000], "--input source", None),
+    ] {
+        rules(counts);
+        let (json, code) = w.json(inputs);
+        let refused = count.map(|count| {
+            json!({
+                "reason": "too_many_rules",
+                "message": format!("policy.json: {count} rules match these inputs, and a launch takes 64 at most"),
+            })
+        });
+        assert_eq!(json["refused"], json!(refused), "{counts:?}");
+        assert_eq!(code, u8::from(refused.is_some()), "{counts:?}");
+    }
+    rules([1, 1]);
+    let names = |count| {
+        (0..count)
+            .map(|n| format!("--input i{n} "))
+            .collect::<String>()
+    };
+    let (json, _) = w.json(&format!("--input source {}", names(15)));
+    assert_eq!(json["refused"], Value::Null);
+    let (json, _) = w.json(&format!("--input source {}", names(16)));
+    let message = "17 inputs were asked for, and a launch takes 16 at most";
+    let refused = json!({ "reason": "too_many_inputs", "message": message });
+    assert_eq!(json["refused"], refused);
+
+    // A profile that nothing could launch with is named without an input too.
+    let profiles = fs::read_to_string(w.0.join(STORE).join("profiles.json")).unwrap();
+    for (count, wanted) in [(16, None), (17, Some("too_many_required_inputs"))] {
+        let required: Vec<_> = (0..count).map(|n| format!("i{n}")).collect();
+        let required = format!(r#""required":{}"#, json!(required));
+        let changed = profiles.replace(r#""required":["source"]"#, &required);
+        assert_ne!(changed, profiles);
+        w.put("profiles.json", &changed);
+        let (json, code) = w.json("");
+        assert_eq!(json["refused"]["reason"], json!(wanted), "{count}");
+        assert_eq!(code, u8::from(wanted.is_some()), "{count}");
+        if let Some(reason) = wanted {
+            assert_eq!(w.json("--input source").0["refused"]["reason"], reason);
+        }
+    }
 }

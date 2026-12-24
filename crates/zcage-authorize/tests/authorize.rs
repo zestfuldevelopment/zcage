@@ -375,6 +375,46 @@ mod linux {
         }
     }
 
+    /// SEC-AUTH-005: every order of the same inputs gets the same answers.
+    #[test]
+    fn the_order_of_the_inputs_does_not_matter_for_the_answer() {
+        let scratch = Scratch::new("turned");
+        let orders = [
+            ["project", "notes", "absent"],
+            ["project", "absent", "notes"],
+            ["notes", "project", "absent"],
+            ["notes", "absent", "project"],
+            ["absent", "project", "notes"],
+            ["absent", "notes", "project"],
+        ];
+        // What `notes` may do, and what nothing starts without.
+        for (notes, required) in [
+            (r#""read""#, "project"),
+            ("", "project"),
+            ("", "notes"),
+            (r#""read""#, "absent"),
+        ] {
+            let mut parts = two(&scratch, r#""read""#, notes);
+            parts.profile.required = vec![required.into()];
+            let store = parts.store();
+            let answers = orders.map(|inputs| {
+                let of = |decisions: &[Decided]| {
+                    let each = decisions.iter();
+                    let each = each.map(|d| (d.input.clone(), d.in_full(), d.rules.clone()));
+                    let mut each: Vec<_> = each.collect();
+                    each.sort();
+                    each
+                };
+                match authorize(&store, &inputs) {
+                    Ok(order) => (None, of(order.decisions())),
+                    Err(no) => (Some(format!("{:?}", no.why())), of(no.decisions())),
+                }
+            });
+            assert!(answers.iter().all(|a| *a == answers[0]), "{answers:?}");
+            assert_eq!(answers[0].1.len(), 3);
+        }
+    }
+
     #[test]
     fn optional_inputs_that_are_all_denied_give_no_order() {
         let scratch = Scratch::new("all-optional");

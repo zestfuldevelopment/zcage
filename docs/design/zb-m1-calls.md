@@ -27,7 +27,7 @@ Every call on our list is also on both runtimes' lists, and gVisor has it, some 
 
 ## The list
 
-There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on at least one of the two CPUs: 123 of them. Of the four with an argument, all were measured, but not every allowed value. The other 75 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
+There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on at least one of the two CPUs: 123 of them. Three of these, `dup`, `flock` and `setpriority`, come from the first run on ARM64 only, and not from `tools.sh`. Of the four with an argument, all were measured, but not every allowed value. The other 75 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
 
 | Group, and why a read-only task needs it | Measured | From a source only | Only on x86-64, measured | Only on x86-64, from a source only |
 | --- | --- | --- | --- | --- |

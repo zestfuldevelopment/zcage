@@ -1,7 +1,27 @@
 //! zcage's words for a refusal. Names and paths are quoted, because they can hold any
 //! character.
 
-use zcage_authorize::{Answer, Decided, Forbidden, Refusal, Source, StoreError, Unresolved, Why};
+use zcage_authorize::{
+    Answer, Decided, Forbidden, INPUTS_MAX, RULES_MAX, Refusal, Source, StoreError, Unresolved, Why,
+};
+
+/// The file at fault, and what is wrong.
+fn forbidden(one: &Forbidden) -> (&'static str, String) {
+    match one {
+        Forbidden::OfZcage(input) => (
+            "resources.json",
+            format!("the folder of input {input:?} touches one of zcage's own"),
+        ),
+        Forbidden::HoldsAnother { input, other } => (
+            "resources.json",
+            format!("the folder of input {input:?} contains the resource {other:?}"),
+        ),
+        Forbidden::TooManyRules(count) => (
+            "policy.json",
+            format!("{count} rules match these inputs, and a launch takes {RULES_MAX} at most"),
+        ),
+    }
+}
 
 /// Why there would be no launch.
 pub fn refusal(why: &Why) -> String {
@@ -14,22 +34,31 @@ pub fn refusal(why: &Why) -> String {
             format!("resources.json: {name:?} is the same folder as another resource")
         }
         Why::Store(StoreError::Forbidden(all)) => {
-            let each = all.iter().map(|one| match one {
-                Forbidden::OfZcage(input) => {
-                    format!("the folder of input {input:?} touches one of zcage's own")
+            let mut text = String::new();
+            let mut last = "";
+            for one in all {
+                let (file, fault) = forbidden(one);
+                if !text.is_empty() {
+                    text += ", and ";
                 }
-                Forbidden::HoldsAnother { input, other } => {
-                    format!("the folder of input {input:?} contains the resource {other:?}")
+                // The file is named once for all that is wrong in it.
+                if file != last {
+                    text += &format!("{file}: ");
+                    last = file;
                 }
-            });
-            format!(
-                "resources.json: {}",
-                each.collect::<Vec<_>>().join(", and ")
-            )
+                text += &fault;
+            }
+            text
         }
         Why::Profile => "the owner chose another profile".into(),
         Why::Zero(limit) => format!("the limit {limit} is 0"),
         Why::NoInput => "no input was asked for".into(),
+        Why::TooManyInputs(count) => {
+            format!("{count} inputs were asked for, and a launch takes {INPUTS_MAX} at most")
+        }
+        Why::TooManyRequired(count) => {
+            format!("the profile requires {count} inputs, and a launch takes {INPUTS_MAX} at most")
+        }
         Why::Repeated(name) => format!("input {name:?} was asked for twice"),
         Why::Missing(name) => format!("the profile requires input {name:?}"),
         Why::Denied(name) => format!("input {name:?} was not granted"),
@@ -56,11 +85,16 @@ pub fn why_code(why: &Why) -> &'static str {
     match why {
         Why::Unsupported => "platform_unsupported",
         Why::NoId => "no_id",
-        Why::Store(StoreError::Forbidden(_)) => "input_forbidden",
+        Why::Store(StoreError::Forbidden(all)) => match all[..] {
+            [Forbidden::TooManyRules(_)] => "too_many_rules",
+            _ => "input_forbidden",
+        },
         Why::Store(_) => "store_refused",
         Why::Profile => "other_profile",
         Why::Zero(_) => "limit_is_zero",
         Why::NoInput => "no_input",
+        Why::TooManyInputs(_) => "too_many_inputs",
+        Why::TooManyRequired(_) => "too_many_required_inputs",
         Why::Repeated(_) => "input_repeated",
         Why::Missing(_) => "required_input_missing",
         Why::Denied(_) => "input_not_granted",

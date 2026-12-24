@@ -5,11 +5,11 @@
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zcage_authorize::{
     Asked, LaunchOrder, Profile, Resource, SomeLimits, Store, authorize, authorize_as,
 };
-use zcage_launcher::order::{NotAsked, message, takes, unsupported};
+use zcage_launcher::order::{NotAsked, message, unsupported};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::{Ask, Command, Label, Launch, Limits, Rights, encode_ask, read_ask};
 
@@ -69,15 +69,17 @@ fn store(test: &str, asked: &[&str], profile: &str, rights: RightSet) -> Store {
 
 fn ask(order: &LaunchOrder) -> Result<Launch, NotAsked> {
     let command = Command::new(vec!["/probe".to_owned()]).unwrap();
-    message(order, 99, command)
+    let ids: Vec<u128> = (99..).take(order.decisions().len()).collect();
+    message(order, &ids, command)
 }
 
 #[test]
 fn the_message_says_what_was_granted() {
     let order = order("granted", &["source"]);
-    assert!(takes(&order));
     let asked = ask(&order).unwrap();
-    let g = &asked.granted;
+    let [g] = &asked.granted[..] else {
+        panic!("one input");
+    };
     let read = Rights {
         read: true,
         write: false,
@@ -86,8 +88,8 @@ fn the_message_says_what_was_granted() {
     assert_eq!(asked.policy_revision, order.policy_revision().get());
     assert_eq!((g.event_id, g.resource), (99, 7));
     assert_eq!(Some(g.input.clone()), Label::new("source"));
-    assert_eq!(g.recipient.subject, 5);
-    assert_ne!(g.requester, g.recipient);
+    assert_eq!(asked.recipient.subject, 5);
+    assert_ne!(asked.requester, asked.recipient);
     // The policy allows writing too, and nobody asked for that.
     assert_eq!((g.requested, g.held), (read, read));
     assert_eq!(g.delegable, Rights::default());
@@ -99,10 +101,86 @@ fn the_message_says_what_was_granted() {
 }
 
 #[test]
-fn an_order_with_two_inputs_is_not_cut_to_one() {
-    let order = order("two", &["source", "notes"]);
-    assert_eq!(ask(&order), Err(NotAsked::NotOneInput));
-    assert!(!takes(&order));
+fn each_input_has_its_own_grant_in_the_order_asked_for() {
+    for (test, names) in [
+        ("two", ["source", "notes"]),
+        ("two-turned", ["notes", "source"]),
+    ] {
+        let order = order(test, &names);
+        let asked = ask(&order).unwrap();
+        let [first, second] = &asked.granted[..] else {
+            panic!("two inputs");
+        };
+        for (n, g) in [first, second].into_iter().enumerate() {
+            let decided = &order.decisions()[n];
+            assert_eq!(g.input.as_str(), names[n]);
+            assert_eq!((g.event_id, g.resource), (99 + n as u128, 7 + n as u128));
+            assert_eq!(g.grant_id, decided.grant_id.get());
+            assert_eq!(g.parent, decided.parent.get());
+            assert_eq!(g.rules, [Label::new(&format!("allow-{}", 7 + n)).unwrap()]);
+            // Its own, and not the earliest of the order.
+            assert_eq!(g.expires_at_ms, order.inputs()[n].authority().expires_at.0);
+        }
+        assert_ne!(first.parent, second.parent);
+    }
+}
+
+/// SEC-AUTH-004: every grant ends by itself, and none lends its time to another.
+#[test]
+fn each_grant_keeps_its_own_expiry() {
+    let names: Vec<String> = (0..16).map(|n| format!("i{n}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let read = RightSet::none().with(Right::Read);
+    let store = store("expiry", &names, "explorer", read);
+    // The core decides one after the other, so sooner or later a millisecond ends
+    // between two decisions.
+    let until = Instant::now() + Duration::from_secs(30);
+    let (order, ends) = loop {
+        let order = authorize(&store, &names).unwrap();
+        let ends = order.inputs().iter().map(|i| i.authority().expires_at.0);
+        let ends: Vec<u64> = ends.collect();
+        if ends[0] != ends[15] {
+            break (order, ends);
+        }
+        assert!(Instant::now() < until, "all decisions in one millisecond");
+    };
+    let asked = ask(&order).unwrap();
+    let said: Vec<u64> = asked.granted.iter().map(|g| g.expires_at_ms).collect();
+    assert_eq!(said, ends);
+}
+
+/// SEC-AUD-003: the launch acts on the decisions of the inputs it has, and on no other.
+#[test]
+fn an_input_that_was_denied_or_left_out_is_not_in_the_message() {
+    let names = ["notes", "source", "secret"];
+    let read = RightSet::none().with(Right::Read);
+    let store = store("some", &["notes", "source"], "explorer", read);
+    let source = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("order-some/source");
+    let inputs = |order: &LaunchOrder| {
+        let granted = ask(order).unwrap().granted;
+        let each = granted
+            .iter()
+            .map(|g| (g.input.as_str().to_owned(), g.event_id));
+        each.collect::<Vec<_>>()
+    };
+    // `secret` is no resource of the store.
+    let order = authorize(&store, &names).unwrap();
+    assert_eq!(order.decisions().len(), 3);
+    let both = [("notes".to_owned(), 99), ("source".to_owned(), 100)];
+    assert_eq!(inputs(&order), both);
+    let file = r#"{"format":"zcage.repository/v1alpha1","leave_out":["notes"]}"#;
+    fs::write(source.join(".zcage.json"), file).unwrap();
+    let order = authorize(&store, &names).unwrap();
+    assert_eq!(inputs(&order), both[1..]);
+}
+
+#[test]
+fn every_decision_needs_an_id() {
+    let order = order("ids", &["source", "notes"]);
+    let command = || Command::new(vec!["/probe".to_owned()]).unwrap();
+    for ids in [&[][..], &[1], &[1, 2, 3]] {
+        assert_eq!(message(&order, ids, command()), Err(NotAsked::NotAsDecided));
+    }
 }
 
 /// SEC-POL-004: nobody hands over other limits than those of the order.

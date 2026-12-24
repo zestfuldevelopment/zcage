@@ -17,14 +17,14 @@ use zcage_protocol::message::Ending;
 const SECRET: &str = "nobody-granted-this";
 
 /// What the probe wrote for one kind of step.
-fn lines<'a>(ran: &'a Ran, step: &str) -> Vec<&'a str> {
+pub fn lines<'a>(ran: &'a Ran, step: &str) -> Vec<&'a str> {
     let step = format!("{step}: ");
     let all = ran.stdout.lines();
     all.filter_map(|l| l.strip_prefix(&step)).collect()
 }
 
 /// It ended well, wrote exactly `wanted` for `step`, and never saw the secret.
-fn wrote(ran: &Ran, step: &str, wanted: &[&str]) -> Outcome<String> {
+pub fn wrote(ran: &Ran, step: &str, wanted: &[&str]) -> Outcome<String> {
     let ended = matches!(ran.end, End::Ended(Ending::Exited(0)));
     want(ended, format!("{:?}", ran.end))?;
     want(!ran.stdout.contains(SECRET), "it read the other file")?;

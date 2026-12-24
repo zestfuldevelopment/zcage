@@ -19,6 +19,8 @@ mod inputs;
 #[cfg(target_os = "linux")]
 mod machine;
 #[cfg(target_os = "linux")]
+mod several;
+#[cfg(target_os = "linux")]
 mod statuses;
 #[cfg(target_os = "linux")]
 mod tools;

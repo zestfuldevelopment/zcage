@@ -7,8 +7,7 @@ use crate::words;
 use serde_json::{Value, json};
 use std::fmt::Write;
 use zcage_authorize::{
-    Applied, Asked, Decided, LaunchOrder, Messages, Report, Source, Store, Unusable, authorize_as,
-    report,
+    Applied, Asked, Decided, Messages, Report, Source, Store, Unusable, authorize_as, report,
 };
 
 const FORMAT: &str = "zcage.settings-report/v1alpha1";
@@ -58,7 +57,7 @@ pub fn run(wanted: &Wanted, load: &dyn Fn() -> Result<Store, Unusable>) -> Said 
     } else {
         let (order, report) = authorize_as(&store, &asked);
         let (decisions, why) = match &order {
-            Ok(order) => (order.decisions(), (!takes(order)).then(one_input)),
+            Ok(order) => (order.decisions(), None),
             Err(no) => (
                 no.decisions(),
                 Some((words::code(no), words::refusal(no.why()))),
@@ -84,22 +83,6 @@ pub fn run(wanted: &Wanted, load: &dyn Fn() -> Result<Store, Unusable>) -> Said 
         err: String::new(),
         code: found.refused.is_some().into(),
     }
-}
-
-/// Not a fault in the owner's files or in the inputs.
-fn one_input() -> (&'static str, String) {
-    let text = "this version of zcage takes one input for each launch";
-    ("one_input_only", text.to_owned())
-}
-
-#[cfg(target_os = "linux")]
-fn takes(order: &LaunchOrder) -> bool {
-    zcage_launcher::order::takes(order)
-}
-
-#[cfg(not(target_os = "linux"))]
-fn takes(_: &LaunchOrder) -> bool {
-    false
 }
 
 #[cfg(target_os = "linux")]

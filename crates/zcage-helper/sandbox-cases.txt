@@ -79,6 +79,7 @@ deny.runsc-missing          release_missing
 deny.noswap                 noswap, where the kernel refuses that option
 deny.stream-parent-name     input_refused, for a name `..`
 deny.stream-absolute-name   input_refused, for a name that starts with `/`
+deny.stream-other-input     input_refused, for a folder that is not the input the helper named
 deny.stream-through-link    input_refused, for a file sent through a link, and nothing is written behind the link
 deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
@@ -88,6 +89,16 @@ deny.no-greeting            half a greeting: the helper ends by itself, although
 # What fails after it began (SEC-RES-002)
 fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
+
+# More than one input, asked for from the owner's four files in a made-up home
+# (SEC-CFG-001, SEC-AUTH-005, SEC-AUD-002)
+several.all-arrive          three inputs are in /in under their names, and nothing else is
+several.read-only           no copy of any of them can be changed, and nothing can be made in them
+several.recorded            one intent names the three decisions, their rules and no parent, because each has its own
+several.optional-denied     an optional input that the policy denies is not in /in, and the task runs with the others
+several.required-denied     no order, if the policy denies a required one of them
+several.one-unreadable      an optional input with a file that the caller cannot read: nothing starts, and it is named
+several.limit-together      the entries of three inputs count together: all go in, and with room for one less nothing starts
 
 # Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.
 # A lost event, a cut-off name or a tracer that ended early fails the case.
@@ -100,6 +111,7 @@ trace.unreadable-file       the same, when the launcher stops at a file that onl
 trace.folder-replaced       the same, when another folder takes the granted one's place. Both folders count
 trace.launcher-gone         the same, when the launcher goes away before the start
 trace.time-limit            the same, when the time limit ends the task
+trace.several-inputs        the same, for three inputs. The files of all of them count
 trace.tool                  the same, for Python with its libraries, from the image with the tools
 
 # Afterwards (SEC-RES-002)
