@@ -21,37 +21,35 @@ A task gets the calls on the list below. Every other call fails with an error th
 
 Every call on our list is also on both runtimes' lists, and gVisor has it, some in part.
 
-**The measurement:** `strace -f` on ARM64 with Ubuntu 24.04, without root, on made-up files: dash 0.5.12, bash 5.2, coreutils 9.4, grep, sed, awk, diff, find, tar, gzip, jq 1.7, perl 5.38, ripgrep 14.1, git 2.43, Python 3.12 and Node 26.14. They used 114 calls. Then the same commands ran with this list as a filter of the Linux kernel. All gave the same results, apart from times, disk use and the order of parallel output.
+**The measurement:** `strace -f` on ARM64 with Ubuntu 24.04, without root, on made-up files: dash 0.5.12, bash 5.2, coreutils 9.4, grep, sed, awk, diff, find, tar, gzip, jq 1.7, perl 5.38, ripgrep 14.1, git 2.43, Python 3.12 and Node 26.14. They used 114 calls. With the tools of the test image it was the same, and `mremap` in some runs. Then the same commands ran with this list as a filter of the Linux kernel. All gave the same results, apart from times, disk use and the order of parallel output.
 
-**What that does not show:** gVisor was not involved, and nothing ran on x86-64. The sandbox cases have to show both.
+**What that does not show:** gVisor was not involved, and the list as a filter ran on ARM64 only. The sandbox cases have to show both.
 
 ## The list
 
-There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on ARM64: 107 of them. Of the four with an argument, all were measured, but not every allowed value. The other 91 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
+There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on at least one of the two CPUs: 123 of them. Of the four with an argument, all were measured, but not every allowed value. The other 75 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
 
-| Group, and why a read-only task needs it | Measured on ARM64 | From a source only | Only on x86-64, from a source only |
-| --- | --- | --- | --- |
-| **Start and end.** Run a program and wait for it | `execve`, `exit`, `exit_group`, `wait4` | `waitid`, `restart_syscall` | `arch_prctl`, `fork`, `vfork` |
-| **Memory.** Every program | `brk`, `mmap`, `munmap`, `mprotect`, `madvise` | `mremap`, `mincore`, `msync`, `membarrier` | – |
-| **Find and read files.** The task itself | `openat`, `close`, `close_range`, `read`, `pread64`, `lseek`, `fstat`, `newfstatat`, `statx`, `faccessat`, `faccessat2`, `readlinkat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fadvise64`, `lgetxattr`, `fgetxattr`, `listxattr`, `fcntl`, `flock`, `dup`, `dup3`, `sendfile`, `copy_file_range` | `openat2`, `readv`, `preadv`, `preadv2`, `readahead`, `getxattr`, `llistxattr`, `flistxattr` | `open`, `stat`, `lstat`, `access`, `readlink`, `getdents`, `dup2` |
-| **Write files.** Temporary files in `/tmp` | `write`, `ftruncate`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `fchmod`, `fchmodat`, `fchown`, `utimensat`, `fsync`, `umask`, `fsetxattr` | `writev`, `pwrite64`, `pwritev`, `pwritev2`, `truncate`, `fallocate`, `fchownat`, `fdatasync`, `setxattr`, `lsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr` | `creat`, `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink`, `chmod`, `chown`, `lchown`, `utime`, `utimes`, `futimesat` |
-| **Signals and timers.** Shells, `timeout`, and ending a child | `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn`, `rt_sigsuspend`, `sigaltstack`, `kill`, `pidfd_open`, `timer_create`, `timer_settime` | `rt_sigpending`, `rt_sigtimedwait`, `tkill`, `tgkill`, `pidfd_send_signal`, `setitimer`, `getitimer`, `timer_gettime`, `timer_getoverrun`, `timer_delete` | `alarm`, `pause` |
-| **Threads.** ripgrep, git and Node work in parallel. `nice` needs `setpriority` | `futex`, `set_robust_list`, `set_tid_address`, `rseq`, `gettid`, `sched_getaffinity`, `sched_getparam`, `sched_getscheduler`, `setpriority` | `get_robust_list`, `sched_yield`, `sched_get_priority_max`, `sched_get_priority_min`, `getcpu`, `getpriority` | – |
-| **Pipes and waiting.** Pipelines, Python and Node | `pipe2`, `eventfd2`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `clock_nanosleep` | `epoll_pwait2`, `pselect6`, `nanosleep` | `pipe`, `eventfd`, `epoll_create`, `epoll_wait`, `poll`, `select` |
-| **Facts and limits.** The time, random numbers, who am I, own limits | `getpid`, `getppid`, `getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`, `getpgid`, `setpgid`, `capget`, `prlimit64`, `sysinfo`, `uname`, `getrandom`, `setfsuid`, `setfsgid` | `getresuid`, `getresgid`, `getsid`, `setsid`, `getrlimit`, `setrlimit`, `getrusage`, `times`, `gettimeofday`, `clock_gettime`, `clock_getres` | `getpgrp`, `time` |
-| **Sockets.** Python and Node talk to their children this way. Only `AF_UNIX`, see below | `socketpair`, `bind`, `listen`, `accept4`, `connect`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown` | `accept` | – |
+| Group, and why a read-only task needs it | Measured | From a source only | Only on x86-64, measured | Only on x86-64, from a source only |
+| --- | --- | --- | --- | --- |
+| **Start and end.** Run a program and wait for it | `execve`, `exit`, `exit_group`, `wait4` | `waitid`, `restart_syscall` | `arch_prctl`, `vfork` | `fork` |
+| **Memory.** Every program | `brk`, `mmap`, `munmap`, `mprotect`, `mremap`, `madvise` | `mincore`, `msync`, `membarrier` | – | – |
+| **Find and read files.** The task itself | `openat`, `close`, `close_range`, `read`, `pread64`, `lseek`, `fstat`, `newfstatat`, `statx`, `faccessat`, `faccessat2`, `readlinkat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fadvise64`, `lgetxattr`, `fgetxattr`, `listxattr`, `fcntl`, `flock`, `dup`, `dup3`, `sendfile`, `copy_file_range` | `openat2`, `readv`, `preadv`, `preadv2`, `readahead`, `getxattr`, `llistxattr`, `flistxattr` | `access`, `readlink`, `dup2` | `open`, `stat`, `lstat`, `getdents` |
+| **Write files.** Temporary files in `/tmp` | `write`, `ftruncate`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `fchmod`, `fchmodat`, `fchown`, `utimensat`, `fsync`, `umask`, `fsetxattr` | `writev`, `pwrite64`, `pwritev`, `pwritev2`, `truncate`, `fallocate`, `fchownat`, `fdatasync`, `setxattr`, `lsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr` | `creat`, `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `chmod` | `symlink`, `chown`, `lchown`, `utime`, `utimes`, `futimesat` |
+| **Signals and timers.** Shells, `timeout`, and ending a child | `rt_sigaction`, `rt_sigprocmask`, `rt_sigreturn`, `rt_sigsuspend`, `sigaltstack`, `kill`, `pidfd_open`, `timer_create`, `timer_settime` | `rt_sigpending`, `rt_sigtimedwait`, `tkill`, `tgkill`, `pidfd_send_signal`, `setitimer`, `getitimer`, `timer_gettime`, `timer_getoverrun`, `timer_delete` | – | `alarm`, `pause` |
+| **Threads.** ripgrep, git and Node work in parallel. `nice` needs `setpriority` | `futex`, `set_robust_list`, `set_tid_address`, `rseq`, `gettid`, `sched_getaffinity`, `sched_getparam`, `sched_getscheduler`, `setpriority` | `get_robust_list`, `sched_yield`, `sched_get_priority_max`, `sched_get_priority_min`, `getcpu`, `getpriority` | – | – |
+| **Pipes and waiting.** Pipelines, Python and Node | `pipe2`, `eventfd2`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `clock_nanosleep` | `epoll_pwait2`, `pselect6`, `nanosleep` | `epoll_wait`, `poll` | `pipe`, `eventfd`, `epoll_create`, `select` |
+| **Facts and limits.** The time, random numbers, who am I, own limits | `getpid`, `getppid`, `getuid`, `geteuid`, `getgid`, `getegid`, `getgroups`, `getpgid`, `setpgid`, `capget`, `prlimit64`, `sysinfo`, `uname`, `getrandom`, `setfsuid`, `setfsgid` | `getresuid`, `getresgid`, `getsid`, `setsid`, `getrlimit`, `setrlimit`, `getrusage`, `times`, `gettimeofday`, `clock_gettime`, `clock_getres` | `getpgrp` | `time` |
+| **Sockets.** Python and Node talk to their children this way. Only `AF_UNIX`, see below | `socketpair`, `bind`, `listen`, `accept4`, `connect`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown` | `accept` | – | – |
 
 The files are protected by the read-only mounts, not by this list. The writing calls are there because `/tmp` can be written.
 
-### The first run on x86-64
+### The measurement on x86-64
 
-**It will probably find calls that are missing.** The last column has the older forms of calls in the other two, and `arch_prctl`, with which each x86-64 program sets up its first thread. So the building starts with a run that looks for them:
+**No call was missing.** The same commands ran once with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox: [run 51500441709](https://github.com/zestfuldevelopment/zcage/actions/runs/51500441709) at `8c64cd9`, on 24 December 2026. The tools were those of the test image below. They used 121 calls. Three of them are not on this list, and all three are left out on purpose: `clone3`, `io_uring_setup` and `io_uring_enter`.
 
-1. The same commands run with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox. `strace` is one of the unpacked packages below. That gives the measured list for x86-64.
-2. Each call that is missing gets a reason and goes through the review, like any later one. It is not added just to make the run pass.
-3. Then the table says "measured" for x86-64 as well, and the sandbox cases run.
+The older forms that no tool used stay on the list for programs with another C library. They can do nothing that the newer forms on the list can't.
 
-A tool that needs an unexpected call fails by its name and with the call's error, so a missing one shows as a failed case and not as a different result.
+**The sandbox can still show a missing call,** because a program may take another way in gVisor. Such a call gets a reason and goes through the review, like any later one. It is not added just to make the run pass. It shows as a failed case, because the tool fails or gives another result.
 
 ### Limited by an argument
 
@@ -136,13 +134,13 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 
 ### The image with the tools
 
-**It is for these tests only, and is not the root image of the preview (P6).** The tools come as packages from a dated snapshot of a Linux distribution. A committed file names each package with its version, CPU, address, SHA-256, source and licence. No program is in the repository.
+**It is for these tests only, and is not the root image of the preview (P6).** The tools come as packages from the Ubuntu snapshot of 15 December 2026. Only Node comes from nodejs.org, and only the program `node`: Ubuntu's Node needs files at a fixed path, so it can't be measured outside a sandbox. [`packages.txt`](../../crates/zcage-sandbox-tests/tools/packages.txt) names each download with its version, CPU, address, SHA-256, source and licence. No program is in the repository. `git` has no network parts, and no Perl scripts.
 
-The ordinary user downloads the packages, checks each digest and unpacks them. No install script runs, nothing is installed on the machine, and a wrong digest ends the run before root starts anything. The tools run only in the sandbox.
+The ordinary user downloads them, checks each digest and unpacks them, all with [`fetch.sh`](../../crates/zcage-sandbox-tests/tools/fetch.sh). If a source does not answer, the run fails, and no other source is used. No install script runs, nothing is installed on the machine, and a wrong digest ends the run before root starts anything. The tools run only in the sandbox.
 
 ## Limits
 
 - The list was measured with a few commands. Another tool, or another option of the same tool, may need a call that is not on it. It then fails with an error that names no reason.
-- The x86-64 forms come from the sources until the sandbox cases have run.
+- On x86-64 the list was compared with what the tools used, and has not run as a filter yet.
 - The filter sees numbers and arguments, not paths. What a path may reach is the mounts' matter.
 - The helper's and `runsc`'s own calls on the host are not part of this.
