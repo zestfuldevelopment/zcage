@@ -71,6 +71,7 @@ pub fn run_all() -> Outcome<bool> {
     let mut all = new(out)?;
     all.statuses()?;
     all.workload()?;
+    all.tools()?;
     all.inputs()?;
     all.host_side()?;
     all.denied()?;
@@ -224,11 +225,12 @@ impl All {
             lines("net").first() == Some(&"interfaces lo"),
             format!("{:?}", lines("net")),
         )
-        // Without a route both are refused at once. Silence is no refusal.
+        // The call filter refuses both. In run 51487144024 without it, the empty network
+        // did, with 101. `host.while-running` looks at the network from outside.
         .and_then(|()| {
             let refusals = &lines("net")[1..];
-            let no_route = refusals.iter().all(|l| l.ends_with("(os error 101)"));
-            want(no_route, format!("{refusals:?}"))
+            let filtered = refusals.iter().all(|l| l.ends_with("(os error 97)"));
+            want(filtered, format!("{refusals:?}"))
         })
         .and_then(|()| refused("net", 2, "interfaces "));
         let environment = lines("env");
@@ -809,6 +811,7 @@ impl All {
             ("trace.folder-replaced", self.trace_folder_replaced()),
             ("trace.launcher-gone", self.trace_launcher_gone()),
             ("trace.time-limit", self.trace_time_limit()),
+            ("trace.tool", self.trace_tool()),
         ];
         // Every trace that can be used had both controls.
         let control = traces.iter().find_map(|(_, seen)| seen.as_ref().err());
@@ -993,7 +996,7 @@ impl All {
     }
 
     /// Traces a whole launch of a new folder.
-    fn traced(
+    pub fn traced(
         &mut self,
         name: &str,
         launch: impl FnOnce(&mut All, &Path, &mut dyn FnMut()) -> Outcome<()>,

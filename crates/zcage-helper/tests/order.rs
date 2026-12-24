@@ -96,6 +96,16 @@ fn only_reading_can_be_enforced() {
     }
 }
 
+/// SEC-ISO-003: the system calls of a task come from its profile's list.
+#[test]
+fn a_profile_without_a_list_of_calls_is_refused() {
+    for name in ["builder", "Explorer", "explorer2"] {
+        let mut order = order();
+        order.profile = label(name);
+        assert_eq!(check(&order, NOW), Err(Reason::RightNotEnforced), "{name}");
+    }
+}
+
 #[test]
 fn a_grant_that_contradicts_itself_is_refused() {
     let changes: [fn(&mut Granted); 10] = [

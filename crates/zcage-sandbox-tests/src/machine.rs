@@ -614,6 +614,7 @@ fn process(id: &str) -> io::Result<Process> {
         threads,
         uid_map: fs::read_to_string(folder.join("uid_map"))?,
         gid_map: fs::read_to_string(folder.join("gid_map"))?,
+        network: fs::read_to_string(folder.join("net/dev"))?,
     })
 }
 

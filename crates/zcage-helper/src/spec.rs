@@ -2,6 +2,7 @@
 //! SEC-ISO-003, SEC-RES-001). The GV numbers are the settings in
 //! `docs/decisions/0001-linux-backend.md`.
 
+use crate::calls;
 use serde_json::{Value, json};
 use std::path::Path;
 use zcage_protocol::message::Launch;
@@ -114,30 +115,7 @@ pub fn config(order: &Launch, place: Place) -> Value {
                 "memory": { "limit": l.memory_bytes, "swap": l.memory_bytes },
                 "pids": { "limit": HOST_TASKS },
             },
-            "seccomp": seccomp(),
+            "seccomp": calls::filter(order.profile.as_str()),
         },
-    })
-}
-
-/// A short list of calls that no workload needs (GV10). **It is not a reviewed
-/// allowlist.** gVisor answers every call itself, so this is a second line.
-/// `mknodat` is there so that a test can see the list at work: without it, a
-/// workload may make a named pipe in `/tmp`. `runsc` skips a name that the CPU
-/// does not have.
-fn seccomp() -> Value {
-    json!({
-        "defaultAction": "SCMP_ACT_ALLOW",
-        "syscalls": [{
-            "names": [
-                "add_key", "bpf", "chroot", "delete_module", "finit_module", "init_module",
-                "io_uring_enter", "io_uring_register", "io_uring_setup", "kexec_file_load",
-                "kexec_load", "keyctl", "mknod", "mknodat", "mount", "move_mount",
-                "open_by_handle_at", "perf_event_open", "pivot_root", "process_vm_readv",
-                "process_vm_writev", "ptrace", "reboot", "request_key", "setns", "swapoff",
-                "swapon", "umount2", "unshare", "userfaultfd",
-            ],
-            "action": "SCMP_ACT_ERRNO",
-            "errnoRet": 1,
-        }],
     })
 }
