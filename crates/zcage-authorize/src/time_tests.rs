@@ -29,6 +29,7 @@ fn run(
             path,
             device: found.dev(),
             inode: found.ino(),
+            created: made(&found),
         }
     };
     let store = Store {
@@ -39,12 +40,30 @@ fn run(
             lifetime: Duration::from_millis(100),
             rights: RightSet::none().with(Right::Read),
             required: vec!["a".into()],
+            limits: Limits {
+                cpu_thousandths: 1000,
+                memory_bytes: 1 << 28,
+                processes: 16,
+                scratch_bytes: 1 << 20,
+                wall_ms: 60_000,
+                input_bytes: 1 << 20,
+                input_entries: 100,
+            },
         },
+        others: Vec::new(),
         resources: vec![resource("a", 1), resource("b", 2)],
+        settings: Settings::default(),
+        files: Vec::new(),
+        own: place::Own::none(),
     };
     let mut readings = readings.iter();
     let mut read = 0;
-    let result = authorize_at(&store, inputs, || {
+    let asked = Asked {
+        inputs,
+        ..Asked::default()
+    };
+    let mut report = Report::new(&store, &asked);
+    let result = authorize_at(&store, &asked, &mut report, || {
         read += 1;
         readings.next().copied().flatten().map(Timestamp)
     });
@@ -102,4 +121,9 @@ fn a_grant_that_expired_before_the_order_is_made_gives_none() {
 fn an_order_needs_a_time_to_be_checked_against() {
     let (result, _) = run("unchecked", &[Some(1000), None], &["a"]);
     assert_eq!(result.unwrap_err().why(), &Why::NoTime);
+}
+
+fn made(found: &fs::Metadata) -> u64 {
+    let made = found.created().ok();
+    made.map_or(0, |at| at.duration_since(UNIX_EPOCH).unwrap().as_secs())
 }

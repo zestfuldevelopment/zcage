@@ -421,7 +421,7 @@ impl All {
     fn writer_limits(&mut self) -> Outcome<String> {
         let folder = self.folder("writer")?;
         let helper = self.machine.helper(&[])?;
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
         let input = helper.ask(order)?;
         // It has had no input yet.
         let seen = host("writer");
@@ -461,7 +461,7 @@ impl All {
 
     fn denied(&mut self) -> Outcome<()> {
         let folder = self.folder("denied")?;
-        let policy = match authorize(&store(&folder, false)?, &["source"]) {
+        let policy = match authorize(&store(&folder, false, LIMITS)?, &["source"]) {
             Err(refusal) => Ok(format!("no order: {:?}", refusal.why())),
             Ok(_) => Err("there is an order".to_owned()),
         };
@@ -607,7 +607,7 @@ impl All {
     fn stream_refused(&mut self, stream: &[u8], reason: Reason) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
         let helper = self.machine.helper(&[])?;
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
         let mut input = helper.ask(order)?;
         // The writer may refuse it before it has read all of it.
         let _ = input.write_all(stream);
@@ -716,7 +716,7 @@ impl All {
     fn launcher_gone(&mut self, stream: &[u8]) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
         let helper = self.machine.helper(&[])?;
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
         let mut input = helper.ask(order)?;
         at("the input", input.write_all(stream))?;
         drop(input);
@@ -774,7 +774,7 @@ impl All {
         });
         let refused = self.traced("refused", |all, folder, look| {
             let helper = all.machine.helper(&[])?;
-            let (order, _) = all.machine.order(&Asked::new(folder, &["/probe"]))?;
+            let (order, ..) = all.machine.order(&Asked::new(folder, &["/probe"]))?;
             let mut input = helper.ask(order)?;
             look();
             // One good file, and then no end.
