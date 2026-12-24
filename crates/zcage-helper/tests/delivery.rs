@@ -345,29 +345,32 @@ fn an_intent_that_is_refused_for_good_is_dropped_and_frees_its_number() {
     assert_eq!(report.records, 4, "{report:?}");
 }
 
-/// SEC-AUD-006: no evidence, no launch.
+/// SEC-AUD-006: no evidence, no launch. SEC-RES-004: and no launch whose
+/// evidence its user's allowance has no room for.
 #[test]
-fn an_intent_refused_for_lack_of_evidence_is_dropped_too() {
-    let ground = Ground::new();
-    let asked = AtomicUsize::new(0);
-    let _messages = made_up(&ground, move |stream| {
-        let answer = match asked.fetch_add(1, Ordering::Relaxed) {
-            0 => Answer::Kept,
-            _ => Answer::Refused(Why::EvidenceUnavailable),
+fn an_intent_refused_for_evidence_or_allowance_is_dropped_too() {
+    for why in [Why::EvidenceUnavailable, Why::OverLimit(70)] {
+        let ground = Ground::new();
+        let asked = AtomicUsize::new(0);
+        let _messages = made_up(&ground, move |stream| {
+            let answer = match asked.fetch_add(1, Ordering::Relaxed) {
+                0 => Answer::Kept,
+                _ => Answer::Refused(why),
+            };
+            stream.write_all(&encode_answer(answer))
+        });
+        let socket = ground.helper();
+        let to = Collector {
+            socket: &socket,
+            within: PATIENT,
         };
-        stream.write_all(&encode_answer(answer))
-    });
-    let socket = ground.helper();
-    let to = Collector {
-        socket: &socket,
-        within: PATIENT,
-    };
-    let mut file = ground.file();
-    say(&to, &mut file, 1, Event::SessionStarted).unwrap();
-    let said = say(&to, &mut file, INTENT, intent());
-    assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
-    assert_eq!(file.state().next_sequence(), 2);
-    assert_eq!(waiting(&file), 0);
+        let mut file = ground.file();
+        say(&to, &mut file, 1, Event::SessionStarted).unwrap();
+        let said = say(&to, &mut file, INTENT, intent());
+        assert!(matches!(said, Err(NotSaid::Refused)), "{why:?} {said:?}");
+        assert_eq!(file.state().next_sequence(), 2, "{why:?}");
+        assert_eq!(waiting(&file), 0, "{why:?}");
+    }
 }
 
 #[test]
@@ -447,6 +450,7 @@ fn no_refusal_but_of_an_intent_drops_anything() {
     for why in [
         Why::NotDecided,
         Why::EvidenceUnavailable,
+        Why::OverLimit(70),
         Why::Stopping,
         Why::NotKept,
         Why::Invalid,
