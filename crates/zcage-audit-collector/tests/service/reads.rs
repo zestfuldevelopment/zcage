@@ -737,6 +737,40 @@ fn a_reader_that_stops_reading_holds_up_no_write() {
     collector.stop();
 }
 
+/// SEC-AUD-004: answered questions bring no pause. On one connection the next is
+/// asked as soon as a reply is taken, and a writer is still served.
+#[test]
+fn answered_questions_on_one_connection_hold_up_no_write() {
+    let folder = Folder::new();
+    let limits = patient();
+    let collector = try_start(&folder, limits).unwrap();
+    let mut helper = Producer::start(&collector, ROOT, 1);
+    for run in 0..LISTED_MAX as u64 {
+        Producer::start(&collector, USER, run);
+    }
+    let mut asker = collector.asker(USER);
+    let done = AtomicBool::new(false);
+    let (slowest, answered) = thread::scope(|scope| {
+        let done = &done;
+        let asking = scope.spawn(move || {
+            let mut answered = 0;
+            while !done.load(Ordering::SeqCst) {
+                asker.check().unwrap().unwrap();
+                answered += 1;
+            }
+            answered
+        });
+        let slowest = slowest_write(&mut helper);
+        done.store(true, Ordering::SeqCst);
+        (slowest, asking.join().unwrap())
+    });
+    assert!(slowest < limits.message, "{slowest:?}");
+    // More than the writer's records, so the two did compete.
+    assert!(answered > 20, "{answered}");
+    collector.stop();
+    assert_eq!(reads(&folder).len(), answered);
+}
+
 /// Asks for a request that there is none of, and takes whatever comes of it, or
 /// hangs up before the reply.
 fn ask_in_vain(path: &PathBuf, hang_up: bool) {
