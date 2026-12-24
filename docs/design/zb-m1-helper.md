@@ -268,12 +268,14 @@ A launch's file is made with "must not exist" and stays after the launch. So the
 | `stop` again, or while the launch is being ended | Accepted, changes nothing |
 | `stop` after the end | The same as `ended` |
 | `ended` | The state, or how it ended and whether records still wait for the collector |
-| Another user's ID, one that never was, or one's own with a damaged file | `unknown`, the same bytes. Only the helper's log tells them apart |
-| A file of another version, or one that cannot be read | Not answered. That says nothing about the launch |
+| Another user's ID, or one that never was | `unknown`, the same bytes |
+| One's own file that is damaged, of another version or not readable | Not answered. The launch may still be running. The helper's log has the reason |
 
 The states are `preparing`, `running`, `ending` and `unresolved`. **A launch is over only when its file says `settled`,** and never because its helper has died.
 
-**The user comes from the kernel and is part of the file's name.** So another user's ID leads to a file that does not exist, just as an ID that never was. No file of another user is opened.
+**The user comes from the kernel and is part of the file's name.** So another user's ID leads to a file that does not exist, just as an ID that never was. No file of another user is opened. A file that is there is never `unknown`, and only its own user can learn that it cannot be read.
+
+**Open for P5-5b: what a user can do about a launch that is "not answered".** `stop` leaves no mark for it, so an administrator has to stop its unit. The program that shows the answer has to say that the launch may still be running.
 
 Any instance answers from the launch files. So this works when the program that started zcage is gone, and without the collector. It takes no lock, because a `settle` that found the lock held would give up. The helper may write at the same moment, so a file is read until two readings are the same.
 
@@ -281,7 +283,16 @@ Any instance answers from the launch files. So this works when the program that 
 
 **No mark stays.** `settle` takes it away after it has written `settled`. Whoever leaves one looks at the launch again afterwards, and takes it away if that is over by then. So one of the two always sees the other.
 
-**Limits:** a list has 64 launches at most and reads 256 files at most. A list that reaches one of these limits, or the 5 seconds, says that it is not whole. So does one that found a file that is damaged, of another version or not readable, because that launch may still run. Files of launches that are over cost no reading, but their names are looked at. They are never deleted, so a user with very many of them could make every list slow. How many that takes is not measured.
+**Limits:** a list has 64 launches at most and reads 256 files at most. A list that reaches one of these limits, or the 5 seconds, says that it is not whole. So does one that found a file that is damaged, of another version or not readable, because that launch may still run. Files of launches that are over cost no reading, but their names are looked at. They are never deleted. Measured once on one computer, with a release build and the names already in memory:
+
+| Finished launches | A list for their user | A list for another user |
+| --- | --- | --- |
+| 1,000 | 0.7 ms | 0.4 ms |
+| 10,000 | 10 ms | 4 ms |
+| 100,000 | 0.15 s | 0.04 s |
+| 300,000 | 0.5 s | 0.12 s |
+
+So it would take millions of them to reach the 5 seconds. The limit on how many a user can have belongs to P10.
 
 ## Threats
 

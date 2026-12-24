@@ -5,8 +5,11 @@
 //!
 //! The file's name has the user in it, and that user is the one that the kernel names.
 //! So another user's ID leads to the same missing file as one that never was, and no
-//! file of another user is opened. A damaged file of one's own gets the same answer too.
-//! Only the helper's log tells them apart.
+//! file of another user is opened.
+//!
+//! **A file that is there is never "unknown".** If it is damaged, of another version or
+//! not readable, its launch may still run. Only its own user can get that answer, so it
+//! says nothing about others. The helper's log has the reason.
 
 use crate::caller::Caller;
 use crate::launch_file::{Fault, Folder, Look, Name};
@@ -34,8 +37,9 @@ pub struct Answered {
 /// One launch, as far as its user may know.
 enum Found {
     Stand(Stand),
+    /// There is no such file.
     Unknown,
-    /// Of another version, or not readable now.
+    /// Damaged, of another version, or not readable now.
     NotReadable,
 }
 
@@ -121,7 +125,7 @@ impl Desk<'_> {
             Ok(Look::Over(fate)) => return Found::Stand(Stand::Over(fate, Left::NOTHING)),
             Ok(Look::Nothing) => (Found::Unknown, "no such file".to_owned()),
             Ok(Look::Fault(Fault::Damaged { at, why })) => {
-                (Found::Unknown, format!("damaged at {at}: {why}"))
+                (Found::NotReadable, format!("damaged at {at}: {why}"))
             }
             Ok(Look::Fault(Fault::Version(other))) => {
                 (Found::NotReadable, format!("of version {other}"))

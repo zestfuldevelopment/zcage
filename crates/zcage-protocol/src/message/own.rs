@@ -87,10 +87,10 @@ pub enum Answer {
     There(Stage),
     /// Nothing of it runs. `Left` can only be records that still wait for the collector.
     Over(Fate, Left),
-    /// The asker has no launch with this ID, as far as the helper can tell. It says no
-    /// more, whatever the reason is.
+    /// The asker has no launch with this ID. It says no more, also if another user has.
     Unknown,
-    /// The helper could not look. This says nothing about the launch.
+    /// The helper could not find out. **The launch may still be running,** and whoever
+    /// shows this answer has to say so.
     NotAnswered,
 }
 

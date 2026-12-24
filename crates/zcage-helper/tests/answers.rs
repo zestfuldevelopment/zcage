@@ -323,12 +323,33 @@ fn a_launch_that_was_told_to_end_is_ending_and_one_that_stays_is_unresolved() {
 
 /// Compared as the bytes that the caller gets.
 #[test]
-fn a_foreign_a_missing_and_a_damaged_launch_look_the_same() {
+fn a_foreign_and_a_missing_launch_look_the_same() {
     let w = World::new("same");
-    let _anns = w.launch(ANN, 1, RUNNING);
+    let _running = w.launch(ANN, 1, RUNNING);
     w.launch(ANN, 2, 10).cut_down().unwrap();
-    // Damage in one's own: in the header, in an entry, in how it ended, all of it, and
-    // another launch's file.
+    // A damaged one of another user is no more to see than a good one.
+    drop(w.launch(ANN, 3, RUNNING));
+    fs::write(w.path(ANN, 3), "").unwrap();
+    for make in [Question::Stop, Question::Ended] {
+        for id in [1, 2, 3, 99] {
+            let told = w.ask(BOB, make(id));
+            let bytes = encode_answer(&told.answer).unwrap();
+            assert_eq!(bytes, encode_answer(&Answer::Unknown).unwrap(), "{id}");
+            // Even the helper itself has not looked at them.
+            let log = format!("{}: no such file", name(BOB, id).text());
+            assert_eq!(told.log, [log]);
+        }
+    }
+    assert!(w.marks().is_empty());
+    let whole = Answer::There(Stage::Running);
+    assert_eq!(w.told(ANN, Question::Ended(1)), whole);
+}
+
+/// It may still run, so nobody may say that there is nothing to stop.
+#[test]
+fn a_damaged_launch_of_ones_own_is_no_answer() {
+    let w = World::new("damaged");
+    // In the header, in an entry, all of it, in how it ended, and another launch's file.
     for id in 10..13 {
         drop(w.launch(BOB, id, RUNNING));
     }
@@ -344,39 +365,32 @@ fn a_foreign_a_missing_and_a_damaged_launch_look_the_same() {
     change(13, 17);
     w.launch(BOB, 14, 10).cut_down().unwrap();
     fs::copy(w.path(BOB, 14), w.path(BOB, 15)).unwrap();
-
-    for make in [Question::Stop, Question::Ended] {
-        let mut logs = Vec::new();
-        for id in [1, 2, 99, 10, 11, 12, 13, 15] {
-            let told = w.ask(BOB, make(id));
-            let bytes = encode_answer(&told.answer).unwrap();
-            assert_eq!(bytes, encode_answer(&Answer::Unknown).unwrap(), "{id}");
-            logs.push(told.log.join(";"));
+    for id in [10, 11, 12, 13, 15] {
+        for question in [Question::Stop(id), Question::Ended(id)] {
+            let told = w.ask(BOB, question);
+            assert_eq!(told.answer, Answer::NotAnswered, "{id}");
+            let start = format!("{}: damaged at ", name(BOB, id).text());
+            assert!(told.log[0].starts_with(&start), "{:?}", told.log);
         }
-        // Ann's launches look to the helper itself as if they were not there.
-        let missing = |id| format!("{}: no such file", name(BOB, id).text());
-        assert_eq!(logs[..3], [1, 2, 99].map(missing));
-        assert!(logs[3..].iter().all(|log| log.contains("damaged")));
     }
+
     // Any byte of a launch that is over, and any part of its file.
     let path = w.path(BOB, 14);
     let good = fs::read(&path).unwrap();
-    let is_unknown = |bytes: &[u8]| {
+    let is_damaged = |bytes: &[u8]| {
         fs::write(&path, bytes).unwrap();
-        w.told(BOB, Question::Ended(14)) == Answer::Unknown
+        w.told(BOB, Question::Ended(14)) == Answer::NotAnswered
     };
     for at in 0..good.len() {
         let mut bytes = good.clone();
         bytes[at] ^= 1;
-        assert!(is_unknown(&bytes), "byte {at}");
-        assert!(is_unknown(&good[..at]), "cut at {at}");
+        assert!(is_damaged(&bytes), "byte {at}");
+        assert!(is_damaged(&good[..at]), "cut at {at}");
     }
-    assert!(!is_unknown(&good));
+    assert!(!is_damaged(&good));
     assert!(w.marks().is_empty());
-    let whole = Answer::There(Stage::Running);
-    assert_eq!(w.told(ANN, Question::Ended(1)), whole);
 
-    // The list is not whole, because a damaged launch may still run.
+    // The list is not whole.
     let told = w.ask(BOB, Question::List);
     let nothing = Answer::Listed {
         launches: Vec::new(),
