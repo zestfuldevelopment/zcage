@@ -129,7 +129,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 
 **A slot says whose it is.** A launch takes one of 1,024 slots of three IDs, for the writer, the files and the workload. A slot is one symbolic link, `/run/zcage/ids/<number>`, whose target is the launch's name. Making it is one step and fails if the slot is taken. The number goes to the launch's file before that. `settle` removes a slot only if it names its own launch. So a helper that died before it had the slot, or that found it taken, never costs another launch its IDs. Nothing follows the link. It is given back last, when the groups are confirmed empty and the files are gone.
 
-If no slot is free, the launch is refused with `no_identity`. All Sentries still share host user 65534, as the [backend decision](../decisions/0001-linux-backend.md#host-identity-of-each-process) says.
+If no slot is free, the launch is refused with `no_identity`. A user can also have [too many launches or too little memory left](zb-m1-users.md#6-places-and-memory). All Sentries still share host user 65534, as the [backend decision](../decisions/0001-linux-backend.md#host-identity-of-each-process) says.
 
 ## The launch's file
 

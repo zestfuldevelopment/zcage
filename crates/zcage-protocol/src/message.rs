@@ -24,7 +24,7 @@ mod redact;
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
@@ -363,6 +363,12 @@ reasons! {
     Namespaces = 28 "namespaces",
     /// The kernel has no filters for system calls.
     CallFilter = 29 "call_filter",
+    /// This user has as many launches as one may have.
+    TooManyLaunches = 30 "too_many_launches",
+    /// This user's launches have all the memory that they may have.
+    NoMemoryLeft = 31 "no_memory_left",
+    /// Others are in the way. It can be tried again.
+    Busy = 32 "busy",
 }
 
 /// Why no message was read.

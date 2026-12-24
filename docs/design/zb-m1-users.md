@@ -50,7 +50,7 @@ Read in the code and, where it says so, measured on one ARM64 computer with an N
 
 - **Why equal parts and not first come, first served?** With shares that are kept free, "nobody can stop another's launches" is a sum that can be checked. The cost is that places stay empty.
 - **With one member there is nothing to share,** and that member has everything but the 16 launches. That is the usual case.
-- **When the parts don't add up,** because there are more than 64 members or little memory, each still gets one launch at a time, if there is room. Then others can be in the way. `check` says so.
+- **When the parts don't add up,** because there are more than 64 members or little memory, each still gets one launch at a time, if there is room. Then others can be in the way. `check` says so. [Where this begins](#6-places-and-memory) is a number.
 - **The settings** are `audit_bytes`, `launches` and `memory_bytes` in `/etc/zcage/limits.json`, which only root can write. If it can't be read or understood, nothing new starts, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). A stop still works.
 
 ### When the group changes
@@ -168,9 +168,13 @@ One record at a time is written and synced, for everybody. So the order decides 
 | Memory for one launch | |
 | --- | --- |
 | The task's limit | 512 MiB in the example, 1 GiB at most |
-| The copies of its inputs | Up to 64 MiB, and a page for each entry |
+| The copies of its inputs | Up to 64 MiB, and two pages for each entry |
 | [gVisor and the image, read into memory](zb-m1-artifacts.md) | 25 MB |
 | The helper and its writer | **32 MiB, an estimate.** To be measured in the first run in the unit |
+
+**The largest launch needs 1.2 GiB. The parts add up if each holds one,** and then nobody gets more than their part. That takes 2.5 GiB of the machine's memory for each member, so 20 GiB for 8. With less, a member's only launch may be larger than their part, if there is room. **Published limit:** on such a machine, others with large launches can be in the way.
+
+**Built and not used yet:** [`places.rs`](../../crates/zcage-helper/src/places.rs) has the parts, the sums and the slots. The settings and the machine's memory aren't read yet.
 
 **Questions need memory too.** A helper that refused at once used about 2 MB (measured). One that answers reads one launch's file at a time, twice, with 1 MiB at most. It is counted with 8 MiB.
 

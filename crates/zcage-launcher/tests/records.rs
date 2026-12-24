@@ -27,6 +27,7 @@ use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
     Answer, Connection, Event, Launched, Redacted, Said, Why, encode_answer,
 };
+use zcage_protocol::message::needs::{Condition, Found, State};
 use zcage_protocol::message::{Command, Label, Reason as Helper, read_greeting, write_greeting};
 
 const USER: u32 = 1001;
@@ -364,6 +365,54 @@ fn a_launch_that_stops_after_its_order_says_which_decision_it_followed() {
         assert_eq!(refusal["body"]["detail"], written, "{reason}");
         assert_eq!(refusal["who"]["workload"], stored[1]["who"]["workload"]);
     }
+}
+
+/// SEC-PLAT-002, SEC-AUD-003: the record names everything that kept the launch from
+/// starting, and does not call it a bad order.
+#[test]
+fn a_machine_that_is_not_ready_is_recorded_with_all_that_is_missing() {
+    let good = Condition::ALL
+        .iter()
+        .fold(Found::NOTHING_CHECKED, |f, &c| f.with(c, State::Holds));
+    let untested = good.with(Condition::TestedSystem, State::Fails(Helper::NotEvaluated));
+    let two = untested.with(Condition::Noswap, State::Fails(Helper::Noswap));
+    let open = good.with(Condition::Collector, State::NotChecked);
+    let seen = |name| json!({ "status": "present", "value": name, "source": "host_observed" });
+    let not = json!({ "status": "absent", "reason": "not_applicable" });
+    for (found, unmet, detail) in [
+        (untested, vec!["not_evaluated"], seen("not_evaluated")),
+        (two, vec!["not_evaluated", "noswap"], seen("not_evaluated")),
+        // Nothing is known to fail, and nothing started all the same.
+        (open, vec!["collector_not_checked"], not),
+    ] {
+        let ground = Ground::new();
+        let running = ground.collector();
+        let order = ground.order();
+        let mut records = ground.records();
+        records.ordered(&order).unwrap();
+        records
+            .stopped(Stopped::NotReady(found), None, None)
+            .unwrap();
+        records.close().unwrap();
+        running.stop().unwrap();
+        let stored = ground.stored();
+        let refused = "launch.refused prerequisite_unmet";
+        assert_eq!(told(&stored), [STARTED, GRANTED, refused, CLOSED]);
+        let body = &stored[2]["body"];
+        assert_eq!(body["unmet"]["value"], json!(unmet));
+        assert_eq!(body["detail"], detail, "{unmet:?}");
+        let after = &body["authorization_event_id"]["value"];
+        assert_eq!(*after, stored[1]["event_id"]);
+    }
+
+    // The helper never says this, and there is nothing to write.
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    records.ordered(&ground.order()).unwrap();
+    let nothing = records.stopped(Stopped::NotReady(good), None, None);
+    assert!(nothing.is_err(), "{nothing:?}");
+    running.stop().unwrap();
 }
 
 #[test]

@@ -24,6 +24,7 @@ use zcage_policy::{Holder, Reason, Right, RightSet};
 use zcage_protocol::message::audit::{
     self, Answer, Connection, Correlation, Decision, Denial, Event, Refused, Said, Verdict, Why,
 };
+use zcage_protocol::message::needs::Found;
 use zcage_protocol::message::{self, Label, Rights, Unread};
 use zcage_protocol::time::{Until, left};
 
@@ -51,6 +52,8 @@ pub enum Stopped {
     Input,
     /// The helper refused the order.
     Order,
+    /// The machine lacks something, or something could not be checked.
+    NotReady(Found),
     /// A record that had to be kept was not.
     Audit,
 }
@@ -115,7 +118,8 @@ impl Records {
 
     /// Records the end of a launch that its order did not get past. `input` names
     /// the input that it was about, and `None` the last one decided. `detail` is
-    /// the reason that the helper gave, if it was the helper.
+    /// the reason that the helper gave, if it was the helper. For [`Stopped::NotReady`] it
+    /// is the first thing that fails, and the record names all of them.
     pub fn stopped(
         &mut self,
         what: Stopped,
@@ -133,9 +137,17 @@ impl Records {
             Stopped::Order => Refused::OrderRefused {
                 after: after.event_id,
             },
+            Stopped::NotReady(found) => Refused::PrerequisiteUnmet {
+                unmet: found.unmet(),
+                after: Some(after.event_id),
+            },
             Stopped::Audit => Refused::AuditUnavailable {
                 after: Some(after.event_id),
             },
+        };
+        let detail = match what {
+            Stopped::NotReady(found) => found.failed().next().map(|(_, why)| why),
+            _ => detail,
         };
         self.refusal(request, reason, Some(profile), Some(&after), detail)?;
         self.send()

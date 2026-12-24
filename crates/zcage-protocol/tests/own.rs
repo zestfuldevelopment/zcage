@@ -1,7 +1,10 @@
 //! SEC-PLAT-007, SEC-AUTH-002: the questions about one's own launches and their answers.
 
+use zcage_protocol::message::needs::{Condition, Found, State};
 use zcage_protocol::message::own::*;
-use zcage_protocol::message::{Ask, Ending, Left, Unread, encode_ask, read_ask, read_reply};
+use zcage_protocol::message::{
+    Ask, Ending, Label, Left, Reason, Unread, encode_ask, read_ask, read_reply,
+};
 
 fn asked(question: Question) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -57,6 +60,16 @@ fn answers() -> Vec<Answer> {
         all.push(Answer::Over(fate, Left::NOTHING));
         all.push(Answer::Over(fate, Left::RECORDS));
     }
+    let hold = |found: Found, &c| found.with(c, State::Holds);
+    let good = Condition::ALL.iter().fold(Found::NOTHING_CHECKED, hold);
+    let old = State::Fails(Reason::ReleaseTooOld);
+    for found in [
+        Found::NOTHING_CHECKED,
+        good,
+        good.with(Condition::Gvisor, old),
+    ] {
+        all.push(Answer::Checked(found));
+    }
     all
 }
 
@@ -89,6 +102,31 @@ fn each_question_arrives_and_has_no_place_for_more_than_an_id() {
     // A connection cannot begin in the middle of a launch.
     let go = encode_ask(&Ask::Go).unwrap();
     assert_eq!(read_opening(&mut &go[..]), Err(Unread::Invalid));
+}
+
+/// SEC-PLAT-002: only the profile is asked about. There is no place for an input, a path
+/// or a user.
+#[test]
+fn the_question_about_the_machine_names_a_profile_and_nothing_else() {
+    let profile = Label::new("explorer").unwrap();
+    let mut bytes = Vec::new();
+    write_check(&mut bytes, &profile).unwrap();
+    assert_eq!(bytes.len(), 4 + 1 + 2 + "explorer".len());
+    let read = read_opening(&mut &bytes[..]);
+    assert_eq!(read, Ok(Opening::Check(profile)));
+    let framed = |body: &[u8]| [&(body.len() as u32).to_be_bytes()[..], body].concat();
+    let not_a_label = [&bytes[4..7], b"explore/"].concat();
+    for body in [
+        [&bytes[4..], &[0]].concat(),
+        bytes[4..bytes.len() - 1].to_vec(),
+        bytes[4..5].to_vec(),
+        not_a_label,
+    ] {
+        let read = read_opening(&mut &framed(&body)[..]);
+        assert_eq!(read, Err(Unread::Invalid), "{body:?}");
+    }
+    assert_eq!(read_ask(&mut &bytes[..]), Err(Unread::Invalid));
+    assert_eq!(read_answer(&mut &bytes[..]), Err(Unread::Invalid));
 }
 
 #[test]
