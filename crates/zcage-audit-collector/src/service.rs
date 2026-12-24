@@ -15,6 +15,7 @@ use crate::evidence::{Bound, Evidence};
 use crate::grants::Grants;
 use crate::random;
 use crate::records::{self, Own, Received, Socket, admit, record, uuid};
+use crate::turns::{Turn, Turns, Who};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -23,8 +24,8 @@ use std::net::Shutdown;
 use std::num::NonZeroU64;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_store::{Appended, Error, Held, Report, Store};
@@ -100,7 +101,7 @@ pub struct Running {
 }
 
 struct Shared {
-    writer: Mutex<Option<Writer>>,
+    writer: Turns<Option<Writer>>,
     stopping: AtomicBool,
     /// The store takes nothing more. Read without waiting for the writer, which
     /// a sender that never pauses can keep busy.
@@ -180,7 +181,7 @@ pub fn start(
     sockets.helper.set_nonblocking(true)?;
     sockets.launcher.set_nonblocking(true)?;
     let shared = Arc::new(Shared {
-        writer: Mutex::new(writer),
+        writer: Turns::new(writer),
         stopping: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
         evidence,
@@ -215,7 +216,7 @@ impl Running {
         if self.accepting.join().is_err() {
             return Err(io::Error::other("a thread of the collector failed").into());
         }
-        match self.shared.writer().as_mut() {
+        match self.shared.writer(Who::End).as_mut() {
             Some(writer) => writer.own(|own| own.closed()),
             None => Ok(()),
         }
@@ -223,10 +224,8 @@ impl Running {
 }
 
 impl Shared {
-    /// A thread that panicked while writing leaves the store to refuse what does
-    /// not fit, so the others go on.
-    fn writer(&self) -> std::sync::MutexGuard<'_, Option<Writer>> {
-        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    fn writer(&self, who: Who) -> Turn<'_, Option<Writer>> {
+        self.writer.take(who)
     }
 }
 
@@ -425,8 +424,24 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
     }
 }
 
+/// Whose turn a record takes. Only the helper's socket is believed to end a
+/// launch: what is said on it has passed [`admit`], and a member who sends an
+/// end on theirs waits like for anything else, and is then refused.
+fn turn_of(socket: Socket, sender: u32, event: &Event) -> Who {
+    if socket != Socket::Helper {
+        return Who::Member(Some(sender));
+    }
+    match event {
+        Event::TimeLimit { .. } | Event::Outcome { .. } | Event::SessionClosed => Who::End,
+        Event::Intent { launch, .. } | Event::WorkloadStarted { launch, .. } => {
+            Who::Member(Some(launch.caller))
+        }
+        Event::SessionStarted | Event::Decision(_) | Event::Refusal(_) => Who::Member(None),
+    }
+}
+
 fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
-    let mut writer = shared.writer();
+    let mut writer = shared.writer(turn_of(socket, sender, &said.event));
     // What had arrived when the stop began is not kept, so it does not put the
     // end off.
     if shared.stopping.load(Ordering::SeqCst) {
@@ -598,7 +613,7 @@ fn asked<'a>(
 /// protected, so only a refused read is recorded (SEC-AUD-004): that of an ID
 /// that is another's like that of one that nobody has used.
 fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Found, Why> {
-    let mut writer = shared.writer();
+    let mut writer = shared.writer(Who::Member(Some(user)));
     let writer = asked(shared, socket, &mut writer)?;
     if let Some(found) = writer.answers.result(user, request) {
         return Ok(found);
@@ -617,7 +632,7 @@ fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<F
 /// read is on disk before anything is given (SEC-AUD-004), and a request that is
 /// another's takes the same steps as an ID that nobody has used.
 fn read(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Content, Why> {
-    let mut writer = shared.writer();
+    let mut writer = shared.writer(Who::Member(Some(user)));
     let writer = asked(shared, socket, &mut writer)?;
     let (content, what) = match writer.answers.result(user, request) {
         None => (None, records::Shown::Denied),
@@ -656,7 +671,7 @@ fn wipe(content: Content) {
 /// Answers a user about their own sessions. It names none of another's, so
 /// there is nothing to refuse.
 fn check(shared: &Shared, socket: Socket, user: u32) -> Result<Checked, Why> {
-    let mut writer = shared.writer();
+    let mut writer = shared.writer(Who::Member(Some(user)));
     let writer = asked(shared, socket, &mut writer)?;
     Ok(writer.answers.check(user))
 }
@@ -723,11 +738,12 @@ fn random() -> io::Result<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zcage_protocol::message::audit::{Launched, Outcome};
 
     #[test]
     fn a_stopped_collector_answers_no_question() {
         let shared = Shared {
-            writer: Mutex::new(None),
+            writer: Turns::new(None),
             stopping: AtomicBool::new(false),
             stopped: AtomicBool::new(true),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
@@ -738,5 +754,114 @@ mod tests {
         let mut writer = None;
         let why = asked(&shared, Socket::Launcher, &mut writer).err();
         assert_eq!(why, Some(Why::NotKept));
+    }
+
+    fn launch() -> Launched {
+        Launched {
+            request_id: 1,
+            caller: 1001,
+            parent: None,
+            workload: 2,
+            sandbox: 3,
+            gvisor: Label::new("release-fixture").unwrap(),
+            policy_revision: [0xa1; 32],
+            rules: Vec::new(),
+        }
+    }
+
+    fn said(event: Event) -> Said {
+        Said {
+            event_id: 4,
+            epoch: 5,
+            sequence: 6,
+            at: Duration::from_secs(7),
+            event,
+        }
+    }
+
+    /// An end goes before every member (SEC-RES-004), so no member can claim to
+    /// be one.
+    #[test]
+    fn only_the_helpers_socket_ends_a_launch() {
+        let ends = [
+            Event::SessionClosed,
+            Event::TimeLimit {
+                launch: launch(),
+                intent: 8,
+            },
+            Event::Outcome {
+                launch: launch(),
+                intent: 8,
+                outcome: Outcome::NotStarted(None),
+            },
+        ];
+        for event in ends {
+            assert_eq!(turn_of(Socket::Helper, 0, &event), Who::End);
+            let member = Who::Member(Some(1002));
+            assert_eq!(turn_of(Socket::Launcher, 1002, &event), member);
+        }
+        let started = Event::WorkloadStarted {
+            launch: launch(),
+            intent: 8,
+            started: Duration::from_secs(7),
+        };
+        let theirs = Who::Member(Some(1001));
+        assert_eq!(turn_of(Socket::Helper, 0, &started), theirs);
+        let nobodys = turn_of(Socket::Helper, 0, &Event::SessionStarted);
+        assert_eq!(nobodys, Who::Member(None));
+    }
+
+    #[test]
+    fn a_record_and_each_question_wait_for_their_users_turn() {
+        let shared = Arc::new(Shared {
+            writer: Turns::new(None),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
+            host: Label::new("host-fixture").unwrap(),
+            limits: Limits::default(),
+        });
+        let holds = shared.writer(Who::End);
+        type Ask = fn(&Shared);
+        let asks: [Ask; 5] = [
+            |s| {
+                keep(s, Socket::Launcher, 1002, &said(Event::SessionStarted));
+            },
+            |s| {
+                let _ = result(s, Socket::Launcher, 1003, 1);
+            },
+            |s| {
+                let _ = read(s, Socket::Launcher, 1004, 1);
+            },
+            |s| {
+                let _ = check(s, Socket::Launcher, 1005);
+            },
+            |s| {
+                keep(s, Socket::Helper, 0, &said(Event::SessionClosed));
+            },
+        ];
+        let started = Instant::now();
+        let threads: Vec<_> = asks
+            .into_iter()
+            .enumerate()
+            .map(|(before, ask)| {
+                let other = shared.clone();
+                let thread = thread::spawn(move || ask(&other));
+                loop {
+                    let (ends, members) = shared.writer.lined_up();
+                    if ends + members.len() > before {
+                        break thread;
+                    }
+                    assert!(started.elapsed() < Duration::from_secs(10));
+                    thread::yield_now();
+                }
+            })
+            .collect();
+        let members = [1002, 1003, 1004, 1005].map(|user| (Some(user), 1));
+        assert_eq!(shared.writer.lined_up(), (1, members.to_vec()));
+        drop(holds);
+        for thread in threads {
+            thread.join().unwrap();
+        }
     }
 }
