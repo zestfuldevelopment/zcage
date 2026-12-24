@@ -341,13 +341,10 @@ impl Task {
                 inode: group.ino(),
             },
         };
-        let begun = Folder::open(folder).and_then(|folder| folder.begin(opened));
-        begun.map_err(|e| match e.kind() {
-            io::ErrorKind::AlreadyExists => {
-                note("refused", "this request ID was used before");
-                Reason::InvalidOrder
-            }
-            _ => unavailable(e),
+        let folder = Folder::open(folder).map_err(unavailable)?;
+        folder.begin(opened).map_err(|why| {
+            note("the launch's file", format!("{why:?}"));
+            why.reason()
         })
     }
 
