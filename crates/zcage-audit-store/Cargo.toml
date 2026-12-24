@@ -1,0 +1,15 @@
+[package]
+name = "zcage-audit-store"
+version = "0.0.0"
+description = "Keeps zcage's audit records and says what is missing from them. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# The one user that can alter the store runs this. All three were already in the
+# workspace. serde is here to refuse a record with a repeated member.
+[dependencies]
+serde = "1"
+serde_json = "1"
+sha2 = "0.11"
