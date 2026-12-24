@@ -352,7 +352,8 @@ pub enum Why {
     /// A decision that the intent names is not one the collector has kept
     /// since it started: a committed grant from the ordering user, for this
     /// request, to this workload and sandbox, under this policy, that has not
-    /// expired, and no two for one input.
+    /// expired, and no two for one input. A collector that can no longer tell
+    /// whether it has the intent says [`Why::NotKept`] instead.
     ///
     /// Nothing of the intent was written. So its sequence number is free, and
     /// the sender's next message uses it.
