@@ -216,11 +216,8 @@ pub fn toml(list: &List) -> Result<String, String> {
     let mut fetched = String::new();
     for &(path, kind, owner, mode, kept) in ENTRIES {
         let (user, group) = owner.split_once(':').ok_or("an owner without a group")?;
-        let data = (kept == Kept::Yes).then(|| ("data", true.to_string()));
-        let mut own_path = || {
-            let keys = [("path", text(path))].into_iter().chain(data.clone());
-            paths += &table("path", &keys.collect::<Vec<_>>());
-        };
+        let here = || marked(path, kept == Kept::Yes);
+        let mut own_path = || paths += &table("path", &[("path", here())]);
         match kind {
             Kind::Program | Kind::Text => own_path(),
             Kind::Unit { standing } => {
@@ -232,9 +229,8 @@ pub fn toml(list: &List) -> Result<String, String> {
                 );
             }
             Kind::Data => {
-                let keys = [("path", text(path)), ("directory", true.to_string())];
-                let keys = keys.into_iter().chain(data.clone());
-                paths += &table("path", &keys.collect::<Vec<_>>());
+                let keys = [("path", here()), ("directory", true.to_string())];
+                paths += &table("path", &keys);
             }
             Kind::Folder => {
                 folders.insert(path.to_owned(), CPUS.map(target).to_vec());
@@ -278,11 +274,8 @@ pub fn toml(list: &List) -> Result<String, String> {
         }
     }
     let folders = folders.iter().map(|(path, targets)| {
-        let mut keys = vec![("path", text(path))];
         let kept = |line: &Line| line.0 == path.as_str() && line.4 == Kept::Yes;
-        if ENTRIES.iter().any(kept) {
-            keys.push(("data", true.to_string()));
-        }
+        let mut keys = vec![("path", marked(path, ENTRIES.iter().any(kept)))];
         // One that every CPU has says nothing about it.
         if let [target] = targets[..] {
             keys.push(("targets", format!("[{}]", text(target))));
@@ -324,8 +317,8 @@ const HEAD: &str = "\
 #
 # A proof file: every change needs the proof owner's approval (SEC-GOV-004).
 #
-# What says `data = true` is data. An uninstall leaves it there unless it is told to
-# remove the data, so never remove it by hand.
+# A path with the comment `# data` behind it is data. An uninstall leaves it there
+# unless it is told to remove the data, so never remove it by hand.
 #
 # Besides what is listed here, the installer makes these:
 #   /var/lib/zcage/begun and .begun, while a command works
@@ -339,6 +332,15 @@ const HEAD: &str = "\
 fn table(kind: &str, keys: &[(&str, String)]) -> String {
     let keys = keys.iter().map(|(key, value)| format!("{key} = {value}\n"));
     format!("\n[[{kind}]]\n{}", keys.collect::<String>())
+}
+
+/// A path, with a comment if it is data. A comment changes nothing for whoever reads
+/// the file as TOML.
+fn marked(path: &str, data: bool) -> String {
+    match data {
+        true => format!("{}  # data", text(path)),
+        false => text(path),
+    }
 }
 
 /// No name on the lists has a character that would have to be written differently.

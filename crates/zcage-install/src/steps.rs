@@ -1265,8 +1265,8 @@ impl<S: System> Installer<'_, S> {
         // something else was ours, and before that it can be somebody else's.
         let mut started = record.made.iter();
         let started = started.any(|thing| matches!(thing, Thing::Path(path) if of_units(path)));
-        // The stores go before anything else here. So where one is still there, a unit that
-        // is missing was not taken away by this.
+        // The stores go before the unit files. So where one is still there, a unit that is
+        // missing was not taken away by this.
         let mut stores = false;
         for line in ENTRIES.iter().filter(|line| is_store(line)) {
             stores |= self.facts(line.0)?.is_some();
@@ -1326,11 +1326,17 @@ impl<S: System> Installer<'_, S> {
         let going: Vec<Thing> = record.all().filter(goes).collect();
         let all = all(ENTRIES, self.list, self.cpu)?;
         let mut unit_files = false;
-        // The digests are needed until every program and unit is gone. The stores go first,
-        // and `launches` last of them.
-        let stores = ENTRIES.iter().rev().filter(|line| is_store(line));
-        let others = ENTRIES.iter().rev().filter(|line| !is_store(line));
-        for line in stores.chain(others) {
+        // The digests are needed until every program and unit is gone. **What starts units
+        // at boot goes first,** so that a power cut doesn't leave them to start on half an
+        // installation. Then the stores, `launches` last of them, and then the rest.
+        let turn = |line: &&Line| match () {
+            () if below(line.0, WANTS) => 0,
+            () if is_store(line) => 1,
+            () => 2,
+        };
+        let mut order: Vec<&Line> = ENTRIES.iter().rev().collect();
+        order.sort_by_key(turn);
+        for line in order {
             let path = line.0;
             if path == PLACE || !going.contains(&Thing::Path(path)) {
                 continue;

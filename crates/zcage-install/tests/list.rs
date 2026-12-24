@@ -30,7 +30,14 @@ fn tables(text: &str) -> Vec<(String, BTreeMap<String, String>)> {
             tables.push((kind.to_owned(), BTreeMap::new()));
             continue;
         }
+        // The one comment that stands behind a value, on the path of what is data.
+        let (line, data) = match line.strip_suffix("  # data") {
+            Some(line) => (line, true),
+            None => (line, false),
+        };
         let (key, value) = line.split_once(" = ").unwrap();
+        // It is not a key: whoever reads the file may refuse one that it doesn't know.
+        assert!(key != "data" && (!data || key == "path"), "{line}");
         let value = value.trim_matches(['[', ']']);
         let bare = value.trim_matches('"');
         assert!(
@@ -38,6 +45,9 @@ fn tables(text: &str) -> Vec<(String, BTreeMap<String, String>)> {
             "{line}"
         );
         let table = &mut tables.last_mut().unwrap().1;
+        if data {
+            table.insert("data".to_owned(), "true".to_owned());
+        }
         assert!(
             table.insert(key.to_owned(), bare.to_owned()).is_none(),
             "{line}"
@@ -91,7 +101,7 @@ fn the_file_marks_the_data_and_names_what_else_is_made() {
 fn the_number_of_the_list_goes_with_what_is_on_it() {
     const LISTS: &[(u32, &str)] = &[(
         1,
-        "ab7038d25b14ebf6b28bf1805e41b84d4e86a3da8961609d9c4e47ee86d2b9bf",
+        "532cac3a34af8ef8c94a303c3df6d80e6238b358abfcc587e756d6e197953651",
     )];
     let body = toml(&LIST).unwrap();
     let body: Vec<&str> = body.lines().filter(|l| !l.starts_with('#')).collect();

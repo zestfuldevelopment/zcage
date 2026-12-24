@@ -3,8 +3,8 @@
 #
 # A proof file: every change needs the proof owner's approval (SEC-GOV-004).
 #
-# What says `data = true` is data. An uninstall leaves it there unless it is told to
-# remove the data, so never remove it by hand.
+# A path with the comment `# data` behind it is data. An uninstall leaves it there
+# unless it is told to remove the data, so never remove it by hand.
 #
 # Besides what is listed here, the installer makes these:
 #   /var/lib/zcage/begun and .begun, while a command works
@@ -33,41 +33,33 @@ path = "/opt/zcage/zcage-install"
 path = "/opt/zcage/sums"
 
 [[path]]
-path = "/etc/zcage/limits.json"
-data = true
+path = "/etc/zcage/limits.json"  # data
 
 [[path]]
-path = "/etc/zcage/audit.json"
-data = true
+path = "/etc/zcage/audit.json"  # data
 
 [[path]]
-path = "/var/lib/zcage/installed"
-data = true
+path = "/var/lib/zcage/installed"  # data
 
 [[path]]
-path = "/var/lib/zcage/launches"
+path = "/var/lib/zcage/launches"  # data
 directory = true
-data = true
 
 [[path]]
-path = "/var/lib/zcage/audit"
+path = "/var/lib/zcage/audit"  # data
 directory = true
-data = true
 
 [[path]]
-path = "/var/lib/zcage/evidence"
+path = "/var/lib/zcage/evidence"  # data
 directory = true
-data = true
 
 [[path]]
-path = "/var/lib/zcage/keys"
+path = "/var/lib/zcage/keys"  # data
 directory = true
-data = true
 
 [[path]]
-path = "/var/lib/zcage/usage"
+path = "/var/lib/zcage/usage"  # data
 directory = true
-data = true
 
 [[path]]
 path = "/run/zcage/ids"
@@ -100,8 +92,7 @@ path = "/etc/systemd/system/zcage-helper.socket"
 path = "/etc/systemd/system/zcage-helper@.service"
 
 [[folder]]
-path = "/etc/zcage"
-data = true
+path = "/etc/zcage"  # data
 
 [[folder]]
 path = "/opt/zcage"
@@ -168,8 +159,7 @@ path = "/run/zcage"
 path = "/run/zcage/audit"
 
 [[folder]]
-path = "/var/lib/zcage"
-data = true
+path = "/var/lib/zcage"  # data
 
 [[link]]
 path = "/usr/local/bin/zcage"

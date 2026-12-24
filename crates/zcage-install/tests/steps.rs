@@ -3688,3 +3688,44 @@ fn nothing_that_is_missing_or_empty_is_taken_as_proof() {
     let cases = cases.into_inner();
     assert!(cases > 1000, "{cases}");
 }
+
+/// A power cut must not leave the next boot to start units on half an installation. So
+/// whatever starts them goes before any data does.
+#[test]
+fn where_a_store_is_gone_nothing_starts_a_unit_at_boot() {
+    let fetched = fetched("boot");
+    let stores = ENTRIES
+        .iter()
+        .filter(|line| line.1 == Kind::Data && line.4 == Kept::Yes);
+    let stores: Vec<&str> = stores.map(|line| line.0).collect();
+    let wanted = format!("{WANTS}/");
+    let links = ENTRIES.iter().filter(|line| line.0.starts_with(&wanted));
+    let links: Vec<&str> = links.map(|line| line.0).collect();
+    assert!(!links.is_empty());
+    // A killed installation without a launch is cleaned up, and `--remove-data`.
+    for command in ["uninstall", "remove"] {
+        let seen = AtomicUsize::new(0);
+        each_step(|step| {
+            let (machine, at) = match command {
+                "uninstall" => nearly_installed(&format!("boot-{step}"), &fetched),
+                _ => {
+                    let (machine, at) = Machine::new(&format!("boot-{step}"));
+                    let installer = machine.installer(&fetched.list);
+                    installer.install(&fetched.sources()).unwrap();
+                    use_it(&machine);
+                    (machine, at)
+                }
+            };
+            let there = |path: &&str| fs::symlink_metadata(machine.at(path)).is_ok();
+            assert!(stores.iter().all(there) && links.iter().all(there));
+            let more = killed(&at, &fetched, command, step);
+            if !stores.iter().all(there) {
+                seen.fetch_add(1, Ordering::Relaxed);
+                assert!(!links.iter().any(there), "{command} at {step}");
+            }
+            fs::remove_dir_all(at).unwrap();
+            more
+        });
+        assert!(seen.into_inner() > 10, "{command}");
+    }
+}
