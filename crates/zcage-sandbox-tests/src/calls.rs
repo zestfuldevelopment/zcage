@@ -72,6 +72,10 @@ const NAMED: [(&str, &str); 31] = [
 const ENDING: [&str; 3] = ["exit", "exit_group", "rt_sigreturn"];
 /// These wait for ever.
 const WAITING: [&str; 1] = ["pause"];
+/// The filter lets it in, and then gVisor itself says that it has no such call. Its
+/// platform `systrap` does not notice when a thread loses the CPU (`RSeqAvailable` in
+/// `pkg/sentry/kernel/rseq.go`). So this case cannot tell whether `runsc` skipped it.
+const NOT_HERE: [&str; 1] = ["rseq"];
 
 /// The lines that begin with `who`, by their second word.
 fn lines<'a>(output: &'a str, who: &str) -> Result<BTreeMap<&'a str, &'a str>, String> {
@@ -142,8 +146,9 @@ pub fn every(output: &str, listed: &Listed) -> Result<String, String> {
             match answer {
                 "ended" => ENDING.contains(&name),
                 "waits" => WAITING.contains(&name),
-                "ok" => true,
-                error => error != ENOSYS && error.parse::<u32>().is_ok(),
+                "ok" => !NOT_HERE.contains(&name),
+                ENOSYS => NOT_HERE.contains(&name),
+                error => !NOT_HERE.contains(&name) && error.parse::<u32>().is_ok(),
             }
         } else {
             refused += 1;
@@ -180,15 +185,15 @@ mod tests {
                 text += &format!("{who} {what} {answer}\n");
             }
         }
-        text + "every read 9\nevery exit ended\nevery pause waits\nevery brk ok\n\
+        text + "every read 9\nevery exit ended\nevery pause waits\nevery brk ok\nevery rseq 38\n\
                 every mount 1\nevery clone 1\nevery socket 97\nevery bpf2 38\nevery - 38\n"
     }
 
     fn listed() -> Listed {
         let names = |all: &str| all.split(' ').map(str::to_owned).collect();
         Listed {
-            known: names("read exit pause brk mount clone socket bpf2"),
-            allowed: names("read exit pause brk"),
+            known: names("read exit pause brk rseq mount clone socket bpf2"),
+            allowed: names("read exit pause brk rseq"),
             refused: names("mount"),
             limited: vec![("clone".to_owned(), 1), ("socket".to_owned(), 97)],
         }
@@ -200,7 +205,7 @@ mod tests {
         assert!(settings(&output).is_ok());
         assert!(named(&output).is_ok());
         let seen = every(&output, &listed()).unwrap();
-        assert_eq!(seen, "4 calls were let in, 5 were refused as listed");
+        assert_eq!(seen, "5 calls were let in, 5 were refused as listed");
     }
 
     /// Each line taken out, doubled, or with another answer, in either process.

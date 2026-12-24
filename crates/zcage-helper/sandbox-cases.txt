@@ -40,7 +40,7 @@ run.original-unchanged      the user's folder is as before: names, content, mode
 # list itself is in src/calls.rs and is reviewed like this file.
 run.calls-settings          the first process and its child: user 1000, no group, no right in any set, no way to gain one, and a filter
 run.calls-named             the same two: calls on the list work. Others fail with the error of the list, which gVisor alone would not give for most. The upper half of an argument changes nothing
-run.calls-every             each call that gVisor knows, asked once: let in or refused as on the list. So `runsc` skipped no name
+run.calls-every             each call that gVisor knows, asked once: let in or refused as on the list. So `runsc` skipped no name. **Except `rseq`:** gVisor itself has it on other platforms only
 run.tools                   each tool of the design prints exactly its normal output, in tools-expected.txt
 
 # What a task gets of the user's folder, and what is refused (SEC-PLAT-004,

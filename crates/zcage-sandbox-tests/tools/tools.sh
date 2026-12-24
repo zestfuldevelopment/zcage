@@ -2,7 +2,7 @@
 # files (SEC-ISO-003). `tools-expected.txt` is what it has to print, all of it.
 # Nothing here depends on the time, the machine or the order of parallel work.
 umask 022
-export PATH=/usr/bin LANG=C.UTF-8 TERM=dumb TZ=UTC0 TMPDIR=/tmp
+export PATH=/usr/bin LC_ALL=C TERM=dumb TZ=UTC0 TMPDIR=/tmp
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b.invalid
 export GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b.invalid
 export GIT_AUTHOR_DATE='1700000000 +0000' GIT_COMMITTER_DATE='1700000000 +0000'
@@ -47,18 +47,25 @@ print(sqlite3.connect(":memory:").execute("select 1").fetchall())
 g = open("src/f2.txt", "rb"); print(mmap.mmap(g.fileno(), 0, access=mmap.ACCESS_READ)[:4])
 shutil.disk_usage("."); print(hashlib.sha256(b"a").hexdigest()[:8], json.loads("[1]"))'
 t python-file python3 src/a.py
-cat > pools.py <<'P'
+# Without a pool: that needs /dev/shm, which no task can write to.
+cat > processes.py <<'P'
 import multiprocessing
 
-def square(n):
-    return n * n
+def square(to, n):
+    to.send(n * n)
 
 if __name__ == "__main__":
     for how in ("fork", "spawn", "forkserver"):
-        with multiprocessing.get_context(how).Pool(2) as pool:
-            print(how, pool.map(square, [1, 2, 3]))
+        context = multiprocessing.get_context(how)
+        ours, theirs = context.Pipe()
+        all = [context.Process(target=square, args=(theirs, n)) for n in (1, 2, 3)]
+        for each in all:
+            each.start()
+        print(how, sorted(ours.recv() for each in all))
+        for each in all:
+            each.join()
 P
-t python-processes python3 pools.py
+t python-processes python3 processes.py
 t node node -e '
 const fs = require("fs"), cp = require("child_process"), os = require("os"), { Worker } = require("worker_threads");
 (async () => {

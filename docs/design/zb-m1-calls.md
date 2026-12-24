@@ -144,6 +144,7 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 - **`run.calls-settings`:** `/proc/self/status` of the first process and of its child says `Seccomp: 2`, `NoNewPrivs: 1`, user 1000, no group and no capability. The values are kept with the run.
 - **`run.calls-named`,** in the same two processes: calls on the list work. These fail with their own error: `mknodat` for a pipe and `clone` with each namespace (`EPERM`), `memfd_create` and `clone3` (`ENOSYS`), `socket` for IPv4, IPv6, netlink and packets (`EAFNOSUPPORT`), `ioctl` with `FIOASYNC` (`ENOTTY`) and `prctl` with `PR_SET_DUMPABLE` (`EINVAL`). gVisor would answer most of them otherwise, so the case shows the filter and not a missing call. With the upper 32 bits of the argument set, every answer stays the same.
 - **`run.calls-every`:** each call that gVisor knows is made once, with arguments that can do nothing. An allowed one may fail in its own way, but not with `ENOSYS`.
+- **One name can't be shown this way:** `rseq`. The filter lets it in, but gVisor [has it on other platforms only](https://github.com/google/gvisor/blob/release-20261222.0/pkg/sentry/kernel/rseq.go) and answers `ENOSYS` by itself. C libraries try it at the start and go on without.
 - **`run.tools`:** each tool named above prints exactly its normal output.
 - **`trace.tool`:** a launch of Python with its libraries has a trace of opens, like the [other traces](../decisions/0001-linux-backend.md#what-is-shown-so-far) (SEC-ISO-005).
 - **`host.while-running`:** from outside, each process of the sandbox has a network with loopback only.
@@ -154,10 +155,11 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 
 **The image has no links.** The helper checks each file of a root image by its digest and refuses a link, so `fetch.sh` puts a copy in the place of each. The root image of the preview will need an answer to that too (P6).
 
-The ordinary user downloads them, checks each digest and unpacks them, all with [`fetch.sh`](../../crates/zcage-sandbox-tests/tools/fetch.sh). If a source does not answer, the run fails, and no other source is used. No install script runs, nothing is installed on the machine, and a wrong digest ends the run before root starts anything. The tools run only in the sandbox.
+The ordinary user downloads them, checks each digest and unpacks them, all with [`fetch.sh`](../../crates/zcage-sandbox-tests/tools/fetch.sh). If a source does not answer, the run fails, and no other source is used. No package is installed and no script of a package runs, and a wrong digest ends the run before root starts anything. Then root copies the checked files into a folder of their own, `/opt/zcage-tools`. That is the tests' folder and not part of zcage, so no uninstall removes it. It goes with GitHub's machine. The tools run only in the sandbox.
 
 ## Limits
 
+- **Python's process pools don't work** (`multiprocessing.Pool` and its locks), and the list is not the reason. They need a file in `/dev/shm`. gVisor makes that folder for its root only, and zcage mounts nothing there: `Permission denied`, seen in [run 51504389468](https://github.com/zestfuldevelopment/zcage/actions/runs/51504389468). A second place that a task can write to is a decision about the mounts. Python's processes with pipes work.
 - The list was measured with a few commands. Another tool, or another option of the same tool, may need a call that is not on it. It then fails with an error that names no reason.
 - On x86-64 the list was compared with what the tools used, and has not run as a filter yet.
 - The filter sees numbers and arguments, not paths. What a path may reach is the mounts' matter.

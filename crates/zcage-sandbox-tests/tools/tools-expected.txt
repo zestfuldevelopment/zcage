@@ -80,7 +80,7 @@ TZ=UTC0
 2
 line
 line 1 TODO fix
-src/f1.txt src/f2.txt differ: byte 6, line 1
+src/f1.txt src/f2.txt differ: char 6, line 1
 line 1
 TODO fix
 0

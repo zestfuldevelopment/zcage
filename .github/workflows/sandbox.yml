@@ -125,7 +125,7 @@ jobs:
             | cat own.sums - | tee -a "$EVIDENCE/run.txt"
 
       # Real tools for the cases of the list of system calls (SEC-ISO-003). Every
-      # digest is checked, no script of a package runs and nothing is installed. The
+      # digest is checked, no package is installed and no script of one runs. The
       # tools run only in the sandbox.
       - name: Get the tools for the test image and check their digests
         if: ${{ !inputs.short_tasks }}
@@ -154,8 +154,8 @@ jobs:
           sudo install -m 0755 target/debug/zcage-helper target/debug/zcage-seal-test /opt/zcage/
           sudo chmod -R u=rwX,go=rX /opt/zcage
           sudo find /opt/zcage/gvisor /opt/zcage/own -type f -exec chmod 0755 {} +
-          # The same for the image with the tools. The cases put it in the place of
-          # the other one for as long as they need it.
+          # The same for the image with the tools, in the tests' own folder. The
+          # cases put it in the place of the other one for as long as they need it.
           if [ -d "$WORK/tools" ]; then
             sudo install -d -m 0755 /opt/zcage-tools
             sudo cp -r --no-preserve=all "$WORK/tools/own" "$WORK/tools/own.sums" /opt/zcage-tools/
