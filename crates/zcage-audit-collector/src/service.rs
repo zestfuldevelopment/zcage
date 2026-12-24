@@ -148,6 +148,17 @@ pub fn start(
 }
 
 impl Running {
+    /// Whether it can do no more: the store failed to sync, or the thread that
+    /// takes connections has ended.
+    pub fn failed(&self) -> bool {
+        let stopped = self
+            .shared
+            .writer()
+            .as_ref()
+            .is_some_and(|w| w.store.stopped());
+        stopped || self.accepting.is_finished()
+    }
+
     /// Takes no more messages, lets a record that is being written finish and
     /// its sender be told, and then ends the collector's session. That is the
     /// last record.
