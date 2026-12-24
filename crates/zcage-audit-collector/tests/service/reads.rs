@@ -9,6 +9,9 @@ use zcage_protocol::message::audit::{
     encode_check, encode_question, read_checked,
 };
 
+#[path = "compare.rs"]
+mod compare;
+
 const OTHER: u32 = 1002;
 const REQUEST: u128 = 0x100;
 const UNUSED: u128 = 0x999;
