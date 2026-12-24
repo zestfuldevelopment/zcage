@@ -149,6 +149,10 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 - **`trace.tool`:** a launch of Python with its libraries has a trace of opens, like the [other traces](../decisions/0001-linux-backend.md#what-is-shown-so-far) (SEC-ISO-005).
 - **`host.while-running`:** from outside, each process of the sandbox has a network with loopback only.
 
+### What a run has shown
+
+[Run 51509507629 on `main`](https://github.com/zestfuldevelopment/zcage/actions/runs/51509507629) at `182f75a` passed all 78 cases on both CPUs, those above among them. This is what the case tables of the two artifacts say. Nobody else has judged the run. Its case tables and traces are [kept in this repository](../evidence/zb-m1/README.md). The requirement stays Pending until P13.
+
 ### The image with the tools
 
 **It is for these tests only, and is not the root image of the preview (P6).** The tools come as packages from the Ubuntu snapshot of 15 December 2026. Only Node comes from nodejs.org, and only the program `node`: Ubuntu's Node needs files at a fixed path, so it can't be measured outside a sandbox. [`packages.txt`](../../crates/zcage-sandbox-tests/tools/packages.txt) names each download with its version, CPU, address, SHA-256, source and licence. No program is in the repository. `git` has no network parts, and no Perl scripts.
