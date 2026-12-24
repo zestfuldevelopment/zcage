@@ -3,9 +3,9 @@
 
 use zcage_protocol::message::audit::{
     Answer, Argument, Checked, Content, Found, LISTED_MAX, Listed, Sent, Standing, State, Why,
-    encode_answer, encode_check, encode_checked, encode_question, encode_read, encode_reply,
-    encode_room, encode_room_question, encode_shown, read, read_answer, read_checked, read_reply,
-    read_sent, read_shown,
+    encode_answer, encode_check, encode_checked, encode_question, encode_read, encode_recovered,
+    encode_reply, encode_room, encode_room_question, encode_shown, read, read_answer, read_checked,
+    read_reply, read_sent, read_shown,
 };
 use zcage_protocol::message::{ARGUMENTS_MAX, MESSAGE_MAX, Unread};
 
@@ -274,8 +274,11 @@ fn a_message_about_room_is_read_as_it_was_sent_and_holds_nothing_more() {
     assert_eq!(sent, Sent::Room { user, session });
     let asked = encode_room_question();
     assert_eq!(read_sent(&mut asked.as_slice()).unwrap(), Sent::AskRoom);
-    for message in [room, asked] {
-        // Neither is a record.
+    let recovered = encode_recovered();
+    let sent = read_sent(&mut recovered.as_slice()).unwrap();
+    assert_eq!(sent, Sent::Recovered);
+    for message in [room, asked, recovered] {
+        // None is a record.
         refused(read(&mut message.as_slice()));
         let body = &message[4..];
         refused(read_sent(&mut framed(&[body, &[0]].concat()).as_slice()));

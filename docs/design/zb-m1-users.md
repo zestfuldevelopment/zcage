@@ -114,11 +114,12 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 
 - **Until the session has started, the room belongs to the connection that asked** and ends with it, also when the collector closes it after refusing something. So a helper keeps that connection until it has recorded the start. After that the room ends with the session, also one that another run of the helper closes. A restart of the collector keeps room only for a session whose intent is stored.
 - **64 sessions at most have room at once.** Another gets `busy`.
-- **A session that never gets its end keeps its room, also after a restart.** Only a launch file that is lost or damaged leads to that. 64 of them would stop every launch.
+- **A session that never gets its end keeps its room until the computer's next start,** also after a restart of the collector. Only a launch file that is lost or damaged leads to that. After a start, no launch of an earlier one can still run. So once the helper has written the ends that it can, it says `Recovered`, and the collector gives back the room of every launch from before that start. Its records stay as they are: a missing end stays missing. Only the helper's socket is believed. The collector tells the starts apart by the boot ID in its file of usage.
+- A helper's session start names nobody. With room, it is charged to the launch's user and waits in that user's turn.
 - The launcher can ask whether there is room, with a message of its own that records nothing and sets nothing aside. A yes promises nothing: `Room` decides.
 - The audit quota refuses a record of a launch with room that would take its records past 96 KiB, but never the time limit, an outcome or the end of the session.
 
-**Not built:** the helper doesn't ask for room yet. Its intent gets its room with it, if the part has 108 KiB. Nothing calls the launcher's question yet. And **the collector's program has no allowances yet** ([below](#restarts-and-the-clock)), so it grants every room and sets nothing aside.
+**Not built:** the helper doesn't ask for room or say `Recovered` yet, so **until it does, lost rooms add up.** Its intent gets its room with it, if the part has 108 KiB. Nothing calls the launcher's question yet. And **the collector's program has no allowances yet** ([below](#restarts-and-the-clock)), so it grants every room and sets nothing aside.
 
 ### Room that is really there
 

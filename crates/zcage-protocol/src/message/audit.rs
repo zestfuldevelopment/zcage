@@ -36,6 +36,7 @@ const ASK_CHECK: u8 = 10;
 const ASK_READ: u8 = 11;
 const ROOM: u8 = 12;
 const ASK_ROOM: u8 = 13;
+const RECOVERED: u8 = 14;
 
 /// The most decisions that one intent names, one for each input.
 pub const DECISIONS_MAX: usize = 64;
@@ -314,6 +315,7 @@ pub fn read_sent(from: &mut impl Read) -> Result<Sent, Unread> {
         Some(&ASK_CHECK) => return decode(&body, |_, _| Some(Sent::Check)),
         Some(&ASK_READ) => return decode(&body, |_, f| f.id().map(Sent::Read)),
         Some(&ASK_ROOM) => return decode(&body, |_, _| Some(Sent::AskRoom)),
+        Some(&RECOVERED) => return decode(&body, |_, _| Some(Sent::Recovered)),
         Some(&ROOM) => {
             return decode(&body, |_, f| {
                 let user = u32::from_be_bytes([f.byte()?, f.byte()?, f.byte()?, f.byte()?]);
@@ -587,6 +589,9 @@ pub enum Sent {
     },
     /// The launcher: is there room for a launch? A yes promises nothing.
     AskRoom,
+    /// The helper: it has written the ends that it can of the launches from
+    /// before this start of the computer.
+    Recovered,
 }
 
 /// What a read of one's own command gives (SEC-AUD-006).
@@ -632,6 +637,12 @@ pub fn encode_room(user: u32, session: u128) -> Vec<u8> {
     let mut body = user.to_be_bytes().to_vec();
     body.extend(session.to_be_bytes());
     framed(ROOM, &body)
+}
+
+/// The helper's message that its recovery after a start of the computer is
+/// done, its length included.
+pub fn encode_recovered() -> Vec<u8> {
+    framed(RECOVERED, &[])
 }
 
 /// The launcher's question whether there is room, its length included.
@@ -877,7 +888,7 @@ impl<S: Read + Write> Connection<S> {
     /// session starts, so keep it open until then. `Ok(Ok(()))` means there is.
     /// A refusal ends the connection, as for [`ask`](Self::ask).
     pub fn room(&mut self, user: u32, session: u128) -> io::Result<Result<(), Why>> {
-        let reply = self.asked_for_room(encode_room(user, session))?;
+        let reply = self.granted(encode_room(user, session))?;
         self.ended_by(&reply);
         Ok(reply)
     }
@@ -886,12 +897,21 @@ impl<S: Read + Write> Connection<S> {
     /// yes promises nothing: [`room`](Self::room) decides. A refusal ends the
     /// connection, as for [`ask`](Self::ask).
     pub fn room_for_launch(&mut self) -> io::Result<Result<(), Why>> {
-        let reply = self.asked_for_room(encode_room_question())?;
+        let reply = self.granted(encode_room_question())?;
         self.ended_by(&reply);
         Ok(reply)
     }
 
-    fn asked_for_room(&mut self, message: Vec<u8>) -> io::Result<Result<(), Why>> {
+    /// Says that the helper has written the ends that it can of the launches
+    /// from before this start of the computer, so that their room can be
+    /// given back. Say it only after that. A refusal ends the connection.
+    pub fn recovered(&mut self) -> io::Result<Result<(), Why>> {
+        let reply = self.granted(encode_recovered())?;
+        self.ended_by(&reply);
+        Ok(reply)
+    }
+
+    fn granted(&mut self, message: Vec<u8>) -> io::Result<Result<(), Why>> {
         let no = |answer: &Answer| matches!(answer, Answer::Refused(_));
         match self.exchange(&message, |stream| read_answer(stream), no)? {
             Answer::Granted => Ok(Ok(())),

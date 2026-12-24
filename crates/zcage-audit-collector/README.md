@@ -204,6 +204,9 @@ The helper sends `Room` with the user and its session, and is answered `Granted`
 or why not. The launcher can ask first whether there is room. Neither is a
 record. What room is, how long it lasts and what a full part refuses is in
 [the design](../../docs/design/zb-m1-users.md#room-for-the-end-of-a-launch).
+After a start of the computer, the helper sends `Recovered` once it has written
+the ends that it can. It then has back the room of every launch from before
+that start, whether or not its end is there.
 **It holds only for a collector with allowances, started with `start_limited`.**
 The program has none, so it grants all room.
 

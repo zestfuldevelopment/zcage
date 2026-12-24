@@ -42,7 +42,10 @@ pub struct Allowances {
 
 /// Writes a file of usage in which nothing is used, for a new installation.
 pub fn init(folder: &Path) -> io::Result<()> {
-    write(folder, &text(0, 0, Duration::ZERO, 0, None, Vec::new()))
+    write(
+        folder,
+        &text(0, 0, Duration::ZERO, 0, [0, 0], None, Vec::new()),
+    )
 }
 
 fn text(
@@ -50,6 +53,7 @@ fn text(
     store: u128,
     at: Duration,
     through: u64,
+    [booted, freed]: [u64; 2],
     emptied: Option<Duration>,
     members: Vec<Value>,
 ) -> Vec<u8> {
@@ -59,6 +63,8 @@ fn text(
         "store": format!("{store:032x}"),
         "at_ns": nanos(at),
         "through": through,
+        "booted": booted,
+        "freed": freed,
         "emptied_ns": emptied.map(nanos),
         "members": members,
     });
@@ -89,6 +95,8 @@ struct Stored {
     store: u128,
     at: Duration,
     through: u64,
+    booted: u64,
+    freed: u64,
     emptied: Option<Duration>,
     members: Vec<(u32, Member)>,
 }
@@ -136,6 +144,8 @@ fn parse(file: &Value) -> Option<Stored> {
         store: id(&file["store"])?,
         at,
         through: file["through"].as_u64()?,
+        booted: file["booted"].as_u64()?,
+        freed: file["freed"].as_u64()?,
         emptied: match &file["emptied_ns"] {
             Value::Null => None,
             emptied => Some(time(emptied)?),
@@ -154,6 +164,9 @@ pub(crate) struct Account {
     allowances: Allowances,
     /// The store's ID.
     store: u128,
+    /// The computer has started since the file was written, and where in the
+    /// log is still to be noted.
+    new_boot: bool,
 }
 
 impl Account {
@@ -163,6 +176,7 @@ impl Account {
         let sizes = Sizes::of(allowances.audit_bytes, allowances.members);
         let mut ledger = Ledger::new(sizes);
         let now = (allowances.clock)();
+        let mut new_boot = false;
         let through = match read(&allowances.folder) {
             Ok(stored) => {
                 let same_boot = stored.boot == allowances.boot;
@@ -186,8 +200,13 @@ impl Account {
                     ledger.members.insert(user, member);
                 }
                 // Another store's positions say nothing about this one.
+                new_boot = !same_boot;
                 match stored.store == store {
-                    true => stored.through,
+                    true => {
+                        ledger.booted = stored.booted;
+                        ledger.freed = stored.freed;
+                        stored.through
+                    }
                     false => 0,
                 }
             }
@@ -203,8 +222,22 @@ impl Account {
             ledger,
             allowances,
             store,
+            new_boot,
         };
         (account, through)
+    }
+
+    /// The store is open, and its next record will stand at `position`. If the
+    /// computer has started since the file was written, all that is before it
+    /// is from an earlier start.
+    pub(crate) fn opened(&mut self, position: u64) {
+        if self.new_boot {
+            self.ledger.booted = position;
+        }
+    }
+
+    pub(crate) fn recovered(&mut self) {
+        self.ledger.recovered();
     }
 
     pub(crate) fn every(&self) -> Duration {
@@ -298,6 +331,7 @@ impl Account {
             self.store,
             now,
             through,
+            [self.ledger.booted, self.ledger.freed],
             self.ledger.emptied,
             members,
         ))

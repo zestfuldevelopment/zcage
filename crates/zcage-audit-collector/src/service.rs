@@ -229,6 +229,9 @@ pub fn start_limited(
                 commands,
                 account: account.map(|(account, _)| account),
             };
+            if let Some(account) = &mut writer.account {
+                account.opened(writer.store.next_position());
+            }
             let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
             let previous = latest.and_then(|s| {
                 let epoch = u128::from_str_radix(&s.epoch.replace('-', ""), 16).ok()?;
@@ -237,6 +240,16 @@ pub fn start_limited(
             // Written before anything is set aside. A restart on a full disk
             // must not fail on what is kept for the ends of open launches.
             writer.own(|own| own.started(previous))?;
+            // Where this start of the computer began is on file before anybody
+            // is served. Otherwise a crash would put it later than it was.
+            let through = writer.store.next_position().saturating_sub(1);
+            if let Some(account) = &mut writer.account
+                && let Some(picture) = account.picture(through)
+                && let Err(e) = Account::save(&account.folder(), &picture)
+            {
+                eprintln!("the file of usage was not written: {e}");
+                account.not_saved();
+            }
             (Some(writer), Some(found))
         }
         Err(Error::Unknown(_) | Error::Unreadable(_)) => (None, None),
@@ -595,7 +608,7 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
         Socket::Launcher => Some(shared.limits.launcher_idle),
     };
     // Room that this connection has and no session yet.
-    let mut held = None;
+    let mut held: Option<Asking> = None;
     loop {
         let mut message = Timed {
             stream,
@@ -607,7 +620,10 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
         // A refused question ends its connection.
         let (answer, more) = match read_sent(&mut message) {
             Ok(Sent::Record(said)) => {
-                let answer = keep(shared, socket, user, &said);
+                // The helper's session names nobody, but its connection may
+                // have asked for its room.
+                let whose = held.as_ref().and_then(|held| held.of(said.epoch));
+                let answer = keep(shared, socket, user, &said, whose);
                 // As after a refused question.
                 let over = matches!(
                     answer,
@@ -632,14 +648,24 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
             }) => {
                 // Only the helper's connection holds anything, so only its
                 // end takes a turn.
-                let connection = match socket {
-                    Socket::Helper => held.get_or_insert_with(|| Asking::new(shared)).connection,
-                    Socket::Launcher => 0,
+                let asking = match socket {
+                    Socket::Helper => Some(held.get_or_insert_with(|| Asking::new(shared))),
+                    Socket::Launcher => None,
                 };
+                let connection = asking.as_ref().map_or(0, |asking| asking.connection);
                 let answer = room(shared, socket, caller, session, connection);
                 let given = answer == Answer::Granted;
+                if let (Some(asking), true) = (asking, given) {
+                    asking.asked = Some((session, caller));
+                }
                 pause = (!given).then_some(shared.limits.refused);
                 (encode_answer(answer), given)
+            }
+            Ok(Sent::Recovered) => {
+                let answer = recovered(shared, socket);
+                let done = answer == Answer::Granted;
+                pause = (!done).then_some(shared.limits.refused);
+                (encode_answer(answer), done)
             }
             Ok(Sent::AskRoom) => {
                 let answer = ask_room(shared, socket, user);
@@ -694,12 +720,25 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
 struct Asking<'a> {
     shared: &'a Shared,
     connection: u64,
+    /// The session and user of the room that it got last.
+    asked: Option<(u128, u32)>,
 }
 
 impl<'a> Asking<'a> {
     fn new(shared: &'a Shared) -> Asking<'a> {
         let connection = shared.asking.fetch_add(1, Ordering::Relaxed);
-        Asking { shared, connection }
+        let asked = None;
+        Asking {
+            shared,
+            connection,
+            asked,
+        }
+    }
+
+    /// Whose launch the session `epoch` is, if this connection asked.
+    fn of(&self, epoch: u128) -> Option<u32> {
+        let asked = self.asked.filter(|&(session, _)| session == epoch);
+        asked.map(|(_, user)| user)
     }
 }
 
@@ -754,6 +793,26 @@ fn room(shared: &Shared, socket: Socket, caller: u32, session: u128, connection:
     Answer::Granted
 }
 
+/// The helper has recovered from a start of the computer (SEC-RES-004).
+fn recovered(shared: &Shared, socket: Socket) -> Answer {
+    if socket != Socket::Helper {
+        return Answer::Refused(Why::WrongSocket);
+    }
+    let mut turn = match shared.writer(Who::Member(None)) {
+        Ok(turn) => turn,
+        Err(why) => return Answer::Refused(why),
+    };
+    let writer = match can_take(shared, &mut turn) {
+        Ok(writer) => writer,
+        Err(why) => return Answer::Refused(why),
+    };
+    if let Some(account) = &mut writer.account {
+        account.recovered();
+    }
+    writer.set_aside();
+    Answer::Granted
+}
+
 /// Whether there is room for a launch of the asker's, before the policy is
 /// asked. Nothing is set aside and nothing recorded.
 fn ask_room(shared: &Shared, socket: Socket, user: u32) -> Answer {
@@ -778,8 +837,9 @@ fn ask_room(shared: &Shared, socket: Socket, user: u32) -> Answer {
 
 /// Whose turn a record takes. Only the helper's socket is believed to end a
 /// launch: what is said on it has passed [`admit`], and a member who sends an
-/// end on theirs waits like for anything else, and is then refused.
-fn turn_of(socket: Socket, sender: u32, event: &Event) -> Who {
+/// end on theirs waits like for anything else, and is then refused. `whose` is
+/// the member whose launch the sender's session is, if that is known.
+fn turn_of(socket: Socket, sender: u32, event: &Event, whose: Option<u32>) -> Who {
     if socket != Socket::Helper {
         return Who::Member(Some(sender));
     }
@@ -788,12 +848,14 @@ fn turn_of(socket: Socket, sender: u32, event: &Event) -> Who {
         Event::Intent { launch, .. } | Event::WorkloadStarted { launch, .. } => {
             Who::Member(Some(launch.caller))
         }
-        Event::SessionStarted | Event::Decision(_) | Event::Refusal(_) => Who::Member(None),
+        // These name nobody.
+        Event::SessionStarted | Event::Decision(_) | Event::Refusal(_) => Who::Member(whose),
     }
 }
 
-fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
-    let mut writer = match shared.writer(turn_of(socket, sender, &said.event)) {
+/// `whose` is as for [`turn_of`].
+fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option<u32>) -> Answer {
+    let mut writer = match shared.writer(turn_of(socket, sender, &said.event, whose)) {
         Ok(writer) => writer,
         Err(why) => return Answer::Refused(why),
     };
@@ -1208,7 +1270,9 @@ fn random() -> io::Result<u128> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcage_protocol::message::audit::{Launched, Outcome, encode, encode_check, read_answer};
+    use zcage_protocol::message::audit::{
+        Launched, Outcome, encode, encode_check, encode_room, read_answer,
+    };
 
     #[test]
     fn a_stopped_collector_answers_no_question() {
@@ -1267,9 +1331,9 @@ mod tests {
             },
         ];
         for event in ends {
-            assert_eq!(turn_of(Socket::Helper, 0, &event), Who::End);
+            assert_eq!(turn_of(Socket::Helper, 0, &event, Some(1001)), Who::End);
             let member = Who::Member(Some(1002));
-            assert_eq!(turn_of(Socket::Launcher, 1002, &event), member);
+            assert_eq!(turn_of(Socket::Launcher, 1002, &event, None), member);
         }
         let started = Event::WorkloadStarted {
             launch: launch(),
@@ -1277,9 +1341,13 @@ mod tests {
             started: Duration::from_secs(7),
         };
         let theirs = Who::Member(Some(1001));
-        assert_eq!(turn_of(Socket::Helper, 0, &started), theirs);
-        let nobodys = turn_of(Socket::Helper, 0, &Event::SessionStarted);
-        assert_eq!(nobodys, Who::Member(None));
+        assert_eq!(turn_of(Socket::Helper, 0, &started, None), theirs);
+        let started = |whose| turn_of(Socket::Helper, 0, &Event::SessionStarted, whose);
+        assert_eq!(started(None), Who::Member(None));
+        // SEC-RES-004: a session that has room waits in its user's turn.
+        assert_eq!(started(Some(1001)), Who::Member(Some(1001)));
+        let launchers = turn_of(Socket::Launcher, 1002, &Event::SessionStarted, Some(1001));
+        assert_eq!(launchers, Who::Member(Some(1002)));
     }
 
     #[test]
@@ -1298,7 +1366,7 @@ mod tests {
         let asks: [Ask; 5] = [
             // An end by a launcher's word is no end.
             |s| {
-                keep(s, Socket::Launcher, 1002, &said(Event::SessionClosed));
+                keep(s, Socket::Launcher, 1002, &said(Event::SessionClosed), None);
             },
             |s| {
                 let _ = result(s, Socket::Launcher, 1003, 1);
@@ -1310,7 +1378,7 @@ mod tests {
                 let _ = check(s, Socket::Launcher, 1005);
             },
             |s| {
-                keep(s, Socket::Helper, 0, &said(Event::SessionClosed));
+                keep(s, Socket::Helper, 0, &said(Event::SessionClosed), None);
             },
         ];
         let started = Instant::now();
@@ -1360,6 +1428,7 @@ mod tests {
             Socket::Launcher,
             1001,
             &said(Event::SessionStarted),
+            None,
         );
         assert_eq!(kept, Answer::Refused(Why::Busy));
         assert_eq!(result(&shared, Socket::Launcher, 1001, 1), Err(Why::Busy));
@@ -1515,5 +1584,66 @@ mod tests {
         until(|| serving.is_finished());
         serving.join().unwrap();
         assert_eq!(shared.writer.lined_up(), (0, Vec::new()));
+    }
+
+    /// SEC-RES-004: a helper's session start names nobody. The connection that
+    /// got the session's room says whose turn it takes.
+    #[test]
+    fn a_session_with_room_starts_in_its_users_turn() {
+        let folder = std::env::temp_dir().join(format!("zc-whose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        Store::init(&folder.join("s")).unwrap();
+        let (store, _) = Store::open(&folder.join("s")).unwrap();
+        crate::usage::init(&folder).unwrap();
+        let allowances = Allowances {
+            folder: folder.clone(),
+            audit_bytes: 1 << 30,
+            members: 2,
+            boot: 1,
+            clock: Box::new(|| Duration::ZERO),
+            every: Duration::from_secs(1),
+        };
+        let writer = Writer {
+            store,
+            epoch: 1,
+            sequence: 0,
+            user: 0,
+            grants: Grants::default(),
+            answers: Answers::default(),
+            commands: Commands::default(),
+            account: Some(Account::open(allowances, 1).0),
+        };
+        let shared = Arc::new(Shared {
+            writer: Turns::new(Some(writer)),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            asking: AtomicU64::new(0),
+            evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
+            host: Label::new("host-fixture").unwrap(),
+            limits: Limits::default(),
+        });
+        let (mut mine, theirs) = UnixStream::pair().unwrap();
+        let serving = thread::spawn({
+            let shared = shared.clone();
+            move || serve(&shared, Socket::Helper, 0, &theirs)
+        });
+        write_greeting(&mut mine).unwrap();
+        read_greeting(&mut mine).unwrap();
+        mine.write_all(&encode_room(1001, 5)).unwrap();
+        assert_eq!(read_answer(&mut mine).unwrap(), Answer::Granted);
+        let holds = shared.writer.take(Who::End);
+        let start = Said {
+            sequence: 1,
+            ..said(Event::SessionStarted)
+        };
+        mine.write_all(&encode(&start).unwrap()).unwrap();
+        until(|| !shared.writer.lined_up().1.is_empty());
+        assert_eq!(shared.writer.lined_up().1, [(Some(1001), 1)]);
+        drop(holds);
+        assert!(matches!(read_answer(&mut mine).unwrap(), Answer::Kept));
+        drop(mine);
+        serving.join().unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

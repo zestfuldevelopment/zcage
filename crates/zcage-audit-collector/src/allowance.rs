@@ -176,6 +176,11 @@ pub(crate) struct Room {
     /// The connection that asked, until the session has started: the room ends
     /// with it.
     held: Option<u64>,
+    /// Where its intent stands in the log, and `u64::MAX` before there is one.
+    at: u64,
+    /// Given back, as nothing of it can run any more. It still says whose the
+    /// session is.
+    freed: bool,
 }
 
 /// Why there is no room.
@@ -198,9 +203,14 @@ pub(crate) struct Ledger {
     used: u64,
     /// By the epoch of the helper's session.
     rooms: BTreeMap<u128, Room>,
-    /// What the records of a helper's session without room came to so far.
-    /// They name nobody.
-    unnamed: HashMap<u128, u64>,
+    /// What the records of a helper's session without room came to so far, and
+    /// how much of that no allowance has paid. They name nobody.
+    unnamed: HashMap<u128, (u64, u64)>,
+    /// The log position at which this start of the computer began: what is
+    /// before it cannot run any more. 0 if that is not known.
+    pub booted: u64,
+    /// Intents before this position have given their room back.
+    pub freed: u64,
     /// Whether the file of usage is behind.
     pub changed: bool,
 }
@@ -215,6 +225,8 @@ impl Ledger {
             used: 0,
             rooms: BTreeMap::new(),
             unnamed: HashMap::new(),
+            booted: 0,
+            freed: 0,
             changed: false,
         }
     }
@@ -292,7 +304,7 @@ impl Ledger {
     fn fits(&self, user: u32, bytes: u64) -> bool {
         let aside = |room: &Room| ROOM.saturating_sub(room.records.saturating_add(room.rest));
         let used = self.members.get(&user).map_or(0, |member| member.used);
-        let rooms = self.rooms.values();
+        let rooms = self.held_rooms();
         let mine = rooms.clone().filter(|room| room.user == user);
         let mine: u64 = mine.map(aside).sum();
         let all: u64 = rooms.map(aside).sum();
@@ -306,17 +318,21 @@ impl Ledger {
     /// room.
     pub(crate) fn aside(&self) -> u64 {
         let rest = |room: &Room| RECORDS.saturating_sub(room.records);
-        self.rooms.values().map(rest).sum()
+        self.held_rooms().map(rest).sum()
+    }
+
+    fn held_rooms(&self) -> impl Iterator<Item = &Room> + Clone {
+        self.rooms.values().filter(|room| !room.freed)
     }
 
     /// The launch of the session `epoch`, if it has room.
     pub(crate) fn has_room(&self, epoch: u128) -> Option<&Room> {
-        self.rooms.get(&epoch)
+        self.rooms.get(&epoch).filter(|room| !room.freed)
     }
 
     /// As many have room as can at once.
     pub(crate) fn no_more_rooms(&self) -> bool {
-        self.rooms.len() >= ROOMS
+        self.held_rooms().count() >= ROOMS
     }
 
     /// Sets room aside for the session `epoch` of `user`'s launch. The room is
@@ -327,11 +343,24 @@ impl Ledger {
             records: 0,
             rest: 0,
             held: Some(connection),
+            at: u64::MAX,
+            freed: false,
         });
         // Asked again on another connection, it is that one's.
         if room.held.is_some() {
             room.held = Some(connection);
         }
+    }
+
+    /// The helper has written what it can of the launches from before this
+    /// start of the computer. None of them can run, so their room is free,
+    /// whether or not their end is there.
+    pub(crate) fn recovered(&mut self) {
+        self.freed = self.booted;
+        for room in self.rooms.values_mut() {
+            room.freed |= room.at < self.freed;
+        }
+        self.changed = true;
     }
 
     /// The connection ended: what it had for sessions that never started is
@@ -398,7 +427,7 @@ impl Ledger {
                 // The start and end of its session name nobody. They are the
                 // member's whose launch it is, and take no allowance.
                 if let Some(epoch) = epoch {
-                    self.unnamed(epoch, kind, charge(length), now);
+                    self.unnamed(epoch, kind, charge(length), now, charged);
                 }
                 return;
             };
@@ -412,15 +441,22 @@ impl Ledger {
             if kind == "launch.intent"
                 && let Some(epoch) = epoch
             {
-                let before = self.unnamed.remove(&epoch).unwrap_or(0);
+                let (before, unpaid) = self.unnamed.remove(&epoch).unwrap_or_default();
                 self.take(user, before, now);
+                self.pay(user, unpaid, now);
+                let at = record["ingestion"]["log_position"].as_u64();
+                let at = at.unwrap_or(u64::MAX);
                 // An intent in the store has its room, also after a restart.
-                self.rooms.entry(epoch).or_insert(Room {
+                let room = self.rooms.entry(epoch).or_insert(Room {
                     user,
                     records: before,
                     rest: 0,
                     held: None,
+                    at,
+                    freed: false,
                 });
+                room.at = at;
+                room.freed = at < self.freed;
             }
             if let Some(room) = epoch.and_then(|epoch| self.rooms.get_mut(&epoch)) {
                 room.records = room.records.saturating_add(charge(length));
@@ -441,8 +477,15 @@ impl Ledger {
             (sender, cost)
         };
         self.take(user, cost, now);
-        if charged && cost > 0 {
-            self.member(user, now).launches.take(cost);
+        if charged {
+            self.pay(user, cost, now);
+        }
+    }
+
+    /// `bytes` come out of the allowance for `user`'s launches.
+    fn pay(&mut self, user: u32, bytes: u64, now: Duration) {
+        if bytes > 0 {
+            self.member(user, now).launches.take(bytes);
             self.changed = true;
         }
     }
@@ -457,14 +500,18 @@ impl Ledger {
         self.used = self.used.saturating_add(bytes);
     }
 
-    /// A record of the helper's that names nobody.
-    fn unnamed(&mut self, epoch: u128, kind: &str, bytes: u64, now: Duration) {
+    /// A record of the helper's that names nobody: the start or end of its
+    /// session, which are the member's whose launch it is.
+    fn unnamed(&mut self, epoch: u128, kind: &str, bytes: u64, now: Duration, charged: bool) {
         let closed = kind == "producer.epoch_closed";
         match self.rooms.get_mut(&epoch) {
             Some(room) => {
                 room.records = room.records.saturating_add(bytes);
                 let user = room.user;
                 self.take(user, bytes, now);
+                if charged {
+                    self.pay(user, bytes, now);
+                }
                 if closed {
                     // What was not used is free.
                     self.rooms.remove(&epoch);
@@ -473,8 +520,11 @@ impl Ledger {
             // Not yet a launch of anybody's. If none comes, they stay the
             // collector's own.
             None if !closed => {
-                let so_far = self.unnamed.entry(epoch).or_default();
+                let (so_far, unpaid) = self.unnamed.entry(epoch).or_default();
                 *so_far = so_far.saturating_add(bytes);
+                if charged {
+                    *unpaid = unpaid.saturating_add(bytes);
+                }
             }
             None => {
                 self.unnamed.remove(&epoch);
@@ -755,8 +805,10 @@ mod tests {
                 ledger.set_room(7, 1001, 1);
             }
             for record in &records {
-                ledger.note(HELPER, record, 100 * RECORD as usize, at(0), false);
+                ledger.note(HELPER, record, 100 * RECORD as usize, at(0), true);
             }
+            // SEC-RES-004: the member whose launch it is pays for all of them.
+            assert_eq!(self::used(&mut ledger, 1001).0, used);
             assert_eq!(ledger.members[&1001].used, used, "{asked}");
             assert_eq!(ledger.used, used);
             assert!(ledger.rooms.is_empty() && ledger.unnamed.is_empty());

@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicU64;
 use zcage_audit_collector::service::start_limited;
 use zcage_audit_collector::usage::{Allowances, init};
 use zcage_protocol::message::audit::{
-    encode_answer, encode_read, encode_room, encode_room_question,
+    encode_answer, encode_read, encode_recovered, encode_room, encode_room_question,
 };
 
 /// A part of 800 KiB for each member, so an allowance of 100 KiB for launches
@@ -479,6 +479,13 @@ fn rooms_left(collector: &Collector, user: u32, run: u64) -> (u64, Answer) {
     panic!("no limit");
 }
 
+/// The helper says that it has recovered from a start of the computer.
+fn say_recovered(stream: &mut UnixStream) -> Answer {
+    // One who is refused is answered without being read.
+    let _ = stream.write_all(&encode_recovered());
+    read_answer(stream).unwrap()
+}
+
 /// Waits until what the dropped connections held is free again.
 fn until_rooms(collector: &Collector, user: u32, run: u64, wanted: u64) {
     let started = Instant::now();
@@ -588,6 +595,62 @@ fn room_ends_with_its_connection_until_the_session_starts_and_then_with_the_sess
     assert_eq!(again.epoch, epoch);
     again.keep(2, Event::SessionClosed);
     until_rooms(&collector, USER, 600, ROOMS);
+    collector.stop();
+}
+
+/// A launch of `user`'s up to its intent, which keeps its room.
+fn with_intent(collector: &Collector, user: u32, run: u64) {
+    let mut launcher = Producer::start(collector, user, run);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(collector, user, run + 1);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(user, launcher.event_id(2)));
+}
+
+/// SEC-RES-004: an end that was lost with the start of the computer does not
+/// keep its room for ever.
+#[test]
+fn after_a_start_of_the_computer_the_helper_gives_old_room_back() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    // Its launch can still run.
+    let mut helper = collector.helper();
+    assert_eq!(say_recovered(&mut helper), Answer::Granted);
+    until_rooms(&collector, USER, 100, ROOMS - 1);
+    drop(helper);
+    collector.stop();
+
+    start.boot = 2;
+    let collector = start.on(&folder);
+    // What a kill would leave of the file from here on.
+    let file = usage(&folder).join("usage");
+    let early = fs::read(&file).unwrap();
+    with_intent(&collector, OTHER, 11);
+    // Not before the helper has written the ends that it can.
+    until_rooms(&collector, USER, 200, ROOMS - 1);
+    collector.user.store(USER, Ordering::SeqCst);
+    let mut launcher = greeted(&collector.launcher);
+    let wrong = Answer::Refused(Why::WrongSocket);
+    assert_eq!(say_recovered(&mut launcher), wrong);
+    until_rooms(&collector, USER, 300, ROOMS - 1);
+    collector.stop();
+    fs::write(&file, early).unwrap();
+
+    let collector = start.on(&folder);
+    let mut helper = collector.helper();
+    assert_eq!(say_recovered(&mut helper), Answer::Granted);
+    until_rooms(&collector, USER, 400, ROOMS);
+    // The launch of this start of the computer keeps its room.
+    until_rooms(&collector, OTHER, 500, ROOMS - 1);
+    drop(helper);
+    collector.stop();
+
+    let collector = start.on(&folder);
+    until_rooms(&collector, USER, 600, ROOMS);
+    until_rooms(&collector, OTHER, 700, ROOMS - 1);
     collector.stop();
 }
 
