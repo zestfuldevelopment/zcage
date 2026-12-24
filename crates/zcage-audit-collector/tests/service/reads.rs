@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::AtomicBool;
 use zcage_protocol::message::audit::{
     Checked, Connection, Found, LISTED_MAX, Listed, Refusal, Refused, Standing, State,
-    encode_check, encode_question,
+    encode_check, encode_question, read_checked,
 };
 
 const OTHER: u32 = 1002;
@@ -214,6 +214,30 @@ fn a_foreign_request_and_a_missing_one_get_the_same_answer_and_record() {
         record["body"]["target"] = serde_json::Value::Null;
     }
     assert_eq!(stored[0], stored[1]);
+}
+
+#[test]
+fn a_refused_question_ends_its_connection() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, roomy()).unwrap();
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    // Answered questions leave it open.
+    let mut asker = collector.asker(USER);
+    assert!(asker.ask(REQUEST).unwrap().is_ok());
+    assert!(asker.check().unwrap().is_ok());
+    assert!(asker.ask(REQUEST).unwrap().is_ok());
+    assert_eq!(asker.ask(UNUSED).unwrap(), Err(Why::NoResult));
+    assert!(!asker.is_open());
+    // And the collector reads no question that follows a refused one.
+    let mut stream = greeted(&collector.launcher);
+    let questions = [encode_question(UNUSED), encode_question(REQUEST)].concat();
+    stream.write_all(&questions).unwrap();
+    let first = read_answer(&mut stream).unwrap();
+    assert_eq!(first, Answer::Refused(Why::NoResult));
+    assert!(closed(&mut stream));
+    collector.stop();
+    assert_eq!(reads(&folder).len(), 2);
 }
 
 #[test]
@@ -581,15 +605,14 @@ fn a_read_that_cannot_be_recorded_is_not_answered() {
     // No further segment can be made, so there is room for a few records only.
     let mode = |mode| fs::set_permissions(folder.store(), fs::Permissions::from_mode(mode));
     mode(0o500).unwrap();
-    let mut asker = collector.asker(USER);
     let mut recorded = 0;
     let last = loop {
-        match asker.ask(UNUSED).unwrap() {
+        match collector.result(USER, UNUSED) {
             Err(Why::NoResult) if recorded < 100 => recorded += 1,
             other => break other,
         }
     };
-    let again = asker.ask(UNUSED).unwrap();
+    let again = collector.result(USER, UNUSED);
     mode(0o700).unwrap();
     assert_eq!(last, Err(Why::NotKept));
     assert_eq!(again, Err(Why::NotKept));
@@ -601,20 +624,39 @@ fn a_read_that_cannot_be_recorded_is_not_answered() {
 }
 
 #[test]
-fn a_stop_is_not_put_off_by_questions_that_wait_to_be_read() {
+fn a_question_that_waits_when_the_collector_stops_is_not_answered() {
+    const ASKED: usize = 2000;
     let folder = Folder::new();
-    let collector = try_start(&folder, patient()).unwrap();
+    let limits = Limits {
+        message: Duration::from_secs(10),
+        ..roomy()
+    };
+    let collector = try_start(&folder, limits).unwrap();
+    for run in 0..LISTED_MAX as u64 {
+        Producer::start(&collector, USER, run);
+    }
     collector.user.store(USER, Ordering::SeqCst);
     let mut stream = greeted(&collector.launcher);
-    let questions = encode_question(UNUSED).repeat(100);
-    stream.write_all(&questions).unwrap();
-    // The first is answered, so the others are on their way.
-    read_answer(&mut stream).unwrap();
-    let begun = Instant::now();
-    collector.stop();
-    // Each refused one would take its pause.
-    let took = begun.elapsed();
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    // More long replies than the socket holds, so the collector is left
+    // writing one, with questions still to read.
+    let mut unsent = stream.try_clone().unwrap();
+    let sender = thread::spawn(move || {
+        let _ = unsent.write_all(&encode_check().repeat(ASKED));
+    });
+    thread::sleep(Duration::from_millis(500));
+    let stop = thread::spawn(move || collector.stop());
+    thread::sleep(Duration::from_millis(500));
+    let mut answered = 0;
+    let refused = loop {
+        match read_checked(&mut stream).unwrap() {
+            Ok(_) => answered += 1,
+            Err(why) => break why,
+        }
+    };
+    assert_eq!(refused, Why::Stopping);
+    assert!(answered < ASKED, "{answered}");
+    stop.join().unwrap();
+    sender.join().unwrap();
 }
 
 /// How long the slowest of some records takes to be kept.
@@ -664,30 +706,35 @@ fn a_reader_that_stops_reading_holds_up_no_write() {
     collector.stop();
 }
 
+/// Asks for a request that there is none of, and takes whatever comes of it.
+fn ask_in_vain(path: &PathBuf) {
+    let Ok(stream) = UnixStream::connect(path) else {
+        return;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    if let Ok(mut asker) = Connection::open(stream) {
+        let _ = asker.ask(UNUSED);
+    }
+}
+
 #[test]
 fn a_flood_of_questions_holds_up_no_write_and_is_slowed() {
     let folder = Folder::new();
     let limits = patient();
     let collector = try_start(&folder, limits).unwrap();
     let mut helper = Producer::start(&collector, ROOT, 1);
+    collector.user.store(USER, Ordering::SeqCst);
     let done = AtomicBool::new(false);
-    // As many connections as one user may have, each with its questions sent
-    // ahead of the replies.
-    let flood: Vec<_> = (0..limits.each_user)
-        .map(|_| {
-            collector.user.store(USER, Ordering::SeqCst);
-            greeted(&collector.launcher)
-        })
-        .collect();
+    let path = &collector.launcher;
     let begun = Instant::now();
     let slowest = thread::scope(|scope| {
-        for mut stream in flood {
-            let done = &done;
-            scope.spawn(move || {
-                let questions = encode_question(UNUSED).repeat(1000);
-                stream.write_all(&questions).unwrap();
+        // Twice as many as one user may have at once, each asking again and
+        // again on a new connection.
+        for _ in 0..2 * limits.each_user {
+            scope.spawn(|| {
                 while !done.load(Ordering::SeqCst) {
-                    read_answer(&mut stream).unwrap();
+                    ask_in_vain(path);
+                    thread::sleep(Duration::from_millis(1));
                 }
             });
         }
@@ -698,7 +745,8 @@ fn a_flood_of_questions_holds_up_no_write_and_is_slowed() {
     let took = begun.elapsed();
     assert!(slowest < Duration::from_secs(1), "{slowest:?}");
     collector.stop();
-    // One record for each connection in each pause, and one more to begin.
+    // One record for each of the user's places in each pause, and one more to
+    // begin.
     let pauses = took.as_millis() / limits.refused.as_millis() + 2;
     let most = pauses as usize * limits.each_user;
     let recorded = reads(&folder).len();

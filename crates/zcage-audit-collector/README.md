@@ -95,12 +95,21 @@ and `NotKept` otherwise. A result of one's own, and a `check`, are not
 protected evidence and are not recorded. A collector that has stopped taking
 records answers no question.
 
+**Nor does the time tell the two apart.** A request is looked up by the asker's
+user and the ID together, so another user's records are not reached, and both
+take the same steps.
+
 **What a question costs** is bounded, however much is stored. A `check` lists
 at most 64 sessions, those that are not complete first and each kind with the
-newest first, and counts all of them. After a refused read a connection waits
-100 ms before its next message is read, so that one that only asks leaves the
-writer free. **There is no limit on how much one user reads or makes the
-collector record.** That is the plan's P10.
+newest first, and counts all of them.
+
+**A refused question ends its connection.** After a refused `result` the
+connection is first held open for 100 ms, so it keeps its place, and one user,
+with 8 places, can have about 80 refusals recorded a second.
+**That is no limit on how many.** Anyone who may open the socket can ask for
+IDs that nobody has used without end, several users together faster than one,
+and a full store stops every launch. The limit is the plan's P10, and is not
+built.
 
 **What an answer does not show.** `lost` in a `check` says that the store, when
 the collector opened it, showed that something that had been in it may be gone.

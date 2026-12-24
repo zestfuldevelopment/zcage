@@ -43,10 +43,10 @@ pub struct Limits {
     pub launchers: usize,
     /// And of them for one user.
     pub each_user: usize,
-    /// How long a connection waits after a read that was refused and recorded,
-    /// before its next message is read. It keeps one that only asks from
-    /// taking the writer's time. There is no limit on how much one user
-    /// reads; that is the plan's P10.
+    /// How long a connection is held open, taking nothing more, after a result
+    /// that was refused. Then it ends. It keeps its place meanwhile, so one
+    /// user can have only so many refusals recorded in a time. That is no limit
+    /// on how many; that is the plan's P10.
     pub refused: Duration,
 }
 
@@ -351,16 +351,20 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
             until: None,
         };
         let mut pause = None;
+        // A refused question ends its connection.
         let (answer, more) = match read_sent(&mut message) {
             Ok(Sent::Record(said)) => (encode_answer(keep(shared, socket, user, &said)), true),
             Ok(Sent::Result(request)) => {
                 let found = result(shared, socket, user, request);
-                pause = (found == Err(Why::NoResult)).then_some(shared.limits.refused);
-                (encode_reply(found), true)
+                // Either a record was written or one was tried.
+                let cost = matches!(found, Err(Why::NoResult | Why::NotKept));
+                pause = cost.then_some(shared.limits.refused);
+                (encode_reply(found), found.is_ok())
             }
             Ok(Sent::Check) => {
                 let checked = check(shared, socket, user);
-                (encode_checked(checked.as_ref().map_err(|&why| why)), true)
+                let checked = checked.as_ref().map_err(|&why| why);
+                (encode_checked(checked), checked.is_ok())
             }
             // What follows cannot be told apart from it.
             Err(Unread::Invalid) => (encode_answer(Answer::Refused(Why::Invalid)), false),
@@ -368,11 +372,12 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
         };
         // The writer is free while the reply waits for its reader.
         let mut stream = stream;
-        if stream.write_all(&answer).is_err() || !more {
-            return;
-        }
+        let written = stream.write_all(&answer).is_ok();
         if let Some(pause) = pause {
             thread::sleep(pause);
+        }
+        if !written || !more {
+            return;
         }
     }
 }
@@ -451,11 +456,10 @@ fn asked<'a>(
     if shared.stopping.load(Ordering::SeqCst) {
         return Err(Why::Stopping);
     }
-    let writer = writer.as_mut().ok_or(Why::StoreUnknown)?;
-    match writer.store.stopped() {
-        true => Err(Why::NotKept),
-        false => Ok(writer),
+    if shared.stopped.load(Ordering::SeqCst) {
+        return Err(Why::NotKept);
     }
+    writer.as_mut().ok_or(Why::StoreUnknown)
 }
 
 /// Answers a user about one of their own requests. A user's own result is not
@@ -542,4 +546,24 @@ fn random() -> io::Result<u128> {
     let mut bytes = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(u128::from_be_bytes(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stopped_collector_answers_no_question() {
+        let shared = Shared {
+            writer: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(true),
+            host: Label::new("host-fixture").unwrap(),
+            limits: Limits::default(),
+        };
+        // As after a failed sync, which leaves the writer in place.
+        let mut writer = None;
+        let why = asked(&shared, Socket::Launcher, &mut writer).err();
+        assert_eq!(why, Some(Why::NotKept));
+    }
 }
