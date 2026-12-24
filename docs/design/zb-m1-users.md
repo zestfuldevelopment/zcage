@@ -84,7 +84,7 @@ An installation writes `{"format": 1, "audit_bytes": 4294967296, "launches": 64}
 | 1 million records of 4 KiB (measured, the store alone) | 24 s | 0.7 GB |
 | 1 million of the smallest, each a session of its own (worked out from 400,000: 2.4 s and 0.6 GB) | 6 s | 1.5 GB |
 
-The files were in memory for this. A disk adds the time to read them. **This is for the records alone, as before ZCAG-80.** Since then the collector also reads every file of evidence before it takes connections, and keeps the reference of each intent in memory. That hasn't been measured with 93,000 launches. The check of the evidence is to move off the start, so that nobody waits for it.
+The files were in memory for this. A disk adds the time to read them. **This is for the records alone, as before ZCAG-80.** Since then the collector also lists the files of evidence before it takes connections, and reads them afterwards, so nobody waits for that. It also keeps what each intent says of its command. Measured with 93,000 launches, each with one intent of a short command and its evidence and no other record: 3.2 s until connections are taken, 0.5 s more until the files are read, and 0.43 GB of memory at the peak.
 
 **An ordinary launch is charged with 44 KiB:** eight records (32 KiB), its evidence, the later record that the evidence expired, and its file in the helper's folder, with 4 KiB each. A long command line costs more. So the store's limit covers everything that a launch leaves on the disk.
 
