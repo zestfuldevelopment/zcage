@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Store as AuditStore, check};
 use zcage_authorize::{
@@ -42,6 +43,8 @@ impl Ground {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir(&path).unwrap();
         AuditStore::init(&path.join("s")).unwrap();
+        Files::init(&path.join("ev")).unwrap();
+        Keys::init(&path.join("keys")).unwrap();
         Ground(path)
     }
 
@@ -70,7 +73,9 @@ impl Ground {
             Ok(if root { 0 } else { USER })
         });
         let host = Label::new("host-fixture").unwrap();
-        start(&self.0.join("s"), sockets, host, user_of, Limits::default()).unwrap()
+        let evidence = Evidence::at(&self.0.join("ev"), &self.0.join("keys"));
+        let store = self.0.join("s");
+        start(&store, evidence, sockets, host, user_of, Limits::default()).unwrap()
     }
 
     /// The stored records that launchers sent, read without the store's crate.

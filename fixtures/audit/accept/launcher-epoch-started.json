@@ -20,5 +20,5 @@
     "role": "launcher",
     "sequence": 1
   },
-  "schema_version": "zcage.audit/v1alpha1"
+  "schema_version": "zcage.audit/v1"
 }

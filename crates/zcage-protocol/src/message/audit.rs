@@ -388,10 +388,15 @@ pub enum Why {
     /// Of a read: the collector has nothing of the asker's under this request
     /// ID. It says the same whether or not another user has something there.
     NoResult,
+    /// Of an intent: its evidence could not be written, because a key, the
+    /// folder or random bytes were not to be had (SEC-AUD-006). Nothing of the
+    /// intent was written, as after [`Why::NotDecided`]. It is never said of an
+    /// intent that is stored.
+    EvidenceUnavailable,
 }
 
 /// In the order of their codes, from 1.
-const WHY: [Why; 10] = [
+const WHY: [Why; 11] = [
     Why::NotRoot,
     Why::Root,
     Why::WrongSocket,
@@ -402,6 +407,7 @@ const WHY: [Why; 10] = [
     Why::Stopping,
     Why::NotDecided,
     Why::NoResult,
+    Why::EvidenceUnavailable,
 ];
 
 /// How far the store shows one of the asker's own launches to have got. It says

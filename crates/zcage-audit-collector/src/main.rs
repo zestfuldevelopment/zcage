@@ -1,12 +1,11 @@
 //! The collector's program. systemd starts it with the two sockets:
 //!
 //! ```text
-//! zcage-audit-collector <store folder> <helper's socket> <launcher's socket>
+//! zcage-audit-collector <store folder> <evidence folder> <key folder>
+//!                       <helper's socket> <launcher's socket>
 //! zcage-audit-collector init <store folder> <evidence folder> <key folder>
 //! zcage-audit-collector new-key <key folder>
 //! ```
-//!
-//! The service does not use evidence or keys yet.
 //!
 //! It runs until SIGTERM or SIGINT, or until the store takes nothing more. A
 //! store that is missing or not understood is left as it is, and every message
@@ -27,7 +26,7 @@ mod program {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
-    use zcage_audit_collector::evidence::{Files, Keys, unused};
+    use zcage_audit_collector::evidence::{Evidence, Files, Keys, unused};
     use zcage_audit_collector::service::{Limits, start, user_of};
     use zcage_audit_store::Store;
     use zcage_protocol::message::Label;
@@ -45,10 +44,17 @@ mod program {
                 let made = Keys::at(Path::new(keys)).new_key();
                 made.map(drop).map_err(|e| format!("the keys: {e}"))
             }
-            [store, helper, launcher] => serve(store.as_ref(), helper.as_ref(), launcher.as_ref()),
-            _ => Err("arguments: <store> <helper's socket> <launcher's socket>, \
+            [store, evidence, keys, helper, launcher] => serve(
+                store.as_ref(),
+                Evidence::at(evidence.as_ref(), keys.as_ref()),
+                helper.as_ref(),
+                launcher.as_ref(),
+            ),
+            _ => Err(
+                "arguments: <store> <evidence> <keys> <helper's socket> <launcher's socket>, \
                       or: init <store> <evidence> <keys>, or: new-key <keys>"
-                .into()),
+                    .into(),
+            ),
         }
     }
 
@@ -67,7 +73,12 @@ mod program {
         Ok(())
     }
 
-    fn serve(store: &Path, helper: &Path, launcher: &Path) -> Result<(), String> {
+    fn serve(
+        store: &Path,
+        evidence: Evidence,
+        helper: &Path,
+        launcher: &Path,
+    ) -> Result<(), String> {
         // Before anything is written, so that a stop never cuts a record off.
         let asked = Arc::new(AtomicBool::new(false));
         for signal in [SIGTERM, SIGINT] {
@@ -78,10 +89,26 @@ mod program {
         let name = rustix::system::uname();
         let host = name.nodename().to_str().ok().and_then(Label::new);
         let host = host.ok_or("the host's name cannot go into a record")?;
-        let running = start(store, sockets, host, Box::new(user_of), Limits::default())
+        let limits = Limits::default();
+        let running = start(store, evidence, sockets, host, Box::new(user_of), limits)
             .map_err(|e| format!("the store: {e}"))?;
         if running.found.is_none() {
             eprintln!("the store is missing or not understood: every message is refused");
+        }
+        match &running.held {
+            Some(Err(e)) => eprintln!("the folder of evidence cannot be read: {e}"),
+            Some(Ok(held)) => {
+                for (what, all) in [("lost", &held.lost), ("damaged", &held.damaged)] {
+                    for named in all {
+                        eprintln!("evidence {} is {what}", named.object);
+                    }
+                }
+                if !held.unnamed.is_empty() {
+                    let files = held.unnamed.len();
+                    eprintln!("files of evidence that no record names: {files}");
+                }
+            }
+            None => {}
         }
         while !asked.load(Ordering::SeqCst) && !running.failed() {
             thread::sleep(Duration::from_millis(100));

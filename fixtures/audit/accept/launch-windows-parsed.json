@@ -1,5 +1,5 @@
 {
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "event_id": "00000000-0000-4000-8000-000000000023",
   "event_type": "launch.intent",
   "phase": "intent",
@@ -128,40 +128,14 @@
       "value": "readonly",
       "source": "host_observed"
     },
-    "executable": {
+    "command": {
       "status": "present",
       "value": {
-        "convention": "windows",
-        "string": {
-          "encoding": "utf8",
-          "data": "C:\\tools\\tool.exe"
-        }
-      },
-      "source": "host_observed"
-    },
-    "arguments": {
-      "status": "present",
-      "value": {
-        "convention": "windows",
-        "command_line": [
-          {
-            "encoding": "utf8",
-            "data": "tool.exe \"two words\""
-          }
-        ],
-        "derived_vector": {
-          "method": "command_line_to_argv_w",
-          "vector": [
-            {
-              "encoding": "utf8",
-              "data": "tool.exe"
-            },
-            {
-              "encoding": "utf8",
-              "data": "two words"
-            }
-          ]
-        }
+        "store": "store-fixture",
+        "object": "evidence-command-windows-parsed",
+        "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "size_bytes": 412,
+        "omissions": []
       },
       "source": "host_observed"
     },

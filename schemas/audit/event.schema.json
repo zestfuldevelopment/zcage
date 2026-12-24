@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:zcage:schema:audit:event:v1alpha1",
+  "$id": "urn:zcage:schema:audit:event:v1",
   "title": "zcage audit event",
   "description": "A stored audit record of a known event type. Decision fields follow docs/design/decision-contract.md.",
-  "$ref": "urn:zcage:schema:audit:envelope:v1alpha1",
+  "$ref": "urn:zcage:schema:audit:envelope:v1",
   "properties": {
     "schema_version": true,
     "event_id": true,
@@ -17,7 +17,8 @@
         "execution.outcome",
         "producer.epoch_started",
         "producer.epoch_closed",
-        "audit.read"
+        "audit.read",
+        "evidence.expired"
       ]
     },
     "phase": true,
@@ -71,6 +72,10 @@
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "audit.read" } } },
       "then": { "$ref": "#/$defs/audit_read" }
+    },
+    {
+      "if": { "required": ["event_type"], "properties": { "event_type": { "const": "evidence.expired" } } },
+      "then": { "$ref": "#/$defs/evidence_expired" }
     }
   ],
   "$defs": {
@@ -127,10 +132,10 @@
       "type": "object",
       "required": ["store", "object", "digest", "size_bytes", "omissions"],
       "properties": {
-        "store": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
-        "object": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+        "store": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
+        "object": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
         "digest": { "$ref": "#/$defs/digest" },
-        "size_bytes": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" },
+        "size_bytes": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
         "omissions": {
           "description": "Why parts of the captured payload are missing from the stored copy. Empty when the copy is whole. The digest and size describe the stored copy.",
           "type": "array",
@@ -150,8 +155,8 @@
       "type": "object",
       "required": ["subject", "sandbox"],
       "properties": {
-        "subject": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
-        "sandbox": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+        "subject": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
+        "sandbox": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
       },
       "additionalProperties": false
     },
@@ -234,64 +239,6 @@
         }
       ]
     },
-    "posix_argument": {
-      "description": "As posix_string, or withheld in place so position and count survive.",
-      "type": "object",
-      "required": ["encoding"],
-      "properties": {
-        "encoding": { "enum": ["utf8", "base64", "withheld"] },
-        "data": { "type": "string" },
-        "withheld_reason": { "enum": ["suspected_credential", "declared_sensitive", "capture_policy", "exceeds_limit"] }
-      },
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": { "required": ["encoding"], "properties": { "encoding": { "const": "utf8" } } },
-          "then": { "properties": { "data": { "pattern": "^[^\\u0000]*$" } } },
-          "else": {
-            "properties": {
-              "data": {
-                "type": "string",
-                "minLength": 4,
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              }
-            }
-          }
-        }
-      ],
-      "if": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } },
-      "then": { "required": ["withheld_reason"], "properties": { "data": false } },
-      "else": { "required": ["data"], "properties": { "withheld_reason": false } }
-    },
-    "windows_argument": {
-      "description": "As windows_string, or withheld in place so position and count survive.",
-      "type": "object",
-      "required": ["encoding"],
-      "properties": {
-        "encoding": { "enum": ["utf8", "utf16le_base64", "withheld"] },
-        "data": { "type": "string" },
-        "withheld_reason": { "enum": ["suspected_credential", "declared_sensitive", "capture_policy", "exceeds_limit"] }
-      },
-      "additionalProperties": false,
-      "allOf": [
-        {
-          "if": { "required": ["encoding"], "properties": { "encoding": { "const": "utf8" } } },
-          "then": { "properties": { "data": { "pattern": "^[^\\u0000]*$" } } },
-          "else": {
-            "properties": {
-              "data": {
-                "type": "string",
-                "minLength": 4,
-                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
-              }
-            }
-          }
-        }
-      ],
-      "if": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } },
-      "then": { "required": ["withheld_reason"], "properties": { "data": false } },
-      "else": { "required": ["data"], "properties": { "withheld_reason": false } }
-    },
     "native_string": {
       "type": "object",
       "required": ["convention", "string"],
@@ -300,77 +247,6 @@
       "if": { "required": ["convention"], "properties": { "convention": { "const": "posix" } } },
       "then": { "properties": { "string": { "$ref": "#/$defs/posix_string" } } },
       "else": { "properties": { "string": { "$ref": "#/$defs/windows_string" } } }
-    },
-    "arguments": {
-      "description": "posix: the argument vector is authoritative and includes argument zero. windows: the command line is authoritative and the vector is derived from it.",
-      "type": "object",
-      "required": ["convention"],
-      "properties": { "convention": { "enum": ["posix", "windows"] } },
-      "if": { "required": ["convention"], "properties": { "convention": { "const": "posix" } } },
-      "then": {
-        "required": ["vector"],
-        "properties": {
-          "convention": true,
-          "vector": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/posix_argument" } }
-        },
-        "additionalProperties": false
-      },
-      "else": {
-        "required": ["command_line", "derived_vector"],
-        "properties": {
-          "convention": true,
-          "command_line": {
-            "description": "Segments that concatenate to the exact string. A withheld segment stands for the text it replaces.",
-            "type": "array",
-            "minItems": 1,
-            "items": { "$ref": "#/$defs/windows_argument" }
-          },
-          "derived_vector": {
-            "type": "object",
-            "required": ["method", "vector"],
-            "properties": {
-              "method": {
-                "description": "launcher_quoting: the launcher held this vector and built the command line from it. The others name the parser applied to the command line.",
-                "enum": ["launcher_quoting", "command_line_to_argv_w", "microsoft_c_runtime"]
-              },
-              "vector": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/windows_argument" } }
-            },
-            "additionalProperties": false
-          }
-        },
-        "additionalProperties": false,
-        "if": {
-          "properties": {
-            "command_line": {
-              "contains": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } }
-            }
-          }
-        },
-        "then": {
-          "properties": {
-            "derived_vector": {
-              "properties": {
-                "vector": {
-                  "contains": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } }
-                }
-              }
-            }
-          }
-        },
-        "else": {
-          "properties": {
-            "derived_vector": {
-              "properties": {
-                "vector": {
-                  "not": {
-                    "contains": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } }
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
     },
     "exit_status": {
       "type": "object",
@@ -405,11 +281,11 @@
       "type": "object",
       "required": ["request_id", "caused_by", "who", "where", "why"],
       "properties": {
-        "request_id": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid", "x-sensitivity": "routine" },
+        "request_id": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid", "x-sensitivity": "routine" },
         "caused_by": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" },
             "reason": { "enum": ["not_applicable", "not_observed", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -475,7 +351,7 @@
       "required": ["kind", "id"],
       "properties": {
         "kind": { "enum": ["human", "service", "agent"] },
-        "id": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+        "id": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
       },
       "additionalProperties": false
     },
@@ -494,7 +370,7 @@
         "agent": {
           "$ref": "#/$defs/fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_applicable", "not_observed", "not_observable", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -502,7 +378,7 @@
         "parent": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_applicable"] }
           },
           "x-sensitivity": "routine"
@@ -510,7 +386,7 @@
         "workload": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_yet_known"] }
           },
           "x-sensitivity": "routine"
@@ -518,7 +394,7 @@
         "model": {
           "$ref": "#/$defs/fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_applicable", "not_observable", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -526,7 +402,7 @@
         "provider": {
           "$ref": "#/$defs/fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_applicable", "not_observable", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -542,7 +418,7 @@
           "$ref": "#/$defs/host_fact",
           "properties": {
             "status": { "const": "present" },
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
           },
           "x-sensitivity": "routine"
         },
@@ -553,8 +429,8 @@
               "type": "object",
               "required": ["name", "version", "guest_os", "guest_arch"],
               "properties": {
-                "name": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
-                "version": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+                "name": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
+                "version": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
                 "guest_os": { "enum": ["linux", "macos", "windows"] },
                 "guest_arch": { "enum": ["aarch64", "x86_64"] }
               },
@@ -567,7 +443,7 @@
         "sandbox": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_yet_known"] }
           },
           "x-sensitivity": "routine"
@@ -581,7 +457,7 @@
               "properties": {
                 "digest": { "$ref": "#/$defs/digest" },
                 "rule": {
-                  "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id",
+                  "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id",
                   "description": "The named, versioned rule that says what the digest covers. Digests are comparable only under the same rule."
                 }
               },
@@ -610,7 +486,7 @@
           "$ref": "#/$defs/host_fact",
           "properties": {
             "status": { "const": "present" },
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
           },
           "x-sensitivity": "routine"
         },
@@ -621,7 +497,7 @@
               "description": "Authority IDs, root first.",
               "type": "array",
               "minItems": 1,
-              "items": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+              "items": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
             },
             "reason": { "enum": ["not_applicable", "unknown"] }
           },
@@ -639,7 +515,7 @@
               "description": "Every rule at this policy revision that matches the recipient's subject and the resource. Empty when none does.",
               "type": "array",
               "uniqueItems": true,
-              "items": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+              "items": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
             },
             "reason": { "enum": ["not_applicable", "unknown"] }
           },
@@ -648,7 +524,7 @@
         "approval": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_applicable", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -687,7 +563,7 @@
           "$ref": "#/$defs/caller_statement",
           "properties": {
             "value": {
-              "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid",
+              "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid",
               "description": "Generated by the caller for one launch attempt, to join its log to this one. Never used for identity, authorization, deduplication or gap detection."
             },
             "reason": { "enum": ["not_applicable", "not_supplied", "redacted", "unknown"] }
@@ -780,7 +656,7 @@
         "requested_at": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/timestamp" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/timestamp" },
             "reason": { "enum": ["not_observed", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -790,7 +666,7 @@
           "description": "The name of the launch's input that this decision is about. A later decision replaces an earlier one of the same request only for the same input.",
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_applicable"] }
           },
           "x-sensitivity": "routine"
@@ -842,7 +718,7 @@
           "$ref": "#/$defs/host_fact",
           "properties": {
             "status": { "const": "present" },
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
           },
           "x-sensitivity": "routine"
         },
@@ -866,7 +742,7 @@
               "required": ["kind", "key"],
               "properties": {
                 "kind": { "enum": ["file_tree", "network_destination", "credential", "artifact"] },
-                "key": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+                "key": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
               },
               "additionalProperties": false
             },
@@ -1079,8 +955,7 @@
       "required": [
         "authorization_event_ids",
         "profile",
-        "executable",
-        "arguments",
+        "command",
         "working_directory",
         "guest_visibility"
       ],
@@ -1094,7 +969,7 @@
               "type": "array",
               "minItems": 1,
               "uniqueItems": true,
-              "items": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" }
+              "items": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" }
             }
           },
           "x-sensitivity": "routine"
@@ -1103,21 +978,17 @@
           "$ref": "#/$defs/host_fact",
           "properties": {
             "status": { "const": "present" },
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
           },
           "x-sensitivity": "routine"
         },
-        "executable": {
+        "command": {
+          "description": "The program and its arguments, as a reference to protected evidence (evidence.schema.json). The collector writes the evidence before the record. Absent only where capture is switched off.",
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "#/$defs/native_string" },
-            "reason": { "enum": ["capture_policy", "redacted"] }
+            "value": { "$ref": "#/$defs/payload_ref" },
+            "reason": { "enum": ["capture_policy"] }
           },
-          "x-sensitivity": "protected"
-        },
-        "arguments": {
-          "$ref": "#/$defs/host_fact",
-          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/arguments" } },
           "x-sensitivity": "protected"
         },
         "working_directory": {
@@ -1149,7 +1020,7 @@
         "started_at": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/timestamp" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/timestamp" },
             "reason": { "enum": ["not_observed", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -1184,7 +1055,7 @@
         "requested_by": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_applicable", "unknown"] }
           },
           "x-sensitivity": "protected"
@@ -1257,7 +1128,7 @@
         "cancellation_event_id": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" },
             "reason": { "enum": ["not_applicable", "not_observed", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -1265,7 +1136,7 @@
         "started_at": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/timestamp" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/timestamp" },
             "reason": { "enum": ["not_applicable", "not_observed", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -1273,7 +1144,7 @@
         "ended_at": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/timestamp" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/timestamp" },
             "reason": { "enum": ["not_applicable", "not_observed", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -1281,7 +1152,7 @@
         "elapsed_us": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
             "reason": { "enum": ["not_applicable", "not_observed", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -1304,7 +1175,7 @@
             "cpu_time_us": {
               "$ref": "#/$defs/fact",
               "properties": {
-                "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" },
+                "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
                 "reason": { "enum": ["not_applicable", "not_observed", "not_observable", "unknown"] }
               },
               "x-sensitivity": "routine"
@@ -1312,7 +1183,7 @@
             "peak_memory_bytes": {
               "$ref": "#/$defs/fact",
               "properties": {
-                "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" },
+                "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
                 "reason": { "enum": ["not_applicable", "not_observed", "not_observable", "unknown"] }
               },
               "x-sensitivity": "routine"
@@ -1320,7 +1191,7 @@
             "input_tokens": {
               "$ref": "#/$defs/fact",
               "properties": {
-                "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" },
+                "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
                 "reason": { "enum": ["not_applicable", "not_observed", "not_observable", "unknown"] }
               },
               "x-sensitivity": "routine"
@@ -1328,7 +1199,7 @@
             "output_tokens": {
               "$ref": "#/$defs/fact",
               "properties": {
-                "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/count" },
+                "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" },
                 "reason": { "enum": ["not_applicable", "not_observed", "not_observable", "unknown"] }
               },
               "x-sensitivity": "routine"
@@ -1698,8 +1569,8 @@
                   "type": "object",
                   "required": ["epoch", "last_sequence"],
                   "properties": {
-                    "epoch": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" },
-                    "last_sequence": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/positive" }
+                    "epoch": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" },
+                    "last_sequence": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/positive" }
                   },
                   "additionalProperties": false
                 },
@@ -1752,9 +1623,60 @@
         "caller_statements": false
       }
     },
+    "evidence_expired": {
+      "description": "The collector is about to delete a file of evidence because it is older than the retention time.",
+      "properties": {
+        "phase": { "const": "standalone" },
+        "producer": { "properties": { "role": { "const": "collector" } } },
+        "request_id": false,
+        "intent_event_id": false,
+        "caused_by": false,
+        "who": false,
+        "where": false,
+        "why": false,
+        "workload_statements": false,
+        "body": { "$ref": "#/$defs/expired_body" },
+        "caller_statements": false
+      }
+    },
+    "expired_body": {
+      "type": "object",
+      "required": ["evidence", "intent_event_id", "retention_days"],
+      "properties": {
+        "evidence": {
+          "description": "Which evidence, as the intent's reference names it.",
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "status": { "const": "present" },
+            "value": {
+              "type": "object",
+              "required": ["store", "object"],
+              "properties": {
+                "store": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
+                "object": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
+              },
+              "additionalProperties": false
+            }
+          },
+          "x-sensitivity": "routine"
+        },
+        "intent_event_id": {
+          "description": "The intent whose reference this is.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" } },
+          "x-sensitivity": "routine"
+        },
+        "retention_days": {
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "type": "integer", "minimum": 1, "maximum": 3650 } },
+          "x-sensitivity": "routine"
+        }
+      },
+      "additionalProperties": false
+    },
     "read_body": {
       "type": "object",
-      "required": ["requester", "operation", "target", "decision"],
+      "required": ["requester", "operation", "target", "decision", "content"],
       "properties": {
         "requester": {
           "description": "Who asked, as the kernel told the collector.",
@@ -1775,9 +1697,9 @@
             "value": {
               "type": "object",
               "properties": {
-                "request_id": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" },
-                "store": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
-                "object": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+                "request_id": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" },
+                "store": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
+                "object": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
               },
               "additionalProperties": false
             },
@@ -1788,6 +1710,15 @@
         "decision": {
           "$ref": "#/$defs/host_fact",
           "properties": { "status": { "const": "present" }, "value": { "enum": ["allowed", "denied"] } },
+          "x-sensitivity": "routine"
+        },
+        "content": {
+          "description": "What a read of evidence gave. Not applicable to another operation, or when denied.",
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": { "enum": ["given", "expired", "unavailable", "nothing_recorded"] },
+            "reason": { "enum": ["not_applicable"] }
+          },
           "x-sensitivity": "routine"
         }
       },
@@ -1819,7 +1750,7 @@
               "target": {
                 "properties": {
                   "status": { "const": "present" },
-                  "value": { "required": ["store", "object"], "properties": { "request_id": false } }
+                  "value": { "required": ["request_id"] }
                 }
               }
             }
@@ -1831,6 +1762,34 @@
             "properties": { "operation": { "required": ["value"], "properties": { "value": { "const": "check" } } } }
           },
           "then": { "properties": { "target": { "properties": { "status": { "const": "absent" } } } } }
+        },
+        {
+          "if": {
+            "required": ["operation", "decision"],
+            "properties": {
+              "operation": { "required": ["value"], "properties": { "value": { "const": "read" } } },
+              "decision": { "required": ["value"], "properties": { "value": { "const": "allowed" } } }
+            }
+          },
+          "then": { "properties": { "content": { "properties": { "status": { "const": "present" } } } } },
+          "else": { "properties": { "content": { "properties": { "status": { "const": "absent" } } } } }
+        },
+        {
+          "$comment": "A read names the evidence only when it gave it.",
+          "if": {
+            "required": ["content"],
+            "properties": { "content": { "required": ["value"], "properties": { "value": { "const": "given" } } } }
+          },
+          "then": {
+            "properties": {
+              "target": { "properties": { "value": { "required": ["store", "object"] } } }
+            }
+          },
+          "else": {
+            "properties": {
+              "target": { "properties": { "value": { "properties": { "store": false, "object": false } } } }
+            }
+          }
         }
       ]
     },
@@ -1841,7 +1800,7 @@
         "requested_at": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/timestamp" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/timestamp" },
             "reason": { "enum": ["not_observed", "unknown"] }
           },
           "x-sensitivity": "routine"
@@ -1883,7 +1842,7 @@
         "profile": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" },
             "reason": { "enum": ["not_supplied", "not_observed"] }
           },
           "x-sensitivity": "routine"
@@ -1891,7 +1850,7 @@
         "authorization_event_id": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" },
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" },
             "reason": { "enum": ["not_applicable"] }
           },
           "x-sensitivity": "routine",

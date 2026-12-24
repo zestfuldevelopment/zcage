@@ -94,7 +94,10 @@ impl Collector<'_> {
                     add(file, &delivered)?;
                     return Err(NotSaid::Disputed);
                 }
-                Answer::Refused(Why::NotDecided) if message.kind == Kind::Intent => {
+                // Both say that nothing of the intent was written.
+                Answer::Refused(Why::NotDecided | Why::EvidenceUnavailable)
+                    if message.kind == Kind::Intent =>
+                {
                     add(file, &Entry::Refused(message.sequence))?;
                     return Err(NotSaid::Refused);
                 }

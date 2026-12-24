@@ -1,5 +1,9 @@
 {
   "body": {
+    "content": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
     "decision": {
       "source": "host_observed",
       "status": "present",
@@ -41,5 +45,5 @@
     "role": "collector",
     "sequence": 3
   },
-  "schema_version": "zcage.audit/v1alpha1"
+  "schema_version": "zcage.audit/v1"
 }

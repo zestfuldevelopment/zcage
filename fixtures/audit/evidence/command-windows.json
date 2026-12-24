@@ -1,0 +1,64 @@
+{
+  "schema_version": "zcage.audit/v1",
+  "executable": {
+    "status": "present",
+    "value": {
+      "convention": "windows",
+      "string": {
+        "encoding": "utf8",
+        "data": "C:\\tools\\tool.exe"
+      }
+    },
+    "source": "host_observed"
+  },
+  "arguments": {
+    "status": "present",
+    "value": {
+      "convention": "windows",
+      "command_line": [
+        {
+          "encoding": "utf8",
+          "data": "tool.exe \"two words\" --token "
+        },
+        {
+          "encoding": "withheld",
+          "withheld_reason": "declared_sensitive"
+        },
+        {
+          "encoding": "utf8",
+          "data": " "
+        },
+        {
+          "encoding": "utf16le_base64",
+          "data": "ANhhAA=="
+        }
+      ],
+      "derived_vector": {
+        "method": "launcher_quoting",
+        "vector": [
+          {
+            "encoding": "utf8",
+            "data": "tool.exe"
+          },
+          {
+            "encoding": "utf8",
+            "data": "two words"
+          },
+          {
+            "encoding": "utf8",
+            "data": "--token"
+          },
+          {
+            "encoding": "withheld",
+            "withheld_reason": "declared_sensitive"
+          },
+          {
+            "encoding": "utf16le_base64",
+            "data": "ANhhAA=="
+          }
+        ]
+      }
+    },
+    "source": "host_observed"
+  }
+}

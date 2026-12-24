@@ -1,0 +1,39 @@
+{
+  "schema_version": "zcage.audit/v1",
+  "executable": {
+    "status": "present",
+    "value": {
+      "convention": "posix",
+      "string": {
+        "encoding": "utf8",
+        "data": "/usr/bin/rg"
+      }
+    },
+    "source": "host_observed"
+  },
+  "arguments": {
+    "status": "present",
+    "value": {
+      "convention": "posix",
+      "vector": [
+        {
+          "encoding": "utf8",
+          "data": "rg"
+        },
+        {
+          "encoding": "utf8",
+          "data": "parse_config"
+        },
+        {
+          "encoding": "utf8",
+          "data": "two words"
+        },
+        {
+          "encoding": "utf8",
+          "data": ""
+        }
+      ]
+    },
+    "source": "host_observed"
+  }
+}

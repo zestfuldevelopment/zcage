@@ -1,6 +1,7 @@
 //! SEC-AUD-002: every kind of record that the collector builds is a fixture in
 //! `fixtures/audit/accept`, and the audit check holds the fixtures against the
-//! schema.
+//! schema. SEC-AUD-006: so is what it keeps as evidence, in
+//! `fixtures/audit/evidence`.
 //!
 //! The `helper-*.json` fixtures are what the helper writes today, so for those
 //! only `ingestion`, the collector's own, differs.
@@ -13,7 +14,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::num::NonZeroU64;
 use std::time::Duration;
-use zcage_audit_collector::records::{Own, Received, Socket, record};
+use zcage_audit_collector::records::{Own, Received, Socket, evidence, record, reference};
 use zcage_protocol::message::audit::{
     Answer, Correlation, Decision, Denial, Event, Launched, Outcome, Redacted, Refusal, Refused,
     Said, Verdict, Why, encode, encode_answer, read, read_answer,
@@ -21,6 +22,7 @@ use zcage_protocol::message::audit::{
 use zcage_protocol::message::{Command, Holder, Label, Rights};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
+const EVIDENCE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/evidence");
 const INTENT: u128 = 0x102;
 const LIMIT: u128 = 0x103;
 /// The launcher's record of its decision.
@@ -362,11 +364,48 @@ fn a_withheld_argument_keeps_its_place_and_nothing_else() {
 
     let host = label("host");
     let built = record(&sent, &from(0, &host)).unwrap();
-    let vector = &built["body"]["arguments"]["value"]["vector"];
+    let Event::Intent { command, .. } = &sent.event else {
+        unreachable!()
+    };
+    let kept = evidence(command);
+    let vector = &kept["arguments"]["value"]["vector"];
     let withheld = json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" });
     assert_eq!(vector[2], withheld);
     assert_eq!(vector[3], json!({ "encoding": "utf8", "data": "kept" }));
-    assert!(!built.to_string().contains("made-up-value"));
+    assert!(!kept.to_string().contains("made-up-value"));
+    // The record holds no argument at all, and says that some were withheld.
+    let named = reference(1, 2, &[3; 32], 4, command);
+    assert_eq!(named["value"]["omissions"], json!(["suspected_credential"]));
+    for argument in ["/probe", "--token", "made-up-value", "kept"] {
+        assert!(!built.to_string().contains(argument), "{argument}");
+        assert!(!named.to_string().contains(argument), "{argument}");
+    }
+}
+
+/// An ordinary command is whole in its evidence, and a program path that looks
+/// like a credential is withheld as any argument is.
+#[test]
+fn what_is_kept_as_evidence() {
+    let kept = |arguments: &[&str]| {
+        let all = arguments.iter().map(|&a| a.to_owned()).collect();
+        evidence(&Redacted::of(&Command::new(all).unwrap()))
+    };
+    let Event::Intent { command, .. } = intent(vec![DECIDED]) else {
+        unreachable!()
+    };
+    check_fixture(EVIDENCE, "command-intent", &evidence(&command));
+    let named = reference(1, 2, &[0xc3; 32], 412, &command);
+    let wanted = json!({
+        "store": "00000000000000000000000000000001",
+        "object": "00000000000000000000000000000002",
+        "digest": format!("sha256:{}", "c3".repeat(32)),
+        "size_bytes": 412,
+        "omissions": [],
+    });
+    assert_eq!(named["value"], wanted);
+    let withheld = kept(&["/password=made-up-value"]);
+    let none = json!({ "status": "absent", "reason": "redacted" });
+    assert_eq!(withheld["executable"], none);
 }
 
 fn fixture(name: &str) -> Value {
@@ -423,7 +462,11 @@ fn others() -> Vec<(&'static str, Value)> {
 }
 
 fn check_own_fixture(name: &str, built: &Value) {
-    let path = format!("{FIXTURES}/{name}.json");
+    check_fixture(FIXTURES, name, built);
+}
+
+fn check_fixture(folder: &str, name: &str, built: &Value) {
+    let path = format!("{folder}/{name}.json");
     if std::env::var_os("WRITE_FIXTURES").is_some() {
         fs::write(&path, format!("{built:#}\n")).unwrap();
     }
@@ -442,7 +485,12 @@ fn the_collectors_and_the_launchers_records_are_checked_fixtures() {
         check_own_fixture(name, &record(&sent, &from(1001, &host)).unwrap());
     }
     for (name, sent) in two_roots() {
-        check_own_fixture(name, &record(&sent, &from(0, &host)).unwrap());
+        let mut built = record(&sent, &from(0, &host)).unwrap();
+        if let Event::Intent { command, .. } = &sent.event {
+            // As the service fills it in, with made-up facts of the file.
+            built["body"]["command"] = reference(0x900d, 0xe71d, &[0xc3; 32], 412, command);
+        }
+        check_own_fixture(name, &built);
     }
 }
 
@@ -560,6 +608,7 @@ fn an_answer_arrives_as_it_was_given() {
         Why::Stopping,
         Why::NotDecided,
         Why::NoResult,
+        Why::EvidenceUnavailable,
     ];
     let mut answers = vec![Answer::Kept, Answer::Conflicting];
     answers.extend(refusals.map(Answer::Refused));
@@ -570,7 +619,7 @@ fn an_answer_arrives_as_it_was_given() {
         assert!(seen.insert(bytes), "{answer:?}");
     }
     // A refusal with no reason, an unknown one, and an unknown kind.
-    for body in [&[3][..], &[3, 0], &[3, 11], &[4], &[1, 0]] {
+    for body in [&[3][..], &[3, 0], &[3, 12], &[4], &[1, 0]] {
         let mut bytes = vec![0, 0, 0, body.len() as u8];
         bytes.extend(body);
         assert!(read_answer(&mut &bytes[..]).is_err(), "{body:?}");

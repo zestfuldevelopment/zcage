@@ -8,7 +8,7 @@ zcage's audit store: append-only files that one user owns, and the check that sa
 
 A store is a folder with mode 0700. Its files have mode 0600.
 
-- `format` is exactly three lines: `zcage audit store 1`, `records zcage.audit/v1alpha1` and `store <32 hex digits>`, each ending with a newline. The digits are random.
+- `format` is exactly three lines: `zcage audit store 1`, `records zcage.audit/v1` and `store <32 hex digits>`, each ending with a newline. The digits are random.
 - `segment-0000000000000001` and on. No segment grows past 64 MiB.
 - `new-file` is a file being made. It is given its own name once it is whole, so it never holds anything that was acknowledged.
 - Anything else in the folder makes the store unknown.

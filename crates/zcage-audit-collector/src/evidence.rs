@@ -3,8 +3,6 @@
 //! formats and the reasons for them are in
 //! [the design](../../../docs/design/zb-m1-evidence.md).
 //!
-//! **The service does not use this yet.**
-
 use crate::random;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
@@ -260,6 +258,10 @@ impl Files {
         Ok(Files::at(folder))
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     /// Writes a file whole and syncs it before it gets its name. An ID that has
     /// a file is refused.
     pub fn write(&self, evidence: u128, content: &[u8]) -> Result<(), Error> {
@@ -277,6 +279,62 @@ impl Files {
         let path = self.folder.join(format!("{evidence:032x}"));
         let content = private_file(&path, HEADER + CONTENT_MAX + TAG)?;
         Ok(content.to_vec())
+    }
+}
+
+/// Where the service keeps evidence, with the keys for it.
+#[derive(Clone, Debug)]
+pub struct Evidence {
+    pub files: Files,
+    pub keys: Keys,
+}
+
+/// What a record says of a file that was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub evidence: u128,
+    /// SHA-256 of the file.
+    pub digest: [u8; 32],
+    pub size: u64,
+}
+
+impl Evidence {
+    pub fn at(files: &Path, keys: &Path) -> Evidence {
+        Evidence {
+            files: Files::at(files),
+            keys: Keys::at(keys),
+        }
+    }
+
+    /// Writes `content` as a new piece of evidence, under the current key. It is
+    /// on disk when this returns `Ok`.
+    pub fn keep(
+        &self,
+        store: u128,
+        intent: u128,
+        user: u32,
+        content: &[u8],
+    ) -> Result<Written, Error> {
+        let mut evidence = [0; 16];
+        random::fill(&mut evidence)?;
+        let bound = Bound {
+            store,
+            evidence: u128::from_be_bytes(evidence),
+            intent,
+            user,
+        };
+        let file = self.keys.current()?.seal(&bound, content)?;
+        self.files.write(bound.evidence, &file)?;
+        Ok(Written {
+            evidence: bound.evidence,
+            digest: Sha256::digest(&file).into(),
+            size: file.len() as u64,
+        })
+    }
+
+    /// The content that was bound to `bound`.
+    pub fn read(&self, bound: &Bound) -> Result<Vec<u8>, Error> {
+        self.keys.open(bound, &self.files.read(bound.evidence)?)
     }
 }
 

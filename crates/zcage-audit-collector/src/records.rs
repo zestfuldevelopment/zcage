@@ -19,6 +19,8 @@ use zcage_protocol::message::{Holder, Rights};
 const MAX_COUNT: u64 = (1 << 53) - 1;
 /// The user that the helper runs as.
 const HELPER: u32 = 0;
+/// The version of every record and of evidence.
+const SCHEMA_VERSION: &str = "zcage.audit/v1";
 
 /// The socket that a message came in on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,15 +80,8 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
         Event::Decision(decision) => ("authorization.decision", "standalone", answered(decision)),
         Event::Refusal(refusal) => ("launch.refused", "standalone", refused(refusal)),
         Event::Intent {
-            profile,
-            decisions,
-            command,
-            ..
-        } => (
-            "launch.intent",
-            "intent",
-            intent(profile, decisions, command),
-        ),
+            profile, decisions, ..
+        } => ("launch.intent", "intent", intent(profile, decisions)),
         Event::WorkloadStarted { started, .. } => (
             "execution.started",
             "progress",
@@ -149,24 +144,57 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
     Ok(record)
 }
 
-fn intent(profile: &Label, decisions: &[u128], command: &Redacted) -> Value {
-    let arguments = command.arguments();
-    let vector: Vec<Value> = arguments.iter().map(argument).collect();
-    let native = |text| seen(json!({ "convention": "posix", "string": utf8(text) }));
-    let executable = match &arguments[0] {
-        Argument::Given(path) => native(path),
-        Argument::Withheld => absent("redacted"),
-    };
+/// The body of an intent. It holds no command: [`reference`] gives the member
+/// that names it, and without one it is as with capture switched off.
+fn intent(profile: &Label, decisions: &[u128]) -> Value {
     let decisions: Vec<String> = decisions.iter().map(|&d| uuid(d)).collect();
     json!({
         "authorization_event_ids": seen(json!(decisions)),
         "profile": seen(profile.as_str()),
-        "executable": executable,
-        "arguments": seen(json!({ "convention": "posix", "vector": vector })),
+        "command": absent("capture_policy"),
         // The helper starts every task here.
-        "working_directory": native("/"),
+        "working_directory": seen(json!({ "convention": "posix", "string": utf8("/") })),
         "guest_visibility": seen("entry_command_only"),
     })
+}
+
+/// What is kept as evidence of a command: the document that
+/// `schemas/audit/evidence.schema.json` describes.
+pub fn evidence(command: &Redacted) -> Value {
+    let arguments = command.arguments();
+    let vector: Vec<Value> = arguments.iter().map(argument).collect();
+    let executable = match arguments.first() {
+        Some(Argument::Given(path)) => seen(json!({ "convention": "posix", "string": utf8(path) })),
+        _ => absent("redacted"),
+    };
+    json!({
+        "schema_version": SCHEMA_VERSION,
+        "executable": executable,
+        "arguments": seen(json!({ "convention": "posix", "vector": vector })),
+    })
+}
+
+/// An intent's `body.command`: where the evidence of `command` was written.
+pub fn reference(
+    store: u128,
+    evidence: u128,
+    digest: &[u8; 32],
+    size: u64,
+    command: &Redacted,
+) -> Value {
+    let withheld = command.arguments().contains(&Argument::Withheld);
+    let omissions: &[&str] = match withheld {
+        true => &["suspected_credential"],
+        false => &[],
+    };
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    seen(json!({
+        "store": id(store),
+        "object": id(evidence),
+        "digest": format!("sha256:{digest}"),
+        "size_bytes": size,
+        "omissions": omissions,
+    }))
 }
 
 /// The body of a decision.
@@ -319,6 +347,7 @@ impl Own {
             "operation": seen("result"),
             "target": seen(json!({ "request_id": uuid(request) })),
             "decision": seen("denied"),
+            "content": absent("not_applicable"),
         });
         self.envelope().around("audit.read", "standalone", body)
     }
@@ -362,7 +391,7 @@ struct Envelope {
 impl Envelope {
     fn around(self, kind: &str, phase: &str, body: Value) -> Value {
         json!({
-            "schema_version": "zcage.audit/v1alpha1",
+            "schema_version": SCHEMA_VERSION,
             "event_id": uuid(self.event_id),
             "event_type": kind,
             "phase": phase,

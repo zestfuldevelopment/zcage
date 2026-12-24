@@ -596,7 +596,7 @@ fn fill(folder: &Folder) {
     while SEGMENT - length > ROOM {
         sequence += 1;
         let mut record = serde_json::json!({
-            "schema_version": "zcage.audit/v1alpha1",
+            "schema_version": "zcage.audit/v1",
             "event_id": format!("filler-{sequence}"),
             "event_type": "filler",
             "producer": { "id": "filler", "role": "launcher", "epoch": "0", "sequence": sequence },
