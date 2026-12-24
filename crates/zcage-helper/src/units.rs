@@ -52,6 +52,8 @@ ListenStream={SOCKET}
 SocketUser=root
 SocketGroup={GROUP}
 SocketMode=0660
+# Each member by name, so that nobody has to log in again.
+ExecStartPost={PROGRAM} members
 Accept=yes
 MaxConnections={CONNECTIONS}
 # Otherwise one member could make the socket fail for everybody.

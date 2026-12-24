@@ -12,6 +12,7 @@
 #[cfg(all(feature = "test-only", not(debug_assertions)))]
 compile_error!("the unfinished helper must not be in a release build");
 
+pub mod access;
 pub mod answers;
 pub mod caller;
 pub mod calls;

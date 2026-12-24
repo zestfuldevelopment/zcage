@@ -8,6 +8,7 @@
 use rustix::fs::{CWD, Dir, Mode, OFlags, openat};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketType, sockopt};
+use rustix::stdio::{dup2_stdin, stdin};
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
@@ -59,9 +60,42 @@ impl Unusable {
     }
 }
 
-/// The connection in `input`, if it came in on [`SOCKET`] and is the only thing that
-/// this process was given. `open` are the handles that it has open.
+/// The connection in the standard input, if it came in on [`SOCKET`] and is the only
+/// thing that this process was given. `open` are the handles that it has open.
+///
+/// **Afterwards the standard input is empty,** and what this returns is closed in every
+/// program that is started. So no program can keep the connection open or read from it.
 pub fn take(
+    variable: impl Fn(&str) -> Option<OsString>,
+    open: &[RawFd],
+) -> Result<UnixStream, Unusable> {
+    let stream = on_ours(stdin(), variable, open)?;
+    empty_input()?;
+    Ok(stream)
+}
+
+/// The same with another socket, which only a test may name.
+#[cfg(feature = "test-only")]
+pub fn take_from(
+    socket: &Path,
+    variable: impl Fn(&str) -> Option<OsString>,
+    open: &[RawFd],
+) -> Result<UnixStream, Unusable> {
+    let stream = check(stdin(), socket, variable, open)?;
+    empty_input()?;
+    Ok(stream)
+}
+
+/// Puts `/dev/null` in the place of the standard input. Closing it would give its
+/// number to the next file that is opened.
+fn empty_input() -> Result<(), Unusable> {
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+    openat(CWD, "/dev/null", flags, Mode::empty())
+        .and_then(dup2_stdin)
+        .map_err(|_| Unusable::Failed)
+}
+
+fn on_ours(
     input: BorrowedFd,
     variable: impl Fn(&str) -> Option<OsString>,
     open: &[RawFd],
@@ -69,9 +103,9 @@ pub fn take(
     check(input, Path::new(SOCKET), variable, open)
 }
 
-/// The same with another socket, which only a test may name.
+/// Only the check, of any handle and for any socket.
 #[cfg(feature = "test-only")]
-pub fn take_from(
+pub fn check_from(
     input: BorrowedFd,
     socket: &Path,
     variable: impl Fn(&str) -> Option<OsString>,
@@ -156,7 +190,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         // What the environment says about a path changes nothing.
         let variable = |name: &str| (!PASSED.contains(&name)).then(|| path.clone().into());
-        let refused = take(accepted.as_fd(), variable, &[0, 1, 2]).unwrap_err();
+        let refused = on_ours(accepted.as_fd(), variable, &[0, 1, 2]).unwrap_err();
         assert_eq!(refused, Unusable::OtherSocket);
     }
 }

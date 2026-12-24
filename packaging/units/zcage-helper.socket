@@ -14,6 +14,8 @@ ListenStream=/run/zcage/helper.sock
 SocketUser=root
 SocketGroup=zcage
 SocketMode=0660
+# Each member by name, so that nobody has to log in again.
+ExecStartPost=/opt/zcage/zcage-helper members
 Accept=yes
 MaxConnections=64
 # Otherwise one member could make the socket fail for everybody.

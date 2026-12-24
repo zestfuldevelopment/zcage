@@ -70,6 +70,23 @@ impl Refused {
     }
 }
 
+/// Every user that may ask, in the order of their numbers.
+pub fn members(accounts: &Accounts) -> Result<Vec<u32>, Refused> {
+    let mut members = Vec::new();
+    for line in lines::<7>(accounts.users) {
+        let (Ok(user), Ok(group)) = (line[2].parse(), line[3].parse()) else {
+            continue;
+        };
+        match may_ask(Caller { user, group }, accounts) {
+            Ok(()) => members.push(user),
+            Err(Refused::UnknownGroup) => return Err(Refused::UnknownGroup),
+            Err(_) => {}
+        }
+    }
+    members.sort_unstable();
+    Ok(members)
+}
+
 /// Whether `caller` may ask. Only the group's own list of members counts, and not
 /// that somebody has it as their first group.
 pub fn may_ask(caller: Caller, accounts: &Accounts) -> Result<(), Refused> {

@@ -28,6 +28,8 @@ const SOCKET: &[(&str, &str, &str)] = &[
     ("Socket", "SocketUser", "root"),
     ("Socket", "SocketGroup", "zcage"),
     ("Socket", "SocketMode", "0660"),
+    // The access list goes away with the socket.
+    ("Socket", "ExecStartPost", "/opt/zcage/zcage-helper members"),
     ("Socket", "Accept", "yes"),
     ("Socket", "MaxConnections", "64"),
     ("Socket", "TriggerLimitIntervalSec", "0"),

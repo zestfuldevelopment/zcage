@@ -5,7 +5,8 @@
 //! **It starts no sandbox.** A stand-in takes the helper's place. It uses the helper's
 //! own code for the connection, the caller, the groups and the watchdog, and starts one
 //! `sleep` where the sandbox would be. The units are the caller's own, and are removed
-//! afterwards. Without the variable, it only tests the list of open handles.
+//! afterwards. Without the variable, it only tests what needs no systemd: the list of
+//! open handles, and that a helper that dies ends its connection.
 //!
 //! What a user cannot have is taken out: the owner of the socket, and the unit that
 //! settles after a restart. The time for the watchdog is shorter.
@@ -21,16 +22,18 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 mod linux {
+    use rustix::fs::lgetxattr;
     use std::collections::BTreeSet;
     use std::fs;
     use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
-    use std::os::fd::AsFd;
-    use std::os::unix::net::UnixStream;
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
     use std::thread::sleep;
     use std::time::{Duration, Instant};
-    use zcage_helper::caller::{Accounts, Caller, may_ask};
+    use zcage_helper::access;
+    use zcage_helper::caller::{Accounts, Caller, may_ask, members};
     use zcage_helper::connection::{open_handles, take_from};
     use zcage_helper::group::{self, Group};
     use zcage_helper::unit_group::{Part, Unit};
@@ -52,12 +55,50 @@ mod linux {
         match arguments[..] {
             ["helper", folder, slice] => helper(Path::new(folder), slice).unwrap(),
             ["settle", folder] => settle(Path::new(folder)).unwrap(),
+            ["members", folder] => name_members(Path::new(folder)).unwrap(),
+            ["alone", folder] => alone(Path::new(folder)).unwrap(),
             _ if std::env::var_os("ZCAGE_USER_UNITS").is_some_and(|v| v == "yes") => all(),
             _ => {
                 the_list_of_handles_has_no_closed_one();
+                a_dead_helper_ends_its_connection_at_once();
                 println!("user_units: not asked for, no unit was tried");
             }
         }
+    }
+
+    /// The launcher must not wait for a program that outlives the helper. systemd ends
+    /// that one, but the launcher should not depend on it.
+    fn a_dead_helper_ends_its_connection_at_once() {
+        let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("dead-helper");
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let listener = UnixListener::bind(folder.join("a")).unwrap();
+        let mut launcher = BufReader::new(UnixStream::connect(folder.join("a")).unwrap());
+        let limit = Some(Duration::from_secs(10));
+        launcher.get_ref().set_read_timeout(limit).unwrap();
+        let accepted = OwnedFd::from(listener.accept().unwrap().0);
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.arg("alone").arg(&folder).stdin(accepted);
+        let mut helper = command.spawn().unwrap();
+        // It holds the accepted end too.
+        drop(command);
+
+        let mut line = String::new();
+        launcher.read_line(&mut line).unwrap();
+        let program: i32 = line.trim().parse().unwrap();
+        helper.kill().unwrap();
+        helper.wait().unwrap();
+        let since = Instant::now();
+        let ended = launcher.read_to_end(&mut Vec::new());
+        let took = since.elapsed();
+        let lives = Path::new(&format!("/proc/{program}")).exists();
+        let program = rustix::process::Pid::from_raw(program).unwrap();
+        let _ = rustix::process::kill_process(program, rustix::process::Signal::KILL);
+        fs::remove_dir_all(&folder).unwrap();
+        assert!(lives, "the program ended first, so this shows nothing");
+        assert_eq!(ended.unwrap(), 0);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        println!("ok: a dead helper ends its connection, with a program of it still there");
     }
 
     /// The list must not name the handle that it was read through. This is the one test
@@ -79,16 +120,11 @@ mod linux {
         let refused = |name: &str| io::Error::other(name.to_owned());
         let variable = |name: &str| std::env::var_os(name);
         let open = open_handles()?;
-        let input = io::stdin();
-        let mut connection = take_from(input.as_fd(), &folder.join("s"), variable, &open)
-            .map_err(|e| refused(e.name()))?;
+        let mut connection =
+            take_from(&folder.join("s"), variable, &open).map_err(|e| refused(e.name()))?;
         let caller = Caller::of(&connection)?;
-        let accounts = Accounts {
-            users: &format!("me:x:{}:1:::\n", caller.user),
-            groups: "zcage:x:1:me\n",
-            reserved: &[],
-        };
-        may_ask(caller, &accounts).map_err(|e| refused(e.name()))?;
+        as_only_member(caller.user, |accounts| may_ask(caller, accounts))
+            .map_err(|e| refused(e.name()))?;
         let unit = Unit::find(&own_group()?, slice, caller.user).map_err(|e| refused(e.name()))?;
         for part in Part::ALL {
             Group::make(unit.group(part))?;
@@ -97,13 +133,10 @@ mod linux {
         let mut watchdog =
             Watchdog::new(variable, std::process::id(), LIMIT).map_err(|e| refused(e.name()))?;
 
-        let mut child = Command::new("/usr/bin/sleep")
-            .arg("1000")
-            .stdin(Stdio::null())
-            .spawn()?;
+        let mut child = start_careless(1000)?;
         Group::at(unit.group(Part::Sandbox)).add(child.id())?;
         // The kernel closes the child's copy a moment after `spawn` returns.
-        let ours = fs::read_link("/proc/self/fd/0")?;
+        let ours = fs::read_link(format!("/proc/self/fd/{}", connection.as_raw_fd()))?;
         let until = Instant::now() + Duration::from_secs(1);
         while has(child.id(), &ours)? && Instant::now() < until {
             sleep(Duration::from_millis(1));
@@ -127,6 +160,45 @@ mod linux {
         }
         // As a helper that ends too early: its child is still there.
         let _ = child.try_wait()?;
+        Ok(())
+    }
+
+    /// A program that nobody told what its input is, so it gets the helper's.
+    fn start_careless(seconds: u32) -> io::Result<Child> {
+        let mut command = Command::new("/usr/bin/sleep");
+        command.arg(seconds.to_string()).stdin(Stdio::inherit());
+        command.stdout(Stdio::null()).stderr(Stdio::null()).spawn()
+    }
+
+    /// A made-up list with nobody else in it.
+    fn as_only_member<T>(user: u32, ask: impl FnOnce(&Accounts) -> T) -> T {
+        ask(&Accounts {
+            users: &format!("me:x:{user}:1:::\n"),
+            groups: "zcage:x:1:me\n",
+            reserved: &[],
+        })
+    }
+
+    /// What the socket's unit runs at each start.
+    fn name_members(folder: &Path) -> io::Result<()> {
+        let me = rustix::process::geteuid().as_raw();
+        let members = as_only_member(me, members);
+        access::set(
+            &folder.join("s"),
+            &members.map_err(|e| io::Error::other(e.name()))?,
+        )
+    }
+
+    /// A helper without a unit: takes its connection, starts a program and says which,
+    /// and then does nothing until it is ended.
+    fn alone(folder: &Path) -> io::Result<()> {
+        let variable = |name: &str| std::env::var_os(name);
+        // What else the test was started with is not what this is about.
+        let mut connection = take_from(&folder.join("a"), variable, &[0, 1, 2])
+            .map_err(|e| io::Error::other(e.name()))?;
+        let child = start_careless(30)?;
+        writeln!(connection, "{}", child.id())?;
+        sleep(Duration::from_secs(30));
         Ok(())
     }
 
@@ -234,6 +306,10 @@ mod linux {
                 format!("ExecStopPost={me} settle {at}\n"),
             ),
             (
+                "ExecStartPost=/opt/zcage/zcage-helper members\n",
+                format!("ExecStartPost={me} members {at}\n"),
+            ),
+            (
                 "WatchdogSec=30\n",
                 format!("WatchdogSec={}\n", LIMIT.as_secs()),
             ),
@@ -309,6 +385,20 @@ mod linux {
     fn all() {
         let installed = install();
         let folder = &installed.folder;
+        let has_list = || {
+            let list = lgetxattr(
+                folder.join("s"),
+                "system.posix_acl_access",
+                &mut [0; 99][..],
+            );
+            // The version, and an entry for the owner, the member, the group, the mask
+            // and all others.
+            list.is_ok_and(|length| length == 4 + 5 * 8)
+        };
+        assert!(has_list());
+        systemctl(&["restart", "zcage-helper.socket"]);
+        assert!(has_list());
+        println!("ok: each start of the socket names the members on it");
 
         let mut quits = Launch::new(folder);
         quits.connection.get_mut().write_all(b"q").unwrap();

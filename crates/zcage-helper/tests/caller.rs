@@ -2,7 +2,7 @@
 #![cfg(target_os = "linux")]
 
 use std::os::unix::net::UnixStream;
-use zcage_helper::caller::{Accounts, Caller, may_ask};
+use zcage_helper::caller::{Accounts, Caller, Refused, may_ask, members};
 
 const USERS: &str = "\
 root:x:0:0:root:/root:/bin/bash
@@ -33,6 +33,25 @@ fn asks(user: u32, group: u32, users: &str, groups: &str) -> &'static str {
         reserved: &[990..=990, 200_000..=203_071],
     };
     may_ask(Caller { user, group }, &accounts).map_or_else(|refused| refused.name(), |()| "yes")
+}
+
+/// The access list of the socket names these.
+#[test]
+fn the_members_are_those_that_may_ask() {
+    let of = |users: &str, groups: &str| {
+        members(&Accounts {
+            users,
+            groups,
+            reserved: &[990..=990, 200_000..=203_071],
+        })
+    };
+    assert_eq!(of(USERS, GROUPS), Ok(vec![1000]));
+    let more = GROUPS.replace("ann,twin-a", "carl,bob,ann,twin-a");
+    assert_eq!(of(USERS, &more), Ok(vec![1000, 1001, 1002]));
+    let turned = USERS.lines().rev().collect::<Vec<_>>().join("\n");
+    assert_eq!(of(&turned, &more), Ok(vec![1000, 1001, 1002]));
+    assert_eq!(of(USERS, "bob:x:1001:\n"), Err(Refused::UnknownGroup));
+    assert_eq!(of("", GROUPS), Ok(Vec::new()));
 }
 
 #[test]
