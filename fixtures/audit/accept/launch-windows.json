@@ -116,9 +116,11 @@
     }
   },
   "body": {
-    "authorization_event_id": {
+    "authorization_event_ids": {
       "status": "present",
-      "value": "00000000-0000-4000-8000-000000000002",
+      "value": [
+        "00000000-0000-4000-8000-000000000002"
+      ],
       "source": "host_observed"
     },
     "profile": {

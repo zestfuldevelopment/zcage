@@ -26,11 +26,14 @@ The zcage maintainers own every crate. Changes to proof files also need the proo
 | `zcage-policy-loader` | `crates/zcage-policy-loader` | Turns the owner's [policy document](docs/design/policy-format.md) into rules, or rejects it | Yes |
 | `zcage-request-decoder` | `crates/zcage-request-decoder` | Turns untrusted [request text](docs/design/request-format.md) into a request, or refuses it | Yes |
 | [`zcage-authorize`](crates/zcage-authorize/README.md) | `crates/zcage-authorize` | Loads a policy, asks the core and returns the only thing that can start a workload | Yes |
+| `zcage-audit-collector` | `crates/zcage-audit-collector` | Takes what producers say, builds audit records and writes the store. No program runs it yet | Yes, once finished |
+| [`zcage-audit-store`](crates/zcage-audit-store/README.md) | `crates/zcage-audit-store` | Keeps audit records and says what is missing from them | Yes, once there is a collector |
 | `zcage-protocol` | `crates/zcage-protocol` | What the launcher and the root helper say to each other, and the stream of input files | Yes |
 | `zcage-helper` | `crates/zcage-helper` | Makes one gVisor sandbox for one launch order. Linux only, and unfinished: its root part is built with the feature `test-only` and runs only on GitHub-hosted machines | Yes, once finished |
 | `zcage-launcher` | `crates/zcage-launcher` | Reads the inputs of a launch as the caller and sends them. Linux only, and unfinished | Yes, once finished |
 | `zcage-sandbox-tests` | `crates/zcage-sandbox-tests` | Runs the [listed sandbox cases](crates/zcage-helper/sandbox-cases.txt) in the `sandbox` workflow, and reads the trace of opens | Never |
 | `zcage-probe` | `crates/zcage-probe` | Runs inside a sandbox under test and says what it could do there | Never |
+| [`zcage-display`](crates/zcage-display/README.md) | `crates/zcage-display` | Shows a task's output without letting it act on the terminal or pass for zcage | Yes |
 | [`zcage-decision-vectors`](fixtures/decision-vectors/README.md) | `fixtures/decision-vectors/runner` | Runs the shared decision vectors against the compiled core | Never |
 | [`zcage-audit-check`](docs/design/audit-schema.md) | `schemas/audit/check` | Checks audit records and fixtures against the audit schema | Never |
 | [`proof-gate`](ci/README.md) | `ci/gate` | Runs the proof gate and records CI evidence | Never |

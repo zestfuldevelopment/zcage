@@ -1,5 +1,10 @@
 {
   "body": {
+    "committed": {
+      "source": "host_observed",
+      "status": "present",
+      "value": true
+    },
     "decided_at_unix_ms": {
       "source": "host_observed",
       "status": "present",
@@ -36,6 +41,11 @@
       "value": [
         "read"
       ]
+    },
+    "input": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "source"
     },
     "operation": {
       "source": "host_observed",

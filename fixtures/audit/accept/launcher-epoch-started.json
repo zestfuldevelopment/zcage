@@ -1,0 +1,24 @@
+{
+  "body": {
+    "previous_epoch": {
+      "reason": "unknown",
+      "status": "absent"
+    }
+  },
+  "event_id": "00000000-0000-0000-0000-000000000130",
+  "event_time": "2026-01-01T00:00:01.250000000Z",
+  "event_type": "producer.epoch_started",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-01T00:00:30.250000000Z",
+    "log_position": 77
+  },
+  "phase": "standalone",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000900",
+    "id": "zcage",
+    "role": "launcher",
+    "sequence": 1
+  },
+  "schema_version": "zcage.audit/v1alpha1"
+}

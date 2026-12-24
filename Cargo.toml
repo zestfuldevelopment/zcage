@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/zcage-authorize", "crates/zcage-helper", "crates/zcage-launcher", "crates/zcage-policy", "crates/zcage-policy-loader", "crates/zcage-probe", "crates/zcage-protocol", "crates/zcage-request-decoder", "crates/zcage-sandbox-tests"]
+members = ["crates/zcage-audit-collector", "crates/zcage-audit-store", "crates/zcage-authorize", "crates/zcage-display", "crates/zcage-helper", "crates/zcage-launcher", "crates/zcage-policy", "crates/zcage-policy-loader", "crates/zcage-probe", "crates/zcage-protocol", "crates/zcage-request-decoder", "crates/zcage-sandbox-tests"]
 # Each stands alone: the gate is a build tool, and cargo never builds the stub.
 exclude = ["ci/gate", "ci/stub-core"]
 

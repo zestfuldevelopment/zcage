@@ -1,0 +1,42 @@
+{
+  "schema_version": "zcage.audit/v1alpha1",
+  "event_id": "00000000-0000-4000-8000-000000000048",
+  "event_type": "audit.read",
+  "phase": "standalone",
+  "producer": {
+    "id": "collector-fixture",
+    "role": "collector",
+    "epoch": "00000000-0000-4000-8000-000000000904",
+    "sequence": 48
+  },
+  "event_time": "2026-01-01T00:00:48.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:48.750Z",
+    "log_position": 48
+  },
+  "body": {
+    "requester": {
+      "status": "present",
+      "value": {
+        "kind": "human",
+        "id": "owner-fixture"
+      },
+      "source": "host_observed"
+    },
+    "operation": {
+      "status": "present",
+      "value": "check",
+      "source": "host_observed"
+    },
+    "target": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "decision": {
+      "status": "present",
+      "value": "allowed",
+      "source": "host_observed"
+    }
+  }
+}
