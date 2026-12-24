@@ -117,6 +117,21 @@ store.input-limits          entries with a limit from a repository file, bytes w
 # Everything that a task has (SEC-AUTH-005)
 grant.nothing-else          for one and for three inputs: only those of the message in /in, the seven known mounts with only / and /in from the host and read-only, gVisor's emulated devices, three pipes as handles, and no network
 
+# The network (SEC-NET-001). Receivers for TCP, UDP and DNS over both, on this
+# machine's own IPv4 and IPv6 addresses. **They decide, not the errors that the task
+# sees.** The sender outside is the same program as the task.
+net.explorer                the real filter: every receiver hears the sender outside, before and after, and nothing else. The task gets EAFNOSUPPORT each time
+net.sockets-allowed         the same, with a filter that also allows IPv4 and IPv6. The task's sockets reach itself. Seen from outside, each process of the sandbox has only loopback
+net.not-in-the-helper       the installed helper refuses the words of the tests' own one, and does not hold the text of a program that can take another filter
+
+# Two tasks at once, both of one user (SEC-ISO-004). An escape from gVisor is not tested.
+peer.own-and-no-other       each finds its own markers in every round of a search of /, and nothing of the other, also while both are there. It reaches its own two sockets and not the other's
+peer.apart-on-host          two groups, two filesystems of copies, two file-server users. No process of a Sentry shares any of seven kinds of namespace with the other task or the host, and no file server one of four
+peer.one-is-ended           the time limit ends one, and the other goes on and ends with 5
+
+# Made-up markers of the host (SEC-ISO-002)
+marker.absent               markers in the environment and handles of launcher and helper, in files, a folder's name and sockets of the host: a search of / finds the one in the input only
+
 # Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.
 # A lost event, a cut-off name or a tracer that ended early fails the case.
 trace.control               an open by root on purpose is seen, in every trace

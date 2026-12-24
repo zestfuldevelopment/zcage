@@ -324,6 +324,12 @@ reasons! {
     RequestIdUsed = 20 "request_id_used",
     /// The user stopped the launch before its workload was started.
     Stopped = 21 "stopped",
+    /// A file belongs to a version that was withdrawn.
+    ReleaseWithdrawn = 22 "release_withdrawn",
+    /// A file belongs to a version below the recorded minimum.
+    ReleaseTooOld = 23 "release_too_old",
+    /// A file was made for the other CPU.
+    ReleaseWrongCpu = 24 "release_wrong_cpu",
 }
 
 /// Why no message was read.

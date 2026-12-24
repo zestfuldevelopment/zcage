@@ -448,7 +448,7 @@ fn frames(segment: &[u8]) -> Outcome<Vec<Value>> {
 }
 
 /// It ran and ended with 0.
-fn ran_well(ran: &Ran) -> Outcome<()> {
+pub fn ran_well(ran: &Ran) -> Outcome<()> {
     let ended = matches!(ran.end, End::Ended(Ending::Exited(0)));
     want(ended, format!("{:?}", ran.end))
 }
@@ -855,7 +855,7 @@ impl All {
 }
 
 /// Whether the task had what `order` grants and nothing else, from what it printed.
-fn as_ordered(order: &Launch, stdout: &str) -> Outcome<String> {
+pub fn as_ordered(order: &Launch, stdout: &str) -> Outcome<String> {
     let mut granted: Vec<&str> = order.granted.iter().map(|g| g.input.as_str()).collect();
     granted.sort_unstable();
     let read = of_step(stdout, "read");

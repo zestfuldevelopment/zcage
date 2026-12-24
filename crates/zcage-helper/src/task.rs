@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_artifacts::{LIST, list::GVISOR};
 use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
 use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, QUESTION, READY};
 
@@ -120,6 +121,9 @@ pub struct Trial {
     pub start_fails: bool,
     /// Never closes the connection to the Sentry.
     pub keep_open: bool,
+    /// The filter for a profile, and not the helper's own.
+    #[cfg(feature = "other-calls")]
+    pub calls: Option<fn(&str) -> serde_json::Value>,
 }
 
 /// Everything that one launch made, noted before it is used.
@@ -284,11 +288,7 @@ fn check_installed() -> Result<(), Reason> {
     let installed = Path::new(INSTALLED);
     let list = installed.join("own.sums");
     release::only_root_can_replace(&list)?;
-    release::check(
-        &installed.join("gvisor"),
-        0,
-        release::GVISOR_FILES.iter().copied(),
-    )?;
+    release::check_artifact(&installed.join("gvisor"), 0, &LIST, "gvisor")?;
     let text = fs::read_to_string(&list).map_err(|_| Reason::ReleaseMissing)?;
     let own: Option<Vec<(&str, &str)>> = text
         .lines()
@@ -378,7 +378,7 @@ impl Task {
             epoch,
             host: Label::new("github-hosted").ok_or(Reason::AuditUnavailable)?,
             caller,
-            gvisor: release::GVISOR,
+            gvisor: GVISOR,
         };
         Ok(Audit {
             records: Records::new(producer, launch),
@@ -542,7 +542,7 @@ impl Task {
         if self.sandbox.exists() {
             return Err(Reason::ControlGroups);
         }
-        let config = spec::config(launch, place).to_string();
+        let config = self.specification(launch, place).to_string();
         let path = self.folder.join("config.json");
         fs::write(&path, config).map_err(host("the specification"))?;
         fs::set_permissions(&path, Permissions::from_mode(0o644))
@@ -577,6 +577,23 @@ impl Task {
         match status {
             Some(status) if status.success() => Ok(output),
             _ => Err(Reason::SandboxFailed),
+        }
+    }
+
+    #[cfg(not(feature = "other-calls"))]
+    #[expect(clippy::unused_self, reason = "the tests' own program has a choice")]
+    fn specification(&self, launch: &Launch, place: Place) -> serde_json::Value {
+        spec::config(launch, place)
+    }
+
+    #[cfg(feature = "other-calls")]
+    fn specification(&self, launch: &Launch, place: Place) -> serde_json::Value {
+        match self.trial.calls {
+            Some(filter) => {
+                note("the filter of system calls", spec::OTHER_CALLS);
+                spec::config_with(launch, place, filter(launch.profile.as_str()))
+            }
+            None => spec::config(launch, place),
         }
     }
 

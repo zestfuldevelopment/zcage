@@ -1,0 +1,8 @@
+[package]
+name = "zcage-artifacts"
+version = "0.0.0"
+description = "The reviewed list of the files from others that zcage runs. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
