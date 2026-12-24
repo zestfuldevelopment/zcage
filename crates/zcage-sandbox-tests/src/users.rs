@@ -13,14 +13,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use zcage_helper::group::CONTROLLERS;
 use zcage_helper::sockets;
 
 const MEMBER: &str = "zcage-test-in";
 const OTHER: &str = "zcage-test-out";
 /// Every Sentry's user, and two of the reserved range.
 const NOT_CALLERS: [u32; 3] = [65534, 900_000, 900_001];
-/// All that a launch needs, so nothing else is turned on above it.
-const CONTROLLERS: [&str; 4] = ["cpu", "io", "memory", "pids"];
 /// The platform's limit for the end of a clean launch.
 const LONGEST_END: u128 = 10_000;
 
@@ -356,7 +355,7 @@ impl All {
         })?;
         let after = machines()?;
         want(ran.helper == Some(0), format!("{:?}", ran.helper))?;
-        let (name, during) = seen.into_inner()?;
+        let ((name, on), during) = seen.into_inner()?;
         want(
             before == during && before == after,
             "the machine's mounts changed",
@@ -366,7 +365,23 @@ impl All {
         let all = self.machine.root(["sh", "-c", all])?;
         want(all.contains("mnt:["), "no process was seen")?;
         want(!all.lines().any(|l| l == name), "its mounts still exist")?;
-        Ok("only the helper saw them, and no process has them any more".to_owned())
+        // Its unit is gone, and no other one runs.
+        let [was, still] = [before_all()?, at_the_top()?];
+        let all = |names: &BTreeSet<String>| names.iter().cloned().collect::<Vec<_>>().join(" ");
+        let turned_on = format!(
+            "controllers for the whole machine: before {:?}, during {:?}, after {:?}",
+            all(&was),
+            all(&on),
+            all(&still)
+        );
+        // Then an administrator has to know it.
+        want(
+            still.is_subset(&was),
+            format!("one more stays on. {turned_on}"),
+        )?;
+        Ok(format!(
+            "only the helper saw them, and no process has them any more. {turned_on}"
+        ))
     }
 
     fn ends(&self) -> Outcome<String> {
@@ -390,13 +405,23 @@ impl All {
     }
 }
 
-/// The name of the helper's mounts. It has the copies, and its unit has only the
-/// controllers that it asked for, up to the slice.
-fn look(root: &Machine) -> Outcome<String> {
+/// What was turned on for the whole machine before the first launch.
+fn before_all() -> Outcome<BTreeSet<String>> {
+    controllers(&Path::new(MEETING).join("controllers"))
+}
+
+/// What is turned on for the whole machine.
+fn at_the_top() -> Outcome<BTreeSet<String>> {
+    controllers(Path::new("/sys/fs/cgroup/cgroup.subtree_control"))
+}
+
+/// The name of the helper's mounts, and what is turned on for the whole machine. The helper
+/// has the copies, and its unit has only the controllers that it asked for, up to the slice.
+fn look(root: &Machine) -> Outcome<(String, BTreeSet<String>)> {
     want(host(root, "sandbox")?.device.is_some(), "no copies")?;
     let unit = group("")?;
     let known: BTreeSet<String> = CONTROLLERS.map(str::to_owned).into();
-    let mut machines = controllers(&Path::new(MEETING).join("controllers"))?;
+    let mut machines = before_all()?;
     machines.extend(known.clone());
     for (folder, allowed) in [
         (unit.as_path(), &known),
@@ -415,5 +440,5 @@ fn look(root: &Machine) -> Outcome<String> {
     )?;
     let helper = helper.lines().next().ok_or("no helper")?;
     let name = root.root(["readlink", &format!("/proc/{helper}/ns/mnt")])?;
-    Ok(name.trim_end().to_owned())
+    Ok((name.trim_end().to_owned(), at_the_top()?))
 }

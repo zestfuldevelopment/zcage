@@ -24,6 +24,6 @@ TimeoutStopSec=60
 KillSignal=SIGKILL
 KillMode=control-group
 
-Delegate=cpu memory pids io
+Delegate=cpu cpuset io memory pids
 # A task at its memory limit must not end its helper.
 OOMPolicy=continue

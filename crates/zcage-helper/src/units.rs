@@ -7,6 +7,7 @@
 //! systemd passes over a setting that it does not know in that section, and only its
 //! log says so. So the tests compare sections as well.
 
+use crate::group::CONTROLLERS;
 use crate::sockets::FOLDER;
 use zcage_protocol::time::{RECOVERED, RUN, SOCKETS, STOP, WATCHDOG};
 
@@ -120,6 +121,7 @@ PollLimitBurst={STARTS}
 
 fn service() -> String {
     let [watchdog, run, stop] = [WATCHDOG, RUN, STOP].map(|limit| limit.as_secs());
+    let controllers = CONTROLLERS.join(" ");
     format!(
         "\
 [Unit]
@@ -148,7 +150,7 @@ TimeoutStopSec={stop}
 KillSignal=SIGKILL
 KillMode=control-group
 
-Delegate=cpu memory pids io
+Delegate={controllers}
 # A task at its memory limit must not end its helper.
 OOMPolicy=continue
 "

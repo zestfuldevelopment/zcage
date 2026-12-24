@@ -90,7 +90,8 @@ const SERVICE: &[(&str, &str, &str)] = &[
     ("Service", "TimeoutStopSec", "60"),
     ("Service", "KillSignal", "SIGKILL"),
     ("Service", "KillMode", "control-group"),
-    ("Service", "Delegate", "cpu memory pids io"),
+    // `runsc` ends without one of them, so none can go alone. More is not needed.
+    ("Service", "Delegate", "cpu cpuset io memory pids"),
     ("Service", "OOMPolicy", "continue"),
 ];
 
