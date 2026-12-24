@@ -6,6 +6,7 @@ use crate::cases::{All, outcome};
 use crate::machine::{Asked, Machine, Outcome, Ran, at, group, want};
 use crate::peers::split;
 use crate::stores::ran_well;
+use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -91,20 +92,24 @@ impl All {
     }
 }
 
-/// What `during` was recorded has one outcome of the launch `of`: ended, and how is unknown.
+/// The outcome of the launch `of` in `during` says that it ended, and that how is unknown.
 fn lost_outcome(during: &Ran, of: &Ran) -> Outcome<()> {
-    let intent = of.records.iter().find(|r| r["phase"] == "intent");
-    let intent = intent.ok_or("no intent")?;
-    let session = &intent["producer"]["epoch"];
-    let mut theirs = during.records.iter();
-    let mut theirs = theirs
-        .by_ref()
-        .filter(|r| r["producer"]["epoch"] == *session && r["phase"] == "outcome");
-    let last = theirs.next().ok_or("no outcome")?;
-    want(theirs.next().is_none(), "two outcomes")?;
-    let body = &last["body"];
+    let body = &outcome_of(&during.records, &of.records)?["body"];
     let unknown = body["result"]["value"] == "terminated" && body["cause"]["value"] == "unknown";
     want(unknown, body)
+}
+
+/// The one outcome among `records` that has the session of the intent in `launch`.
+pub fn outcome_of<'a>(records: &'a [Value], launch: &[Value]) -> Outcome<&'a Value> {
+    let intent = launch.iter().find(|r| r["phase"] == "intent");
+    let session = &intent.ok_or("no intent")?["producer"]["epoch"];
+    let is_theirs = |r: &&Value| r["phase"] == "outcome" && r["producer"]["epoch"] == *session;
+    let mut theirs = records.iter().filter(is_theirs);
+    match (theirs.next(), theirs.next()) {
+        (Some(last), None) => Ok(last),
+        (None, _) => Err("no outcome".to_owned()),
+        _ => Err("two outcomes".to_owned()),
+    }
 }
 
 fn kill_helper(root: &Machine) -> Outcome<()> {
@@ -115,4 +120,25 @@ fn kill_helper(root: &Machine) -> Outcome<()> {
         return Err(format!("not one helper: {helper:?}"));
     };
     root.root(["kill", "-KILL", helper]).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn an_outcome_counts_only_for_the_launch_that_it_belongs_to() {
+        let record = |phase: &str, session: &str| json!({ "phase": phase, "producer": { "epoch": session } });
+        let launch = [record("none", "a"), record("intent", "a")];
+        let (ours, other) = (record("outcome", "a"), record("outcome", "b"));
+        let found = |records: &[Value]| outcome_of(records, &launch).cloned();
+        assert_eq!(found(&[other.clone(), ours.clone()]).unwrap(), ours);
+        assert_eq!(
+            found(&[other, record("intent", "a")]).unwrap_err(),
+            "no outcome"
+        );
+        assert_eq!(found(&[ours.clone(), ours]).unwrap_err(), "two outcomes");
+        assert_eq!(outcome_of(&[], &[]).unwrap_err(), "no intent");
+    }
 }

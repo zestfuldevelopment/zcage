@@ -4,7 +4,8 @@ use crate::machine::{
     Asked, Helper, Host, INSTALLED, LIMITS, Machine, Mark, Outcome, Ran as Launched, STORE, at,
     field, group, host, launchers, processes, snapshot, store, task, want,
 };
-use serde_json::Value;
+use crate::settling::outcome_of;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
@@ -887,7 +888,10 @@ impl All {
                 }
             },
         );
+        let mark = self.machine.mark();
         self.machine.collector("start")?;
+        // The recovery has ended by now.
+        let late = self.machine.since(&mark?)?;
         let left = self.machine.left()?;
         self.left.extend(left);
         let ran = ran?;
@@ -900,7 +904,10 @@ impl All {
         let begun = seen.starts_with(&["producer.epoch_started", "launch.intent"]);
         let ended = seen.contains(&"execution.outcome");
         want(begun && !ended, format!("{seen:?}"))?;
-        Ok("exit code 7, and the launcher is told that records are left".to_owned())
+        let body = &outcome_of(&late, &ran.records)?["body"];
+        let code = json!({ "kind": "exit_code", "code": 7 });
+        want(body["exit_status"]["value"] == code, body)?;
+        Ok("exit code 7, and the launcher is told that records are left. With the collector's next start the recovery delivers the outcome, with this code".to_owned())
     }
 
     fn failures(&mut self) -> Outcome<()> {
@@ -1300,7 +1307,7 @@ impl All {
     }
 
     /// The store's own check of a copy: nothing is missing or in conflict, and every
-    /// intent has its outcome, also that of `fail.sink-lost`. The collector is stopped
+    /// intent has its outcome. `fail.sink-lost` looks for its own. The collector is stopped
     /// for the copy, because records of a session without its end count as not
     /// covered.
     fn check_store(&self) -> Outcome<String> {
