@@ -130,7 +130,7 @@ If no slot is free, the launch is refused with `no_identity`. All Sentries still
 
 ## The launch's file
 
-**Built without root in P5-3a, and not used yet:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. No helper writes one so far.
+**Built without root in P5-3a, and not used yet:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. [`delivery.rs`](../../crates/zcage-helper/src/delivery.rs) writes each message to it and then sends it to the collector. No helper does any of this so far.
 
 `/var/lib/zcage/launches/<user>-<request ID>`, for root only. It starts with the version of its format. Each entry has its length and a SHA-256 and is synced before the step that it announces. A cut last entry is ignored, because its step was never taken. Everything else that is not as written is damage. Each sum also covers the one before. Otherwise a file without its `starting` entry would still read well, and would say that the task never ran.
 

@@ -9,12 +9,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Error, Report, Store, check};
-use zcage_protocol::message::Label;
 use zcage_protocol::message::audit::{
-    Answer, Event, Launched, Outcome, Said, Why, encode, read_answer, tell,
+    Answer, Correlation, Decision, Event, Launched, Outcome, Said, Verdict, Why, encode,
+    read_answer,
+};
+use zcage_protocol::message::{
+    Command, Holder, Label, Rights, VERSION, read_greeting, write_greeting,
 };
 
 const ROOT: u32 = 0;
@@ -100,6 +103,7 @@ fn try_start(folder: &Folder, limits: Limits) -> Result<Collector, Error> {
 /// Longer than a busy runner needs, and short enough to wait for.
 fn short() -> Limits {
     Limits {
+        greeting: Duration::from_millis(500),
         message: Duration::from_millis(500),
         launcher_idle: Duration::from_millis(500),
         ..Limits::default()
@@ -124,14 +128,14 @@ fn connect(path: &PathBuf) -> UnixStream {
 impl Collector {
     fn helper(&self) -> UnixStream {
         self.user.store(ROOT, Ordering::SeqCst);
-        connect(&self.helper)
+        greeted(&self.helper)
     }
 
     /// A connection of the launcher's socket, once the collector has seen who it
     /// is from: a message is answered.
     fn launcher(&self, user: u32) -> (UnixStream, Answer) {
         self.user.store(user, Ordering::SeqCst);
-        let mut stream = connect(&self.launcher);
+        let mut stream = greeted(&self.launcher);
         let answer = tell(
             &mut stream,
             &said(u128::from(user) << 64, 1, Event::SessionStarted),
@@ -158,7 +162,7 @@ fn outcome(sequence: u64, code: u8) -> Event {
     let launch = Launched {
         request_id: 0x100,
         caller: USER,
-        parent: 0x301,
+        parent: Some(0x301),
         workload: 0x203,
         sandbox: 0x204,
         gvisor: Label::new("release-20261222.0").unwrap(),
@@ -174,6 +178,24 @@ fn outcome(sequence: u64, code: u8) -> Event {
             code,
         },
     }
+}
+
+/// Connects and greets. One whom the collector refuses is greeted too.
+fn greeted(path: &PathBuf) -> UnixStream {
+    let mut stream = connect(path);
+    let _ = write_greeting(&mut stream);
+    read_greeting(&mut stream).unwrap();
+    stream
+}
+
+/// Sends one message on a greeted stream that the test goes on to look at.
+fn tell(stream: &mut UnixStream, said: &Said) -> std::io::Result<Answer> {
+    // As `Connection` does, but the stream stays with the test.
+    let sent = stream.write_all(&encode(said)?);
+    read_answer(stream).or_else(|unread| {
+        sent?;
+        Err(std::io::Error::other(format!("no answer: {unread:?}")))
+    })
 }
 
 /// The other side has closed, having said nothing more. It is a reset if it
@@ -217,7 +239,7 @@ fn each_socket_admits_its_own_users_and_takes_its_own_messages() {
     assert!(closed(&mut root));
 
     collector.user.store(USER, Ordering::SeqCst);
-    let mut user = connect(&collector.helper);
+    let mut user = greeted(&collector.helper);
     let started = said(1, 1, Event::SessionStarted);
     let answer = tell(&mut user, &started).unwrap();
     assert_eq!(answer, Answer::Refused(Why::NotRoot));
@@ -296,6 +318,70 @@ fn a_stalled_message_is_dropped_and_holds_nobody_up() {
     assert!(closed(&mut launcher));
     collector.stop();
     assert_eq!(folder.report().records, 5);
+}
+
+#[test]
+fn a_sender_greets_first_and_with_this_version() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, short()).unwrap();
+    collector.user.store(ROOT, Ordering::SeqCst);
+    let message = encode(&said(1, 1, Event::SessionStarted)).unwrap();
+
+    let mut silent = connect(&collector.helper);
+    assert!(closed(&mut silent));
+    let mut hasty = connect(&collector.helper);
+    hasty.write_all(&message).unwrap();
+    assert!(closed(&mut hasty));
+    // Another version learns ours and no more.
+    let mut newer = connect(&collector.helper);
+    let theirs = [&b"zcage:"[..], &(VERSION + 1).to_be_bytes(), &message].concat();
+    newer.write_all(&theirs).unwrap();
+    assert_eq!(read_greeting(&mut newer), Ok(()));
+    assert!(closed(&mut newer));
+    collector.stop();
+    let records = folder.records();
+    assert!(records.iter().all(|r| r["producer"]["role"] == "collector"));
+}
+
+/// SEC-AUD-002: a greeting has one limit for all of it, and one that drips in
+/// holds nobody up.
+#[test]
+fn a_greeting_that_comes_slowly_is_taken_only_inside_its_limit() {
+    let folder = Folder::new();
+    // Longer than a message gets, so it is this limit that is seen.
+    let limits = Limits {
+        greeting: Duration::from_secs(2),
+        message: Duration::from_millis(200),
+        ..patient()
+    };
+    let collector = try_start(&folder, limits).unwrap();
+    collector.user.store(ROOT, Ordering::SeqCst);
+    let mut greeting = Vec::new();
+    write_greeting(&mut greeting).unwrap();
+    let drip = |stream: &mut UnixStream, apart: u64| {
+        for byte in &greeting {
+            // It fails once the collector has closed.
+            if stream.write_all(&[*byte]).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(apart));
+        }
+    };
+
+    let mut slow = connect(&collector.helper);
+    drip(&mut slow, 60);
+    assert_eq!(read_greeting(&mut slow), Ok(()));
+
+    let mut slower = connect(&collector.helper);
+    thread::scope(|scope| {
+        scope.spawn(|| drip(&mut slower, 400));
+        // While it drips, another is served.
+        let mut other = collector.helper();
+        let answer = tell(&mut other, &said(1, 1, Event::SessionStarted));
+        assert_eq!(answer.unwrap(), KEPT);
+    });
+    assert!(closed(&mut slower));
+    collector.stop();
 }
 
 #[test]
@@ -495,4 +581,290 @@ fn a_stop_waits_for_an_answer_that_is_being_written() {
     let took = begun.elapsed();
     assert!(took > limits.message / 3, "{took:?}");
     assert!(took < limits.message * 3, "{took:?}");
+}
+
+const READ: Rights = Rights {
+    read: true,
+    write: false,
+};
+const REFUSED: Answer = Answer::Refused(Why::NotDecided);
+
+/// A committed grant for request 0x100 that lasts, under the policy of
+/// [`intent`].
+fn grant() -> Decision {
+    let holder = |subject| Holder {
+        subject,
+        sandbox: subject + 1,
+    };
+    Decision {
+        request_id: 0x100,
+        input: Label::new("source").unwrap(),
+        requester: holder(0x201),
+        recipient: holder(0x203),
+        parent: 0x301,
+        grant_id: 0x302,
+        resource: Some(0x401),
+        requested: READ,
+        requested_delegable: Rights::default(),
+        requested_expires_at_ms: u64::MAX,
+        decided_at_ms: Some(1),
+        generation: 1,
+        policy_revision: Some([0xa1; 32]),
+        rules: vec![Label::new("rule-read").unwrap()],
+        correlation: Correlation::NotSupplied,
+        verdict: Verdict::Granted {
+            held: READ,
+            expires_at_ms: u64::MAX,
+            committed: true,
+        },
+    }
+}
+
+/// The event ID of one of a user's records.
+fn id(user: u32, n: u64) -> u128 {
+    u128::from(user) << 64 | u128::from(n)
+}
+
+/// Sends a user's decision as their launcher's record `n`.
+fn decide(launcher: &mut UnixStream, user: u32, n: u64, decision: Decision) -> Answer {
+    let event = Event::Decision(Box::new(decision));
+    tell(launcher, &said(id(user, n), n, event)).unwrap()
+}
+
+/// The helper's intent for `USER`'s request 0x100, as its record `n`.
+fn intent(helper: &mut UnixStream, n: u64, decisions: &[u128]) -> Answer {
+    intent_of(helper, n, Some(0x301), decisions)
+}
+
+/// The same, naming `parent`.
+fn intent_of(helper: &mut UnixStream, n: u64, parent: Option<u128>, decisions: &[u128]) -> Answer {
+    let Event::Outcome { launch, .. } = outcome(n, 0) else {
+        unreachable!()
+    };
+    let event = Event::Intent {
+        launch: Launched {
+            parent,
+            rules: vec![Label::new("rule-read").unwrap()],
+            ..launch
+        },
+        profile: Label::new("explorer").unwrap(),
+        decisions: decisions.to_vec(),
+        command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+    };
+    tell(helper, &said(u128::from(n) << 32, n, event)).unwrap()
+}
+
+/// A connection of the helper's that the collector has answered.
+fn started_helper(collector: &Collector) -> UnixStream {
+    let mut helper = collector.helper();
+    let started = said(1, 1, Event::SessionStarted);
+    assert_eq!(tell(&mut helper, &started).unwrap(), KEPT);
+    helper
+}
+
+#[test]
+fn an_intent_is_taken_only_for_grants_that_allow_it() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = started_helper(&collector);
+    let (mut mine, _) = collector.launcher(USER);
+    let (mut theirs, _) = collector.launcher(1002);
+    let verdict = |expires_at_ms, committed| Verdict::Granted {
+        held: READ,
+        expires_at_ms,
+        committed,
+    };
+    let second = Decision {
+        input: Label::new("notes").unwrap(),
+        ..grant()
+    };
+    let holder = |subject, sandbox| Decision {
+        recipient: Holder { subject, sandbox },
+        input: Label::new("other").unwrap(),
+        ..grant()
+    };
+    let other_request = Decision {
+        request_id: 0x999,
+        ..grant()
+    };
+    let other_policy = Decision {
+        policy_revision: Some([0xb2; 32]),
+        ..grant()
+    };
+    let expired = Decision {
+        verdict: verdict(2, true),
+        ..grant()
+    };
+    let not_committed = Decision {
+        verdict: verdict(u64::MAX, false),
+        ..grant()
+    };
+    assert_eq!(decide(&mut theirs, 1002, 2, grant()), KEPT);
+    // The expired one comes last: the next grant kept would drop it, and the
+    // check of its time would not be reached.
+    for (n, decision) in (2..).zip([
+        grant(),
+        second,
+        other_request,
+        other_policy,
+        not_committed,
+        expired,
+        grant(),
+        holder(0x999, 0x204),
+        holder(0x203, 0x999),
+    ]) {
+        assert_eq!(decide(&mut mine, USER, n, decision), KEPT);
+    }
+    let stored = folder.records().len();
+    for (name, decisions) in [
+        ("no record of it", vec![id(USER, 99)]),
+        ("another user's", vec![id(1002, 2)]),
+        ("for another request", vec![id(USER, 4)]),
+        ("under another policy", vec![id(USER, 5)]),
+        ("not committed", vec![id(USER, 6)]),
+        ("expired", vec![id(USER, 7)]),
+        ("one of two", vec![id(USER, 2), id(USER, 99)]),
+        ("two for one input", vec![id(USER, 2), id(USER, 8)]),
+        ("another workload's", vec![id(USER, 9)]),
+        ("another sandbox's", vec![id(USER, 10)]),
+    ] {
+        assert_eq!(intent(&mut helper, 2, &decisions), REFUSED, "{name}");
+    }
+    assert_eq!(folder.records().len(), stored, "a refused intent was kept");
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2), id(USER, 3)]), KEPT);
+    collector.stop();
+}
+
+#[test]
+fn a_decision_under_a_disputed_id_allows_nothing() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = started_helper(&collector);
+    let (mut mine, _) = collector.launcher(USER);
+    let other = Decision {
+        grant_id: 0x999,
+        ..grant()
+    };
+    assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
+    assert_eq!(decide(&mut mine, USER, 2, other), Answer::Conflicting);
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), REFUSED);
+    // Sending either again does not settle it, also after a restart.
+    let other = Decision {
+        grant_id: 0x999,
+        ..grant()
+    };
+    assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
+    assert_eq!(decide(&mut mine, USER, 2, other), KEPT);
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), REFUSED);
+    drop((mine, helper));
+    collector.stop();
+    let collector = try_start(&folder, patient()).unwrap();
+    let (mut mine, _) = collector.launcher(USER);
+    assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
+    let mut helper = collector.helper();
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), REFUSED);
+    collector.stop();
+}
+
+#[test]
+fn a_restarted_collector_has_no_grant_until_it_is_sent_again() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let (mut mine, _) = collector.launcher(USER);
+    assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
+    drop(mine);
+    collector.stop();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = collector.helper();
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), REFUSED);
+    let (mut mine, _) = collector.launcher(USER);
+    assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), KEPT);
+    collector.stop();
+}
+
+/// SEC-AUD-002: an intent whose answer was lost is in the store, so sending it
+/// again says so, though its grant is no longer enough for a new one.
+#[test]
+fn a_stored_intent_sent_again_is_kept() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = started_helper(&collector);
+    let (mut mine, _) = collector.launcher(USER);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let expires_at_ms = u64::try_from(now.as_millis()).unwrap() + 5000;
+    let short_lived = Decision {
+        verdict: Verdict::Granted {
+            held: READ,
+            expires_at_ms,
+            committed: true,
+        },
+        ..grant()
+    };
+    assert_eq!(decide(&mut mine, USER, 2, short_lived), KEPT);
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), KEPT);
+    let stored = folder.records().len();
+    while u128::from(expires_at_ms)
+        >= SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    {
+        thread::sleep(Duration::from_millis(100));
+    }
+    // A new one is refused, and the stored one is not.
+    assert_eq!(intent(&mut helper, 3, &[id(USER, 2)]), REFUSED);
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), KEPT);
+    assert_eq!(folder.records().len(), stored);
+    drop((mine, helper));
+    collector.stop();
+
+    // After a restart the collector has no grant, and still has the intent.
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = collector.helper();
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), KEPT);
+    let intents = folder.records();
+    let intents = intents
+        .iter()
+        .filter(|r| r["event_type"] == "launch.intent");
+    assert_eq!(intents.count(), 1);
+    collector.stop();
+}
+
+/// SEC-AUD-002: an intent names the parent that its decisions share, and none
+/// if they name different ones.
+#[test]
+fn an_intent_names_the_parent_of_its_decisions_or_none() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = started_helper(&collector);
+    let (mut mine, _) = collector.launcher(USER);
+    let input = |name, parent| Decision {
+        input: Label::new(name).unwrap(),
+        parent,
+        ..grant()
+    };
+    assert_eq!(decide(&mut mine, USER, 2, input("source", 0x301)), KEPT);
+    assert_eq!(decide(&mut mine, USER, 3, input("notes", 0x301)), KEPT);
+    assert_eq!(decide(&mut mine, USER, 4, input("other", 0x302 + 1)), KEPT);
+    let same = [id(USER, 2), id(USER, 3)];
+    let differ = [id(USER, 2), id(USER, 4)];
+    let mixed = [id(USER, 2), id(USER, 3), id(USER, 4)];
+    for (name, parent, decisions) in [
+        ("shared, and not named", None, &same[..]),
+        ("shared, and another named", Some(0x303), &same[..]),
+        ("different, and one named", Some(0x301), &differ[..]),
+        ("different, and the other named", Some(0x303), &differ[..]),
+        ("two of three share one", Some(0x301), &mixed[..]),
+    ] {
+        assert_eq!(
+            intent_of(&mut helper, 2, parent, decisions),
+            REFUSED,
+            "{name}"
+        );
+    }
+    assert_eq!(intent_of(&mut helper, 2, Some(0x301), &same), KEPT);
+    assert_eq!(intent_of(&mut helper, 3, None, &differ), KEPT);
+    assert_eq!(intent_of(&mut helper, 4, None, &mixed), KEPT);
+    collector.stop();
 }

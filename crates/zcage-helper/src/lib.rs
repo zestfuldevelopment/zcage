@@ -17,6 +17,7 @@ pub mod caller;
 pub mod channel;
 pub mod connection;
 pub mod copies;
+pub mod delivery;
 pub mod group;
 pub mod guard;
 pub mod identity;
