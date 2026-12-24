@@ -25,10 +25,12 @@ The zcage maintainers own every crate. Changes to proof files also need the proo
 | [`zcage-policy`](crates/zcage-policy/README.md) | `crates/zcage-policy` | Decides whether an authority may pass rights to a child. Proved in Verus | Yes |
 | `zcage-policy-loader` | `crates/zcage-policy-loader` | Turns the owner's [policy document](docs/design/policy-format.md) into rules, or rejects it | Yes |
 | `zcage-request-decoder` | `crates/zcage-request-decoder` | Turns untrusted [request text](docs/design/request-format.md) into a request, or refuses it | Yes |
+| [`zcage-authorize`](crates/zcage-authorize/README.md) | `crates/zcage-authorize` | Loads a policy, asks the core and returns the only thing that can start a workload | Yes |
 | [`zcage-audit-store`](crates/zcage-audit-store/README.md) | `crates/zcage-audit-store` | Keeps audit records and says what is missing from them. No collector uses it yet | Yes, once there is a collector |
 | `zcage-protocol` | `crates/zcage-protocol` | What the launcher and the root helper say to each other, and the stream of input files | Yes |
 | `zcage-helper` | `crates/zcage-helper` | Makes one gVisor sandbox for one launch order. Linux only, and unfinished: nothing in it runs as root yet | Yes, once finished |
 | `zcage-probe` | `crates/zcage-probe` | Runs inside a sandbox under test and says what it could do there | Never |
+| [`zcage-display`](crates/zcage-display/README.md) | `crates/zcage-display` | Shows a task's output without letting it act on the terminal or pass for zcage | Yes |
 | [`zcage-decision-vectors`](fixtures/decision-vectors/README.md) | `fixtures/decision-vectors/runner` | Runs the shared decision vectors against the compiled core | Never |
 | [`zcage-audit-check`](docs/design/audit-schema.md) | `schemas/audit/check` | Checks audit records and fixtures against the audit schema | Never |
 | [`proof-gate`](ci/README.md) | `ci/gate` | Runs the proof gate and records CI evidence | Never |
