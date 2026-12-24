@@ -1,6 +1,7 @@
 //! What the helper checks in an order before it touches anything (SEC-RES-001,
 //! SEC-AUTH-005).
 
+use crate::calls;
 use zcage_protocol::message::{Launch, Limits, Reason, Rights};
 
 /// The most that any order may ask for. A larger value is refused, never lowered.
@@ -65,6 +66,10 @@ pub fn check(order: &Launch, now_ms: u64) -> Result<(), Reason> {
     }
     // The sandbox gets copies, so a right to write could not be honoured.
     if !g.held.read || g.held.write {
+        return Err(Reason::RightNotEnforced);
+    }
+    // Each profile that can be enforced has a list of system calls (SEC-ISO-003).
+    if calls::of(order.profile.as_str()).is_none() {
         return Err(Reason::RightNotEnforced);
     }
     Ok(())

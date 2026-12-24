@@ -10,6 +10,10 @@
 //! | Sentry, one, the first process of its namespace | 65534, in a user namespace that holds only that user. No capability in any set, and a filter | `pkg/test/sandboxposture/expected.go`: `Expected`. `runsc/sandbox/sandbox.go`: `createSandboxProcess` |
 //! | Stubs, two or more, which run the task's code | As the Sentry, whose children they are | `pkg/sentry/platform/systrap/subprocess_linux.go`: `forkStub`. `systrap_unsafe.go`: `clone`, which makes a process for each thread |
 //!
+//! Each of them has a network with loopback only: `createSandboxProcess` in
+//! `runsc/sandbox/sandbox.go` and `createGoferProcess` in
+//! `runsc/container/container.go` start both in an empty one.
+//!
 //! The programs that unmount `/proc` have ended by then, because the Sentry waits
 //! for its own just before it filters its system calls. Systrap needs no program
 //! that holds files.
@@ -29,6 +33,16 @@ pub struct Process {
     pub threads: Vec<String>,
     pub uid_map: String,
     pub gid_map: String,
+    /// `net/dev`: the interfaces of its network, seen from outside.
+    pub network: String,
+}
+
+/// The names of the interfaces, after two lines of headings.
+fn interfaces(process: &Process) -> Vec<&str> {
+    let lines = process.network.lines().skip(2);
+    lines
+        .map(|l| l.split_once(':').map_or(l, |(name, _)| name).trim())
+        .collect()
 }
 
 /// One field of a status or a map, with single spaces.
@@ -69,16 +83,18 @@ pub fn facts(process: &Process) -> String {
     ]
     .map(|name| format!("{name} [{}]", field(first, name)));
     format!(
-        "{} threads [{}] uid_map [{}] gid_map [{}]",
+        "{} threads [{}] uid_map [{}] gid_map [{}] interfaces [{}]",
         shown.join(" "),
         process.threads.len(),
         words(&process.uid_map),
-        words(&process.gid_map)
+        words(&process.gid_map),
+        interfaces(process).join(" ")
     )
 }
 
 /// Whether every thread has only `user`, no other group, exactly `capabilities` in
-/// each set, no way to gain more, and a filter for its system calls.
+/// each set, no way to gain more, a filter for its system calls, and no network but
+/// loopback (SEC-NET-001).
 fn is(process: &Process, user: u32, capabilities: &str, map: &str) -> bool {
     let four = [user; 4].map(|u| u.to_string()).join(" ");
     let wanted = [
@@ -99,6 +115,7 @@ fn is(process: &Process, user: u32, capabilities: &str, map: &str) -> bool {
         && process.threads.iter().all(thread)
         && words(&process.uid_map) == map
         && words(&process.gid_map) == map
+        && interfaces(process) == ["lo"]
 }
 
 /// Whether `processes` are exactly what the table above says. `files` is the user
@@ -152,6 +169,8 @@ mod tests {
 
     const FILES: u32 = 900_001;
     const MAP: &str = "0 900001 1 1000 900002 1";
+    const NETWORK: &str = "Inter-|   Receive  |  Transmit\n face |bytes    packets|bytes\n    \
+                           lo:       0       0       0\n";
 
     fn process(user: u32, inner: u32, capabilities: &str) -> Process {
         let four = [user; 4].map(|u| u.to_string()).join("\t");
@@ -171,6 +190,7 @@ mod tests {
             threads: vec![status.clone(), status],
             uid_map: map.to_owned(),
             gid_map: map.to_owned(),
+            network: NETWORK.to_owned(),
         }
     }
 
@@ -263,6 +283,14 @@ mod tests {
                 } else {
                     all[n].uid_map = host;
                 }
+                assert!(judge(&all, FILES, MAP).is_err(), "{n}");
+            }
+            let more = format!("{NETWORK}  eth0: 1 1 1\n");
+            let other = NETWORK.replace("lo:", "eth0:");
+            let none = NETWORK.lines().take(2).collect::<Vec<_>>().join("\n");
+            for network in [more, other, none, String::new()] {
+                let mut all = planned();
+                all[n].network = network;
                 assert!(judge(&all, FILES, MAP).is_err(), "{n}");
             }
         }

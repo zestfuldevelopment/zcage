@@ -283,7 +283,7 @@ reasons! {
     InvalidOrder = 1 "invalid_order",
     OverCap = 2 "over_cap",
     Expired = 3 "expired",
-    /// A right that the helper cannot enforce, or no right to read.
+    /// A right or a profile that the helper cannot enforce, or no right to read.
     RightNotEnforced = 4 "right_not_enforced",
     /// This is not a machine that the helper may run on.
     NotDisposable = 5 "not_disposable",
