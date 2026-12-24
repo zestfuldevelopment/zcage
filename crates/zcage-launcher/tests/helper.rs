@@ -12,12 +12,14 @@ use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::thread;
-use zcage_launcher::helper::{End, Output, launch};
+use std::time::{Duration, Instant};
+use zcage_launcher::helper::{End, Output, WAITS, Waits, launch};
 use zcage_launcher::inputs::Why;
 use zcage_protocol::message::{
-    Ask, Command, Ending, Granted, Holder, Label, Launch, Limits, Reason, Reply, Rights, Unread,
-    encode_reply, read_ask,
+    Ask, Command, Ending, Granted, Holder, Label, Launch, Left, Limits, Reason, Reply, Rights,
+    Unread, VERSION, encode_reply, read_ask, read_greeting, write_greeting,
 };
+use zcage_protocol::time::TO_GREETING;
 
 fn order() -> Launch {
     let holder = Holder {
@@ -111,22 +113,42 @@ fn folder(name: &str) -> PathBuf {
 
 struct Seen {
     end: End,
+    left: Option<Left>,
+    output_whole: bool,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
     announced: bool,
 }
 
 fn with(at: &std::path::Path, announce: bool, helper: impl FnOnce(Helper) + Send) -> Seen {
+    ungreeted(at, announce, |mut h| {
+        assert_eq!(read_greeting(&mut h.0), Ok(()));
+        write_greeting(&mut h.0).unwrap();
+        helper(h);
+    })
+}
+
+/// As `with`, but `helper` has not said a word yet.
+fn ungreeted(at: &std::path::Path, announce: bool, helper: impl FnOnce(Helper) + Send) -> Seen {
+    waiting(at, WAITS, announce, helper)
+}
+
+fn waiting(
+    at: &std::path::Path,
+    waits: Waits,
+    announce: bool,
+    helper: impl FnOnce(Helper) + Send,
+) -> Seen {
     let (ours, theirs) = UnixStream::pair().unwrap();
     let input = File::open(at).unwrap();
     let (mut stdout, mut stderr, mut announced) = (Vec::new(), Vec::new(), false);
-    let end = thread::scope(|scope| {
+    let told = thread::scope(|scope| {
         scope.spawn(move || helper(Helper(theirs)));
         let output = Output {
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        launch(ours, order(), input.as_fd(), output, || {
+        launch(ours, waits, order(), input.as_fd(), output, || {
             announced = true;
             if announce {
                 Ok(())
@@ -136,7 +158,9 @@ fn with(at: &std::path::Path, announce: bool, helper: impl FnOnce(Helper) + Send
         })
     });
     Seen {
-        end,
+        end: told.end,
+        left: told.left,
+        output_whole: told.output_whole,
         stdout,
         stderr,
         announced,
@@ -155,7 +179,7 @@ fn a_launch_goes_through_in_order() {
             s.spawn(move || out.write_all(&[b'o'; 300_000]).unwrap());
             s.spawn(move || err.write_all(&[b'e'; 300_000]).unwrap());
         });
-        h.say(Reply::Ended(Ending::Exited(7)), &[]);
+        h.say(Reply::Ended(Ending::Exited(7), Left::NOTHING), &[]);
     });
     assert!(
         matches!(seen.end, End::Ended(Ending::Exited(7))),
@@ -163,6 +187,7 @@ fn a_launch_goes_through_in_order() {
         seen.end
     );
     assert_eq!((seen.stdout.len(), seen.stderr.len()), (300_000, 300_000));
+    assert_eq!((seen.left, seen.output_whole), (Some(Left::NOTHING), true));
     assert!(seen.announced);
 }
 
@@ -170,12 +195,12 @@ fn a_launch_goes_through_in_order() {
 fn a_refusal_is_passed_on_and_nothing_is_announced() {
     let early = with(&folder("early"), true, |mut h| {
         h.ask().unwrap();
-        h.say(Reply::Refused(Reason::Noswap), &[]);
+        h.say(Reply::Refused(Reason::Noswap, Left::NOTHING), &[]);
     });
     assert!(matches!(early.end, End::Refused(Reason::Noswap)));
     let late = with(&folder("late-refusal"), true, |mut h| {
         h.take_input();
-        h.say(Reply::Refused(Reason::LimitDiffers), &[]);
+        h.say(Reply::Refused(Reason::LimitDiffers, Left::NOTHING), &[]);
     });
     assert!(matches!(late.end, End::Refused(Reason::LimitDiffers)));
     assert!(!early.announced && !late.announced);
@@ -188,7 +213,7 @@ fn an_input_that_cannot_be_sent_is_named_and_left_unfinished() {
     symlink("a", at.join("z")).unwrap();
     let seen = with(&at, true, |mut h| {
         assert_ne!(h.take_input().last(), Some(&5));
-        h.say(Reply::Refused(Reason::InputRefused), &[]);
+        h.say(Reply::Refused(Reason::InputRefused, Left::NOTHING), &[]);
     });
     let End::InputNotSent(unsent) = seen.end else {
         panic!("{:?}", seen.end);
@@ -213,7 +238,7 @@ fn a_writer_that_stopped_does_not_hide_the_helpers_reason() {
             let (from, to) = pipe().unwrap();
             drop(from);
             h.say(Reply::SendInput, &[to.as_fd()]);
-            h.say(Reply::Refused(reason), &[]);
+            h.say(Reply::Refused(reason, Left::NOTHING), &[]);
         });
         let same = matches!(seen.end, End::Refused(r) if r == reason);
         assert!(same, "{reason:?}: {:?}", seen.end);
@@ -253,9 +278,9 @@ fn a_helper_that_goes_away_is_never_a_success() {
 
 #[test]
 fn an_answer_in_the_wrong_place_is_not_accepted() {
-    let ended = encode_reply(Reply::Ended(Ending::Exited(0)));
+    let ended = encode_reply(Reply::Ended(Ending::Exited(0), Left::NOTHING));
     // A success before anything was sent, too long, and cut off.
-    for message in [&ended[..], &[0, 0, 1, 0, 5], &ended[..5]] {
+    for message in [&ended[..], &[0, 0, 1, 0, 5], &ended[..6]] {
         let seen = with(&folder("wrong"), true, |mut h| {
             h.ask().unwrap();
             h.raw(message, &[]);
@@ -274,4 +299,300 @@ fn an_answer_in_the_wrong_place_is_not_accepted() {
         });
         assert!(matches!(seen.end, End::Lost { started: false }), "{count}");
     }
+}
+
+/// The launcher says what the helper said about its clean-up, and never that nothing
+/// is left if it was told nothing.
+#[test]
+fn what_was_left_is_passed_on() {
+    let left = Left::MOUNTS.and(Left::USERS);
+    let ended = with(&folder("left"), true, |mut h| {
+        h.take_input();
+        drop(h.ready());
+        h.ask().unwrap();
+        h.say(Reply::Ended(Ending::Exited(0), left), &[]);
+    });
+    assert!(matches!(ended.end, End::Ended(Ending::Exited(0))));
+    assert_eq!(ended.left, Some(left));
+    let refused = with(&folder("left"), true, |mut h| {
+        h.take_input();
+        h.say(Reply::Refused(Reason::SandboxFailed, left), &[]);
+    });
+    assert_eq!(refused.left, Some(left));
+    let lost = with(&folder("left"), true, |mut h| drop(h.take_input()));
+    assert_eq!(lost.left, None);
+}
+
+/// A helper of another version is refused before it gets the order.
+#[test]
+fn only_a_helper_of_the_same_version_gets_the_order() {
+    let other = (VERSION + 1).to_be_bytes();
+    for (greeting, refused) in [
+        ([&b"zcage:"[..], &other].concat(), true),
+        (encode_reply(Reply::Ready), false),
+        (b"zcage:\0".to_vec(), false),
+        (Vec::new(), false),
+    ] {
+        let seen = ungreeted(&folder("version"), true, |mut h| {
+            assert_eq!(read_greeting(&mut h.0), Ok(()));
+            h.0.write_all(&greeting).unwrap();
+            h.0.shutdown(std::net::Shutdown::Write).unwrap();
+            assert_eq!(h.ask(), Err(Unread::Closed), "it was sent something");
+        });
+        let as_wanted = match seen.end {
+            End::Refused(Reason::VersionUnknown) => refused,
+            End::Lost { started: false } => !refused,
+            _ => false,
+        };
+        assert!(as_wanted, "{greeting:?}: {:?}", seen.end);
+        assert!(!seen.announced);
+    }
+}
+
+/// Where a helper can stop answering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Connected,
+    Greeted,
+    TookTheOrder,
+    TookTheInput,
+    Ready,
+    Started,
+}
+
+const STEPS: [Step; 6] = [
+    Step::Connected,
+    Step::Greeted,
+    Step::TookTheOrder,
+    Step::TookTheInput,
+    Step::Ready,
+    Step::Started,
+];
+
+/// Goes on up to `last`. It returns what has to stay open meanwhile.
+fn until(h: &mut Helper, last: Step) -> Vec<PipeWriter> {
+    if last == Step::Connected {
+        return Vec::new();
+    }
+    assert_eq!(read_greeting(&mut h.0), Ok(()));
+    write_greeting(&mut h.0).unwrap();
+    if last == Step::Greeted {
+        return Vec::new();
+    }
+    if last == Step::TookTheOrder {
+        h.ask().unwrap();
+        return Vec::new();
+    }
+    h.take_input();
+    if last == Step::TookTheInput {
+        return Vec::new();
+    }
+    let output = h.ready();
+    if last == Step::Started {
+        assert_eq!(h.ask(), Ok(Ask::Go));
+    }
+    output.into()
+}
+
+/// Whether this is what nobody can call a success or an exit status.
+fn is_unknown(seen: &Seen, last: Step) -> bool {
+    // Before the leave to start is read, the launcher cannot know if it was.
+    let maybe = matches!(last, Step::Ready | Step::Started);
+    let end = match seen.end {
+        End::Lost { started: false } => true,
+        End::Lost { started: true } => maybe,
+        _ => false,
+    };
+    end && seen.left.is_none()
+}
+
+#[test]
+fn a_helper_that_dies_or_talks_nonsense_at_any_step_is_noticed() {
+    let since = Instant::now();
+    for last in STEPS {
+        for nonsense in [&b""[..], b"\0\0\0\x01\x63", &[0xff; 64]] {
+            let name = format!("dies-{last:?}");
+            let seen = ungreeted(&folder(&name), true, |mut h| {
+                let _output = until(&mut h, last);
+                let _ = h.0.write_all(nonsense);
+            });
+            assert!(
+                is_unknown(&seen, last),
+                "{last:?}, {nonsense:?}: {:?}",
+                seen.end
+            );
+        }
+    }
+    // Not one of them was a matter of waiting for a limit.
+    assert!(since.elapsed() < TO_GREETING, "{:?}", since.elapsed());
+}
+
+/// So short that a test can wait for each of them.
+const SOON: Duration = Duration::from_millis(300);
+const SHORT: Waits = Waits {
+    greeting: SOON,
+    input: SOON,
+    ready: SOON,
+    after_task: SOON,
+    output: SOON,
+};
+/// Longer than all of them together, also on a busy machine.
+const IN_TIME: Duration = Duration::from_secs(10);
+
+/// A helper that stops at one step and keeps everything open. `hang` runs in it, and
+/// it goes away only when the launcher has given up.
+fn hangs(name: &str, hang: impl FnOnce(&mut Helper) -> Vec<PipeWriter> + Send) -> Seen {
+    let since = Instant::now();
+    let seen = waiting(&folder(name), SHORT, true, |mut h| {
+        let _open = hang(&mut h);
+        // The end of the connection, after anything that is still in it.
+        h.0.set_read_timeout(Some(IN_TIME)).unwrap();
+        let ended = io::copy(&mut h.0, &mut io::sink());
+        let reset = |e: &io::Error| e.kind() == io::ErrorKind::ConnectionReset;
+        assert!(ended.as_ref().map_or_else(reset, |_| true), "{ended:?}");
+    });
+    let took = since.elapsed();
+    assert!(took >= SOON && took < IN_TIME, "{name}: {took:?}");
+    seen
+}
+
+#[test]
+fn a_helper_that_hangs_at_any_step_is_given_up_in_time() {
+    for last in STEPS {
+        let seen = hangs(&format!("hangs-{last:?}"), |h| until(h, last));
+        assert!(is_unknown(&seen, last), "{last:?}: {:?}", seen.end);
+        // The task may still be writing, so some of its output is missing.
+        let started = matches!(seen.end, End::Lost { started: true });
+        assert_eq!(seen.output_whole, !started, "{last:?}");
+    }
+}
+
+/// The way to the writer is full, and neither it nor the helper goes on.
+#[test]
+fn a_writer_that_takes_nothing_is_given_up_in_time() {
+    let seen = hangs("full", |h| {
+        until(h, Step::TookTheOrder);
+        let (from, mut to) = pipe().unwrap();
+        to.write_all(&vec![0; 64 << 10]).unwrap();
+        h.say(Reply::SendInput, &[to.as_fd()]);
+        // Kept open for as long as the test runs.
+        std::mem::forget(from);
+        vec![to]
+    });
+    assert!(is_unknown(&seen, Step::TookTheOrder), "{:?}", seen.end);
+}
+
+/// One byte after the other never moves a deadline.
+#[test]
+fn a_helper_that_answers_too_slowly_is_given_up_in_time() {
+    let since = Instant::now();
+    let seen = waiting(&folder("slow"), SHORT, true, |mut h| {
+        until(&mut h, Step::TookTheOrder);
+        // Longer than any reply, and then the connection is over.
+        for byte in [0, 0, 0, 1, 3] {
+            thread::sleep(SOON / 2);
+            if h.0.write_all(&[byte]).is_err() {
+                return;
+            }
+        }
+    });
+    assert!(is_unknown(&seen, Step::TookTheOrder), "{:?}", seen.end);
+    assert!(since.elapsed() < IN_TIME);
+}
+
+/// The answer counts, but something else still holds the output, silent or not.
+#[test]
+fn output_that_never_ends_does_not_hold_the_launcher() {
+    for talks in [false, true] {
+        let since = Instant::now();
+        let mut held = None;
+        let seen = waiting(&folder("held"), SHORT, true, |mut h| {
+            let [mut out, err] = until(&mut h, Step::Started).try_into().unwrap();
+            h.say(Reply::Ended(Ending::Exited(0), Left::PROCESSES), &[]);
+            if talks {
+                // It ends when the launcher has closed its end.
+                while out.write_all(&[b'x'; 4096]).is_ok() {}
+            }
+            held = Some((out, err));
+        });
+        assert!(matches!(seen.end, End::Ended(Ending::Exited(0))));
+        assert_eq!(seen.left, Some(Left::PROCESSES));
+        assert!(!seen.output_whole);
+        assert_eq!(!seen.stdout.is_empty(), talks);
+        assert!(since.elapsed() < IN_TIME, "{talks}: {:?}", since.elapsed());
+    }
+}
+
+/// Such as a pipe whose reader has gone. The result counts, and the output is not whole.
+#[test]
+fn output_that_nobody_takes_is_said_to_be_missing() {
+    struct Closed;
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let input = File::open(folder("closed")).unwrap();
+    let told = thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut h = Helper(theirs);
+            let [mut out, _err] = until(&mut h, Step::Started).try_into().unwrap();
+            // More than the pipe holds, so somebody has to go on reading.
+            out.write_all(&[b'x'; 200_000]).unwrap();
+            drop(out);
+            h.say(Reply::Ended(Ending::Exited(0), Left::NOTHING), &[]);
+        });
+        let output = Output {
+            stdout: Closed,
+            stderr: io::sink(),
+        };
+        launch(ours, WAITS, order(), input.as_fd(), output, || Ok(()))
+    });
+    assert!(matches!(told.end, End::Ended(Ending::Exited(0))));
+    assert!(!told.output_whole);
+}
+
+/// Whoever takes the output slowly still gets all of it.
+#[test]
+fn a_slow_taker_loses_nothing() {
+    struct Slow(Vec<u8>);
+    impl Write for Slow {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            thread::sleep(SOON * 3);
+            self.0.extend(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let input = File::open(folder("taker")).unwrap();
+    let mut taker = Slow(Vec::new());
+    let told = thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut h = Helper(theirs);
+            let [mut out, _err] = until(&mut h, Step::Started).try_into().unwrap();
+            // The answer comes while most of this is still in the pipe.
+            out.write_all(&[b'x'; 200_000]).unwrap();
+            h.say(Reply::Ended(Ending::Exited(0), Left::NOTHING), &[]);
+        });
+        let output = Output {
+            stdout: &mut taker,
+            stderr: io::sink(),
+        };
+        // Only the wait for the rest of the output is short here.
+        let waits = Waits {
+            after_task: IN_TIME,
+            ..SHORT
+        };
+        launch(ours, waits, order(), input.as_fd(), output, || Ok(()))
+    });
+    assert!(matches!(told.end, End::Ended(Ending::Exited(0))));
+    assert!(told.output_whole);
+    assert_eq!(taker.0.len(), 200_000);
 }
