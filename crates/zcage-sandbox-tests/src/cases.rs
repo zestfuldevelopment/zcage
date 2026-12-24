@@ -974,7 +974,7 @@ impl All {
         folder: &Path,
         look: &mut dyn FnMut(),
     ) -> Outcome<(Helper, Result<(), Unsent>)> {
-        let (order, held) = self.machine.order(&Asked::new(folder, &["/probe"]))?;
+        let (order, held, others) = self.machine.order(&Asked::new(folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         let mut to = Sender::new(helper.ask(order)?);
         look();
@@ -984,7 +984,7 @@ impl All {
             depth: 8,
             bytes: LIMITS.input_bytes,
         };
-        let sent = send(held.as_fd(), name, &mut left, &mut to);
+        let sent = send(held.as_fd(), &others, name, &mut left, &mut to);
         // A stream without its end is lost, and the writer refuses it.
         if sent.is_ok() {
             at("a stream", to.end())?;
