@@ -7,7 +7,7 @@ mod common;
 
 use zcage_artifacts::{Cpu, LIST};
 use zcage_helper::evaluated::{REVIEWED, SYSTEMS, System};
-use zcage_helper::preflight::{Facts, Groups, IDS, NAMESPACES, judge};
+use zcage_helper::preflight::{Facts, Groups, IDS, NAMESPACES, judge, may_go_on};
 use zcage_protocol::message::Reason;
 use zcage_protocol::message::needs::{Answer, Condition as C, State};
 
@@ -261,6 +261,14 @@ fn an_empty_list_refuses_everywhere() {
         assert_eq!(found.answer(), Answer::Refused);
         assert!(found.failed().eq([(C::TestedSystem, Reason::NotEvaluated)]));
     }
+}
+
+/// SEC-PLAT-002: CI runs this in a normal build and in the one for the sandbox tests.
+#[test]
+fn only_the_test_build_goes_on_when_something_was_not_checked() {
+    assert!(may_go_on(Answer::Available));
+    assert!(!may_go_on(Answer::Refused));
+    assert_eq!(may_go_on(Answer::Unknown), cfg!(feature = "test-only"));
 }
 
 /// The reviewed list has no entry before P13, and a normal build uses that one.

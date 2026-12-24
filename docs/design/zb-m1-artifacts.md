@@ -62,16 +62,16 @@ If one of the last two fails, it is named and everything in the next table is "n
 
 **A tested system.** The [backend decision](../decisions/0001-linux-backend.md#what-evaluated-means) allows only evaluated configurations, and wants a mismatch refused. A new list, `evaluated`, has one entry for each: kernel series (such as `7.0`), CPU, page size, gVisor version and profile. The helper's build is part of it by itself, because the list is compiled in. **The list is empty until P13** has reviewed results. Until then only the test build has entries, for GitHub's machines. **So a normal build refuses everywhere until then,** and the first complete test of a normal build comes only after P13. The guard for disposable machines leaves later still.
 
-**[`evaluated.rs`](../../crates/zcage-helper/src/evaluated.rs) holds this list, and it is a proof file:** an entry lets zcage run on a system, so it needs the proof owner's approval (SEC-GOV-004). gVisor's version is written out there. A new gVisor on the list of files is therefore not tested until somebody says so here.
+**[`evaluated.rs`](../../crates/zcage-helper/src/evaluated.rs) holds this list, and it is a proof file:** an entry lets zcage run on a system, so it needs the proof owner's approval (SEC-GOV-004). gVisor's version is written out there. A new gVisor on the list of files is therefore not tested until somebody says so here. The entries for GitHub's machines are in it too. If GitHub changes to another kernel series, every case refuses with `not_evaluated`, and the run's first lines name the kernel that it found and the one that was expected.
 
 ### What of this is built
 
 [`judge`](../../crates/zcage-helper/src/preflight.rs) holds all rules of the second table except the image, which comes with P6-4. It only compares facts and touches nothing. So each rule is tested with made-up machines, without root.
 
 - **A launch uses it today** for gVisor's files, zcage's own files and the tested system. If one of them does not hold, the launch is refused before anything is made.
-- **All other facts are still "not checked".** So no answer can be `available` yet. **Until the second half is there, "not checked" alone does not refuse a launch,** because then nothing could start in the tests. Each of today's checks is still where it was, such as `noswap` at the mount and the limits at the control groups, and ends the launch there.
+- **All other facts are still "not checked".** So no answer can be `available` yet. **A normal build therefore refuses every launch,** also if somebody adds a system to the list too early. Only the build for the sandbox tests goes on when something was not checked, because nothing could start there otherwise. A test in each of the two builds shows it. In the test build, each of today's checks is still where it was, such as `noswap` at the mount and the limits at the control groups, and ends the launch there.
 - **The refusal** is a new message, `NotReady`, in version 6. It has one byte for each condition: it holds, it was not checked, or the reason why it fails. So nothing can be left out, and no text of the machine gets into it. The three controllers and the two ID ranges are conditions of their own. A launch is refused with the first reason in the message's order.
-- **Not built:** the facts about control groups, `noswap`, namespaces, filters, IDs, slots and the collector, the question `check`, and its cases in the sandbox. They come after ZCAG-70 and ZCAG-71. Then only `available` lets a launch go on.
+- **Not built:** the facts about control groups, `noswap`, namespaces, filters, IDs, slots and the collector, the question `check`, and its cases in the sandbox. They come after ZCAG-70 and ZCAG-71. Then the exception for the test build goes away.
 
 **Published limit.** A kernel series says more than we test. Distributions change their kernels, so another `7.0` can behave differently from the one in our runs.
 

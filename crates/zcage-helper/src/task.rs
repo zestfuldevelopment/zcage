@@ -10,7 +10,7 @@ use crate::channel::Channel;
 use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
-use crate::preflight::{Facts, judge};
+use crate::preflight::{Facts, judge, may_go_on};
 use crate::question::{Answer, Question, Status};
 use crate::records::{Outcome, Producer, Records, Stamp, append};
 use crate::runsc::{Runsc, Streams};
@@ -28,7 +28,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_artifacts::list::GVISOR;
-use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread, needs};
+use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
 use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, QUESTION, READY};
 
 /// Everything that root or the sandbox runs. Only root can change any of it.
@@ -211,10 +211,7 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
             format!("{}: {}", condition.name(), reason.name()),
         );
     }
-    // What is not checked yet is no "yes". Each of those conditions still has its own
-    // check below, where the launch comes to it, and ends the launch there. When all
-    // facts are asked for here (ZCAG-78), only `Available` may go on.
-    if found.answer() == needs::Answer::Refused {
+    if !may_go_on(found.answer()) {
         return channel.reply(Reply::NotReady(found), &[]);
     }
     let mut task = match Task::prepare() {

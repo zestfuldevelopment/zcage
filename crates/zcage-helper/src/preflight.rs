@@ -12,7 +12,7 @@ use std::io;
 use std::path::Path;
 use zcage_artifacts::{Cpu, LIST};
 use zcage_protocol::message::Reason;
-use zcage_protocol::message::needs::{Condition, Found, State};
+use zcage_protocol::message::needs::{Answer, Condition, Found, State};
 
 /// The kinds of namespaces that a sandbox gets.
 pub const NAMESPACES: [&str; 7] = ["cgroup", "ipc", "mnt", "net", "pid", "user", "uts"];
@@ -112,6 +112,18 @@ pub fn judge(facts: &Facts, tested: &[System]) -> Found {
         .with(C::CallFilter, check(facts.call_filter, Reason::CallFilter))
 }
 
+/// Whether a launch may go on with this answer. **Only [`Answer::Available`] lets it, in
+/// every build that a person can use.** The tests may also go on when something was not
+/// checked, because nobody asks the real machine for all facts yet (ZCAG-78). There,
+/// each of those conditions has its own check later in the launch.
+pub fn may_go_on(answer: Answer) -> bool {
+    match answer {
+        Answer::Available => true,
+        Answer::Unknown => cfg!(feature = "test-only"),
+        Answer::Refused => false,
+    }
+}
+
 /// Fails if no entry can be this system, also if something about it is not known. So
 /// an empty list always fails.
 fn tested_system(facts: &Facts, tested: &[System]) -> State {
@@ -152,11 +164,18 @@ impl Facts {
     /// What can be seen without a control group, a mount or the collector. Everything
     /// else stays `None`, so with these alone the answer is never `available`.
     pub fn of_files_and_system(installed: &Path, profile: &str) -> Facts {
-        let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
-        let gvisor = LIST.accepted("gvisor", Cpu::HERE);
         Facts {
             gvisor: Some(gvisor_files(&installed.join("gvisor"))),
             own_files: Some(own_files(installed)),
+            ..Facts::of_system(profile)
+        }
+    }
+
+    /// Only what [`Condition::TestedSystem`] is about.
+    pub fn of_system(profile: &str) -> Facts {
+        let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").ok();
+        let gvisor = LIST.accepted("gvisor", Cpu::HERE);
+        Facts {
             kernel: kernel.map(|text| text.trim_end().to_owned()),
             cpu: Some(Cpu::HERE),
             page_size: Some(rustix::param::page_size()),
