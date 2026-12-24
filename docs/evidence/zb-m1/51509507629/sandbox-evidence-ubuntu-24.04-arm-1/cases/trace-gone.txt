@@ -1,0 +1,31 @@
+# first control: 1
+TRY at=1467603104209 tid=10882 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10088 comm=cat name=control-gone-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=1467603113257 tid=10882 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 10
+TRY at=1468104427043 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10086 comm=zcage-sandbox-t name=gone|
+RET at=1468104447858 tid=6838 ret=0|
+TRY at=1468271614744 tid=10885 uid=923820 gid=923820 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=1468271635175 tid=10885 ret=0|
+TRY at=1468271642134 tid=10885 uid=923820 gid=923820 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=1468271642830 tid=10885 ret=0|
+TRY at=1468272239439 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10086 comm=zcage-sandbox-t name=gone|
+RET at=1468272241407 tid=6838 ret=0|
+TRY at=1468272271941 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10086 comm=zcage-sandbox-t name=gone|
+RET at=1468272272637 tid=6838 ret=0|
+TRY at=1468272295980 tid=10885 uid=923820 gid=923820 group0=0 caps=0 userns=4026531837 dev=0:51 ino=2 comm=zcage-copy-writ name=source|
+RET at=1468272298924 tid=10885 ret=0|
+TRY at=1468272306019 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10087 comm=zcage-sandbox-t name=only-gone.txt|
+RET at=1468272306971 tid=6838 ret=0|
+TRY at=1468272312123 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10087 comm=zcage-sandbox-t name=only-gone.txt|
+RET at=1468272313155 tid=6838 ret=0|
+TRY at=1468272336482 tid=10885 uid=923820 gid=923820 group0=0 caps=0 userns=4026531837 dev=0:51 ino=3 comm=zcage-copy-writ name=only-gone.txt|
+RET at=1468272337834 tid=10885 ret=0|
+TRY at=1468293975504 tid=10893 uid=923821 gid=923821 group0=0 caps=1ffffffffff userns=4026532264 dev=0:51 ino=1 comm=exe name=/|
+RET at=1468293985296 tid=10893 ret=0|
+# last control: 1
+TRY at=1468344570357 tid=10918 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10089 comm=cat name=control-gone-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=1468344588276 tid=10918 ret=0|
+# other opens, left out: 83
+# lines printed late: 1, within one thread: 0
+# opens after the last control without a result: 0
