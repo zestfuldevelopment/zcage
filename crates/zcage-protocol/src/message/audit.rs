@@ -11,8 +11,8 @@ pub use super::redact::{Argument, Redacted};
 pub use decided::{Correlation, Decision, Denial, Refusal, Refused, Verdict};
 
 use super::{
-    ARGUMENTS_MAX, Fields, Label, Limits, Out, RULES_MAX, Reason, Unread, decode, read_greeting,
-    read_message, write_greeting,
+    ARGUMENTS_MAX, Fields, Label, Limits, MESSAGE_MAX, Out, RULES_MAX, Reason, Unread, decode,
+    read_greeting, read_message, write_greeting,
 };
 use decided::are_rules;
 use std::io::{self, Read, Write};
@@ -33,6 +33,7 @@ const REFUSAL: u8 = 7;
 const INTENT: u8 = 8;
 const ASK_RESULT: u8 = 9;
 const ASK_CHECK: u8 = 10;
+const ASK_READ: u8 = 11;
 
 /// The most decisions that one intent names, one for each input.
 pub const DECISIONS_MAX: usize = 64;
@@ -42,6 +43,7 @@ const CONFLICTING: u8 = 2;
 const REFUSED: u8 = 3;
 const STANDING: u8 = 4;
 const CHECKED: u8 = 5;
+const SHOWN: u8 = 6;
 
 /// The most sessions that the reply to a check lists.
 pub const LISTED_MAX: usize = 64;
@@ -297,7 +299,7 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
 pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
     match read_sent(from)? {
         Sent::Record(said) => Ok(*said),
-        Sent::Result(_) | Sent::Check => Err(Unread::Invalid),
+        Sent::Result(_) | Sent::Check | Sent::Read(_) => Err(Unread::Invalid),
     }
 }
 
@@ -307,6 +309,7 @@ pub fn read_sent(from: &mut impl Read) -> Result<Sent, Unread> {
     match body.first() {
         Some(&ASK_RESULT) => return decode(&body, |_, f| f.id().map(Sent::Result)),
         Some(&ASK_CHECK) => return decode(&body, |_, _| Some(Sent::Check)),
+        Some(&ASK_READ) => return decode(&body, |_, f| f.id().map(Sent::Read)),
         _ => {}
     }
     let said = decode(&body, |kind, f| {
@@ -547,7 +550,28 @@ pub enum Sent {
     Result(u128),
     /// Which of the asker's sessions are complete?
     Check,
+    /// What was the command of the request with this ID?
+    Read(u128),
 }
+
+/// What a read of one's own command gives (SEC-AUD-006).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Content {
+    /// The arguments as they were recorded, the program's own name first.
+    Given(Vec<Argument>),
+    /// It was kept for as long as it is kept.
+    Expired,
+    /// It was recorded and cannot be shown: it or its key is lost or damaged,
+    /// there are two records for it, or its age cannot be judged.
+    Unavailable,
+    NothingRecorded,
+}
+
+/// The codes of what a read gives.
+const GIVEN: u8 = 1;
+const EXPIRED: u8 = 2;
+const UNAVAILABLE: u8 = 3;
+const NOTHING_RECORDED: u8 = 4;
 
 /// The question of a result, its length included.
 pub fn encode_question(request_id: u128) -> Vec<u8> {
@@ -559,6 +583,73 @@ pub fn encode_question(request_id: u128) -> Vec<u8> {
 /// The question of a check, its length included.
 pub fn encode_check() -> Vec<u8> {
     vec![0, 0, 0, 1, ASK_CHECK]
+}
+
+/// The question of a read, its length included.
+pub fn encode_read(request_id: u128) -> Vec<u8> {
+    let mut message = vec![0, 0, 0, 17, ASK_READ];
+    message.extend(request_id.to_be_bytes());
+    message
+}
+
+/// The whole reply to the question of a read, its length included. A command
+/// that the reader would refuse is said to be unavailable.
+///
+/// The arguments are in the result and in no other buffer that this leaves
+/// behind, so that the caller can wipe them.
+pub fn encode_shown(reply: Result<&Content, Why>) -> Vec<u8> {
+    let content = match reply {
+        Err(why) => return encode_answer(Answer::Refused(why)),
+        Ok(content) => content,
+    };
+    let unavailable = || framed(SHOWN, &[UNAVAILABLE]);
+    let arguments = match content {
+        Content::Expired => return framed(SHOWN, &[EXPIRED]),
+        Content::Unavailable => return unavailable(),
+        Content::NothingRecorded => return framed(SHOWN, &[NOTHING_RECORDED]),
+        Content::Given(arguments) => arguments,
+    };
+    let length = |a: &Argument| match a {
+        Argument::Given(text) => 3 + text.len(),
+        Argument::Withheld => 1,
+    };
+    // The length, the kind, the code, the count and the arguments. Room for all
+    // of it from the start, so that no part of it is left where it grew.
+    let room = 4 + 1 + 1 + 2 + arguments.iter().map(length).sum::<usize>();
+    let fits = !arguments.is_empty() && arguments.len() <= ARGUMENTS_MAX;
+    if !fits || room - 4 > MESSAGE_MAX {
+        return unavailable();
+    }
+    let mut out = Out(Vec::with_capacity(room));
+    out.u32((room - 4) as u32);
+    out.0.extend([SHOWN, GIVEN]);
+    let written =
+        out.length(arguments.len()).is_ok() && arguments.iter().all(|a| out.argument(a).is_ok());
+    match written {
+        true => out.0,
+        false => unavailable(),
+    }
+}
+
+pub fn read_shown(from: &mut impl Read) -> Result<Result<Content, Why>, Unread> {
+    let body = read_message(from)?;
+    decode(&body, |kind, f| match kind {
+        SHOWN => Some(Ok(match f.byte()? {
+            GIVEN => {
+                let arguments = f.list(ARGUMENTS_MAX, Fields::argument)?;
+                if arguments.is_empty() {
+                    return None;
+                }
+                Content::Given(arguments)
+            }
+            EXPIRED => Content::Expired,
+            UNAVAILABLE => Content::Unavailable,
+            NOTHING_RECORDED => Content::NothingRecorded,
+            _ => return None,
+        })),
+        REFUSED => why(f).map(Err),
+        _ => None,
+    })
 }
 
 fn framed(kind: u8, body: &[u8]) -> Vec<u8> {
@@ -737,6 +828,15 @@ impl<S: Read + Write> Connection<S> {
         let question = encode_check();
         let reply = self.exchange(&question, |stream| read_checked(stream), Result::is_err)?;
         self.ended_by(&reply);
+        Ok(reply)
+    }
+
+    /// Asks for the command of one of the sender's own requests. The collector
+    /// reads nothing more here after it, so the connection is given up.
+    pub fn read(&mut self, request_id: u128) -> io::Result<Result<Content, Why>> {
+        let question = encode_read(request_id);
+        let reply = self.exchange(&question, |stream| read_shown(stream), Result::is_err)?;
+        self.0 = None;
         Ok(reply)
     }
 
