@@ -139,8 +139,9 @@ pub struct Made {
 /// What `next` found in the old store.
 struct Found {
     last: LastRecord,
-    /// It has a record that counts against a member and that the file of usage
-    /// has not taken off.
+    /// The file of usage doesn't have what the store does: a record that counts
+    /// against a member is not taken off, or it has taken off more than there
+    /// is.
     behind: bool,
 }
 
@@ -177,6 +178,11 @@ fn look(old: &Path, taken: Option<(u128, u64)>) -> Result<Found, Error> {
             digest: zcage_audit_store::record_digest(bytes),
         };
     })?;
+    let end = match found.last {
+        LastRecord::At { position, .. } => position,
+        _ => 0,
+    };
+    found.behind |= through > end;
     Ok(found)
 }
 

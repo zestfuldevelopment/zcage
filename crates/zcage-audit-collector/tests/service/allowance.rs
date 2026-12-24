@@ -458,6 +458,65 @@ fn nanos(seconds: u64) -> u64 {
     seconds * 1_000_000_000
 }
 
+/// Puts a new store in the place of the collector's, as `next` makes it and the
+/// installer swaps it, and gives the line of `next`.
+fn replaced(folder: &Folder) -> String {
+    let (new, evidence) = (folder.0.join("new"), folder.0.join("new-evidence"));
+    let made = zcage_audit_collector::words::next(
+        &folder.store(),
+        &new,
+        &evidence,
+        &usage(folder),
+        false,
+        false,
+        &mut || Ok(()),
+    );
+    let line = made.unwrap().line.clone();
+    fs::rename(folder.store(), folder.0.join("old")).unwrap();
+    fs::rename(new, folder.store()).unwrap();
+    fs::rename(folder.0.join("ev"), folder.0.join("old-evidence")).unwrap();
+    fs::rename(evidence, folder.0.join("ev")).unwrap();
+    line
+}
+
+/// SEC-RES-004: a new store is no way to a new allowance. The collector starts
+/// on it, and each member has what they had.
+#[test]
+fn a_new_store_leaves_each_member_what_they_had() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    assert_eq!(flood(&collector, USER, 1).0, DECISIONS);
+    collector.stop();
+    let line = replaced(&folder);
+    assert!(line.ends_with(" read kept"), "{line}");
+    let collector = start.on(&folder);
+    used_up(&collector, USER, 2);
+    assert_eq!(flood(&collector, OTHER, 3).0, DECISIONS);
+    collector.stop();
+}
+
+/// SEC-RES-004: if the file doesn't have all of the old store, nobody has
+/// anything, also not who has no entry in it.
+#[test]
+fn a_new_store_after_a_file_that_is_behind_leaves_nobody_anything() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    send(&collector, USER, 1, 1);
+    collector.stop();
+    let mut file = on_file(&folder);
+    assert_eq!(file["members"].as_array().unwrap().len(), 1);
+    file["through"] = 1.into();
+    fs::write(usage(&folder).join("usage"), file.to_string()).unwrap();
+    let line = replaced(&folder);
+    assert!(line.ends_with(" read empty"), "{line}");
+    let collector = start.on(&folder);
+    used_up(&collector, USER, 2);
+    used_up(&collector, OTHER, 3);
+    collector.stop();
+}
+
 /// SEC-RES-004: also for somebody who has not asked since the file was lost.
 #[test]
 fn time_on_adds_up_over_restarts_after_the_file_was_lost() {

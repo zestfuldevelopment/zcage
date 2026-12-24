@@ -2,7 +2,7 @@
 
 **Design for [SEC-AUD-005](../requirements.md#sec-aud-005) and [SEC-RES-004](../requirements.md#sec-res-004) · ZCAG-84 · Proposed, 24 December 2026**
 
-**Built so far:** the folders `store` and `old`, and the steps of the three commands in the installer. They are tested without root, and the collector's part is made up there. **The program doesn't offer the commands yet,** because the collector can't do its part. It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
+**Built so far:** the folders `store` and `old`, the steps of the three commands in the installer, and the collector's four words for them. All are tested without root, and the installer's steps still with a made-up collector. **The program doesn't offer the commands yet,** because no unit, account or right is real in these tests. It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
 
 "Tried" marks what was tried on one Linux computer, "read" what was found in our own code or units.
 
@@ -35,6 +35,15 @@ Both are the default until the project owner says otherwise.
 | `next` | Locks the old store, reads its end, makes the new store with its first records and an empty folder of evidence, prints the new store's ID, and keeps the lock until it is told to end |
 | `close` | Writes the old store's last records, once it is in its final place, and gives back the space that the store doesn't use |
 | `about` | Says how many records a store has, from which days, and how many pieces of evidence are left. It only reads and takes no lock, so it works with the store in use too |
+
+| Word, with its folders | Its one line |
+| --- | --- |
+| `space <old audit> <folder of the new one>` | `<free> <back> <needed>`, in bytes |
+| `next <old audit> <new audit> <new evidence> <usage> [give-back] [broken]` | `<new ID> <read\|unread> <kept\|empty>`. Then it waits until its input ends |
+| `close <old audit>` | None |
+| `about <audit> <evidence>` | `<records> <first day> <last day> <pieces>`, with `- -` for the days of a store without a record |
+
+It returns 3 if the store can't be read, 4 if there is no space, and 1 for anything else. No word gets the folder of the keys.
 
 **The installer trusts no answer that isn't exactly the agreed one.** Another number of words, a signal or no answer in time counts as a failure. So does anything after the line of `space` or `about`, or any word of `close`. What `next` says after its line is read only after the swap, and ignored: by then the new store is in place. `space` has 10 seconds, the others 10 minutes. Then the installer ends the process **and waits until it is gone** before it moves or removes anything. The process also gets the installer's lock, so if the installer itself is killed, no other command begins before both have ended. The collector's program never unlocks it and gives it to nobody, because an unlock would hold for the installer too.
 
@@ -71,7 +80,9 @@ All of them run without questions, without a terminal and without a network.
 
 **A new store must not be a way around a limit.** The file `usage` holds what each member has left, and it isn't tied to the store: with another store's ID in it, the collector keeps the allowances and counts all records of the new store as new (read). So it can stay as it is, and a kill at any moment gives nobody more.
 
-One gap has to be closed. The file is up to 10 seconds behind if the collector didn't end properly, and the next start would look for the missing records in the new store. So `next` compares it with the old store. **If the old store has later records of a member, or can't be read, all allowances begin empty.** Then the next launch waits a minute or a few. The counts of refused requests stay.
+One gap has to be closed. The file is up to 10 seconds behind if the collector didn't end properly, and the next start would look for the missing records in the new store. So `next` compares it with the old store. **If the old store has later records of a member, or can't be read, all allowances begin empty.** The same holds if the file has taken off more than the store has, because then the two don't belong together. Then the next launch waits a minute or a few. The counts of refused requests stay. **Empty is every allowance,** also of a member who has no entry in the file yet. Otherwise such a member would start with a full one.
+
+A file that is missing or not understood stays as it is, and `next` answers `empty`, which is what the collector does with such a file. `next` makes no first file, because a lost file would then look like a new installation. The first file belongs to `init`, with the change that switches the limits on.
 
 **That is the last thing `next` changes,** after the new store is on disk. Whatever fails earlier takes nobody's allowance. **Published limit:** if the command goes back after `next` has answered, allowances that were behind stay empty. That can be a disk error in one of the two renames, or `--old-store-is-broken` for a store that can be read.
 
@@ -165,7 +176,7 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 | Member | Holds |
 | --- | --- |
 | `previous_store` | The old store's ID, or that it is unknown |
-| `last_position`, `last_digest` | The position of the old store's last record when the new one was made, and that record's SHA-256. Unknown if the store can't be read |
+| `last_position`, `last_digest` | The position of the old store's last record when the new one was made, and the SHA-256 of that record's JSON as the store holds it, so that an administrator can compute it too. Unknown if the store can't be read, and not applicable if it has no record |
 
 - **So somebody who has both can see whether anything is missing.** The old store has to have this record. After it, only the session with the reason `new_store` may follow, which is missing if the command was killed after the swap and never went on, and has no end if it was killed in the middle. Going on adds a whole one.
 - These records are on disk before the swap. So no new store is ever in use without them.
@@ -173,7 +184,7 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 - `store.began` is a new type, so the version stays the same.
 - **Published limit:** this is no signature. Root and the collector's user can change both stores, as today.
 
-**The check** of a store shows which one it follows. With the old one's folder it also compares the two.
+**The check of two stores** says which one a store follows and compares it with the old one's folder. **It is built as a function of the store's code, `follows`, and no command calls it yet.**
 
 ## 6. Evidence in an old store
 
@@ -193,7 +204,7 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 
 **This command is needed most when the disk is full, and a new store wants 128 MiB,** two segments that are allocated whole.
 
-**The command works it out before it changes anything:** what is free for the collector's user, and what the old store could give back, against what the new store needs. That is 128 MiB and one more for the first records. Only sizes are read for this, so it works with a broken store as well. If the old `audit` is missing, or the collector's user can't open it, the old store counts as giving back 0, and that is an answer like any other. Otherwise such a store could never be replaced.
+**The command works it out before it changes anything:** what is free for the collector's user, and what the old store could give back, against what the new store needs. That is 128 MiB and one more for the first records. Only sizes are read for this, so it works with a broken store as well. What is free is what the filesystem gives a user without root. **A quota isn't seen.** If the old `audit` is missing, or the collector's user can't open it, the old store counts as giving back 0, and that is an answer like any other. Otherwise such a store could never be replaced.
 
 The old store can give back the segment that was kept ready, which is empty, and the space behind the end of the last one, except for 64 KiB for its last records. **That is between 64 and 128 MiB** if a segment is kept ready, and no byte of a record changes.
 
@@ -271,7 +282,7 @@ If the renaming fails, the store is still there as before, and the command says 
 - **Space:** enough, enough only with what the old store gives back, and one byte too little. In the last case nothing has changed, and the old store has its segment ready. Also with space that disappears between the two looks and after the second.
 - **A unit that doesn't start,** each of them, after the swap and after a failure before it. `begun` is there, the unit is named, and the command goes on once it can start.
 
-**With the collector's real program,** as part b:
+**With the collector's real program,** built as part b. `next` and `close` are also killed before each change and told that the disk is full, and a collector started on the new store gives each member what `next` answered. Not tried: a disk that is really full.
 
 - `space` with an `audit` that is missing, and with one that its user can't open: it answers, and counts 0 for the old store.
 - `next` with `broken` and the same two: it makes the new store, although there is nothing it could read or lock.

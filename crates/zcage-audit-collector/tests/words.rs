@@ -2,17 +2,20 @@
 //! program says them. Ordinary folders, and nothing here is root.
 #![cfg(target_os = "linux")]
 
+use rustix::process::{Signal, getpid, kill_process};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use zcage_audit_collector::usage::init;
 use zcage_audit_collector::words::{self, NEEDED, Stop};
 use zcage_audit_store::{Follows, Store, check, follows, identity, previous, record_digest};
+use zcage_install::answers;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_zcage-audit-collector");
 
@@ -174,7 +177,19 @@ fn start(words: &[String]) -> Child {
     command.stderr(Stdio::piped()).spawn().unwrap()
 }
 
+/// Fails unless the installer reads `line` as an answer to `word`.
+fn installer_reads(word: &str, line: &str) {
+    let read = match word {
+        "space" => answers::space(line).is_some(),
+        "next" => answers::next(line).is_some(),
+        "about" => answers::about(line).is_some(),
+        _ => line.is_empty(),
+    };
+    assert!(read, "{word}: {line:?}");
+}
+
 /// Runs the program with its input closed, and holds it to one line at most.
+/// An answer of a word that did its work is read as the installer reads it.
 fn run(words: &[String]) -> Done {
     let mut child = start(words);
     drop(child.stdin.take());
@@ -188,6 +203,9 @@ fn run(words: &[String]) -> Done {
         }
     };
     assert!(!said.contains('\n'), "{said:?}");
+    if done.status.success() {
+        installer_reads(&words[0], &said);
+    }
     Done {
         code: done.status.code().unwrap(),
         said,
@@ -318,6 +336,7 @@ fn next_keeps_the_old_store_locked_until_its_input_ends() {
     let mut line = String::new();
     out.read_line(&mut line).unwrap();
     assert!(line.ends_with(" read empty\n"), "{line:?}");
+    installer_reads("next", line.trim_end_matches('\n'));
     assert!(matches!(
         Store::open(&folder.old()),
         Err(zcage_audit_store::Error::InUse)
@@ -399,22 +418,24 @@ fn next_goes_on_with_a_store_that_cannot_be_read_only_when_told() {
     );
 }
 
-/// The two cases that the installer can't tell the collector of otherwise: there
-/// is no old store, and there is one that its user can't open.
+/// What the installer can't tell the collector of otherwise: there is no old
+/// store, there is one that its user can't open, and one without its `format`
+/// file.
 #[test]
 fn next_with_broken_makes_a_store_without_an_old_one() {
-    for missing in [true, false] {
+    for what in ["missing", "closed", "no format"] {
         let folder = Folder::used();
-        match missing {
-            true => fs::remove_dir_all(folder.old()).unwrap(),
-            false => fs::set_permissions(folder.old(), Permissions::from_mode(0)).unwrap(),
+        match what {
+            "missing" => fs::remove_dir_all(folder.old()).unwrap(),
+            "closed" => fs::set_permissions(folder.old(), Permissions::from_mode(0o000)).unwrap(),
+            _ => fs::remove_file(folder.old().join("format")).unwrap(),
         }
         let done = run(&folder.next_words(&[]));
-        assert_eq!(done.code, 3, "{}", done.messages);
+        assert_eq!(done.code, 3, "{what}: {}", done.messages);
         let line = folder.next(&["broken"]);
-        assert!(line.ends_with(" unread empty"), "{line}");
+        assert!(line.ends_with(" unread empty"), "{what}: {line}");
         let said = previous(&folder.at("new")).unwrap().unwrap();
-        assert_eq!((said.store, said.last), (None, None));
+        assert_eq!((said.store, said.last), (None, None), "{what}");
         assert!(check(&folder.at("new")).unwrap().complete());
         let _ = fs::set_permissions(folder.old(), Permissions::from_mode(0o700));
     }
@@ -464,8 +485,9 @@ fn next_keeps_the_allowances_if_the_file_has_every_record_of_a_member() {
         assert!(line.ends_with(" read kept"), "{through}: {line}");
         assert_eq!(folder.file_of_usage(), before);
     }
-    // A member's record is later, or the file is of another store.
-    for (store, through) in [(true, 2), (false, 99)] {
+    // A member's record is later, the file is past the store's end, or it is
+    // of another store.
+    for (store, through) in [(true, 2), (true, 5), (false, 99)] {
         let folder = Folder::used();
         folder.usage(if store { folder.id() } else { 5 }, through);
         let line = folder.next(&[]);
@@ -604,41 +626,61 @@ fn about_says_how_many_records_from_which_days_and_how_much_evidence() {
     assert_eq!(done.code, 3, "{}", done.messages);
 }
 
-/// Runs `word` and ends it before its change number `at`. Whether it got that
-/// far, so that there is more to try.
-fn stopped_before(at: usize, word: impl FnOnce(words::Step) -> Result<(), Stop>) -> bool {
+const KILL: &str = "ZCAGE_WORDS_KILL";
+
+/// Not a test of its own: the process that a kill ends.
+#[test]
+fn child() {
+    let Ok(what) = std::env::var(KILL) else {
+        return;
+    };
+    let [folder, word, at] = what.split('|').collect::<Vec<_>>().try_into().unwrap();
+    let at: usize = at.parse().unwrap();
     let mut change = 0;
-    let done = word(&mut || {
+    let step: words::Step = &mut || {
+        if change == at {
+            kill_process(getpid(), Signal::KILL).unwrap();
+        }
         change += 1;
-        match change > at {
-            true => Err(io::Error::other("stopped here")),
-            false => Ok(()),
-        }
-    });
-    match done {
-        Ok(()) => false,
-        Err(stop) => {
-            assert!(stop.why().contains("stopped here"), "{}", stop.why());
-            true
-        }
+        Ok(())
+    };
+    run_word(Path::new(folder), word, step).unwrap();
+}
+
+/// `next`, with the old store's space given back, or `close`.
+fn run_word(folder: &Path, word: &str, step: words::Step) -> Result<(), Stop> {
+    let paths = ["old", "new", "new-evidence", "usage"];
+    let [old, new, evidence, usage] = paths.map(|name| folder.join(name));
+    match word {
+        "next" => words::next(&old, &new, &evidence, &usage, true, false, step).map(drop),
+        _ => words::close(&old, step),
     }
 }
 
-/// **Whatever `next` is stopped at, the old store is whole,** with every byte,
-/// and it can be done again with empty folders.
+/// Runs `word` in a process of its own, which is killed before its change
+/// number `at`, so that nothing of it can clean up. Whether it got that far.
+fn killed(folder: &Folder, word: &str, at: usize) -> bool {
+    let what = format!("{}|{word}|{at}", folder.0.to_str().unwrap());
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    child.args(["child", "--exact"]).env(KILL, what);
+    let done = child.output().unwrap();
+    if done.status.signal() == Some(9) {
+        return true;
+    }
+    assert!(done.status.success(), "{word} at {at}: {done:?}");
+    false
+}
+
+/// **Wherever `next` is killed, the old store is whole,** with every byte, and
+/// it can be done again with empty folders.
 #[test]
-fn a_next_that_is_stopped_at_any_change_leaves_the_old_store_whole() {
+fn a_next_that_is_killed_at_any_change_leaves_the_old_store_whole() {
     let mut at = 0;
     loop {
         let folder = Folder::used();
-        folder.usage(folder.id(), 1);
+        folder.usage(folder.id(), 2);
         let (bytes, usage) = (records(&folder.old()), folder.file_of_usage());
-        let more = stopped_before(at, |step| {
-            let paths = ["old", "new", "new-evidence", "usage"];
-            let [old, new, evidence, file] = paths.map(|name| folder.at(name));
-            words::next(&old, &new, &evidence, &file, true, false, step).map(drop)
-        });
-        if !more {
+        if !killed(&folder, "next", at) {
             break;
         }
         assert_eq!(records(&folder.old()), bytes, "before change {at}");
@@ -654,17 +696,16 @@ fn a_next_that_is_stopped_at_any_change_leaves_the_old_store_whole() {
     assert_eq!(at, 8);
 }
 
-/// **Whatever `close` is stopped at, the old store keeps every byte,** and the
-/// next one ends it.
+/// **Wherever `close` is killed, the old store keeps every byte,** and the next
+/// one ends it.
 #[test]
-fn a_close_that_is_stopped_at_any_change_can_be_done_again() {
+fn a_close_that_is_killed_at_any_change_can_be_done_again() {
     let mut at = 0;
     loop {
         let folder = Folder::used();
         folder.next(&[]);
         let bytes = records(&folder.old());
-        let more = stopped_before(at, |step| words::close(&folder.old(), step));
-        if !more {
+        if !killed(&folder, "close", at) {
             break;
         }
         for (name, was) in &bytes {
@@ -685,6 +726,30 @@ fn a_close_that_is_stopped_at_any_change_can_be_done_again() {
     }
     // The opening, two records, the space.
     assert_eq!(at, 4);
+}
+
+/// A disk that is full at any change has its own number, for the installer.
+#[test]
+fn a_full_disk_is_said_with_its_own_number() {
+    for (word, changes) in [("next", 8), ("close", 4)] {
+        for at in 0..=changes {
+            let folder = Folder::used();
+            folder.usage(folder.id(), 2);
+            if word == "close" {
+                folder.next(&[]);
+            }
+            let mut change = 0;
+            let done = run_word(&folder.0, word, &mut || {
+                change += 1;
+                match change > at {
+                    true => Err(io::ErrorKind::StorageFull.into()),
+                    false => Ok(()),
+                }
+            });
+            let code = done.err().map(|stop| stop.code());
+            assert_eq!(code, (at < changes).then_some(4), "{word} at {at}");
+        }
+    }
 }
 
 /// A check of two stores, on everything that can be wrong between them.
