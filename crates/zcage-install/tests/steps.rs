@@ -3352,9 +3352,14 @@ const AUDIT_UNIT: &str = "/etc/systemd/system/zcage-audit.service";
 fn launches_that_is_missing_or_not_ours_counts_as_a_recorded_launch() {
     let fetched = fetched("no-launches");
     let launches = "/var/lib/zcage/launches";
-    for what in ["gone", "another owner", "emptied"] {
+    // Without evidence, `launches` alone says that something may have run.
+    for what in ["gone", "gone, no evidence", "another owner", "emptied"] {
         let (machine, at) = nearly_installed("no-launches", &fetched);
         use_it(&machine);
+        let evidence = what != "gone, no evidence";
+        if !evidence {
+            fs::remove_file(machine.at("/var/lib/zcage/evidence/1")).unwrap();
+        }
         match what {
             "emptied" => fs::remove_file(machine.at(launches).join("1000-1")).unwrap(),
             _ => {
@@ -3372,9 +3377,9 @@ fn launches_that_is_missing_or_not_ours_counts_as_a_recorded_launch() {
             "{what}: {left:?}"
         );
         let kept = machine.picture();
-        for path in [KEY, "/var/lib/zcage/evidence/1"] {
-            assert!(kept.contains_key(path), "{what}: {path}");
-        }
+        assert!(kept.contains_key(KEY), "{what}");
+        let there = kept.contains_key("/var/lib/zcage/evidence/1");
+        assert_eq!(there, evidence, "{what}");
     }
 }
 
@@ -3400,7 +3405,8 @@ fn without_a_record_nothing_is_said_to_be_gone() {
                 assert!(why.contains(&found), "{what}: {why:?}");
             }
             // And nobody is told to delete the data.
-            assert!(why[0].contains("/etc/zcage and /var/lib/zcage stay"));
+            let spared = "but not what it marks as data: /etc/zcage and /var/lib/zcage stay";
+            assert!(why[0].contains(spared), "{why:?}");
         }
         assert_eq!(machine.at(PLACE).exists(), what == "empty");
         assert!(machine.has("active"));
@@ -3728,4 +3734,22 @@ fn where_a_store_is_gone_nothing_starts_a_unit_at_boot() {
         });
         assert!(seen.into_inner() > 10, "{command}");
     }
+}
+
+/// Only the `sums` of the record says what our programs were.
+#[test]
+fn another_sums_vouches_for_nothing() {
+    let fetched = fetched("other-sums");
+    let (machine, _) = Machine::new("other-sums");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    let program = "/opt/zcage/zcage-helper";
+    fs::write(machine.at(program), "changed").unwrap();
+    let was = hex(b"this is zcage-helper");
+    let text = Fetched::sums_text().replace(&was, &hex(b"changed"));
+    assert_ne!(text, Fetched::sums_text());
+    fs::write(machine.at("/opt/zcage/sums"), text).unwrap();
+    let left = installer.uninstall(true, false).unwrap();
+    assert!(is_named(&left, program), "{left:?}");
+    assert!(machine.at(program).exists());
 }
