@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Error, Report, Store, check};
 use zcage_protocol::message::audit::{
-    Answer, Correlation, Decision, Event, Launched, Outcome, Said, Verdict, Why, encode,
+    Answer, Correlation, Decision, Event, Launched, Outcome, Redacted, Said, Verdict, Why, encode,
     read_answer,
 };
 use zcage_protocol::message::{
@@ -661,7 +661,7 @@ fn intent_of(helper: &mut UnixStream, n: u64, parent: Option<u128>, decisions: &
         },
         profile: Label::new("explorer").unwrap(),
         decisions: decisions.to_vec(),
-        command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
     };
     tell(helper, &said(u128::from(n) << 32, n, event)).unwrap()
 }

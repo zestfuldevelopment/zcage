@@ -7,11 +7,12 @@
 
 mod decided;
 
+pub use super::redact::{Argument, Redacted};
 pub use decided::{Correlation, Decision, Denial, Refusal, Refused, Verdict};
 
 use super::{
-    ARGUMENTS_MAX, Command, Fields, Label, Out, RULES_MAX, Unread, decode, read_greeting,
-    read_message, write_greeting,
+    ARGUMENTS_MAX, Fields, Label, Out, RULES_MAX, Unread, decode, read_greeting, read_message,
+    write_greeting,
 };
 use decided::are_rules;
 use std::io::{self, Read, Write};
@@ -74,7 +75,8 @@ pub enum Event {
         profile: Label,
         /// The launcher's decision for each input.
         decisions: Vec<u128>,
-        command: Command,
+        /// What runs, with the arguments that look like credentials withheld.
+        command: Redacted,
     },
     /// The helper: the workload of an intent is running.
     WorkloadStarted {
@@ -252,7 +254,7 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
             }
             out.length(command.arguments().len())?;
             for argument in command.arguments() {
-                out.text(argument)?;
+                out.argument(argument)?;
             }
         }
         Event::WorkloadStarted {
@@ -312,7 +314,7 @@ pub fn read_sent(from: &mut impl Read) -> Result<Sent, Unread> {
                 launch: f.launched()?,
                 profile: f.label()?,
                 decisions: f.list(DECISIONS_MAX, Fields::id)?,
-                command: Command::new(f.list(ARGUMENTS_MAX, Fields::text)?)?,
+                command: Redacted::read(f.list(ARGUMENTS_MAX, Fields::argument)?)?,
             },
             WORKLOAD_STARTED => Event::WorkloadStarted {
                 launch: f.launched()?,

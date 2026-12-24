@@ -10,9 +10,10 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 use zcage_protocol::message::Label;
 use zcage_protocol::message::audit::{
-    Correlation, Decision, Event, Launched, Outcome, Refusal, Said, Verdict, Why,
+    Argument, Correlation, Decision, Event, Launched, Outcome, Redacted, Refusal, Said, Verdict,
+    Why,
 };
-use zcage_protocol::message::{Command, Holder, Rights};
+use zcage_protocol::message::{Holder, Rights};
 
 /// The largest number that the audit format takes.
 const MAX_COUNT: u64 = (1 << 53) - 1;
@@ -148,15 +149,19 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
     Ok(record)
 }
 
-fn intent(profile: &Label, decisions: &[u128], command: &Command) -> Value {
+fn intent(profile: &Label, decisions: &[u128], command: &Redacted) -> Value {
     let arguments = command.arguments();
-    let vector: Vec<Value> = arguments.iter().map(|a| utf8(a)).collect();
+    let vector: Vec<Value> = arguments.iter().map(argument).collect();
     let native = |text| seen(json!({ "convention": "posix", "string": utf8(text) }));
+    let executable = match &arguments[0] {
+        Argument::Given(path) => native(path),
+        Argument::Withheld => absent("redacted"),
+    };
     let decisions: Vec<String> = decisions.iter().map(|&d| uuid(d)).collect();
     json!({
         "authorization_event_ids": seen(json!(decisions)),
         "profile": seen(profile.as_str()),
-        "executable": native(&arguments[0]),
+        "executable": executable,
         "arguments": seen(json!({ "convention": "posix", "vector": vector })),
         // The helper starts every task here.
         "working_directory": native("/"),
@@ -538,6 +543,17 @@ fn absent(reason: &str) -> Value {
 fn names(rights: Rights) -> Vec<&'static str> {
     let named = [(rights.read, "read"), (rights.write, "write")];
     named.iter().filter(|r| r.0).map(|r| r.1).collect()
+}
+
+/// An argument as the schema holds it. A withheld one keeps its place, and
+/// neither its length nor a digest of it is recorded.
+fn argument(argument: &Argument) -> Value {
+    match argument {
+        Argument::Given(text) => utf8(text),
+        Argument::Withheld => {
+            json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" })
+        }
+    }
 }
 
 fn utf8(text: &str) -> Value {

@@ -17,11 +17,12 @@ use std::io::{self, Read, Write};
 
 pub mod audit;
 pub mod own;
+mod redact;
 
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;

@@ -23,7 +23,7 @@ use zcage_launcher::order;
 use zcage_launcher::records::{NotRecorded, Records, Stopped};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
-    Answer, Connection, Event, Launched, Said, Why, encode_answer,
+    Answer, Connection, Event, Launched, Redacted, Said, Why, encode_answer,
 };
 use zcage_protocol::message::{Command, Label, read_greeting, write_greeting};
 
@@ -242,7 +242,7 @@ fn the_collector_takes_an_intent_for_the_decision_that_the_launcher_recorded() {
         },
         profile: launch.profile.clone(),
         decisions: vec![granted.event_id],
-        command: launch.command.clone(),
+        command: Redacted::of(&launch.command),
     };
     assert_eq!(helper.tell(&said(2, 2, intent)).unwrap(), Answer::Kept);
     records.close().unwrap();
@@ -287,7 +287,7 @@ fn the_collector_takes_an_intent_for_the_decisions_of_two_inputs() {
         },
         profile: launch.profile.clone(),
         decisions: granted.iter().map(|g| g.event_id).collect(),
-        command: launch.command.clone(),
+        command: Redacted::of(&launch.command),
     };
     assert_eq!(helper.tell(&said(2, 2, intent)).unwrap(), Answer::Kept);
     records.close().unwrap();
