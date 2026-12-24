@@ -108,6 +108,13 @@ jobs:
         shell: bash
         run: ci/strict-compile-tests.sh "$RUNNER_TEMP/strict"
 
+      # Two folders and two home folders give the same programs, and a dependency
+      # with a wrong digest fails the build (SEC-GOV-005).
+      - name: Build zcage's programs twice and compare them
+        if: runner.os == 'Linux'
+        shell: bash
+        run: packaging/build-check.sh "$RUNNER_TEMP/builds"
+
       # Runs after a failure too. A job that succeeded must give a complete
       # record, or this fails it.
       - name: Write the run record

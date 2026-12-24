@@ -221,6 +221,8 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 
 ## The installer
 
+[Preflight, checked files, the root image and the installation](zb-m1-artifacts.md) is the design of P6. It has the full list of what lies where, and says where it differs from this section.
+
 A Rust program of its own, `zcage-install`, with `install`, `uninstall` and `check`. It needs no network and refuses if it is not root.
 
 **One list,** `packaging/admin-install.toml`, is compiled into it. It has every path, link, download with its address and SHA-256, account, group, ID range and unit. So the list and what is done cannot differ.

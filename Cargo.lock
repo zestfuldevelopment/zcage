@@ -384,6 +384,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-artifacts"
+version = "0.0.0"
+
+[[package]]
 name = "zcage-audit-collector"
 version = "0.0.0"
 dependencies = [
@@ -427,6 +431,7 @@ dependencies = [
  "rustix",
  "serde_json",
  "sha2",
+ "zcage-artifacts",
  "zcage-audit-collector",
  "zcage-audit-store",
  "zcage-protocol",

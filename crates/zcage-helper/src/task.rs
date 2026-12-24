@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_artifacts::{LIST, list::GVISOR};
 use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
 use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, QUESTION, READY};
 
@@ -284,11 +285,7 @@ fn check_installed() -> Result<(), Reason> {
     let installed = Path::new(INSTALLED);
     let list = installed.join("own.sums");
     release::only_root_can_replace(&list)?;
-    release::check(
-        &installed.join("gvisor"),
-        0,
-        release::GVISOR_FILES.iter().copied(),
-    )?;
+    release::check_artifact(&installed.join("gvisor"), 0, &LIST, "gvisor")?;
     let text = fs::read_to_string(&list).map_err(|_| Reason::ReleaseMissing)?;
     let own: Option<Vec<(&str, &str)>> = text
         .lines()
@@ -378,7 +375,7 @@ impl Task {
             epoch,
             host: Label::new("github-hosted").ok_or(Reason::AuditUnavailable)?,
             caller,
-            gvisor: release::GVISOR,
+            gvisor: GVISOR,
         };
         Ok(Audit {
             records: Records::new(producer, launch),
