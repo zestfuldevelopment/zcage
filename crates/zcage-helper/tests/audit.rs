@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use zcage_helper::audit::{Audit, SOCKET};
 use zcage_helper::delivery::{Collector, NotSaid};
+use zcage_helper::launch_file::{Folder, Name, Taken};
 use zcage_protocol::message::Launch;
 use zcage_protocol::message::audit::Outcome;
 
@@ -44,15 +45,20 @@ impl Launching {
         Audit::new(collector, file, &self.order, USER, "release-20261222.0").unwrap()
     }
 
-    /// What became of the launch's file: its length, or `None` if it has its
-    /// entries still.
+    /// Whether the launch's file says only that the launch is over. Its name
+    /// stays either way.
     fn cut_down(&self) -> bool {
-        let folder = fs::read_dir(self.ground.0.join("launches")).unwrap();
-        let lengths: Vec<u64> = folder
-            .map(|f| f.unwrap().metadata().unwrap().len())
-            .collect();
-        assert_eq!(lengths.len(), 1, "the name stays");
-        lengths[0] < 32
+        let folder = self.ground.0.join("launches");
+        let launches = Folder::open(&folder).unwrap();
+        let mut names = fs::read_dir(&folder).unwrap();
+        let only = names.next().unwrap().unwrap().file_name();
+        assert!(names.next().is_none());
+        let name = Name::parse(only.to_str().unwrap()).unwrap();
+        match launches.take(name) {
+            Taken::Over => true,
+            Taken::Open(_) => false,
+            other => panic!("{other:?}"),
+        }
     }
 
     fn kinds(&self) -> Vec<String> {
