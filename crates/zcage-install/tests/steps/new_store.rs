@@ -993,25 +993,23 @@ fn a_folder_or_record_that_is_swapped_is_not_followed() {
     let fetched = fetched("new-swap");
     std::thread::scope(|s| {
         for path in [PLACE_OF[0], PLACE_OF[1], BEGUN, INSTALLED] {
-            for plain in [false, true] {
+            for how in ["link", "plain", "other"] {
                 // In the place of a folder there is only a link.
-                if plain && PLACE_OF.contains(&path) {
+                if how != "link" && PLACE_OF.contains(&path) {
                     continue;
                 }
                 let fetched = &fetched;
-                s.spawn(move || swap(fetched, path, plain));
+                s.spawn(move || swap(fetched, path, how));
             }
         }
     });
 }
 
-fn swap(fetched: &Fetched, path: &'static str, plain: bool) {
+/// `other` is a record that reads as well as ours.
+fn swap(fetched: &Fetched, path: &'static str, how: &str) {
     let swapped = AtomicUsize::new(0);
     each_step(|step| {
-        let about = format!(
-            "new-swap-{}-{plain}-{step}",
-            path.rsplit('/').next().unwrap()
-        );
+        let about = format!("new-swap-{}-{how}-{step}", path.rsplit('/').next().unwrap());
         let (made, at) = used(&about, fetched);
         let strange = made.state.join("strange");
         if PLACE_OF.contains(&path) {
@@ -1024,8 +1022,8 @@ fn swap(fetched: &Fetched, path: &'static str, plain: bool) {
         } else {
             fs::write(&strange, "a stranger's").unwrap();
         }
-        if plain {
-            fs::write(made.state.join("plain"), "a stranger's").unwrap();
+        if how != "link" {
+            fs::write(made.state.join(how), "a stranger's").unwrap();
         }
         let machine = Machine {
             swap: Some((step, path)),
@@ -1046,6 +1044,21 @@ fn swap(fetched: &Fetched, path: &'static str, plain: bool) {
         let away = machine.state.join("away");
         if away.exists() {
             swapped.fetch_add(1, Ordering::Relaxed);
+            if how == "other" {
+                // Neither replaced nor removed, and named unless the command was over.
+                let now = fs::read_to_string(made.at(path)).unwrap_or_default();
+                let was = fs::read_to_string(&away).unwrap();
+                assert!(
+                    now != was && now == another_record(&was),
+                    "{about}: {seen:?}"
+                );
+                let named = match &seen {
+                    Ok(_) => path == INSTALLED || step + 1 == machine.step.get(),
+                    Err(Stop::Stuck(why)) => why.contains(path),
+                    Err(Stop::Failed(..) | Stop::Refused(_)) => false,
+                };
+                assert!(named, "{about}: {seen:?}");
+            }
             // Right before the swap the link itself goes into `old`, and nobody follows it.
             let at = match made.at(path).is_symlink() || made.at(path).is_file() {
                 true => made.at(path),
