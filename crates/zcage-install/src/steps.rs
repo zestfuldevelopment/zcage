@@ -164,6 +164,15 @@ fn setting(path: &str, text: &[u8]) -> bool {
     }
 }
 
+fn put_back(folder: &str) -> String {
+    let say = no_folder_at(folder);
+    format!("{say}, so nothing in it can be removed. Put the folder back, and then run uninstall")
+}
+
+fn no_folder_at(path: &str) -> String {
+    format!("{path} is no folder")
+}
+
 /// Another list has other digests and folders, so nothing would look like ours.
 fn same_list(record: &Record) -> Result<(), Stop> {
     match record.list {
@@ -192,7 +201,8 @@ impl<S: System> Installer<'_, S> {
             return Err(Stop::Refused(lacks));
         }
         let (text, sums) = self.source_sums(from).or_else(refused)?;
-        let there = self.place_is_there().or_else(refused)?;
+        let there = self.place_is_there();
+        let there = there.or_else(|why| self.no_place(why, no_folder_at))?;
         let mut lock = None;
         if there {
             lock = Some(self.lock().or_else(refused)?);
@@ -217,7 +227,7 @@ impl<S: System> Installer<'_, S> {
             let mut new = DirBuilder::new();
             let made = new.mode(0o755).create(self.at(PLACE));
             made.map_err(why(PLACE)).or_else(refused)?;
-            lock = Some(self.lock().map_err(Stop::Stuck)?);
+            lock = Some(self.lock().map_err(|why| self.stuck(why))?);
             record.made.push(Thing::Path(PLACE));
         }
         let made = match there {
@@ -235,7 +245,7 @@ impl<S: System> Installer<'_, S> {
             Ok(()) => Ok(()),
             Err(why) => match self.clean(record) {
                 Ok(left) => Err(Stop::Failed(why, left)),
-                Err(then) => Err(Stop::Stuck(format!("{why}, and then {then}"))),
+                Err(then) => Err(self.stuck(format!("{why}, and then {then}"))),
             },
         };
         drop(lock);
@@ -245,13 +255,15 @@ impl<S: System> Installer<'_, S> {
     /// Takes away what an installation or an unfinished command left. The data stays
     /// unless `data` is set. Running launches are ended only if `launches` is.
     pub fn uninstall(&self, data: bool, launches: bool) -> Result<Left, Stop> {
-        if !self.place_is_there().or_else(refused)? {
+        let there = self.place_is_there();
+        if !there.or_else(|why| self.no_place(why, put_back))? {
             return Ok(Left::default());
         }
         let _lock = self.lock().or_else(refused)?;
         self.next_is_ours().or_else(refused)?;
         let running = self.system.launches().map_err(why("the launches"));
         let running = running.or_else(refused)?;
+        let stuck = |why| self.stuck(why);
         let mut left = Left::default();
         // From then on nothing is a refusal any more.
         let mut changed = false;
@@ -262,11 +274,14 @@ impl<S: System> Installer<'_, S> {
             // Also a killed uninstall can have left programs, with the digests of its list.
             same_list(&record)?;
             may_go_on(&running, launches)?;
+            // With `data`, that of an earlier installation goes in the same command.
+            let kept = self.record(INSTALLED).ok().flatten().filter(|_| data);
+            self.look(&[Some(&record), kept.as_ref()])?;
             let doing = record.doing;
-            left = self.clean(record).map_err(Stop::Stuck)?;
+            left = self.clean(record).map_err(stuck)?;
             changed = true;
-            let gone = self.facts(PLACE).map_err(Stop::Stuck)?.is_none();
-            let waits = self.facts(BEGUN).map_err(Stop::Stuck)?.is_some();
+            let gone = self.facts(PLACE).map_err(stuck)?.is_none();
+            let waits = self.facts(BEGUN).map_err(stuck)?.is_some();
             if gone || waits || doing == Doing::Remove {
                 return Ok(left);
             }
@@ -285,7 +300,7 @@ impl<S: System> Installer<'_, S> {
                 if !self.place_is_empty().or_else(refused)? {
                     return refused(format!("{PLACE} doesn't say what was installed"));
                 }
-                self.last(&mut left).map_err(Stop::Stuck)?;
+                self.last(&mut left).map_err(stuck)?;
                 return Ok(left);
             }
         };
@@ -293,12 +308,12 @@ impl<S: System> Installer<'_, S> {
             if !changed {
                 left.data = self.data().or_else(refused)?;
                 // A kill while a record was begun leaves this.
-                self.take_file(NEXT).map_err(Stop::Stuck)?;
+                self.take_file(NEXT).map_err(stuck)?;
             }
             return Ok(left);
         }
         let late = |stop| match stop {
-            Stop::Refused(why) if changed => Stop::Stuck(why.join(", ")),
+            Stop::Refused(why) if changed => stuck(why.join(", ")),
             stop => stop,
         };
         match record.doing {
@@ -308,13 +323,14 @@ impl<S: System> Installer<'_, S> {
             _ => same_list(&record).map_err(late)?,
         }
         may_go_on(&running, launches).map_err(late)?;
+        self.look(&[Some(&record)]).map_err(late)?;
         record.doing = if data {
             Doing::Remove
         } else {
             Doing::Uninstall
         };
-        self.begin(&record).map_err(Stop::Stuck)?;
-        let more = self.clean(record).map_err(Stop::Stuck)?;
+        self.begin(&record).map_err(stuck)?;
+        let more = self.clean(record).map_err(stuck)?;
         left.other.extend(more.other);
         left.data = more.data;
         Ok(left)
@@ -342,7 +358,7 @@ impl<S: System> Installer<'_, S> {
                 Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
                 Ok(facts) if facts.is_dir() => {}
                 Ok(_) if THERE_BEFORE.iter().any(|b| *b == above || below(b, above)) => {
-                    return Err(format!("{above} is no folder"));
+                    return Err(no_folder_at(above));
                 }
                 Ok(_) => return Ok(None),
                 Err(e) => return Err(why(above)(e)),
@@ -352,6 +368,71 @@ impl<S: System> Installer<'_, S> {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             facts => facts.map(Some).map_err(why(path)),
         }
+    }
+
+    /// The system's folders and everything above them, each with what it is now. If one is
+    /// something else, nothing below it is looked at.
+    fn system_folders(&self) -> Done<Vec<(&'static str, Option<Metadata>)>> {
+        let above = |path: &'static str| path.match_indices('/').map(move |(at, _)| &path[..at]);
+        let folders = THERE_BEFORE
+            .iter()
+            .flat_map(|path| above(path).chain([*path]));
+        let mut found: Vec<(_, Option<Metadata>)> = Vec::new();
+        // The first is the top itself.
+        for at in folders.collect::<BTreeSet<_>>().into_iter().skip(1) {
+            let behind = |(folder, facts): &(&str, Option<Metadata>)| {
+                below(at, folder) && facts.as_ref().is_some_and(|facts| !facts.is_dir())
+            };
+            if !found.iter().any(behind) {
+                found.push((at, self.facts(at)?));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Which of them are something else than a folder. One that is missing is not.
+    fn no_folders(&self) -> Done<Vec<&'static str>> {
+        let found = self.system_folders()?.into_iter();
+        let odd = found.filter(|(_, facts)| facts.as_ref().is_some_and(|f| !f.is_dir()));
+        Ok(odd.map(|(at, _)| at).collect())
+    }
+
+    /// **What is behind a link in place of a system's folder may still be ours,** because an
+    /// administrator can have moved it. Without the record nobody would know. So nothing is
+    /// changed until the folder is back, if anything in `records` belongs into it.
+    fn look(&self, records: &[Option<&Record>]) -> Result<(), Stop> {
+        let mut odd = self.no_folders().or_else(refused)?;
+        odd.retain(|folder| {
+            records.iter().flatten().any(|record| {
+                let mut paths = record.all().filter_map(|thing| match thing {
+                    Thing::Path(path) => Some(path),
+                    Thing::Account(..) => None,
+                });
+                // If we made it, it is one of our own folders.
+                let ours = *folder == WANTS && record.all().any(|t| t == Thing::Path(WANTS));
+                !ours && paths.any(|path| below(path, folder))
+            })
+        });
+        match odd.is_empty() {
+            true => Ok(()),
+            false => Err(Stop::Refused(odd.into_iter().map(put_back).collect())),
+        }
+    }
+
+    /// [`PLACE`] can't be used, perhaps because of a folder above it.
+    fn no_place<T>(&self, why: String, say: fn(&str) -> String) -> Result<T, Stop> {
+        match self.no_folders().or_else(refused)? {
+            odd if odd.is_empty() => refused(why),
+            odd => Err(Stop::Refused(odd.into_iter().map(say).collect())),
+        }
+    }
+
+    /// A system's folder can also become something else in the middle of a command. Then the
+    /// record stays, and the next `uninstall` goes on when the folder is back.
+    fn stuck(&self, why: String) -> Stop {
+        let odd = self.no_folders().unwrap_or_default().into_iter();
+        let why = [why].into_iter().chain(odd.map(put_back));
+        Stop::Stuck(why.collect::<Vec<_>>().join(". "))
     }
 
     /// **The one way to a folder that something is read in or removed from.** The kernel
@@ -462,22 +543,25 @@ impl<S: System> Installer<'_, S> {
     /// Everything that speaks against an installation, and the record of kept data.
     fn obstacles(&self) -> Done<(Vec<String>, Option<Record>)> {
         let mut problems = Vec::new();
-        let above = |path: &'static str| path.match_indices('/').map(move |(at, _)| &path[..at]);
-        let folders = THERE_BEFORE
-            .iter()
-            .flat_map(|path| above(path).chain([*path]));
-        // The first is the top itself.
-        for at in folders.collect::<BTreeSet<_>>().into_iter().skip(1) {
-            match self.facts(at)? {
+        let mut odd = false;
+        for (at, facts) in self.system_folders()? {
+            match facts {
                 None if at == WANTS => {}
                 None => problems.push(format!("{at} is missing")),
                 Some(facts) => {
                     let owner = self.system.owner(&self.at(at), &facts);
-                    if !facts.is_dir() || owner.0 != 0 || facts.mode() & 0o022 != 0 {
-                        problems.push(format!("others can change {at}, or it is no folder"));
+                    if !facts.is_dir() {
+                        odd = true;
+                        problems.push(no_folder_at(at));
+                    } else if owner.0 != 0 || facts.mode() & 0o022 != 0 {
+                        problems.push(format!("others can change {at}"));
                     }
                 }
             }
+        }
+        // Nothing can be said about what is below it.
+        if odd {
+            return Ok((problems, None));
         }
         if self.facts(BEGUN)?.is_some() {
             problems.push("an earlier command did not finish. Run uninstall first".to_owned());

@@ -324,12 +324,35 @@ fn all_is_named(there: &BTreeSet<String>, made: &[Record], left: &Left, uninstal
     assert_eq!(there.contains(BEGUN), waits, "{left:?}");
 }
 
+/// Fails if a command changed or removed a file or folder that is not on the list. What
+/// has a name of ours and is something else has tests of its own.
+fn others_are_the_same(machine: &Machine, before: &BTreeMap<String, String>, made: &[Record]) {
+    let (_, list) = Fetched::files();
+    let listed = all(ENTRIES, &list, Cpu::HERE).unwrap();
+    let data = ENTRIES.iter().filter(|line| line.1 == Kind::Data);
+    let data: Vec<String> = data.map(|line| format!("{}/", line.0)).collect();
+    let after = machine.picture();
+    for (path, was) in before.iter().filter(|(path, _)| path.starts_with('/')) {
+        let half = |record: &Record| path.contains(&format!("/.zcage-{}", record.random));
+        let ours = listed.contains_key(path)
+            || [WANTS, BEGUN, "/var/lib/zcage/.begun"].contains(&path.as_str())
+            || data.iter().any(|folder| path.starts_with(folder))
+            || made.iter().any(half);
+        let swapped = machine.swap.is_some_and(|(_, at)| path.starts_with(at));
+        assert!(
+            ours || swapped || after.get(path) == Some(was),
+            "{path} was {was}"
+        );
+    }
+}
+
 /// A child has the open files of all threads here until its own program begins, and with
 /// them the lock of a command. So none is started while a command works in this process.
 static STARTING: RwLock<()> = RwLock::new(());
 
 /// **The rule for every case here, also after each kill:** what a command refuses has
-/// changed nothing, and otherwise what is still there of ours is named or kept.
+/// changed nothing, and otherwise what is still there of ours is named or kept. If it is
+/// stuck, the record stays. And what isn't on the list is as it was.
 struct Commands<'a>(Installer<'a, Machine>);
 
 impl Commands<'_> {
@@ -358,7 +381,12 @@ impl Commands<'_> {
                 let new = new.filter(|path| !before.contains_key(path)).collect();
                 all_is_named(&new, &made, left, false);
             }
-            Err(Stop::Stuck(_)) => {}
+            Err(Stop::Stuck(why)) => {
+                let swap = machine.swap.map(|(_, path)| path);
+                // Then the record is in the folder that is away.
+                let away = swap.is_some_and(|path| PLACE.starts_with(path));
+                assert!(away || machine.at(BEGUN).exists(), "stuck: {why}");
+            }
             Ok(done) => {
                 if let Some(left) = left(done) {
                     let there = machine.picture().into_keys().collect();
@@ -367,6 +395,7 @@ impl Commands<'_> {
                 }
             }
         }
+        others_are_the_same(machine, &before, &made);
         seen
     }
 
@@ -1788,6 +1817,12 @@ fn an_account_with_another_number_stays() {
     }
 }
 
+/// What an uninstall says about a system's folder that is something else.
+fn put_back(path: &str) -> String {
+    let say = "is no folder, so nothing in it can be removed";
+    format!("{path} {say}. Put the folder back, and then run uninstall")
+}
+
 /// Not even what looks exactly like ours is touched through a link.
 #[test]
 fn a_link_in_place_of_a_folder_is_not_followed() {
@@ -1820,11 +1855,7 @@ fn a_link_in_place_of_a_folder_is_not_followed() {
         }
         if THERE_BEFORE.iter().any(|before| before.starts_with(path)) {
             // Nobody says that it's gone.
-            assert!(
-                matches!(&seen, Err(Stop::Stuck(why)) if why.contains(path)),
-                "{seen:?}"
-            );
-            assert!(machine.at(BEGUN).exists());
+            assert_eq!(seen, Err(Stop::Refused(vec![put_back(path)])));
         } else {
             let left = seen.unwrap();
             assert!(
@@ -2241,6 +2272,286 @@ fn a_folder_that_is_swapped_at_any_step_is_not_followed() {
                 }
                 assert!(named > 5, "{path}: {named}");
             });
+        }
+    });
+}
+
+/// The folders that were there before us, and everything above them.
+fn system_folders() -> BTreeSet<&'static str> {
+    let above = |path: &'static str| path.match_indices('/').map(move |(at, _)| &path[..at]);
+    let folders = THERE_BEFORE.iter();
+    let folders = folders.flat_map(|path| above(path).chain([*path]));
+    folders.filter(|path| !path.is_empty()).collect()
+}
+
+/// A machine on which `multi-user.target.wants` is the system's too.
+fn with_wants(name: &str) -> (Machine, PathBuf) {
+    let (machine, at) = Machine::new(name);
+    machine.make_folder(WANTS, (0, 0), 0o755);
+    symlink("../other.service", machine.at(WANTS).join("other.service")).unwrap();
+    (machine, at)
+}
+
+/// The same files, folders and links with the same modes. A socket is left out.
+fn copy(from: &Path, to: &Path) {
+    let facts = fs::symlink_metadata(from).unwrap();
+    let kind = facts.file_type();
+    if kind.is_symlink() {
+        symlink(fs::read_link(from).unwrap(), to).unwrap();
+    } else if kind.is_dir() {
+        fs::create_dir(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            copy(&entry.path(), &to.join(entry.file_name()));
+        }
+        fs::set_permissions(to, facts.permissions()).unwrap();
+    } else if kind.is_file() {
+        // With its mode.
+        fs::copy(from, to).unwrap();
+    }
+}
+
+/// Calls `one` for each of the system's folders, all at the same time.
+fn each_system_folder(one: impl Fn(&'static str, String) + Sync) {
+    std::thread::scope(|s| {
+        for path in system_folders() {
+            let one = &one;
+            s.spawn(move || one(path, path.replace('/', "-")));
+        }
+    });
+}
+
+/// An administrator may have moved `/opt` to another disk. Our programs are still behind
+/// the link, and without the record nobody would know of them.
+#[test]
+fn a_system_folder_that_is_something_else_is_refused_before_a_change() {
+    let fetched = fetched("system");
+    assert_eq!(system_folders().len(), 11);
+    let (machine, _) = with_wants("system");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    // The last one is after the end, and the one before it is the end.
+    let end = machine.step.get() - 2;
+    each_system_folder(|path, name| {
+        for (what, state) in INSTEAD.iter().flat_map(|what| {
+            let states = ["whole", "install", "uninstall", "remove", "data"];
+            states.map(|state| (*what, state))
+        }) {
+            let about = format!("{path} {what} {state}");
+            let (machine, at) = with_wants(&format!("system{name}"));
+            let before = machine.picture();
+            let installer = machine.installer(&fetched.list);
+            if state == "install" {
+                // All is in its place, and the units have started.
+                assert!(killed(&at, &fetched, "install", end), "{about}");
+            } else {
+                installer.install(&fetched.sources()).unwrap();
+            }
+            match state {
+                // Before the units are stopped.
+                "uninstall" | "remove" => assert!(killed(&at, &fetched, state, 5), "{about}"),
+                "data" => assert_eq!(installer.uninstall(false, false).unwrap().other.len(), 0),
+                _ => {}
+            }
+            assert_eq!(
+                machine.at(BEGUN).exists(),
+                !["whole", "data"].contains(&state)
+            );
+            assert_eq!(machine.has("active"), state != "data", "{about}");
+            let away = at.join("away");
+            fs::rename(machine.at(path), &away).unwrap();
+            put_instead(what, &machine.at(path), &away);
+            let commands = match state {
+                "whole" | "install" => &[false, true][..],
+                "uninstall" => &[false],
+                _ => &[true],
+            };
+            // Each says the same as often as it is asked.
+            for data in commands.iter().chain(commands) {
+                let seen = installer.uninstall(*data, true);
+                assert_eq!(seen, Err(Stop::Refused(vec![put_back(path)])), "{about}");
+                assert_eq!(machine.has("active"), state != "data", "{about}");
+            }
+            let seen = installer.install(&fetched.sources());
+            let no_folder = format!("{path} is no folder");
+            assert_eq!(seen, Err(Stop::Refused(vec![no_folder])), "{about}");
+
+            fs::remove_file(machine.at(path)).unwrap();
+            fs::rename(&away, machine.at(path)).unwrap();
+            if state == "uninstall" {
+                assert_eq!(installer.uninstall(false, false).unwrap().other.len(), 0);
+            }
+            let left = installer.uninstall(true, false);
+            assert_eq!(left, Ok(Left::default()), "{about}");
+            assert_eq!(machine.picture(), before, "{about}");
+            no_unit_runs(&machine);
+        }
+    });
+}
+
+#[test]
+fn each_system_folder_that_is_something_else_is_named() {
+    let fetched = fetched("several");
+    let (machine, at) = with_wants("several");
+    let before = machine.picture();
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    let mut folders = vec!["/etc/systemd/system", "/opt", "/usr/local"];
+    for more in [None, Some("/var/lib")] {
+        folders.extend(more);
+        for (n, path) in folders.iter().enumerate() {
+            fs::rename(machine.at(path), at.join(format!("away-{n}"))).unwrap();
+            put_instead(INSTEAD[n], &machine.at(path), &at.join(format!("away-{n}")));
+        }
+        let named = folders.iter().map(|path| put_back(path)).collect();
+        assert_eq!(installer.uninstall(true, false), Err(Stop::Refused(named)));
+        let named = folders.iter().map(|path| format!("{path} is no folder"));
+        let seen = installer.install(&fetched.sources());
+        assert_eq!(seen, Err(Stop::Refused(named.collect())));
+        for (n, path) in folders.iter().enumerate() {
+            fs::remove_file(machine.at(path)).unwrap();
+            fs::rename(at.join(format!("away-{n}")), machine.at(path)).unwrap();
+        }
+    }
+    assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+    assert_eq!(machine.picture(), before);
+}
+
+/// Only what a folder is matters to an uninstall, and only if something of ours is in it.
+#[test]
+fn a_system_folder_is_no_reason_to_refuse_without_need() {
+    let fetched = fetched("no-need");
+    // Another owner or mode.
+    for (owner, mode) in [((0, 0), 0o775), ((7, 7), 0o755), ((0, 0), 0o700)] {
+        let (machine, _) = with_wants("no-need");
+        let installer = machine.installer(&fetched.list);
+        installer.install(&fetched.sources()).unwrap();
+        for path in system_folders() {
+            machine.dress(path, owner, mode);
+        }
+        assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+    }
+    // One that is missing. Without `sums` each program and unit is named.
+    for path in [WANTS, "/usr/local/bin", "/run", "/opt"] {
+        let (machine, _) = with_wants("no-need");
+        let installer = machine.installer(&fetched.list);
+        installer.install(&fetched.sources()).unwrap();
+        fs::remove_dir_all(machine.at(path)).unwrap();
+        let left = installer.uninstall(true, false).unwrap();
+        assert_eq!(left.other.is_empty(), path != "/opt", "{path}: {left:?}");
+        no_unit_runs(&machine);
+    }
+    // Killed before anything of ours came into it.
+    for path in ["/opt", "/usr/local/bin", "/run", WANTS] {
+        let (machine, at) = with_wants("no-need");
+        assert!(killed(&at, &fetched, "install", 12));
+        let away = at.join("away");
+        fs::rename(machine.at(path), &away).unwrap();
+        put_instead("a link", &machine.at(path), &away);
+        let left = machine.installer(&fetched.list).uninstall(false, false);
+        assert_eq!(left, Ok(Left::default()), "{path}");
+        assert!(!machine.at(PLACE).exists() && machine.at(path).is_symlink());
+    }
+}
+
+/// With `--remove-data` the older record's turn comes in the same command. So its folders
+/// matter before the first change too.
+#[test]
+fn a_system_folder_of_the_kept_data_s_record_is_looked_at_first() {
+    let fetched = fetched("older-record");
+    let (machine, at) = with_wants("older-record");
+    let before = machine.picture();
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    installer.uninstall(false, false).unwrap();
+    assert!(killed(&at, &fetched, "install", 8));
+    let record = Record::parse(&fs::read(machine.at(BEGUN)).unwrap()).unwrap();
+    assert!(!record.all().any(|t| t == Thing::Path("/opt/zcage")));
+    let away = at.join("away");
+    fs::rename(machine.at("/opt"), &away).unwrap();
+    put_instead("a link", &machine.at("/opt"), &away);
+    let refused = Err(Stop::Refused(vec![put_back("/opt")]));
+    assert_eq!(installer.uninstall(true, false), refused);
+    // Without it only the killed installation is cleaned up, and that had nothing there.
+    let left = installer.uninstall(false, false).unwrap();
+    assert!(left.other.is_empty() && !left.data.is_empty(), "{left:?}");
+    assert_eq!(installer.uninstall(true, false), refused);
+    fs::remove_file(machine.at("/opt")).unwrap();
+    fs::rename(&away, machine.at("/opt")).unwrap();
+    assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+    assert_eq!(machine.picture(), before);
+}
+
+/// Then the command is stuck, names the folder and keeps the record. When the folder is
+/// back, the same command works to the end.
+#[test]
+fn a_system_folder_that_is_swapped_at_any_step_only_has_to_be_put_back() {
+    let fetched = fetched("swap-system");
+    each_system_folder(|path, name| {
+        for command in ["install", "uninstall", "remove"] {
+            let mut stuck = 0;
+            for step in 0.. {
+                let about = format!("{command} {path} {step}");
+                let (made, at) = with_wants(&format!("swap-system{name}"));
+                let before = made.picture();
+                if command != "install" {
+                    let installer = made.installer(&fetched.list);
+                    installer.install(&fetched.sources()).unwrap();
+                }
+                // A copy, so that each name and each content of ours is behind the link.
+                let strange = at.join("state/strange");
+                copy(&made.at(path), &strange);
+                let look = || {
+                    let strange = Machine {
+                        root: strange.clone(),
+                        ..Machine::open(Path::new("/nowhere"), None)
+                    };
+                    let mut picture = strange.picture();
+                    // The sockets go with their units, and a record is made by its path.
+                    picture
+                        .retain(|path, was| !path.ends_with(".begun") && !was.ends_with("socket"));
+                    picture
+                };
+                let there = look();
+                let machine = Machine {
+                    swap: Some((step, path)),
+                    ..Machine::open(&at, None)
+                };
+                let installer = machine.installer(&fetched.list);
+                let seen = match command {
+                    "install" => installer.install(&fetched.sources()),
+                    _ => installer.uninstall(command == "remove", false).map(drop),
+                };
+                let away = machine.state.join("away");
+                let swapped = away.exists();
+                if swapped {
+                    // An installation makes new files by their path.
+                    assert!(command == "install" || look() == there, "{about}");
+                    fs::remove_file(machine.at(path)).unwrap();
+                    fs::rename(away, machine.at(path)).unwrap();
+                }
+                match &seen {
+                    Err(Stop::Stuck(why)) => {
+                        assert!(why.contains(&put_back(path)), "{about}: {why}");
+                        stuck += 1;
+                    }
+                    // Nothing of ours was in it yet, or any more.
+                    seen => assert!(seen.is_ok(), "{about}: {seen:?}"),
+                }
+                let installer = made.installer(&fetched.list);
+                if command == "uninstall" {
+                    let left = installer.uninstall(false, false);
+                    assert!(left.is_ok_and(|left| left.other.is_empty()), "{about}");
+                }
+                let left = installer.uninstall(true, false);
+                assert_eq!(left, Ok(Left::default()), "{about}");
+                assert_eq!(made.picture(), before, "{about}");
+                no_unit_runs(&made);
+                if step >= machine.step.get() {
+                    break;
+                }
+            }
+            assert!(stuck > 2, "{command} {path}: {stuck}");
         }
     });
 }
