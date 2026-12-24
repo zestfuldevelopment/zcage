@@ -23,6 +23,8 @@ mod several;
 #[cfg(target_os = "linux")]
 mod statuses;
 #[cfg(target_os = "linux")]
+mod stores;
+#[cfg(target_os = "linux")]
 mod tools;
 
 #[cfg(target_os = "linux")]

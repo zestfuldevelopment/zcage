@@ -77,6 +77,7 @@ pub fn run_all() -> Outcome<bool> {
     all.tools()?;
     all.inputs()?;
     all.several()?;
+    all.stores()?;
     all.host_side()?;
     all.denied()?;
     all.changed_files()?;
@@ -431,7 +432,7 @@ impl All {
 
     fn writer_limits(&mut self) -> Outcome<String> {
         let folder = self.folder("writer")?;
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         let input = helper.ask(order)?;
         // It has had no input yet.
@@ -647,7 +648,7 @@ impl All {
     /// Sends `stream` as the input and wants it refused.
     fn stream_refused(&mut self, stream: &[u8], reason: Reason) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         let mut input = helper.ask(order)?;
         // The writer may refuse it before it has read all of it.
@@ -768,7 +769,7 @@ impl All {
 
     fn launcher_gone(&mut self, stream: &[u8]) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         let mut input = helper.ask(order)?;
         at("the input", input.write_all(stream))?;
@@ -789,7 +790,7 @@ impl All {
     /// asked all the same refuses before it makes anything.
     fn sink_away(&mut self) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let another = authorize(&store(&folder, true, LIMITS)?, &["source"])
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         self.machine.collector("stop")?;
@@ -822,7 +823,7 @@ impl All {
     /// intent: the copies are removed again, and only records are left.
     fn sink_lost_before_intent(&mut self, stream: &[u8]) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
-        let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
+        let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
         // The input is asked for, and nothing is said to the collector yet.
         let input = helper.ask(order)?;
@@ -925,7 +926,7 @@ impl All {
     fn traces(&mut self) -> Outcome<()> {
         let success = self.trace_success();
         let refused = self.traced("refused", |all, folder, look| {
-            let (order, _) = all.machine.order(&Asked::new(folder, &["/probe"]))?;
+            let (order, ..) = Machine::order(&Asked::new(folder, &["/probe"]))?;
             let helper = all.machine.helper(&[])?;
             let mut input = helper.ask(order)?;
             look();
@@ -1129,7 +1130,7 @@ impl All {
         folder: &Path,
         look: &mut dyn FnMut(),
     ) -> Outcome<(Helper, Result<(), Unsent>)> {
-        let (order, folders) = self.machine.order(&Asked::new(folder, &["/probe"]))?;
+        let (order, folders) = Machine::order(&Asked::new(folder, &["/probe"]))?;
         let names: Vec<_> = order.granted.iter().map(|g| g.input.clone()).collect();
         let helper = self.machine.helper(&[])?;
         let mut to = Sender::new(helper.ask(order)?);
