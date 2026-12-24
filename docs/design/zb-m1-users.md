@@ -179,7 +179,7 @@ A refused request keeps its connection for 100 ms, as today.
 
 ### Restarts and the clock
 
-- **The allowance is measured with the clock that nobody can set** and that goes on during sleep (`CLOCK_BOOTTIME`), as for grants. So a jump of the date changes nothing.
+- **The allowance is measured with the clock that nobody can set** and that goes on during sleep (`CLOCK_BOOTTIME`), as a task's time limit will be ([below](#a-task-ends-at-its-time-limit-on-any-disk)). So a jump of the date changes nothing.
 - The file also holds the allowances, with the boot ID and the last record that they include. After a restart of the collector it adds the records that came later. **So a crash gives nobody a new allowance.**
 - **After a restart of the machine, the time it was off doesn't count,** because only the date could tell how long that was. A limit can last longer because of that, and never shorter. The time it was on counts. After a crash, up to 10 minutes of it can be lost.
 - If the file is missing or damaged, every allowance starts empty, and the log says so. The next launch then waits a minute or a few.
@@ -270,6 +270,35 @@ The limits inside one task and those of the helper's unit have their own page. S
 - A process that the kernel can't end. The launch is then `unresolved`, as [designed](zb-m1-helper.md#settle).
 - The launch's file is damaged. [What a user can do then](zb-m1-helper.md#request-ids-list-and-stop) is still open in P5-5b.
 - The machine has no memory left to start the helper that takes the question. The time limit still ends the task.
+
+### A task ends at its time limit on any disk
+
+**Planned (ZCAG-96, SEC-AUTH-004, SEC-RES-002). Nothing of it is built.** Today one thread does everything, so a slow or hanging disk can [hold the end back](zb-m1-helper.md#time-limits). A second thread gets this one thing to do.
+
+**Before the start.** `runsc create` makes the sandbox's group. Before `runsc start`, the first thread opens that group's `cgroup.kill` and `cgroup.events`, makes a timer and starts the second thread. If any of this fails, nothing starts (`host_failure`). From then on the second thread opens nothing, asks for no memory, and writes no record and no log line. It does not report to the watchdog, which would hide a helper that hangs.
+
+**At the deadline** it writes `1` to `cgroup.kill`, and again every 5 ms until the group is empty, for 10 seconds at most, because one write can pass over a process.
+
+**If the launch ends first,** the first thread tells it so and waits until it is gone, on every path and before any group is removed. A late write can't hit another launch: the handle belongs to the group that was opened. Tried without root on Linux 7.0: after the group was removed and made again under the same name, the write through the old handle failed, and the process in the new group lived.
+
+**The clock** is `CLOCK_BOOTTIME`, which counts sleep. The deadline, the timer, every wait for the task and the recorded times use it. The last check rounds the time of day up, so the deadline is never after the expiry. After each wait before the start, the first thread looks again and starts nothing whose time is over. The timer does not wake a computer. After a sleep, the task runs until the thread gets the processor.
+
+**Its own end, or the limit.** The first thread sends gVisor the question for the end right after `runsc start`, before it records the start. Today it asks afterwards, so a slow write moves the recorded end, and a long one can lose the status. The second thread watches that connection without reading it, and looks once more just before its first write. **What had arrived by then is the task's own:** its status, ended when it arrived. Otherwise it is the time limit, ended at the write.
+
+**The records** are the first thread's, when it gets to them: the cancellation with the time of the kill, then the outcome. So here the task is ended *before* the reason is in the file, unlike today. **Published limit:** if the first thread never gets back from the disk, the watchdog ends the helper, `settle` says `unknown`, and nothing says that it was the time limit.
+
+**If the write to `cgroup.kill` fails,** the thread tries for its 10 seconds and leaves the error for the first thread. That one ends the group as today and names what stays. If it hangs too, the watchdog (about a minute), `ExecStopPost` and `RuntimeMaxSec` are behind it, as today.
+
+**A launcher that is gone, and a stop.** The same thread could wait for both. A launcher that is gone stays with the first thread: the time limit bounds what it can cost, and its reason stays written first. A stop isn't in the running helper yet. When it is, it has to work while the disk hangs, so it goes to this thread.
+
+**Tests without root.** Plain files stand for the two group files, and a socket for gVisor. What the helper does after `runsc start` becomes one function that a test can call.
+
+- The disk takes 1.5 s at each of the three syncs in turn: the kill is written within 500 ms after the deadline, and the records say the time limit and that time.
+- An answer before the deadline, with the disk still busy, keeps its status. One after the write does not.
+- A made-up clock jumps past the deadline: the kill is written at once. No test shows the real timer through a sleep.
+- Told that the launch is over, the thread writes nothing. If it can't start, nothing starts.
+
+**On GitHub.** The helper for tests gets one more change: the sync after the start takes 20 seconds, less than the watchdog. A task with 5 seconds that never ends must be gone by 7, and its record must say the time limit and that time. It only slows our own write.
 
 ## 9. The worst case
 
