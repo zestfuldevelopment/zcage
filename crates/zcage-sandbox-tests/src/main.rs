@@ -1,0 +1,33 @@
+//! `zcage-sandbox-tests PLAIN CHECKER OUT`: runs every case of
+//! `sandbox-cases.txt` and compares what ran with that list.
+//!
+//! PLAIN is a folder with a normal build of the helper, CHECKER is
+//! `zcage-audit-check`, and OUT is a new folder for the evidence.
+//!
+//! **It uses `sudo` and refuses to run anywhere but on a GitHub-hosted machine.**
+//! It runs as the ordinary user there. What runs as root is written to OUT, one
+//! command on each line.
+#![forbid(unsafe_code)]
+
+#[cfg(target_os = "linux")]
+mod cases;
+#[cfg(target_os = "linux")]
+mod machine;
+
+#[cfg(target_os = "linux")]
+fn main() -> std::process::ExitCode {
+    match cases::run_all() {
+        Ok(true) => std::process::ExitCode::SUCCESS,
+        Ok(false) => std::process::ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("the cases could not be run: {e}");
+            std::process::ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn main() {
+    eprintln!("Linux only");
+    std::process::exit(2);
+}

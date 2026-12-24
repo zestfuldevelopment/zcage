@@ -1,6 +1,6 @@
 # The cases of the sandbox tests, on each Linux CPU: a name, then what must be
-# seen. **None has run yet.** They need root, on GitHub's machines only.
-#
+# seen. Runs on a pull request are tests, not evidence. They need root, on GitHub's
+# machines only.
 # A listed case that did not run fails the job, and so does an unlisted one that
 # did. An unknown exit status, a time-out or a crash is never a pass. A `deny`
 # case passes only if the refusal has the named reason and nothing started.
@@ -19,8 +19,11 @@ run.original-unchanged      the user's folder is as before: names, content, mode
 
 # What the host sees (SEC-ISO-005, SEC-RES-001, SEC-AUD-003)
 host.limits-read-back       CPU, memory, swap and process limits are in force before the start
+host.copies-bounded         the most links with the longest targets fit the mount, and the writer keeps its memory cap
+host.streams-apart          no message of runsc is in the workload's output
 host.writer-limits          the writer is in its control group with its limits before it gets input
 host.identities             each process has the user and rights that were planned
+host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace and call filter
 host.groups-empty           no process of the launch has a supplementary group
 host.records-valid          the audit check accepts every record, in order, for each ending
 
@@ -28,7 +31,9 @@ host.records-valid          the audit check accepts every record, in order, for 
 deny.policy                 a policy without the right gives no order
 deny.expired-order          expired
 deny.over-cap               over_cap
+deny.outlasts-grant         outlasts_grant, when the time limit would end after the grant does
 deny.group0-file            the launcher cannot read a file that only group 0 may read
+deny.writer-group0          the copy writer refuses root's group, as its own and as an extra one
 deny.runsc-changed          release_changed, for one byte of runsc
 deny.companion-changed      release_changed, for one byte of a program that runsc runs
 deny.image-changed          release_changed, for one byte of the root image
@@ -39,7 +44,7 @@ deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
 
 # What fails after it began (SEC-RES-002)
-fail.after-copies           sandbox_failed, and all of it is removed
+fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
 
 # Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.
@@ -51,7 +56,7 @@ trace.refused               the same, for a refused launch
 trace.fail-after-copies     the same, for a launch that failed after the copies
 
 # Afterwards (SEC-RES-002)
-teardown.nothing-left       no mount, control group, process or file is left
+teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc
 
 # Where the unfinished helper refuses to run
 guard.not-github            not_disposable

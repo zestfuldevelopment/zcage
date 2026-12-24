@@ -20,13 +20,25 @@
 
 The choice depended on whether zcage may require root on the host. On 22 December 2026 the project owner answered **A**: at run time, through a small helper, with ZB-M1 on gVisor.
 
-The answer decides the design. **It does not approve running anything as root on any host.** A trial run needs the project owner's separate approval. No configuration is [evaluated](#what-evaluated-means), and this record verifies no requirement.
+The answer decides the design. **By itself it does not approve running anything as root on any host.** That took a [separate permission](#project-owners-permission-to-run-as-root). No configuration is [evaluated](#what-evaluated-means), and this record verifies no requirement.
 
 On the same day the owner added a condition for `runsc`: **it may run as root only if it never opens task files as root, and a trial must prove that.** If the trial cannot, the choice returns to the owner.
 
 The trial showed that `runsc` can open an original input as root. On 23 December the owner decided to **[give the sandbox copies of its inputs](#inputs-are-copies)** and kept the condition. The one trial case with copies showed no root open on either CPU. No trial run was complete, but the owner [accepted runs 3 and 4 together](0001-trial-results.md#the-owners-answer-on-the-void-cases) as enough to continue with gVisor and copies. The condition is not met until the real helper passes its own tests. It remains a [blocking gap](#blocking-gap-runtime-and-gofer-privileges) before any configuration can be evaluated.
 
 The decision covers the Linux backend for ZB-M1. It does not choose a macOS or Windows backend.
+
+### Project owner's permission to run as root
+
+On 23 December 2026 the project owner gave a standing permission to run ZB-M1's tests as root, within these limits:
+
+- Only on GitHub-hosted machines. Every other machine, a developer's own included, needs a new decision.
+- No secrets, and a token that can only read.
+- gVisor at its pinned release. Every digest is checked before root runs any of it.
+- `bpftrace` from Ubuntu's packages, with its version recorded.
+- Harmless programs and made-up files.
+
+The number of runs has no limit. Anything beyond these limits goes to the owner first. The permission covers tests only. It evaluates no configuration and meets no requirement.
 
 ## Criteria
 
@@ -119,6 +131,8 @@ The helper must build the whole runtime configuration itself. It must accept no 
 | GV18 | `runsc` runs companion binaries, the Sentry among them, from a directory that `GVISOR_SIDECAR_BINARIES_DIR` can override. Its release check compares version labels, not digests [[G27]](#sources) | Clear the environment. Verify the digest of `runsc` and of every companion binary before launch |
 | GV19 | The file server and the Sentry keep the supplementary groups of the `runsc` that started them, so host group 0 when root starts it. [Seen in the trial](0001-trial-results.md#finding-the-sandbox-keeps-roots-supplementary-group). With an original folder, the sandbox could read a file that its caller cannot, which breaks [SEC-AUTH-001](../requirements.md#sec-auth-001) | The helper empties its supplementary groups just before it starts `runsc`. Keep `--host-uds=none`, although `open` or `all` would clear the file server's. Test with a file that only group 0 can read, and confirm an empty list for every process. Untested |
 | GV20 | `runsc` adds `HOME` to the workload's environment when the spec does not set it. [Seen in the trial](0001-trial-results.md#limits-exit-status-and-downgrades) as `HOME=/` | Set `HOME` in the spec. Compare the environment that the workload sees with the allowlist |
+| GV21 | `runsc create` mounts an empty network namespace at `null-netns` in its shared root, which defaults to `--root`, and starts every later file server of that folder in it. **It leaves the mount to its caller:** `runsc delete` does not remove it [[G30]](#sources). Seen in zcage's first sandbox run | A new `--root` for each task and no `--shared-root`, so that no two tasks share the namespace. The helper unmounts it, deletes the folder and then looks for mounts of the task. Cleanup after a crash has to find these mounts too |
+| GV22 | `runsc create` can return before its processes have given up what they start with [[G23]](#sources) [[G24]](#sources) [[G25]](#sources). Seen in zcage's sandbox runs: the file server still with every capability in the task's own user namespace and no filter, and the Sentry (`gvisor_sentry`) still with four. The `exe` without any capability is the Sentry after it has started itself again | Before the start, wait for a limited time for the exact state, and refuse with `identity_differs` otherwise. File server: exactly the six capabilities that `runsc` leaves it, `NoNewPrivs` 1 and `Seccomp` 2. Sentry: no capability. Any other process beside the Sentry: none but the Sentry's first four. A listed zombie means not ready yet: Linux lists one only while other threads of it still run, and the Sentry looks like that for a moment while it starts itself again [[L2]](#sources). The Sentry filters its system calls only during the start, before the task's code runs [[G31]](#sources), so a test checks that while a task runs |
 
 ### Cloud Hypervisor
 
@@ -242,7 +256,8 @@ This is what the pinned source does when root invokes `runsc` with the flags abo
 | Helper | Root. zcage's design, not written | Launch and teardown, at least |
 | `runsc` commands: `create`, `start`, `wait`, `kill`, `delete` | The caller's, so root when the helper invokes them [[G22]](#sources). During `create` it can also open mounts for the gofer on request [[G23]](#sources) | Each command. `wait` lasts as long as the task |
 | Gofer, the file server for the sandbox | **Host root**, unless the spec defines a user namespace. Keeps `CAP_CHOWN`, `CAP_DAC_OVERRIDE`, `CAP_DAC_READ_SEARCH`, `CAP_FOWNER`, `CAP_FSETID` and `CAP_SYS_CHROOT`, inside its own mount, PID and other namespaces, a chroot and a seccomp filter [[G23]](#sources) [[G24]](#sources). With a user namespace in the spec it joins that one, and the mapping sets its host identity | Whole task |
-| Sentry, with `--directfs=false` | Host user 65534 in a new user namespace. Holds `CAP_SYS_ADMIN`, `CAP_SYS_CHROOT` and `CAP_SETPCAP` inside it while building an empty root, then drops all capabilities [[G25]](#sources) | Whole task |
+| Sentry, with `--directfs=false` | Host user 65534 in a new user namespace. Holds `CAP_SYS_ADMIN`, `CAP_SYS_CHROOT`, `CAP_SETPCAP` and, for systrap, `CAP_SYS_PTRACE` inside it while building an empty root, then drops all capabilities [[G25]](#sources). Filters its system calls during `start` [[G31]](#sources) | Whole task |
+| Stubs of systrap, which run the task's code: two or more | As the Sentry, without any capability and with a filter of their own [[G32]](#sources) | Up to the whole task |
 
 `runsc` also starts short-lived companion processes. One is the gofer's `/proc` unmounter, which starts with the gofer's identity [[G24]](#sources). The identity check has to cover every companion.
 
@@ -269,7 +284,24 @@ Started directly by the helper, `runsc` and, without a user namespace, its gofer
 2. The copy goes on a filesystem in memory that cannot swap (`noswap`: if the kernel refuses it, nothing starts. Linux has had it since 6.4, which is only a hint), made for the task, inside a folder that only root and the file server's group can enter. A user ID from the task's own range writes it, so no two tasks share a writer. That ID is never the file server's, the sandbox's or the caller's. The copies are readable by all who can enter the folder. When the writer has gone, the helper makes the whole filesystem read-only, not only one mount of it, repeating `noswap`, so nobody but root can change the copies. Root does not take ownership of them, because changing their owner would make root open task folders.
 3. The sandbox gets only the copies. The originals are never named in the spec, and neither is `/proc/<pid>/fd/<n>`.
 
-In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. **That result does not cover this ownership.** The trial's copies were owned by root, and nothing was remounted, so **the design above is untested.** The [ZB-M1 plan](../design/zb-m1-plan.md#1-how-copies-are-made) says how folders, links, special files, large inputs and inputs that change while they are copied are handled, and who deletes the copies.
+In the [trial](0001-trial-results.md#f15-giving-the-sandbox-copies), one launch per CPU with two small files showed no root open. **That result does not cover this ownership.** The trial's copies were owned by root, and nothing was remounted, so the trial did not test the design above. The [ZB-M1 plan](../design/zb-m1-plan.md#1-how-copies-are-made) says how folders, links, special files, large inputs and inputs that change while they are copied are handled, and who deletes the copies.
+
+**The first eight runs of the real helper,** on 23 December 2026, were tests of a pull request on GitHub's `ubuntu-24.04` and `ubuntu-24.04-arm` machines. They are not evidence for any requirement.
+
+| Run | Cases passed | What failed |
+| --- | --- | --- |
+| [First](https://github.com/zestfuldevelopment/zcage/actions/runs/51434999565) | 31 of 42 | `runsc` left a mount that the helper did not know about ([GV21](#gvisor)), and the helper said that nothing was left. The other 10 failures were mistakes in the tests, so this run did not answer who opens task files |
+| [Second](https://github.com/zestfuldevelopment/zcage/actions/runs/51435721590) | 39 of 42 | **Root opened the top folder of the copies' filesystem once in each traced launch.** It was the helper and not `runsc`. No trace showed `runsc` opening a task file with root's user, group or power |
+| [Third](https://github.com/zestfuldevelopment/zcage/actions/runs/51436470965) | 42 of 42 on ARM, 41 of 42 on x86-64 | **No trace showed an open with root's authority.** On x86-64 the helper was ready before the file server had locked itself in ([GV22](#gvisor)). It is a matter of timing, and the helper's log shows it on ARM as well, in launches that no case looks at |
+| [Fourth](https://github.com/zestfuldevelopment/zcage/actions/runs/51437250576) | 42 of 42 on both CPUs | Nothing. The helper waited up to 6 ms for the file server |
+| [Fifth](https://github.com/zestfuldevelopment/zcage/actions/runs/51437994056) | 43 of 43 on both CPUs | Nothing. The new case read every process while a task ran: one file server, one Sentry and three stubs, each with the rights and the filter that the source says |
+| [Sixth](https://github.com/zestfuldevelopment/zcage/actions/runs/51440512831) | 41 of 43 on ARM, 43 of 43 on x86-64 | One of the three traces on ARM could not be used: an open had no result. So this run does not say who opened the task's files in the refused launch. The likely cause is that `bpftrace` prints each CPU's lines together. The lines now carry the kernel's time and are sorted by it. An unusable trace still fails |
+| [Seventh](https://github.com/zestfuldevelopment/zcage/actions/runs/51441577704) | 43 of 43 on ARM, 42 of 43 on x86-64 | The task had exactly `PATH` and `HOME`, but in the other order. `runsc` keeps them in a Go map, whose order is random (`ResolveEnvs`). The case was wrong and now accepts both orders. All traces could be used, and none shows an open by root |
+| Eighth, three times: [1](https://github.com/zestfuldevelopment/zcage/actions/runs/51443236933/attempts/1), [2](https://github.com/zestfuldevelopment/zcage/actions/runs/51443236933/attempts/2), [3](https://github.com/zestfuldevelopment/zcage/actions/runs/51443236933/attempts/3) | 43 of 43 on both CPUs, each time | Nothing. All 18 traces could be used, and none shows an open by root. The cause of the sixth run's failure stays open |
+
+The helper's own open came from `fsmount`, which returns a handle to the new filesystem. The filesystem was still empty. We did not make an exception for it in the trace, because one exception makes the next one easier to miss. **The helper now uses the older `mount` call, which returns no handle, so that root has nothing to open.** It asks for `noswap` separately first, on a filesystem that it never mounts, to keep that reason apart from other failures.
+
+**Limit of the trace:** it sees opens of files in memory, where the tests keep the originals and the copies. It does not see access checks or reading a link. The kernel can also skip a probe at the start of an open, for example inside another probe, and nothing would show it. The two opens by root on purpose show a tracer that does not work, not a single open that it missed.
 
 **The trial must prove the condition.** Trace every open of a task file by every process, the helper included. Start before the helper first touches an input, and stop after teardown is complete. A trace that starts at `create` would miss files the helper had already opened. For each open, record the process, the resolved file and the effective authority. Where an open handle is passed on, record who first opened it and show that no privileged process reopens the file.
 
@@ -359,6 +391,9 @@ Source code was read at gVisor `release-20261222.0`, Cloud Hypervisor `v55.0`, F
 | G27 | [`runsc/gvisorbinaries/gvisorbinaries.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/gvisorbinaries/gvisorbinaries.go), `DirForExecutable` and `VerifyMatchingRelease` |
 | G28 | [`runsc/cmd/sandboxsetup/gofer_mount.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/sandboxsetup/gofer_mount.go), `SetupMounts` |
 | G29 | `runsc/boot/loader.go`, [`waitContainer`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go#L2250), [`WaitExit`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go#L2475) and [`noRootContainer`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go#L414) |
+| G30 | [`runsc/container/null_netns.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/container/null_netns.go), `pinNullNetNS`, and [`runsc/specutils/namespace.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/specutils/namespace.go), `UnmountNullNetNS`, which says that the caller must unmount it |
+| G31 | [`runsc/boot/loader.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/boot/loader.go), `run` and `installSeccompFilters`, [`runsc/cmd/sentry/sentrycmd/boot.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/runsc/cmd/sentry/sentrycmd/boot.go), `PreSeccompCallback`, and gVisor's own test of a running sandbox, [`pkg/test/sandboxposture/expected.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/test/sandboxposture/expected.go), `Expected` |
+| G32 | [`pkg/sentry/platform/systrap/subprocess_linux.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/platform/systrap/subprocess_linux.go), `forkStub`, and [`systrap_unsafe.go`](https://github.com/gvisor/gvisor/blob/release-20261222.0/pkg/sentry/platform/systrap/systrap_unsafe.go), `clone` |
 | C1 | Cloud Hypervisor [README](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/README.md), [seccomp](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/seccomp.md), [Landlock](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/landlock.md) |
 | C2 | [Seccomp](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/seccomp.md) |
 | C3 | [Landlock](https://github.com/cloud-hypervisor/cloud-hypervisor/blob/v55.0/docs/landlock.md) |
@@ -373,6 +408,7 @@ Source code was read at gVisor `release-20261222.0`, Cloud Hypervisor `v55.0`, F
 | F3 | [Kernel support policy](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/docs/kernel-policy.md) |
 | F4 | [README, tested platforms](https://github.com/firecracker-microvm/firecracker/blob/v1.19.0/README.md#tested-platforms) |
 | L1 | libkrun [security model](https://github.com/libkrun/libkrun/blob/v2.0.0/docs/security-model.md) |
+| L2 | Linux 7.0: [`kernel/cgroup/cgroup.c`](https://github.com/torvalds/linux/blob/v7.0/kernel/cgroup/cgroup.c#L5113), `css_task_iter_advance`, and [`__cgroup_kill`](https://github.com/torvalds/linux/blob/v7.0/kernel/cgroup/cgroup.c#L4197), which skips a task that a kill already waits for. [`fs/exec.c`](https://github.com/torvalds/linux/blob/v7.0/fs/exec.c#L909), `de_thread`, and [`kernel/signal.c`](https://github.com/torvalds/linux/blob/v7.0/kernel/signal.c#L1351), `zap_other_threads`, which leaves such a kill on the first thread |
 | R1 | runner-images [issue 14062](https://github.com/actions/runner-images/issues/14062), contributor comment of 20 August 2026, and [issue 14549](https://github.com/actions/runner-images/issues/14549), whose reports disagree across dates |
 | R2 | [GitHub-hosted runners, administrative privileges](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#administrative-privileges) |
 | R3 | runner-images [issue 15441](https://github.com/actions/runner-images/issues/15441), open, and [issue 15497](https://github.com/actions/runner-images/issues/15497), closed as not planned |

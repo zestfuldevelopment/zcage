@@ -389,6 +389,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-launcher"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "zcage-authorize",
+ "zcage-policy",
+ "zcage-protocol",
+]
+
+[[package]]
 name = "zcage-policy"
 version = "0.0.0"
 dependencies = [
@@ -424,6 +434,19 @@ dependencies = [
  "serde",
  "serde_json",
  "zcage-policy",
+]
+
+[[package]]
+name = "zcage-sandbox-tests"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "zcage-authorize",
+ "zcage-helper",
+ "zcage-launcher",
+ "zcage-policy",
+ "zcage-protocol",
 ]
 
 [[package]]

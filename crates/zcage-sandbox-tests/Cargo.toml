@@ -1,0 +1,35 @@
+[package]
+name = "zcage-sandbox-tests"
+version = "0.0.0"
+description = "Runs the listed sandbox cases on a GitHub-hosted machine. Never shipped."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# The program starts the helper as root and chooses its own policy. A release
+# build with this does not compile, because of `zcage-authorize`.
+[features]
+test-only = [
+    "dep:rustix",
+    "dep:serde_json",
+    "dep:zcage-authorize",
+    "dep:zcage-helper",
+    "dep:zcage-launcher",
+    "dep:zcage-policy",
+    "dep:zcage-protocol",
+    "zcage-authorize/fixtures",
+]
+
+[[bin]]
+name = "zcage-sandbox-tests"
+required-features = ["test-only"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zcage-authorize = { path = "../zcage-authorize", optional = true }
+zcage-helper = { path = "../zcage-helper", optional = true }
+zcage-launcher = { path = "../zcage-launcher", optional = true }
+zcage-policy = { path = "../zcage-policy", optional = true }
+zcage-protocol = { path = "../zcage-protocol", optional = true }
+rustix = { version = "1.1", features = ["fs"], optional = true }
+serde_json = { version = "1", optional = true }

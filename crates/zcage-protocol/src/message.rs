@@ -226,6 +226,8 @@ reasons! {
     LauncherGone = 16 "launcher_gone",
     /// Any other failure of the host.
     HostFailure = 17 "host_failure",
+    /// The task could still run when its grant expires.
+    OutlastsGrant = 18 "outlasts_grant",
 }
 
 /// Why no message was read.
