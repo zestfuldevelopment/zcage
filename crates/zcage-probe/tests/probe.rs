@@ -51,6 +51,21 @@ fn it_reads_a_tree() {
 }
 
 #[test]
+fn it_follows_a_link_to_open_a_file() {
+    let at = folder("open");
+    fs::write(at.join("a"), "text").unwrap();
+    symlink("a", at.join("l")).unwrap();
+    symlink("/nowhere", at.join("n")).unwrap();
+    let steps = ["l", "n"].map(|name| format!("open={}", at.join(name).display()));
+    let at = at.display();
+    let none = "refused: No such file or directory (os error 2)";
+    assert_eq!(
+        said(&steps),
+        format!("open: {at}/l ok text\nopen: {at}/n {none}\n")
+    );
+}
+
+#[test]
 fn it_sees_when_a_change_succeeds() {
     let at = folder("change");
     fs::write(at.join("a"), "text").unwrap();
