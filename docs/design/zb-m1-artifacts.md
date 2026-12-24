@@ -296,6 +296,7 @@ What isn't there can't be started. This is from reading, so the first run with f
 - **[`entries.rs`](../../crates/zcage-install/src/entries.rs) is our own part:** each path of the tables above with its kind, owner and mode, and whether an ordinary uninstall keeps it. It holds data only, like the [list of files](#3-the-list-of-files), and will be compiled into the installer.
 - **gVisor's files and the image's come from the list of files.** Each is an entry of its own. So an installation and a launch can't differ.
 - **[`packaging/admin-install.toml`](../../packaging/admin-install.toml) is written from both,** for people and for other programs. It says what an installation adds to a machine, with each download's address and SHA-256, and nothing else. The installer doesn't read it.
+- **`entries.rs` and `admin-install.toml` are proof files:** every change needs the proof owner's approval (SEC-GOV-004).
 
 **Tests compare in both directions,** each with something that was written separately: the file with what the program prints, the files of others with the list of files, the units with `packaging/units` and the sockets, links, programs and folders that these name, our programs with what we build, and every path, owner and mode with the table above. Another test will compare the list with a machine before and after ([helper's design](zb-m1-helper.md#the-installer)).
 

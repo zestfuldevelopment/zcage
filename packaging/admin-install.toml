@@ -1,6 +1,8 @@
 # Everything that an installation of zcage adds to a machine, and nothing else.
 # There is no installation yet.
 #
+# A proof file: every change needs the proof owner's approval (SEC-GOV-004).
+#
 # Written by `cargo run -p zcage-install -- list`. Do not change it by hand: a test
 # compares it with the lists that it is written from.
 

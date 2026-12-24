@@ -1,3 +1,5 @@
+//! **A proof file:** every change needs the proof owner's approval (SEC-GOV-004).
+//!
 //! Everything that an installation puts on a machine, except the files from others.
 //!
 //! It has data only. The rules are in `lib.rs`. gVisor's files and those of the image
