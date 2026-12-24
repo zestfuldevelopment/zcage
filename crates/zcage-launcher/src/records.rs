@@ -24,6 +24,7 @@ use zcage_policy::{Holder, Reason, Right, RightSet};
 use zcage_protocol::message::audit::{
     self, Answer, Connection, Correlation, Decision, Denial, Event, Refused, Said, Verdict, Why,
 };
+use zcage_protocol::message::needs::Found;
 use zcage_protocol::message::{self, Label, Rights, Unread};
 use zcage_protocol::time::{Until, left};
 
@@ -53,6 +54,8 @@ pub enum Stopped {
     Input,
     /// The helper refused the order.
     Order,
+    /// The machine lacks something, or something could not be checked.
+    NotReady(Found),
     /// A record that had to be kept was not.
     Audit,
 }
@@ -116,8 +119,15 @@ impl Records {
     }
 
     /// Records the end of a launch that its order did not get past. `input` names
-    /// the input that it was about, and `None` the last one decided.
-    pub fn stopped(&mut self, what: Stopped, input: Option<&str>) -> Result<(), NotRecorded> {
+    /// the input that it was about, and `None` the last one decided. `detail` is
+    /// the reason that the helper gave, if it was the helper. For [`Stopped::NotReady`] it
+    /// is the first thing that fails, and the record names all of them.
+    pub fn stopped(
+        &mut self,
+        what: Stopped,
+        input: Option<&str>,
+        detail: Option<message::Reason>,
+    ) -> Result<(), NotRecorded> {
         let (request, profile) = self.request.clone().ok_or(NotRecorded::Unfit("no order"))?;
         let of = |name: &str| self.decided.iter().find(|(n, _)| n == name);
         let found = input.map_or_else(|| self.decided.last(), of);
@@ -129,11 +139,19 @@ impl Records {
             Stopped::Order => Refused::OrderRefused {
                 after: after.event_id,
             },
+            Stopped::NotReady(found) => Refused::PrerequisiteUnmet {
+                unmet: found.unmet(),
+                after: Some(after.event_id),
+            },
             Stopped::Audit => Refused::AuditUnavailable {
                 after: Some(after.event_id),
             },
         };
-        self.refusal(request, reason, Some(profile), Some(&after))?;
+        let detail = match what {
+            Stopped::NotReady(found) => found.failed().next().map(|(_, why)| why),
+            _ => detail,
+        };
+        self.refusal(request, reason, Some(profile), Some(&after), detail)?;
         self.send()
     }
 
@@ -149,7 +167,7 @@ impl Records {
                     let unmet = vec!["linux".to_owned()];
                     let profile = Some(label(profile)?);
                     let reason = Refused::PlatformUnsupported { unmet };
-                    self.refusal(request, reason, profile, None)?;
+                    self.refusal(request, reason, profile, None, None)?;
                     self.send()
                 }
                 _ => Err(NotRecorded::Unfit("no request ID")),
@@ -162,7 +180,7 @@ impl Records {
             .flatten();
         self.decisions(request, refusal.decisions(), uncommitted)?;
         if let Some((reason, after)) = self.why_refused(refusal)? {
-            self.refusal(request, reason, Some(profile), after.as_ref())?;
+            self.refusal(request, reason, Some(profile), after.as_ref(), None)?;
         }
         self.send()
     }
@@ -172,7 +190,7 @@ impl Records {
     pub fn unsupported(&mut self, profile: &str, unmet: Vec<String>) -> Result<(), NotRecorded> {
         let request = random().map_err(NotRecorded::NotKept)?;
         let reason = Refused::ProfileUnsupported { unmet };
-        self.refusal(request, reason, Some(label(profile)?), None)?;
+        self.refusal(request, reason, Some(label(profile)?), None, None)?;
         self.send()
     }
 
@@ -285,8 +303,10 @@ impl Records {
         reason: Refused,
         profile: Option<Label>,
         after: Option<&After>,
+        detail: Option<message::Reason>,
     ) -> Result<(), NotRecorded> {
         let refusal = audit::Refusal {
+            detail,
             request_id,
             reason,
             profile,

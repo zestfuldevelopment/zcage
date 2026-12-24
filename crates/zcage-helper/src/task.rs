@@ -195,7 +195,9 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
         // has to be cleared right after `Settled`, as `settle` does, or it stays
         // for good.
         let mut log = Vec::new();
-        let ended = audit.end(result.unwrap_or(Outcome::NotStarted), gone, &mut log);
+        // With why, if it did not start.
+        let outcome = result.unwrap_or_else(|why| Outcome::NotStarted(Some(why)));
+        let ended = audit.end(outcome, gone, &mut log);
         for line in log {
             note("the records", line);
         }
@@ -225,7 +227,7 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
 /// What the launcher is told about a launch that was recorded.
 fn reply_for(outcome: Outcome, left: Left) -> Reply {
     let ending = match outcome {
-        Outcome::NotStarted => return Reply::Refused(Reason::HostFailure, left),
+        Outcome::NotStarted(_) => return Reply::Refused(Reason::HostFailure, left),
         Outcome::Exited { code, .. } => Ending::Exited(code),
         Outcome::Signalled { signal, .. } => Ending::Signalled(signal),
         Outcome::TimeLimit { .. } => Ending::TimeLimit,
@@ -238,7 +240,7 @@ fn reply_for(outcome: Outcome, left: Left) -> Reply {
 /// The same launch, if its sandbox may still be there.
 fn unresolved(outcome: Outcome) -> Outcome {
     let (started, cancellation) = match outcome {
-        Outcome::NotStarted => return outcome,
+        Outcome::NotStarted(_) => return outcome,
         Outcome::Exited { started, .. }
         | Outcome::Signalled { started, .. }
         | Outcome::Unknown { started, .. } => (started, None),
@@ -1116,7 +1118,7 @@ mod tests {
         };
         assert_eq!(cancellation, Some(1));
         let refused = Reply::Refused(Reason::HostFailure, Left::NOTHING);
-        let not_started = unresolved(Outcome::NotStarted);
+        let not_started = unresolved(Outcome::NotStarted(None));
         assert_eq!(reply_for(not_started, Left::NOTHING), refused);
     }
 }

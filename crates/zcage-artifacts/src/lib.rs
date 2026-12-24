@@ -1,6 +1,6 @@
 //! The reviewed list of what zcage runs and did not build itself (SEC-GOV-005).
 //!
-//! [`list`] holds the data and nothing else. **A list that contradicts itself does
+//! [`list`] and `image.rs` hold the data and nothing else. **A list that contradicts itself does
 //! not compile.** It is compiled into every program that uses it, so nobody can
 //! change it on a machine.
 #![forbid(unsafe_code)]
@@ -8,9 +8,11 @@
 mod contradictions;
 #[doc(hidden)]
 pub mod example;
+mod image;
 pub mod list;
 
 pub use list::LIST;
+use std::collections::BTreeSet;
 
 const _: () = LIST.check();
 
@@ -45,6 +47,22 @@ pub enum State {
     },
 }
 
+/// One file: its path below the artifact's folder, its SHA-256, and its path in the
+/// archive. The archive has a plain file there, never a link.
+pub type File = (&'static str, &'static str, &'static str);
+
+/// One download, and what is taken out of it. Everything else in it is left there.
+#[derive(Clone, Copy, Debug)]
+pub struct Archive {
+    pub name: &'static str,
+    /// For people. **Versions of packages are never compared:** they have parts that
+    /// [`List::minimum`] would read wrongly.
+    pub version: &'static str,
+    pub from: &'static str,
+    pub sha256: &'static str,
+    pub files: &'static [File],
+}
+
 /// One version of something, for one CPU.
 #[derive(Clone, Copy, Debug)]
 pub struct Artifact {
@@ -53,10 +71,26 @@ pub struct Artifact {
     pub cpu: Cpu,
     pub publisher: &'static str,
     pub state: State,
-    /// The address of the download and its SHA-256.
-    pub archive: (&'static str, &'static str),
+    pub archives: &'static [Archive],
+    /// Folders that are there and empty.
+    pub folders: &'static [&'static str],
+}
+
+impl Artifact {
     /// The path of each file below the artifact's folder, and its SHA-256.
-    pub files: &'static [(&'static str, &'static str)],
+    pub fn files(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let all = self.archives.iter().flat_map(|a| a.files);
+        all.map(|&(path, digest, _)| (path, digest))
+    }
+
+    /// Each folder below the artifact's own, by its path.
+    pub fn all_folders(&self) -> BTreeSet<&'static str> {
+        let above = |path: &'static str| path.match_indices('/').map(move |(at, _)| &path[..at]);
+        let of_files = self.files().flat_map(|(path, _)| above(path));
+        let empty = self.folders.iter();
+        let empty = empty.flat_map(|&path| above(path).chain([path]));
+        of_files.chain(empty).collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,8 +123,11 @@ impl List {
     /// not the accepted one: this gives the refusal its name and allows nothing.
     pub fn other(&self, name: &str, cpu: Cpu, digest: &str) -> Other {
         let mut worst = Other::Unlisted;
+        // A script is the same file for both CPUs. In a wrong place it is no other CPU's.
+        let accepted = self.accepted(name, cpu);
+        let ours = accepted.is_some_and(|a| a.files().any(|f| f.1 == digest));
         for a in self.artifacts {
-            if !a.files.iter().any(|f| f.1 == digest) {
+            if !a.files().any(|f| f.1 == digest) {
                 continue;
             }
             // What was withdrawn anywhere is withdrawn, also under another name.
@@ -102,7 +139,7 @@ impl List {
             }
             if self.too_old(a) {
                 worst = Other::TooOld;
-            } else if a.cpu != cpu && worst == Other::Unlisted {
+            } else if a.cpu != cpu && !ours && worst == Other::Unlisted {
                 worst = Other::WrongCpu;
             }
         }
@@ -219,26 +256,30 @@ impl List {
         if i == self.publishers.len() {
             return Some("a publisher that is not on the list");
         }
-        if !begins(a.archive.0, self.publishers[i].from) {
-            return Some("an archive from another place than its publisher's");
-        }
-        if !is_digest(a.archive.1) {
-            return Some("an archive without a SHA-256");
-        }
-        if a.files.is_empty() {
+        if a.archives.is_empty() {
             return Some("an artifact without files");
         }
+        let from = self.publishers[i].from;
         i = 0;
-        while i < a.files.len() {
-            if !stays_below(a.files[i].0) {
+        while i < a.archives.len() {
+            if let Some(wrong) = wrong_archive(a, i, from) {
+                return Some(wrong);
+            }
+            i += 1;
+        }
+        i = 0;
+        while i < a.folders.len() {
+            if !stays_below(a.folders[i]) {
                 return Some("a path that leaves the artifact's folder");
             }
-            if !is_digest(a.files[i].1) {
-                return Some("a file without a SHA-256");
+            if is_taken(a, a.folders[i], (a.archives.len(), 0)) {
+                return Some("a path is there twice");
             }
-            let mut j = i + 1;
-            while j < a.files.len() {
-                if same(a.files[i].0, a.files[j].0) {
+            let mut j = 0;
+            while j < i {
+                if lies_at_or_below(a.folders[i], a.folders[j])
+                    || lies_at_or_below(a.folders[j], a.folders[i])
+                {
                     return Some("a path is there twice");
                 }
                 j += 1;
@@ -253,21 +294,21 @@ impl List {
             }
             i += 1;
         }
-        if self.accepts(a) && self.has_withdrawn(a.files) {
+        if self.accepts(a) && self.has_withdrawn(a) {
             return Some("an accepted file that was withdrawn");
         }
         None
     }
 
-    const fn has_withdrawn(&self, files: &[(&str, &str)]) -> bool {
+    const fn has_withdrawn(&self, a: &Artifact) -> bool {
         let mut i = 0;
         while i < self.artifacts.len() {
             let gone = &self.artifacts[i];
             let mut j = 0;
-            while matches!(gone.state, State::Withdrawn { .. }) && j < gone.files.len() {
+            while matches!(gone.state, State::Withdrawn { .. }) && j < gone.archives.len() {
                 let mut k = 0;
-                while k < files.len() {
-                    if same(gone.files[j].1, files[k].1) {
+                while k < gone.archives[j].files.len() {
+                    if has_digest(a, gone.archives[j].files[k].1) {
                         return true;
                     }
                     k += 1;
@@ -278,6 +319,100 @@ impl List {
         }
         false
     }
+}
+
+const fn has_digest(a: &Artifact, digest: &str) -> bool {
+    let mut i = 0;
+    while i < a.archives.len() {
+        let files = a.archives[i].files;
+        let mut j = 0;
+        while j < files.len() {
+            if same(files[j].1, digest) {
+                return true;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+const fn wrong_archive(a: &Artifact, at: usize, publisher: &str) -> Option<&'static str> {
+    let archive = &a.archives[at];
+    if !begins(archive.from, publisher) {
+        return Some("an archive from another place than its publisher's");
+    }
+    if !is_digest(archive.sha256) {
+        return Some("an archive without a SHA-256");
+    }
+    // The download gets this name.
+    if !stays_below(archive.name) || has_slash(archive.name) {
+        return Some("an archive whose name is no file name");
+    }
+    let mut i = 0;
+    while i < at {
+        if same(a.archives[i].name, archive.name) {
+            return Some("an archive is there twice");
+        }
+        i += 1;
+    }
+    if archive.files.is_empty() {
+        return Some("an artifact without files");
+    }
+    i = 0;
+    while i < archive.files.len() {
+        let (path, digest, inside) = archive.files[i];
+        if !stays_below(path) {
+            return Some("a path that leaves the artifact's folder");
+        }
+        if !stays_below(inside) {
+            return Some("a path that leaves the archive");
+        }
+        if !is_digest(digest) {
+            return Some("a file without a SHA-256");
+        }
+        if is_taken(a, path, (at, i)) {
+            return Some("a path is there twice");
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Whether a file before this place has `path`, lies below it, or would have to be a
+/// folder for it.
+const fn is_taken(a: &Artifact, path: &str, before: (usize, usize)) -> bool {
+    let mut i = 0;
+    while i < a.archives.len() && i <= before.0 {
+        let files = a.archives[i].files;
+        let mut j = 0;
+        while j < files.len() && (i < before.0 || j < before.1) {
+            if lies_at_or_below(files[j].0, path) || lies_at_or_below(path, files[j].0) {
+                return true;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    false
+}
+
+const fn lies_at_or_below(path: &str, folder: &str) -> bool {
+    let (bytes, length) = (path.as_bytes(), folder.len());
+    let fits = bytes.len() == length || (bytes.len() > length && bytes[length] == b'/');
+    fits && begins(path, folder)
+}
+
+const fn has_slash(text: &str) -> bool {
+    let text = text.as_bytes();
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] == b'/' {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 const fn same(a: &str, b: &str) -> bool {

@@ -128,6 +128,7 @@ impl<'a, D: Disk> Audit<'a, D> {
             decisions: decisions(self.order),
             // What runs gets the real arguments. The collector never does.
             command: Redacted::of(&self.order.command),
+            limits: self.order.limits,
         };
         let at = now().map_err(NotSaid::File)?;
         self.collector

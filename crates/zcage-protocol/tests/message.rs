@@ -421,3 +421,62 @@ fn a_damaged_list_of_conditions_is_refused() {
         }
     }
 }
+
+/// SEC-PLAT-002: a record has one word for each thing that is missing, so no two may
+/// share one, and each has to be a word that a record takes.
+#[test]
+fn everything_that_is_missing_has_a_word_of_its_own() {
+    let mut words = Vec::new();
+    for &condition in Condition::ALL {
+        for &why in condition.reasons() {
+            words.push(condition.lacks(why));
+        }
+        words.push(format!("{}_not_checked", condition.name()));
+    }
+    for (i, word) in words.iter().enumerate() {
+        assert!(!words[..i].contains(word), "{word} is there twice");
+        assert!(word.len() <= 64 && word.starts_with(|c: char| c.is_ascii_lowercase()));
+        let fits = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        assert!(word.chars().all(fits), "{word}");
+    }
+    for (condition, why, word) in [
+        (
+            Condition::TestedSystem,
+            Reason::NotEvaluated,
+            "not_evaluated",
+        ),
+        (
+            Condition::Gvisor,
+            Reason::ReleaseChanged,
+            "gvisor_release_changed",
+        ),
+        (Condition::Gvisor, Reason::BackendMissing, "backend_missing"),
+        (
+            Condition::CpuController,
+            Reason::ControlGroups,
+            "cpu_controller",
+        ),
+        (Condition::Noswap, Reason::Noswap, "noswap"),
+        (
+            Condition::Slot,
+            Reason::TooManyLaunches,
+            "too_many_launches",
+        ),
+        (Condition::Slot, Reason::NoMemoryLeft, "no_memory_left"),
+        (Condition::Slot, Reason::Busy, "busy"),
+    ] {
+        assert_eq!(condition.lacks(why), word);
+    }
+
+    // What fails comes first, and what nobody looked at is there too.
+    let found = all_hold()
+        .with(Condition::Gvisor, State::NotChecked)
+        .with(
+            Condition::PidsController,
+            State::Fails(Reason::ControlGroups),
+        )
+        .with(Condition::TestedSystem, State::Fails(Reason::NotEvaluated));
+    let words = ["not_evaluated", "pids_controller", "gvisor_not_checked"];
+    assert_eq!(found.unmet(), words);
+    assert_eq!(all_hold().unmet(), Vec::<String>::new());
+}

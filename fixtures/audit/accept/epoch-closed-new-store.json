@@ -1,0 +1,25 @@
+{
+  "schema_version": "zcage.audit/v1",
+  "event_id": "00000000-0000-4000-8000-000000000052",
+  "event_type": "producer.epoch_closed",
+  "phase": "standalone",
+  "producer": {
+    "id": "collector-fixture",
+    "role": "collector",
+    "epoch": "00000000-0000-4000-8000-000000000905",
+    "sequence": 2
+  },
+  "event_time": "2026-01-01T00:00:52.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:52.750Z",
+    "log_position": 52
+  },
+  "body": {
+    "reason": {
+      "status": "present",
+      "value": "new_store",
+      "source": "host_observed"
+    }
+  }
+}

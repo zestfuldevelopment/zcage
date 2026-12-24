@@ -7,7 +7,7 @@
 
 use rustix::fs::{Mode, OFlags};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
@@ -22,34 +22,51 @@ pub fn check<'a>(
     owner: u32,
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<(), Reason> {
-    check_and_name(folder, owner, files, |_| Reason::ReleaseChanged)
+    check_and_name(folder, owner, files, |_| Reason::ReleaseChanged)?;
+    Ok(())
 }
 
 /// The same for the one version of `name` that `list` accepts on this CPU. If a file
 /// is another one that the list knows, the refusal says which kind.
 pub fn check_artifact(folder: &Path, owner: u32, list: &List, name: &str) -> Result<(), Reason> {
-    let accepted = list
-        .accepted(name, Cpu::HERE)
-        .ok_or(Reason::ReleaseMissing)?;
-    check_and_name(
-        folder,
-        owner,
-        accepted.files.iter().copied(),
-        |digest| match list.other(name, Cpu::HERE, digest) {
-            Other::Withdrawn => Reason::ReleaseWithdrawn,
-            Other::TooOld => Reason::ReleaseTooOld,
-            Other::WrongCpu => Reason::ReleaseWrongCpu,
-            Other::Unlisted => Reason::ReleaseChanged,
-        },
-    )
+    check_artifact_for(Cpu::HERE, folder, owner, list, name)
 }
 
+/// The same for `cpu`. Whoever builds an image needs it for both.
+pub fn check_artifact_for(
+    cpu: Cpu,
+    folder: &Path,
+    owner: u32,
+    list: &List,
+    name: &str,
+) -> Result<(), Reason> {
+    let accepted = list.accepted(name, cpu).ok_or(Reason::ReleaseMissing)?;
+    let named = |digest: &str| match list.other(name, cpu, digest) {
+        Other::Withdrawn => Reason::ReleaseWithdrawn,
+        Other::TooOld => Reason::ReleaseTooOld,
+        Other::WrongCpu => Reason::ReleaseWrongCpu,
+        Other::Unlisted => Reason::ReleaseChanged,
+    };
+    let found = check_and_name(folder, owner, accepted.files(), named)?;
+    // Each folder has to be there, also an empty one, and there is no other.
+    let wanted = accepted.all_folders();
+    let wanted: BTreeSet<PathBuf> = wanted.into_iter().map(|path| folder.join(path)).collect();
+    if !wanted.is_subset(&found) {
+        return Err(Reason::ReleaseMissing);
+    }
+    (wanted == found)
+        .then_some(())
+        .ok_or(Reason::ReleaseChanged)
+}
+
+/// Returns every folder below `folder`.
 fn check_and_name<'a>(
     folder: &Path,
     owner: u32,
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
     named: impl Fn(&str) -> Reason,
-) -> Result<(), Reason> {
+) -> Result<BTreeSet<PathBuf>, Reason> {
+    let mut found = BTreeSet::new();
     let mut wanted: BTreeMap<PathBuf, &str> = files
         .into_iter()
         .map(|(path, digest)| (folder.join(path), digest))
@@ -64,6 +81,7 @@ fn check_and_name<'a>(
         for entry in fs::read_dir(&folder).map_err(missing)? {
             let path = entry.map_err(missing)?.path();
             if fs::symlink_metadata(&path).map_err(missing)?.is_dir() {
+                found.insert(path.clone());
                 folders.push(path);
                 continue;
             }
@@ -85,7 +103,7 @@ fn check_and_name<'a>(
     }
     wanted
         .is_empty()
-        .then_some(())
+        .then_some(found)
         .ok_or(Reason::ReleaseMissing)
 }
 

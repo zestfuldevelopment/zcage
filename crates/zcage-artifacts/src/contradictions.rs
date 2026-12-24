@@ -84,7 +84,7 @@
 //!
 //! ```compile_fail,E0080
 //! use zcage_artifacts::{example::*, *};
-//! const WRONG: List = List { artifacts: &[Artifact { archive: ("https://example.com/thing", A), ..ARM64 }, Artifact { archive: ("https://example.com/thing", A), ..X86_64 }], ..SOUND };
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { from: "https://example.com/thing", ..OLD }], ..GONE }], ..SOUND };
 //! const _: () = WRONG.check();
 //! ```
 //!
@@ -92,7 +92,7 @@
 //!
 //! ```compile_fail,E0080
 //! use zcage_artifacts::{example::*, *};
-//! const WRONG: List = List { artifacts: &[Artifact { archive: ("https://example.org/thing", "abc"), ..ARM64 }, Artifact { archive: ("https://example.org/thing", "abc"), ..X86_64 }], ..SOUND };
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { sha256: "abc", ..OLD }], ..GONE }], ..SOUND };
 //! const _: () = WRONG.check();
 //! ```
 //!
@@ -100,7 +100,7 @@
 //!
 //! ```compile_fail,E0080
 //! use zcage_artifacts::{example::*, *};
-//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { files: &[], ..GONE }], ..SOUND };
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { files: &[], ..OLD }], ..GONE }], ..SOUND };
 //! const _: () = WRONG.check();
 //! ```
 //!
@@ -108,7 +108,7 @@
 //!
 //! ```compile_fail,E0080
 //! use zcage_artifacts::{example::*, *};
-//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { files: &[("../run", C)], ..GONE }], ..SOUND };
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { files: &[("../run", C, "run")], ..OLD }], ..GONE }], ..SOUND };
 //! const _: () = WRONG.check();
 //! ```
 //!
@@ -116,7 +116,7 @@
 //!
 //! ```compile_fail,E0080
 //! use zcage_artifacts::{example::*, *};
-//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { files: &[("run", "abc")], ..GONE }], ..SOUND };
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { files: &[("run", "abc", "run")], ..OLD }], ..GONE }], ..SOUND };
 //! const _: () = WRONG.check();
 //! ```
 //!
@@ -124,7 +124,7 @@
 //!
 //! ```compile_fail,E0080
 //! use zcage_artifacts::{example::*, *};
-//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { files: &[("run", C), ("run", C)], ..GONE }], ..SOUND };
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { files: &[("run", C, "run"), ("run", C, "run")], ..OLD }], ..GONE }], ..SOUND };
 //! const _: () = WRONG.check();
 //! ```
 //!
@@ -140,6 +140,30 @@
 //!
 //! ```compile_fail,E0080
 //! use zcage_artifacts::{example::*, *};
-//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { files: &[("run", B)], ..GONE }], ..SOUND };
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { files: &[("run", B, "run")], ..OLD }], ..GONE }], ..SOUND };
+//! const _: () = WRONG.check();
+//! ```
+//!
+//! A path that leaves the archive:
+//!
+//! ```compile_fail,E0080
+//! use zcage_artifacts::{example::*, *};
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { files: &[("run", C, "../run")], ..OLD }], ..GONE }], ..SOUND };
+//! const _: () = WRONG.check();
+//! ```
+//!
+//! An archive whose name is no file name:
+//!
+//! ```compile_fail,E0080
+//! use zcage_artifacts::{example::*, *};
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[Archive { name: "a/thing", ..OLD }], ..GONE }], ..SOUND };
+//! const _: () = WRONG.check();
+//! ```
+//!
+//! An archive is there twice:
+//!
+//! ```compile_fail,E0080
+//! use zcage_artifacts::{example::*, *};
+//! const WRONG: List = List { artifacts: &[ARM64, X86_64, Artifact { archives: &[OLD, Archive { files: &[("more", C, "run")], ..OLD }], ..GONE }], ..SOUND };
 //! const _: () = WRONG.check();
 //! ```

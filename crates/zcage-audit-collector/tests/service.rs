@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Error, Report, Store, check};
 use zcage_protocol::message::audit::{
@@ -20,6 +21,8 @@ use zcage_protocol::message::{
     Command, Holder, Label, Rights, VERSION, read_greeting, write_greeting,
 };
 
+#[path = "service/evidence.rs"]
+mod evidence;
 #[path = "service/reads.rs"]
 mod reads;
 
@@ -38,7 +41,13 @@ impl Folder {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir(&path).unwrap();
         Store::init(&path.join("s")).unwrap();
+        Files::init(&path.join("ev")).unwrap();
+        Keys::init(&path.join("keys")).unwrap();
         Folder(path)
+    }
+
+    fn evidence(&self) -> Evidence {
+        Evidence::at(&self.0.join("ev"), &self.0.join("keys"))
     }
 
     fn store(&self) -> PathBuf {
@@ -94,7 +103,14 @@ fn try_start(folder: &Folder, limits: Limits) -> Result<Collector, Error> {
     let next = user.clone();
     let user_of: UserOf = Box::new(move |_| Ok(next.load(Ordering::SeqCst)));
     let host = Label::new("host-fixture").unwrap();
-    let running = start(&folder.store(), sockets, host, user_of, limits)?;
+    let running = start(
+        &folder.store(),
+        folder.evidence(),
+        sockets,
+        host,
+        user_of,
+        limits,
+    )?;
     Ok(Collector {
         running,
         helper,
@@ -273,7 +289,15 @@ fn a_peer_whose_user_cannot_be_known_is_not_answered() {
     let (sockets, helper, _) = sockets(&folder);
     let user_of: UserOf = Box::new(|_| Err(std::io::Error::other("no credentials")));
     let host = Label::new("host-fixture").unwrap();
-    let running = start(&folder.store(), sockets, host, user_of, patient()).unwrap();
+    let running = start(
+        &folder.store(),
+        folder.evidence(),
+        sockets,
+        host,
+        user_of,
+        patient(),
+    )
+    .unwrap();
     let mut peer = connect(&helper);
     assert!(tell(&mut peer, &said(1, 1, Event::SessionStarted)).is_err());
     running.stop().unwrap();
@@ -557,7 +581,14 @@ fn a_second_collector_does_not_start() {
     let (sockets, _, _) = sockets(&elsewhere);
     let user_of: UserOf = Box::new(|_| Ok(ROOT));
     let host = Label::new("host-fixture").unwrap();
-    let second = start(&folder.store(), sockets, host, user_of, patient());
+    let second = start(
+        &folder.store(),
+        folder.evidence(),
+        sockets,
+        host,
+        user_of,
+        patient(),
+    );
     assert!(matches!(second, Err(Error::InUse)));
     first.stop();
 }
@@ -674,9 +705,21 @@ fn intent_to_run(
         profile: Label::new("explorer").unwrap(),
         decisions: decisions.to_vec(),
         command: Redacted::of(&Command::new(command).unwrap()),
+        limits: LIMITS,
     };
     tell(helper, &said(u128::from(n) << 32, n, event)).unwrap()
 }
+
+/// What an intent of these tests may use. No test here looks at it.
+const LIMITS: zcage_protocol::message::Limits = zcage_protocol::message::Limits {
+    cpu_thousandths: 1_000,
+    memory_bytes: 1 << 28,
+    processes: 64,
+    scratch_bytes: 1 << 26,
+    wall_ms: 60_000,
+    input_bytes: 1 << 20,
+    input_entries: 100,
+};
 
 /// A connection of the helper's that the collector has answered.
 fn started_helper(collector: &Collector) -> UnixStream {
@@ -702,11 +745,14 @@ fn a_credential_on_a_command_line_is_in_no_file_of_the_store() {
     collector.stop();
 
     let mut held = Vec::new();
-    for entry in fs::read_dir(folder.store()).unwrap() {
-        held.extend(fs::read(entry.unwrap().path()).unwrap());
+    for folder in [folder.store(), folder.0.join("ev")] {
+        for entry in fs::read_dir(folder).unwrap() {
+            held.extend(fs::read(entry.unwrap().path()).unwrap());
+        }
     }
     let has = |text: &str| held.windows(text.len()).any(|w| w == text.as_bytes());
-    assert!(has("kept-argument"));
+    // Neither is in the clear anywhere, the kept one because it is encrypted.
+    assert!(!has("kept-argument"));
     assert!(!has(&token));
 }
 

@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:zcage:schema:audit:evidence:v1",
+  "title": "zcage audit evidence",
+  "description": "The command of a launch. It is not a record: it is stored encrypted, and body.command of the launch's intent refers to it. All of it is protected. The checker also decodes each argument and path, as for a record.",
+  "type": "object",
+  "required": ["schema_version", "executable", "arguments"],
+  "properties": {
+    "schema_version": { "const": "zcage.audit/v1" },
+    "executable": {
+      "$ref": "urn:zcage:schema:audit:event:v1#/$defs/host_fact",
+      "properties": {
+        "value": { "$ref": "urn:zcage:schema:audit:event:v1#/$defs/native_string" },
+        "reason": { "enum": ["capture_policy", "redacted"] }
+      }
+    },
+    "arguments": {
+      "$ref": "urn:zcage:schema:audit:event:v1#/$defs/host_fact",
+      "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/arguments" } }
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "$comment": "The program and its arguments are written in one convention.",
+      "if": {
+        "required": ["arguments"],
+        "properties": {
+          "arguments": {
+            "required": ["value"],
+            "properties": { "value": { "required": ["convention"], "properties": { "convention": { "const": "posix" } } } }
+          }
+        }
+      },
+      "then": { "properties": { "executable": { "properties": { "value": { "properties": { "convention": { "const": "posix" } } } } } } },
+      "else": { "properties": { "executable": { "properties": { "value": { "properties": { "convention": { "const": "windows" } } } } } } }
+    }
+  ],
+  "$defs": {
+    "posix_argument": {
+      "description": "As posix_string, or withheld in place so position and count survive.",
+      "type": "object",
+      "required": ["encoding"],
+      "properties": {
+        "encoding": { "enum": ["utf8", "base64", "withheld"] },
+        "data": { "type": "string" },
+        "withheld_reason": { "enum": ["suspected_credential", "declared_sensitive", "capture_policy", "exceeds_limit"] }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "required": ["encoding"], "properties": { "encoding": { "const": "utf8" } } },
+          "then": { "properties": { "data": { "pattern": "^[^\\u0000]*$" } } },
+          "else": {
+            "properties": {
+              "data": {
+                "type": "string",
+                "minLength": 4,
+                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+              }
+            }
+          }
+        }
+      ],
+      "if": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } },
+      "then": { "required": ["withheld_reason"], "properties": { "data": false } },
+      "else": { "required": ["data"], "properties": { "withheld_reason": false } }
+    },
+    "windows_argument": {
+      "description": "As windows_string, or withheld in place so position and count survive.",
+      "type": "object",
+      "required": ["encoding"],
+      "properties": {
+        "encoding": { "enum": ["utf8", "utf16le_base64", "withheld"] },
+        "data": { "type": "string" },
+        "withheld_reason": { "enum": ["suspected_credential", "declared_sensitive", "capture_policy", "exceeds_limit"] }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": { "required": ["encoding"], "properties": { "encoding": { "const": "utf8" } } },
+          "then": { "properties": { "data": { "pattern": "^[^\\u0000]*$" } } },
+          "else": {
+            "properties": {
+              "data": {
+                "type": "string",
+                "minLength": 4,
+                "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+              }
+            }
+          }
+        }
+      ],
+      "if": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } },
+      "then": { "required": ["withheld_reason"], "properties": { "data": false } },
+      "else": { "required": ["data"], "properties": { "withheld_reason": false } }
+    },
+    "arguments": {
+      "description": "posix: the argument vector is authoritative and includes argument zero. windows: the command line is authoritative and the vector is derived from it.",
+      "type": "object",
+      "required": ["convention"],
+      "properties": { "convention": { "enum": ["posix", "windows"] } },
+      "if": { "required": ["convention"], "properties": { "convention": { "const": "posix" } } },
+      "then": {
+        "required": ["vector"],
+        "properties": {
+          "convention": true,
+          "vector": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/posix_argument" } }
+        },
+        "additionalProperties": false
+      },
+      "else": {
+        "required": ["command_line", "derived_vector"],
+        "properties": {
+          "convention": true,
+          "command_line": {
+            "description": "Segments that concatenate to the exact string. A withheld segment stands for the text it replaces.",
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/windows_argument" }
+          },
+          "derived_vector": {
+            "type": "object",
+            "required": ["method", "vector"],
+            "properties": {
+              "method": {
+                "description": "launcher_quoting: the launcher held this vector and built the command line from it. The others name the parser applied to the command line.",
+                "enum": ["launcher_quoting", "command_line_to_argv_w", "microsoft_c_runtime"]
+              },
+              "vector": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/windows_argument" } }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "command_line": {
+              "contains": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "derived_vector": {
+              "properties": {
+                "vector": {
+                  "contains": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } }
+                }
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "derived_vector": {
+              "properties": {
+                "vector": {
+                  "not": {
+                    "contains": { "required": ["encoding"], "properties": { "encoding": { "const": "withheld" } } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

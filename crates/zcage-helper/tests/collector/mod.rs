@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Report, Store, check};
 use zcage_helper::launch_file::{Folder, LaunchFile};
@@ -38,6 +39,8 @@ impl Ground {
         fs::create_dir(&path).unwrap();
         fs::create_dir(path.join("launches")).unwrap();
         Store::init(&path.join("s")).unwrap();
+        Files::init(&path.join("ev")).unwrap();
+        Keys::init(&path.join("keys")).unwrap();
         Ground(path)
     }
 
@@ -79,7 +82,9 @@ impl Ground {
             Ok(if root { 0 } else { USER })
         });
         let host = Label::new("host-fixture").unwrap();
-        start(&self.0.join("s"), sockets, host, user_of, Limits::default()).unwrap()
+        let evidence = Evidence::at(&self.0.join("ev"), &self.0.join("keys"));
+        let store = self.0.join("s");
+        start(&store, evidence, sockets, host, user_of, Limits::default()).unwrap()
     }
 
     /// The launcher's record of the grant that the intent names.

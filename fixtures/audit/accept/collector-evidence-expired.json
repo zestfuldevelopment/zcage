@@ -1,0 +1,38 @@
+{
+  "schema_version": "zcage.audit/v1",
+  "event_id": "00000000-0000-4000-8000-000000000048",
+  "event_type": "evidence.expired",
+  "phase": "standalone",
+  "producer": {
+    "id": "collector-fixture",
+    "role": "collector",
+    "epoch": "00000000-0000-4000-8000-000000000904",
+    "sequence": 48
+  },
+  "event_time": "2026-01-01T00:00:48.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:48.750Z",
+    "log_position": 48
+  },
+  "body": {
+    "evidence": {
+      "status": "present",
+      "value": {
+        "store": "store-fixture",
+        "object": "evidence-command"
+      },
+      "source": "host_observed"
+    },
+    "referring_event_id": {
+      "status": "present",
+      "value": "00000000-0000-4000-8000-000000000005",
+      "source": "host_observed"
+    },
+    "retention_days": {
+      "status": "present",
+      "value": 30,
+      "source": "host_observed"
+    }
+  }
+}

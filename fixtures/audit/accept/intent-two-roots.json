@@ -1,30 +1,5 @@
 {
   "body": {
-    "arguments": {
-      "source": "host_observed",
-      "status": "present",
-      "value": {
-        "convention": "posix",
-        "vector": [
-          {
-            "data": "/probe",
-            "encoding": "utf8"
-          },
-          {
-            "data": "read=/in",
-            "encoding": "utf8"
-          },
-          {
-            "data": "two words",
-            "encoding": "utf8"
-          },
-          {
-            "data": "",
-            "encoding": "utf8"
-          }
-        ]
-      }
-    },
     "authorization_event_ids": {
       "source": "host_observed",
       "status": "present",
@@ -33,15 +8,15 @@
         "00000000-0000-0000-0000-000000000106"
       ]
     },
-    "executable": {
+    "command": {
       "source": "host_observed",
       "status": "present",
       "value": {
-        "convention": "posix",
-        "string": {
-          "data": "/probe",
-          "encoding": "utf8"
-        }
+        "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "object": "0000000000000000000000000000e71d",
+        "omissions": [],
+        "size_bytes": 412,
+        "store": "0000000000000000000000000000900d"
       }
     },
     "guest_visibility": {
@@ -53,6 +28,23 @@
       "source": "host_observed",
       "status": "present",
       "value": "explorer"
+    },
+    "root_image": {
+      "status": "absent",
+      "reason": "not_observed"
+    },
+    "limits": {
+      "status": "present",
+      "value": {
+        "cpu_thousandths": 500,
+        "memory_bytes": 536870912,
+        "processes": 32,
+        "scratch_bytes": 1048576,
+        "wall_ms": 20000,
+        "input_bytes": 1048576,
+        "input_entries": 100
+      },
+      "source": "host_observed"
     },
     "working_directory": {
       "source": "host_observed",
@@ -87,7 +79,7 @@
     "sequence": 3
   },
   "request_id": "00000000-0000-0000-0000-000000000100",
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "where": {
     "backend": {
       "source": "host_observed",

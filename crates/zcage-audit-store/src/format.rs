@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 
 /// The schema version of every record in a store of this format.
-pub const RECORD_SCHEMA: &str = "zcage.audit/v1alpha1";
+pub const RECORD_SCHEMA: &str = "zcage.audit/v1";
 /// The longest record that a store takes, in bytes.
 pub const MAX_RECORD: usize = 1 << 20;
 /// The largest log position, sequence number and segment number: the audit

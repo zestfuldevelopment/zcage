@@ -1,5 +1,5 @@
 {
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "event_id": "00000000-0000-4000-8000-000000000005",
   "event_type": "launch.intent",
   "phase": "intent",
@@ -128,39 +128,35 @@
       "value": "readonly",
       "source": "host_observed"
     },
-    "executable": {
+    "root_image": {
       "status": "present",
       "value": {
-        "convention": "posix",
-        "string": {
-          "encoding": "utf8",
-          "data": "/usr/bin/rg"
-        }
+        "name": "image-fixture",
+        "version": "1.0.0"
       },
       "source": "host_observed"
     },
-    "arguments": {
+    "limits": {
       "status": "present",
       "value": {
-        "convention": "posix",
-        "vector": [
-          {
-            "encoding": "utf8",
-            "data": "rg"
-          },
-          {
-            "encoding": "utf8",
-            "data": "parse_config"
-          },
-          {
-            "encoding": "utf8",
-            "data": "two words"
-          },
-          {
-            "encoding": "utf8",
-            "data": ""
-          }
-        ]
+        "cpu_thousandths": 1000,
+        "memory_bytes": 268435456,
+        "processes": 64,
+        "scratch_bytes": 67108864,
+        "wall_ms": 60000,
+        "input_bytes": 1048576,
+        "input_entries": 1000
+      },
+      "source": "host_observed"
+    },
+    "command": {
+      "status": "present",
+      "value": {
+        "store": "store-fixture",
+        "object": "evidence-command",
+        "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "size_bytes": 412,
+        "omissions": []
       },
       "source": "host_observed"
     },

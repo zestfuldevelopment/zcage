@@ -1,0 +1,334 @@
+# How much one user can cause
+
+**Design for [SEC-RES-004](../requirements.md#sec-res-004) and the stop of [SEC-RES-002](../requirements.md#sec-res-002) · P10 of the [ZB-M1 plan](zb-m1-plan.md#order-after-the-first-slice) · Approved by the squad lead, 24 December 2026**
+
+Nothing here is built. The code follows after ZCAG-80, because both change the collector. **The limits aren't switched on for users before there is a command for a new store** ([below](#10-what-a-user-sees)). A **member** is a user in the group `zcage`.
+
+## In short
+
+- **Each member has an equal part** of the audit store, the places for launches and the memory. Nobody can take another member's part, and neither can all others together. [A group that changes](#when-the-group-changes) is the exception.
+- **Within the part, an allowance refills all the time.** So a program that runs wild is slowed down after some minutes. It needs 6 days or more to fill the part, however many members there are.
+- **A launch gets room for its end before it starts.** So its last records always have a place, also when the disk is full.
+- **A stop needs no room, no collector and no place of a launch.** It comes in on a socket that only this member can use.
+- **What changes nothing is counted** once the allowance is used up, and not recorded one by one.
+- **No limit looks at the date.** Setting the clock never ends one early.
+
+## For the project owner
+
+Users would notice these four.
+
+| Choice | Proposed | What it means | Other choices |
+| --- | --- | --- | --- |
+| Size of the audit store | 4 GiB for all members together | About 93,000 launches. **When a member's part is full, that member can start nothing until an administrator begins a new store** | A larger store. It takes longer to open and needs more memory: 4 GiB take up to 25 seconds and 1.5 GB, and more with the evidence |
+| Launches in a day | About 2,900 for each member, with up to 4 members. With 8 it is about 1,400. After that, one or two a minute | Ordinary use doesn't reach it. An agent that starts a command every few seconds all day does | Half or twice as many |
+| Launches at the same time | 16 for each member and 64 in all. With more than 4 members it is 64 divided by the members | With 8 members each has 8, also when the others do nothing | Let one member use what others leave free. Then others may wait up to 10 minutes for a place |
+| Memory for all launches | Half of the machine's | With 16 GiB and one member, about 12 launches of 512 MiB. With 4 members, 3 each | Another share, in the settings |
+
+## 1. What a member can do today
+
+Read in the code and, where it says so, measured on one ARM64 computer with an NVMe disk.
+
+| What | Today | Consequence |
+| --- | --- | --- |
+| Records from the launcher's socket | No limit and no pause. A record of a refusal can have 15.4 KB | **About 120 GB a day** at the 90 records a second that this disk syncs (measured). The 6 GB that our pages named hold only for refused questions |
+| The collector's one writer | Whoever asks next gets it, in no fixed order. One record takes 11 ms (measured, median) | One member who never pauses can use most of the 90 a second. The others' launches can then wait past their 10 seconds and fail (read in the code, not tried) |
+| The helper's socket | One queue for all, 64 connections | **Under a flood from one program, another connection waited 8 to 12 seconds and was then closed without an answer** (measured with systemd 255) |
+| Places | 16 for each member, 64 in all | Four members can take all. **A member with 16 launches could not even stop one,** because a question needs a place too |
+| The launch's file | Made before the collector is asked. The helper's start of a session names no user | A refused order leaves a file for good and two records that belong to nobody |
+| `check` and `list` | No limit | They cost processor time, no disk |
+
+## 2. The parts
+
+**Part = total ÷ number of members,** and never less than one launch. The members are those of the group's own list, as for [who may ask](zb-m1-helper.md). For the parts, the helper and the collector read it again once a minute at most.
+
+| Total | Normal value | Most for one member | Where |
+| --- | --- | --- | --- |
+| Audit store | 4 GiB, of which 64 MiB are the collector's own | The part | Collector |
+| Launches at the same time | 64 | 16 | Helper |
+| Memory for launches | Half of the machine's | The part | Helper |
+| Connections to the collector | 64 | 16 | Collector |
+
+- **Why equal parts and not first come, first served?** With shares that are kept free, "nobody can stop another's launches" is a sum that can be checked. The cost is that places stay empty.
+- **With one member there is nothing to share,** and that member has everything but the 16 launches. That is the usual case.
+- **When the parts don't add up,** because there are more than 64 members or little memory, each still gets one launch at a time, if there is room. Then others can be in the way. `check` says so. [Where this begins](#6-places-and-memory) is a number.
+- **The settings** are `audit_bytes`, `launches` and `memory_bytes` in `/etc/zcage/limits.json`, which only root can write. If it can't be read or understood, nothing new starts, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). A stop still works.
+
+### When the group changes
+
+**Something new needs room in the member's part and in the total.** Both are checked, so the total is never passed. But records are never taken out of a store, so a change of the group can leave less than the parts promise.
+
+| Change | What happens |
+| --- | --- |
+| Somebody joins | The parts get smaller. Whoever is over the new part keeps what they have and gets nothing new. **If one member had filled the store alone, the new one can start nothing** |
+| Somebody is removed | Their records stay and still take room. The parts of the others are worked out from what is left. Their running launches go on to their end, 10 minutes at most, and keep their places until then |
+
+**Published limit:** in the store, "nobody can stop another's launches" holds for a group that stays the same. After a change, the way out is [a new store](#10-what-a-user-sees). `check` tells the new member that the store is full and that it isn't their doing, without a name. Places and memory are free again as soon as launches end.
+
+## 3. The store: what is charged
+
+**Each record is charged to a member with its length, and at least 4 KiB.** So a limit in bytes is also one on the number of records: 4 GiB hold a million at most. That matters because the collector keeps something of each in memory.
+
+| 4 GiB as | Time to open | Memory at its peak |
+| --- | --- | --- |
+| 1 million records of 4 KiB (measured, the store alone) | 24 s | 0.7 GB |
+| 1 million of the smallest, each a session of its own (worked out from 400,000: 2.4 s and 0.6 GB) | 6 s | 1.5 GB |
+
+The files were in memory for this. A disk adds the time to read them. **This is for the records alone, as before ZCAG-80.** Since then the collector also reads every file of evidence before it takes connections, and keeps the reference of each intent in memory. That hasn't been measured with 93,000 launches. The check of the evidence is to move off the start, so that nobody waits for it.
+
+**An ordinary launch is charged with 44 KiB:** eight records (32 KiB), its evidence, the later record that the evidence expired, and its file in the helper's folder, with 4 KiB each. A long command line costs more. So the store's limit covers everything that a launch leaves on the disk.
+
+| Who writes | Who is charged |
+| --- | --- |
+| The launcher | Its user, whom the kernel names |
+| The helper, for a launch | The launch's user. The helper names them when it asks for room, before it makes a file |
+| The collector, for a question | The asker |
+| The collector's own session, and the counts | The collector's own 64 MiB |
+
+**A session's end is paid with its start.** So a member whose allowance runs out in the middle still ends the session properly.
+
+Nothing is given back when evidence expires. That keeps the sum simple and on the safe side.
+
+### Room for the end of a launch
+
+**The helper asks for room before it makes the launch's file.** This is a new message, `Room`, with the user and the session. The collector sets aside **108 KiB** and answers, or says that there is none. Then nothing was made and nothing is left over. 96 KiB are for the records and 12 KiB for the launch's file, its evidence and the later record that this expired.
+
+- **96 KiB are more than a launch can write.** Each kind of record is written once at most. With the longest names and 64 rules each, a start, an intent, the workload's start, the time limit, a lost launcher, a stop, an unresolved and a final outcome, and the end come to 87 KB.
+- **Evidence over 4 KiB** is charged with the intent, by its real size. If there is no room for it, the intent is refused with `OverLimit`. **The collector checks that before it writes the evidence,** at the same place as the grants. So `OverLimit` always means that nothing was written, and the sequence number stays free. Nothing starts.
+- What was not used is free again when the session ends.
+- **Once the collector has the intent, it refuses no record of that launch because of a limit.** After a restart it finds the open intents in the store and sets their room aside again. A launch that had room and no intent yet has to ask again.
+- The 96 KiB are also the **audit quota of one task**, which SEC-RES-004 wants. No task can reach it in ZB-M1, because a task causes no records itself. A test does it with a made-up producer, and the launch ends with `audit_quota`.
+- **The start of the session is recorded right after the file is made,** and no longer after the copies. So each file belongs to a record that somebody paid for.
+
+### Room that is really there
+
+A number in the program is no space on a disk that somebody else fills. So the space is taken in advance:
+
+- **A segment of the store is allocated whole, 64 MiB, when it is made.** Its visible length doesn't change, so the format stays as it is (tried on ext4). Other records go into a segment only while the room set aside still fits behind them. It is 6 MiB at most, for 64 launches.
+- **The launch's file gets 256 KiB when it is made,** and gives them back when it is cut down. All words of a launch are written there first. So the last word is on the disk even if the collector is away.
+- **The next segment is always there already,** allocated and empty, under the name `new-file`, which the format has for a file being made. This is needed because nothing is ever added to a segment with a broken end. So after a crash in the middle of a write, the room in it is lost, and the ends go into the next one.
+- If a next one can't be allocated, no room is given: launches and questions are refused. What ends a launch goes on in the segment that is there, or in the one that is ready.
+- If a second segment breaks while the disk is full, the ends wait in the launch files.
+- **When a segment is left, the space behind its end is given back.** Cutting it to the length that it has does that and changes no byte (tried on ext4: 64 MiB became 3). At the start, the collector does it again for older segments.
+- **Published limit:** some filesystems can't allocate in advance. zcage works there without this promise, and `check` says so.
+
+## 4. The allowance
+
+A member's allowance is what they may use now. It fills up steadily and never above its size. The size is also what comes back in 24 hours.
+
+| Allowance | Size | Pays for | Why |
+| --- | --- | --- | --- |
+| Launches | An eighth of the part, 128 MiB at most | Everything that belongs to a launch, also refused ones | 128 MiB are about 2,900 ordinary launches. **A part is never full before 6 days, and 4 GiB of one member not before 28.** So there is time to see it coming |
+| Questions | A 64th of the part, 8 MiB at most | A refused `result`, and each `read` of evidence, allowed or not | 8 MiB are 2,048 records. It is apart from the other, so a script that asks for a wrong ID in a loop doesn't cost launches |
+
+**Over the limit things get slow and don't stop.** With 128 MiB there is room for the next launch about 70 seconds after the allowance ran out, and then for two a minute. With 8 members it is two and a half minutes, and then one a minute. A question gets a record every 42 seconds.
+
+| Request | Gets a record | Over the limit |
+| --- | --- | --- |
+| A launch: decisions, refusal, session | Yes | Refused at its start with `over_limit`, before the policy is asked, and counted |
+| `result` for one's own ID | No, as today | Still answered |
+| `result` for another's or an unused ID | Yes | `OverLimit` for both, and counted. So the two still can't be told apart |
+| `read` of protected evidence | Yes, before the answer | Refused, and counted. **Nothing is shown without a record** |
+| `check` and `list` | No, as today | Not limited by the allowance |
+| **First stop of a launch** | Yes, in the launch's own room | **Works** |
+| Stop again | No. It changes nothing | Works, and says the same |
+| Stop of an unknown or another's ID | Counted | `unknown`, the same bytes for both |
+
+A refused request keeps its connection for 100 ms, as today.
+
+**The helper's `check`** mounts a filesystem and reads gVisor and the image. It takes one of the member's places for launches, and only one runs at a time for each member.
+
+### The count
+
+- The collector counts for each member and kind of request, in the file `/var/lib/zcage/usage/usage`. It is replaced as a whole at most every 10 seconds, and when the collector stops.
+- **A crash loses the counts of 10 seconds at most.** With 16 connections that wait 100 ms each, that is up to 1,600 requests for one member. So a count always means "at least".
+- **Once a day, a count that isn't zero becomes a record,** `requests.counted`: the member, the kinds, the numbers and the time that it covers. It is a new type, so the version of the audit format stays. It costs each member 4 KiB a day at most, from the collector's own 64 MiB. If these are ever used up, the count stays in the file alone.
+- The helper tells the collector its counts of unknown stops once a minute. If the collector is away, these are lost. The stops themselves don't wait for it.
+
+### Restarts and the clock
+
+- **The allowance is measured with the clock that nobody can set** and that goes on during sleep (`CLOCK_BOOTTIME`), as for grants. So a jump of the date changes nothing.
+- The file also holds the allowances, with the boot ID and the last record that they include. After a restart of the collector it adds the records that came later. **So a crash gives nobody a new allowance.**
+- **After a restart of the machine, the time it was off doesn't count,** because only the date could tell how long that was. A limit can last longer because of that, and never shorter.
+- If the file is missing or damaged, every allowance starts empty, and the log says so. The next launch then waits a minute or a few.
+- The part of the store is worked out from the records themselves at each start. For the records that name no user, the file has the member. If it is lost, they count as the collector's own.
+
+## 5. The writer takes turns
+
+One record at a time is written and synced, for everybody. So the order decides who waits.
+
+1. What ends a launch comes first.
+2. Then each member in turn, one record or question each, no matter how often somebody asks.
+
+**So a member waits for one record of each other member at most,** and for the ends of launches, of which there can be 64. An intent takes three syncs, for its evidence, the folder and the record, and everything else one. On the measured disk, with 8 members, that is about a second. The helper waits up to 10 seconds. A disk that needs more than 100 ms for each sync could reach that with 64 launches ending at once. Their records then wait in the launch files, and nothing is lost.
+
+## 6. Places and memory
+
+**All helpers count together.** Each launch holds a [slot](zb-m1-helper.md#user-ids), a link that names its user and request. Its target also gets the memory that is set aside. A helper takes a lock, adds up the slots, and makes its own only if the member's part and the total allow it. The kernel frees the lock if the helper dies, and a slot goes only when nothing of its launch is left. **So a launch that can't be ended goes on counting for its own user.**
+
+| Memory for one launch | |
+| --- | --- |
+| The task's limit | 512 MiB in the example, 1 GiB at most |
+| The copies of its inputs | Up to 64 MiB, and two pages for each entry |
+| [gVisor and the image, read into memory](zb-m1-artifacts.md) | 25 MB |
+| The helper and its writer | **32 MiB, an estimate.** To be measured in the first run in the unit |
+
+**The largest launch needs 1.2 GiB. The parts add up if each holds one,** and then nobody gets more than their part. That takes 2.5 GiB of the machine's memory for each member, so 20 GiB for 8. With less, a member's only launch may be larger than their part, if there is room. **Published limit:** on such a machine, others with large launches can be in the way.
+
+**Built and not used yet:** [`places.rs`](../../crates/zcage-helper/src/places.rs) has the parts, the sums and the slots. The settings and the machine's memory aren't read yet.
+
+**Questions need memory too.** A helper that refused at once used about 2 MB (measured). One that answers reads one launch's file at a time, twice, with 1 MiB at most. It is counted with 8 MiB.
+
+| Questions at once | Connections | Memory at most |
+| --- | --- | --- |
+| One member | 8 | 64 MiB |
+| 8 members | 64 | 512 MiB |
+| 64 members, all of them at once | 512 | 4 GiB |
+
+**This is set aside from the total before the parts are worked out,** with 64 MiB for each member, but never more than a quarter of the total. With more members than that covers, launches could still take memory that questions need, and `check` says so. A question lasts 10 seconds at most: 5 for the greeting and 5 for the answer.
+
+The limits inside one task and those of the helper's unit have their own page. So has the processor. **Published limit:** a member with 16 busy tasks makes the machine slower for everybody. Each task may use one processor, for 10 minutes at most.
+
+## 7. One socket for each member
+
+**Each member has `/run/zcage/helper/<number>.sock`, with their user number. It is theirs, mode 0600.** Today there is one socket for all.
+
+| Tried here with systemd 255, as an ordinary user | Answer during a flood |
+| --- | --- |
+| The same socket | After 8 to 12 seconds, closed without a word |
+| A second socket | After 6 to 33 ms |
+
+- **Why not a limit for each user on the one socket?** systemd has that for local sockets only since version 256, and Ubuntu 24.04 has 255. It also doesn't help with the queue, which all would still share.
+- **It takes the place of the access list for this socket.** A new member gets in without a new login, because the socket is theirs. The collector's socket keeps its list. It has one queue too, but the collector takes connections itself and refuses at once.
+- One template, `zcage-helper@.socket`, starts the same service as today, and the user is still in the name of each launch's unit. The step that makes today's list starts one socket for each member. It has to run again after a change of the group, as the list does.
+- **Who asks is always the kernel's word** and never the name of the socket. If the two differ, the helper refuses. So the name only decides which queue somebody waits in.
+- **A removed member's socket stays until that step runs again.** The helper refuses them all the same, because it reads the group at each connection.
+- **24 connections for each: 16 for launches and 8 that only questions can use.** So a member with 16 launches can still stop them.
+- At most 10 starts a second for each (`PollLimitBurst=20` in 2 seconds). Without that, a flood would keep the machine busy with starting units.
+- **The log:** systemd writes some lines for each start. The unit gets `LogLevelMax=notice`, and what a caller can repeat at will gets no line of its own. Otherwise a member could push other programs' lines out of the journal.
+
+## 8. A stop always works
+
+| What could be in the way | Why it isn't |
+| --- | --- |
+| The allowance or the part is used up | A stop asks for neither |
+| The store is full, or the collector is away | The helper answers from the launch's file. The mark of a stop is in `/run`, which is in memory |
+| The disk is full | The same. **The task is ended first and the record is written afterwards.** The launch's file has its space already |
+| All places are taken, by oneself or by others | 8 connections for questions, on one's own socket |
+| Another member floods zcage | Their own socket has its own queue |
+| The machine was restarted | Then no task runs any more. The boot service writes the ends down |
+| The collector was restarted | It finds the open launches in the store |
+| The clock was changed | No step looks at the date |
+| `limits.json` can't be read | Only a launch reads it |
+
+**What still can fail:**
+
+- The member's own program floods the member's own socket. Ending that program helps, or an administrator who stops the launch's unit.
+- A process that the kernel can't end. The launch is then `unresolved`, as [designed](zb-m1-helper.md#settle).
+- The launch's file is damaged. [What a user can do then](zb-m1-helper.md#request-ids-list-and-stop) is still open in P5-5b.
+- The machine has no memory left to start the helper that takes the question. The time limit still ends the task.
+
+## 9. The worst case
+
+With the normal values. The numbers are upper limits and not what to expect.
+
+| | One member, alone in the group | One of 8 members | All 8 together |
+| --- | --- | --- | --- |
+| Records on the first day | 272 MiB | 142 MiB | 1.1 GiB |
+| Each day after that | 136 MiB | 71 MiB | 0.55 GiB |
+| Most in the store | 4 GiB, after 28 days or more | 504 MiB, after 6 days or more | 4 GiB, after 6 days or more |
+| Besides that, for a time | 132 MiB | 130 MiB | 144 MiB |
+| Launches at the same time | 16 | 8 | 64 |
+| Memory | Half of the machine's | A sixteenth | Half |
+
+"Besides that" is the rest of the segment in use, the one that is ready, and 256 KiB for each open launch.
+
+The table is for a group that stays the same.
+
+**What stays possible:**
+
+| When | Others | The member |
+| --- | --- | --- |
+| One member uses up everything they can | Launch, ask and stop as before. A record waits for one more record | Stops and lists launches, asks for their own results. Running tasks go on to their end. Reading evidence has to wait, because it needs a record |
+| All members do | Nobody is left | The same. All ends are recorded |
+| Other programs fill the disk | No new launch, for anybody. **zcage can't prevent that.** An administrator can give `/var/lib/zcage` a disk of its own | Stops work, and ends are recorded |
+
+## 10. What a user sees
+
+| Reason | Text | When it ends |
+| --- | --- | --- |
+| `over_limit` | How many seconds until there is room for one launch | By itself, in a minute or a few |
+| `store_part_full` | That an administrator has to begin a new store. It says how much is used and what the part is | Not by itself |
+| `too_many_launches` | How many are running and how many may | When one ends |
+| `no_memory_left` | What the launch needs and what is free of the part | When one ends |
+| `busy` | Try again. The launcher does that itself for up to 10 seconds | Soon |
+
+- `check` shows the member's part and what is used of it, and warns from three quarters of the store on. The collector writes that to the log too, once a day, for the administrator.
+- **None of these says anything about another member,** as long as the parts add up. If they don't, `busy` shows that others are using zcage.
+
+**A new store.** A full part ends only with one. There is no command for it yet, and ZCAG-84 is the ticket for it. It has to wait until no launch is open, stop the sockets, move the store and the evidence away together, make new ones and start again. Afterwards `result` and `read` don't find earlier launches, and an administrator can check the old store as a copy. The helper's small files stay, so a request ID is still used only once.
+
+## 11. Every number
+
+| Number | Reason | Cost |
+| --- | --- | --- |
+| Store 4 GiB | The most that opens in about 25 s and fits into 1.5 GB of memory | A launch right after boot waits that long |
+| At least 4 KiB a record | Limits number and bytes with one sum. It is also a block on the disk | Small records count for up to eight times their size |
+| 64 MiB for the collector | 16,000 records: with 8 members and one count a day, over 5 years | 1.6% of the store |
+| Allowance: an eighth of the part, 128 MiB at most | 2,900 launches in a day, and a week or more to a full part | A heavy day is slowed down, sooner with many members |
+| Questions: a 64th, 8 MiB at most | More refused questions than a person or a sound script asks | The same for `read` |
+| 96 KiB for a launch's records | 87 KB is the largest possible | 6 MiB with 64 launches, given back |
+| 64 MiB ready as the next segment | A broken end must not cost the last records | 64 MiB of disk, always |
+| 8 MiB for a question | The helper's own memory and two readings of a file | Up to a quarter of the memory for launches |
+| 256 KiB for a launch's file | An order's message has 64 KiB at most, and the rest is about as large as the records | 16 MiB with 64 launches, given back |
+| 16 and 64 launches | From the [helper's design](zb-m1-helper.md). 64 need 1.6 GB for gVisor and the image alone | |
+| 8 more connections | A few questions at once, each 5 s long at most | |
+| 10 starts a second | A launch takes longer than a second, so 16 at a time stay below it | At most 640 starts a second with 64 members, which only all of them together reach |
+| Count every 10 s | Each time is a sync, which takes 11 ms | Up to 1,600 lost in a crash |
+| Half of the memory | The rest is for the system and for other programs | |
+
+## 12. Tests
+
+All users are made up, and the clock is handed in. **"No root" means that it runs in the ordinary tests.**
+
+| Test | Where |
+| --- | --- |
+| One user floods with sessions, refusals and refused questions. The allowance ends it. A second user's launch gets all its records, each within one turn | Collector, no root |
+| 8 users use up their parts, and each gets exactly the part. With 7 full, the last can still launch | Collector, no root |
+| Over the limit: another's and an unused ID get the same bytes. A `read` shows nothing. One's own `result` is answered | Collector, no root |
+| Allowances and counts after an ordinary restart, after a kill at each step of replacing the file, with the file missing and with it damaged. Never more allowance than before, and at most 10 seconds of counts lost | Collector, no root |
+| The date jumps forward and back by a year, and the boot ID changes: no limit ends early | Collector, no root |
+| The largest launch, with the longest names and 64 rules, stays under 96 KiB. **If somebody makes a record larger, this fails** | Collector, no root |
+| Somebody joins a full store, and somebody is removed: the total is never passed, the parts are worked out again, and `check` tells the new member | Collector, no root |
+| Evidence that doesn't fit: `OverLimit`, no file, no record, and the same sequence number can be used | Collector, no root |
+| A crash in the middle of a write, and then a disk that says "full": the ends are in the segment that was ready. After it, the older one has no space behind its end | Store, no root |
+| Every record after an intent is taken with an allowance of zero, a full part and a store that can't allocate | Collector, no root, with a disk that says "full" |
+| The made-up producer goes over 96 KiB: that launch ends with `audit_quota`, and another finishes | Collector, no root |
+| 100 helpers at once take places: never more than the part and the total. One is killed with the lock held. An unresolved launch still counts | Helper, in an ordinary folder, no root |
+| A stop with a disk that says "full", no collector, no readable `limits.json` and 16 launches: the task is ended before anything is written | Helper, no root |
+| The text of the units: the socket's owner, 24, 10 a second, the log | Helper, no root |
+| A connection whose user isn't the one in the socket's name is refused, and so is a removed member whose socket is still there | Helper, no root |
+| Each member's socket while another floods | **Sandbox run.** It needs two members with sockets of their own |
+| A disk that is really full: launches are refused, a stop works, the ends are there afterwards | **Sandbox run,** with a small filesystem that root mounts |
+| The memory of 16 launches, against what was set aside | **Sandbox run** |
+
+**The last three are open.** They need the helper in its unit, and two of them more than today's permission. For two members: of the two test users that are allowed, one may use zcage and one may not. And a mounted small filesystem is new as root. Both are asked for when the code exists.
+
+## 13. What changes elsewhere
+
+| Where | Change |
+| --- | --- |
+| Messages | `Room` with its answer, `OverLimit` with the seconds, counts from the helper. New reasons. So a new version of the messages |
+| Audit format | The new type `requests.counted`. A launch without a place or memory is refused as `prerequisite_unmet` with that name in `unmet`. Neither changes an existing type |
+| Collector and store | Turns, allowances, the file of usage, a segment that is ready, giving back what is behind the end of an old one, and one more folder that the collector may write in |
+| Helper | Asks for room before the file, records the start of the session before the copies, the lock and the sums, no line for what can be repeated |
+| Units of ZCAG-70 | One socket for each member in place of the access list on `helper.sock` |
+| Installer | The folder for the usage, `limits.json`, the command for a new store (ZCAG-84) |
+
+**Order:** first the collector's turns, allowances and count, after ZCAG-80. Then `Room` and the allocation. Then places and memory in the helper. The sockets come with the helper's unit (ZCAG-70). **Until ZCAG-84 is done, the limits run only in tests.**
+
+## Left out
+
+- **A limit for each program of a member.** They have the same user, so nothing here can tell them apart. One's own program can use up one's own part.
+- **Taking old records out of the store.** That would need [a design of its own](zb-m1-evidence.md#6-retention). It would make a new store unnecessary.
+- **Lending free parts to others.** See the choice at the top.
+- **The limits of a broker** (SEC-RES-004 in ZB-M3).

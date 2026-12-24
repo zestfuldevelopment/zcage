@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
 use zcage_audit_collector::service::{Limits, Sockets, start, user_of};
 use zcage_audit_store::Store as AuditStore;
 use zcage_authorize::{
@@ -405,13 +406,18 @@ fn told_a_collector(
     at("a folder", fs::create_dir(&folder))?;
     let stored = folder.join("store");
     at("a store", AuditStore::init(&stored))?;
+    let (files, keys) = (folder.join("evidence"), folder.join("keys"));
+    let made = Files::init(&files).and_then(|_| Keys::init(&keys));
+    at("the evidence", made)?;
+    let evidence = Evidence::at(&files, &keys);
     let bound = |name: &str| at("a socket", UnixListener::bind(folder.join(name)));
     let sockets = Sockets {
         helper: bound("h")?,
         launcher: bound("l")?,
     };
     let host = Label::new("sandbox-tests").ok_or("the host's name")?;
-    let running = start(&stored, sockets, host, Box::new(user_of), Limits::default());
+    let limits = Limits::default();
+    let running = start(&stored, evidence, sockets, host, Box::new(user_of), limits);
     let running = at("the collector", running)?;
     let patience = Duration::from_secs(30);
     let told = Records::new(folder.join("l"), patience).and_then(|mut ours| {
@@ -952,7 +958,7 @@ mod tests {
             let (store, digest) = owner.for_explorer(file).unwrap();
             let mut asked = asked(&owner, &store, &["/probe"]);
             asked.several = Some((&store, ONLY_SOURCE));
-            let (order, _) = Machine::order(&asked).unwrap();
+            let (order, _) = Machine::order_unrecorded(&asked).unwrap();
             only_reads(&order).unwrap();
             assert_eq!(hex(order.policy_revision), digest);
             assert_ne!(digest, listed(file).unwrap());
@@ -976,7 +982,8 @@ mod tests {
             handles: 1 pipe\nhandles: 2 pipe\nnet: interfaces lo\nnet: tcp refused: no\n";
         for allowed in [&["source"][..], &["data", "notes", "source"]] {
             let store = owner.store(allowed, &["source"], ENTRIES).unwrap();
-            let (order, _) = Machine::order(&asked(&owner, &store, &["/probe"])).unwrap();
+            let (order, _) =
+                Machine::order_unrecorded(&asked(&owner, &store, &["/probe"])).unwrap();
             let read = whole("here", allowed);
             let read: String = read.iter().map(|l| format!("read: {l}\n")).collect();
             let stdout = read + rest;

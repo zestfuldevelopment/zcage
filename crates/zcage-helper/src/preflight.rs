@@ -6,6 +6,7 @@
 //! nobody has is "not checked" and never counts as fine.**
 
 use crate::evaluated::System;
+use crate::facts;
 use crate::release;
 use std::fs;
 use std::io;
@@ -32,7 +33,9 @@ pub struct Facts {
     pub gvisor_version: Option<String>,
     /// The profile that is asked for.
     pub profile: Option<String>,
-    pub free_slots: Option<u32>,
+    /// What [`Places::find`](crate::places::Places::find) says. If it could not look, it is
+    /// not known.
+    pub slot: Option<Result<(), Reason>>,
     /// The number of IDs in each range of the tasks' account.
     pub user_ids: Option<Vec<u32>>,
     pub group_ids: Option<Vec<u32>>,
@@ -66,7 +69,7 @@ pub fn judge(facts: &Facts, tested: &[System]) -> Found {
         Some(true) => State::Holds,
         Some(false) => State::Fails(why),
     };
-    let files = |fact| match fact {
+    let said = |fact| match fact {
         None => State::NotChecked,
         Some(Ok(())) => State::Holds,
         Some(Err(why)) => State::Fails(why),
@@ -87,13 +90,10 @@ pub fn judge(facts: &Facts, tested: &[System]) -> Found {
         NAMESPACES.into_iter().all(has)
     };
     Found::NOTHING_CHECKED
-        .with(C::Gvisor, files(facts.gvisor))
-        .with(C::OwnFiles, files(facts.own_files))
+        .with(C::Gvisor, said(facts.gvisor))
+        .with(C::OwnFiles, said(facts.own_files))
         .with(C::TestedSystem, tested_system(facts, tested))
-        .with(
-            C::Slot,
-            check(facts.free_slots.map(|n| n > 0), Reason::NoIdentity),
-        )
+        .with(C::Slot, said(facts.slot))
         .with(C::UserIds, range(&facts.user_ids))
         .with(C::GroupIds, range(&facts.group_ids))
         .with(
@@ -167,6 +167,8 @@ impl Facts {
         Facts {
             gvisor: Some(gvisor_files(&installed.join("gvisor"))),
             own_files: Some(own_files(installed)),
+            namespaces: facts::namespaces(Path::new("/proc")),
+            call_filter: facts::call_filter(Path::new("/proc")),
             ..Facts::of_system(profile)
         }
     }

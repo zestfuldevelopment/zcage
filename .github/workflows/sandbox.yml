@@ -84,6 +84,8 @@ jobs:
             echo "workflow sha256: $(sha256sum .github/workflows/sandbox.yml | cut -d' ' -f1)"
             echo "image: $ImageOS $ImageVersion"
             echo "kernel: $(uname -srm)"
+            # GitHub's machines are in more than one cloud, with different kernels.
+            echo "cloud: $(cat /sys/class/dmi/id/sys_vendor || echo 'not known')"
             echo "cpu: $(lscpu | sed -n 's/^Model name: *//p' | head -1), $(nproc) processors"
             # What reduces side channels between tasks (GAP-11). Only read.
             grep -Hs . /sys/devices/system/cpu/smt/control /sys/kernel/mm/ksm/run \
@@ -147,6 +149,25 @@ jobs:
           (cd "$WORK/tools/own" && find . -type f -printf '%P\0' | sort -z | xargs -0 sha256sum) \
             > "$WORK/tools/own.sums"
           echo "tools sha256: $(sha256sum "$WORK/tools/own.sums" | cut -d' ' -f1)" | tee -a "$EVIDENCE/run.txt"
+
+      # The root image of the preview, from the same downloads (SEC-GOV-005). It is made
+      # twice in different folders, as files only: nothing of it is installed or runs.
+      - name: Make the root image twice and compare
+        if: ${{ !inputs.short_tasks }}
+        run: |
+          test "$(id -u)" != 0
+          case $CPU in x86_64) cpu=x86_64 ;; aarch64) cpu=arm64 ;; esac
+          cargo build --locked -p zcage-image
+          mkdir "$WORK/again"
+          for image in "$WORK/root-image" "$WORK/again/root-image"; do
+            target/debug/zcage-image build "$cpu" "$WORK/downloads" "$image"
+            (cd "$image" && find . -printf '%P %y %m\n' | sort \
+              && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$image.txt"
+          done
+          cmp "$WORK/root-image.txt" "$WORK/again/root-image.txt"
+          echo "root image: $(find "$WORK/root-image" -type f | wc -l) files, listed in root-image.txt with sha256 $(sha256sum "$WORK/root-image.txt" | cut -d' ' -f1)" \
+            | tee -a "$EVIDENCE/run.txt"
+          cp "$WORK/root-image.txt" "$EVIDENCE/"
 
       # From here on some commands run as root.
       - name: Install

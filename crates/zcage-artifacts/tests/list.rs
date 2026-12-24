@@ -2,7 +2,7 @@
 
 use zcage_artifacts::example::*;
 use zcage_artifacts::list::GVISOR;
-use zcage_artifacts::{Artifact, Cpu, LIST, List, Other, Publisher};
+use zcage_artifacts::{Archive, Artifact, Cpu, File, LIST, List, Other, Publisher};
 
 fn list(artifacts: Vec<Artifact>) -> List {
     List {
@@ -16,17 +16,17 @@ fn the_real_list_has_gvisor_for_both_cpus() {
     assert_eq!(LIST.contradiction(), None);
     for cpu in [Cpu::Arm64, Cpu::X86_64] {
         let gvisor = LIST.accepted("gvisor", cpu).unwrap();
-        assert_eq!((gvisor.version, gvisor.files.len()), (GVISOR, 9));
+        assert_eq!((gvisor.version, gvisor.files().count()), (GVISOR, 9));
         for name in ["runsc", "gvisor-bin/gvisor_sentry"] {
-            assert!(gvisor.files.iter().any(|f| f.0 == name), "{name}");
+            assert!(gvisor.files().any(|f| f.0 == name), "{name}");
         }
-        assert!(gvisor.archive.0.contains(&format!("/{GVISOR}/")));
+        assert!(gvisor.archives[0].from.contains(&format!("/{GVISOR}/")));
     }
     // No file is the same for both.
     let [arm64, x86_64] = [Cpu::Arm64, Cpu::X86_64].map(|c| LIST.accepted("gvisor", c).unwrap());
-    for (path, digest) in arm64.files {
-        assert!(x86_64.files.iter().any(|f| f.0 == *path), "{path}");
-        assert!(x86_64.files.iter().all(|f| f.1 != *digest), "{path}");
+    for (path, digest) in arm64.files() {
+        assert!(x86_64.files().any(|f| f.0 == path), "{path}");
+        assert!(x86_64.files().all(|f| f.1 != digest), "{path}");
     }
 }
 
@@ -35,7 +35,10 @@ fn the_real_list_has_gvisor_for_both_cpus() {
 fn the_sandbox_workflow_uses_the_listed_archives() {
     let workflow = include_str!("../../../.github/workflows/sandbox.yml");
     for (cpu, name) in [(Cpu::Arm64, "aarch64"), (Cpu::X86_64, "x86_64")] {
-        let (address, digest) = LIST.accepted("gvisor", cpu).unwrap().archive;
+        let [archive] = LIST.accepted("gvisor", cpu).unwrap().archives else {
+            panic!("one archive");
+        };
+        let (address, digest) = (archive.from, archive.sha256);
         let lines: Vec<&str> = workflow.lines().map(str::trim).collect();
         let at = lines.iter().position(|l| *l == format!("cpu: {name}"));
         assert_eq!(lines[at.unwrap() + 1], format!("archive: {digest}"));
@@ -157,13 +160,14 @@ fn each_contradiction_has_its_name() {
         (
             List {
                 artifacts: &[
+                    ARM64,
+                    X86_64,
                     Artifact {
-                        archive: ("https://example.com/thing", A),
-                        ..ARM64
-                    },
-                    Artifact {
-                        archive: ("https://example.com/thing", A),
-                        ..X86_64
+                        archives: &[Archive {
+                            from: "https://example.com/thing",
+                            ..OLD
+                        }],
+                        ..GONE
                     },
                 ],
                 ..SOUND
@@ -173,13 +177,14 @@ fn each_contradiction_has_its_name() {
         (
             List {
                 artifacts: &[
+                    ARM64,
+                    X86_64,
                     Artifact {
-                        archive: ("https://example.org/thing", "abc"),
-                        ..ARM64
-                    },
-                    Artifact {
-                        archive: ("https://example.org/thing", "abc"),
-                        ..X86_64
+                        archives: &[Archive {
+                            sha256: "abc",
+                            ..OLD
+                        }],
+                        ..GONE
                     },
                 ],
                 ..SOUND
@@ -188,7 +193,14 @@ fn each_contradiction_has_its_name() {
         ),
         (
             List {
-                artifacts: &[ARM64, X86_64, Artifact { files: &[], ..GONE }],
+                artifacts: &[
+                    ARM64,
+                    X86_64,
+                    Artifact {
+                        archives: &[Archive { files: &[], ..OLD }],
+                        ..GONE
+                    },
+                ],
                 ..SOUND
             },
             "an artifact without files",
@@ -199,7 +211,10 @@ fn each_contradiction_has_its_name() {
                     ARM64,
                     X86_64,
                     Artifact {
-                        files: &[("../run", C)],
+                        archives: &[Archive {
+                            files: &[("../run", C, "run")],
+                            ..OLD
+                        }],
                         ..GONE
                     },
                 ],
@@ -213,7 +228,10 @@ fn each_contradiction_has_its_name() {
                     ARM64,
                     X86_64,
                     Artifact {
-                        files: &[("run", "abc")],
+                        archives: &[Archive {
+                            files: &[("run", "abc", "run")],
+                            ..OLD
+                        }],
                         ..GONE
                     },
                 ],
@@ -227,7 +245,10 @@ fn each_contradiction_has_its_name() {
                     ARM64,
                     X86_64,
                     Artifact {
-                        files: &[("run", C), ("run", C)],
+                        archives: &[Archive {
+                            files: &[("run", C, "run"), ("run", C, "run")],
+                            ..OLD
+                        }],
                         ..GONE
                     },
                 ],
@@ -248,7 +269,10 @@ fn each_contradiction_has_its_name() {
                     ARM64,
                     X86_64,
                     Artifact {
-                        files: &[("run", B)],
+                        archives: &[Archive {
+                            files: &[("run", B, "run")],
+                            ..OLD
+                        }],
                         ..GONE
                     },
                 ],
@@ -256,11 +280,73 @@ fn each_contradiction_has_its_name() {
             },
             "an accepted file that was withdrawn",
         ),
+        (
+            List {
+                artifacts: &[
+                    ARM64,
+                    X86_64,
+                    Artifact {
+                        archives: &[Archive {
+                            files: &[("run", C, "../run")],
+                            ..OLD
+                        }],
+                        ..GONE
+                    },
+                ],
+                ..SOUND
+            },
+            "a path that leaves the archive",
+        ),
+        (
+            List {
+                artifacts: &[
+                    ARM64,
+                    X86_64,
+                    Artifact {
+                        archives: &[Archive {
+                            name: "a/thing",
+                            ..OLD
+                        }],
+                        ..GONE
+                    },
+                ],
+                ..SOUND
+            },
+            "an archive whose name is no file name",
+        ),
+        (
+            List {
+                artifacts: &[
+                    ARM64,
+                    X86_64,
+                    Artifact {
+                        archives: &[
+                            OLD,
+                            Archive {
+                                files: &[("more", C, "run")],
+                                ..OLD
+                            },
+                        ],
+                        ..GONE
+                    },
+                ],
+                ..SOUND
+            },
+            "an archive is there twice",
+        ),
     ];
     let examples = include_str!("../src/contradictions.rs");
     assert_eq!(examples.matches("compile_fail,E0080").count(), cases.len());
     for (list, wanted) in cases {
         assert_eq!(list.contradiction(), Some(wanted));
+    }
+}
+
+/// A withdrawn one with these files.
+fn only(files: &'static [File]) -> Artifact {
+    Artifact {
+        archives: vec![Archive { files, ..OLD }].leak(),
+        ..GONE
     }
 }
 
@@ -288,7 +374,10 @@ fn a_rule_is_not_only_for_its_example() {
     // The one that was withdrawn has another name, CPU and path.
     let elsewhere = Artifact {
         cpu: Cpu::X86_64,
-        files: &[("x", A)],
+        archives: &[Archive {
+            files: &[("x", A, "x")],
+            ..OLD
+        }],
         ..GONE
     };
     assert_eq!(with(elsewhere), Some("an accepted file that was withdrawn"));
@@ -303,46 +392,159 @@ fn a_rule_is_not_only_for_its_example() {
         ("bin/.", C, "a path that leaves the artifact's folder"),
         ("run", upper, "a file without a SHA-256"),
     ] {
-        let files = vec![(path, digest)].leak();
-        assert_eq!(with(Artifact { files, ..GONE }), Some(wanted), "{path:?}");
+        let files = vec![(path, digest, "run")].leak();
+        assert_eq!(with(only(files)), Some(wanted), "{path:?}");
     }
     // Plain names that only look like the refused ones.
-    let files = &[("..run", C), ("bin/.more", C)];
-    assert_eq!(with(Artifact { files, ..GONE }), None);
+    let files = &[("..run", C, "..."), ("bin/.more", C, ".x")];
+    assert_eq!(with(only(files)), None);
+    for inside in ["", "/run", "a/../run", "./run", "a//b", "a/"] {
+        let files = vec![("run", C, inside)].leak();
+        let wanted = Some("a path that leaves the archive");
+        assert_eq!(with(only(files)), wanted, "{inside:?}");
+    }
+    for name in ["", ".", "..", "a/b", "/a"] {
+        let archives = vec![Archive { name, ..OLD }].leak();
+        let wanted = Some("an archive whose name is no file name");
+        assert_eq!(with(Artifact { archives, ..GONE }), wanted, "{name:?}");
+    }
+}
+
+/// Also across the archives of one image, and with its empty folders.
+#[test]
+fn one_path_cannot_be_two_things() {
+    let twice = Some("a path is there twice");
+    let with = |files: [&'static str; 2], folders: &'static [&'static str]| {
+        let [a, b] = files.map(|path| &*vec![(path, C, "run")].leak());
+        let two = [("a", a), ("b", b)].map(|(name, files)| Archive { name, files, ..OLD });
+        let archives = two.to_vec().leak();
+        let changed = Artifact {
+            archives,
+            folders,
+            ..GONE
+        };
+        list(vec![ARM64, X86_64, changed]).contradiction()
+    };
+    assert_eq!(with(["bin/a", "bin/b"], &["dev", "bin/c"]), None);
+    assert_eq!(with(["bin/a", "bin/ab"], &["bi"]), None);
+    assert_eq!(with(["bin/a", "bin/a"], &[]), twice);
+    // A file where another one needs a folder.
+    assert_eq!(with(["bin", "bin/a"], &[]), twice);
+    assert_eq!(with(["bin/a", "bin"], &[]), twice);
+    assert_eq!(with(["bin/a", "b"], &["bin/a"]), twice);
+    assert_eq!(with(["bin/a", "b"], &["b/c"]), twice);
+    // It isn't empty.
+    assert_eq!(with(["bin/a", "b"], &["bin"]), twice);
+    // Nor may the empty folders take each other's place.
+    assert_eq!(with(["bin/a", "b"], &["dev", "devices"]), None);
+    assert_eq!(with(["bin/a", "b"], &["dev", "dev"]), twice);
+    assert_eq!(with(["bin/a", "b"], &["dev", "dev/sub"]), twice);
+    assert_eq!(with(["bin/a", "b"], &["dev/sub", "dev"]), twice);
+    assert_eq!(
+        with(["bin/a", "b"], &["../dev"]),
+        Some("a path that leaves the artifact's folder")
+    );
+}
+
+/// The list of calls was measured with these packages, so the image has the same ones.
+#[test]
+fn the_image_is_made_of_the_measured_packages() {
+    let measured = include_str!("../../zcage-sandbox-tests/tools/packages.txt");
+    let mut paths = Vec::new();
+    for (cpu, name) in [(Cpu::Arm64, "arm64"), (Cpu::X86_64, "amd64")] {
+        let image = LIST.accepted("image", cpu).unwrap();
+        assert_eq!((image.version, image.archives.len()), ("preview-1", 25));
+        for a in image.archives {
+            let found = measured.lines().find(|line| {
+                let line: Vec<&str> = line.split(' ').collect();
+                line.len() == 7
+                    && line[..4] == [name, a.name, a.version, a.sha256]
+                    && line[6] == a.from
+            });
+            assert!(found.is_some(), "{name} {}", a.name);
+        }
+        assert_eq!(image.files().count(), 95);
+        for tool in [
+            "bin/sh",
+            "usr/bin/sh",
+            "usr/bin/bash",
+            "usr/bin/awk",
+            "usr/bin/rg",
+        ] {
+            assert!(image.files().any(|f| f.0 == tool), "{tool}");
+        }
+        // SEC-CRED-001: no settings, no users and no keys of anybody.
+        assert!(image.all_folders().iter().all(|f| !f.starts_with("etc")));
+        // Everything but the place of the libraries is the same for both.
+        let same = |path: &str| {
+            path.replace("aarch64", "x86_64")
+                .replace("x86-64", "x86_64")
+        };
+        let mut all: Vec<String> = image.files().map(|f| same(f.0)).collect();
+        all.sort();
+        paths.push(all);
+    }
+    let [arm64, x86_64] = &paths[..] else {
+        panic!()
+    };
+    let differ = arm64.iter().filter(|p| !x86_64.contains(p));
+    let differ: Vec<&String> = differ.collect();
+    assert!(
+        differ.iter().all(|p| p.contains("/ld-linux-")),
+        "{differ:?}"
+    );
 }
 
 #[test]
 fn a_file_gets_the_worst_name_that_the_list_has_for_it() {
-    const OLD: Artifact = Artifact {
+    const TOO_OLD: Artifact = Artifact {
         version: "v1",
-        files: &[("run", B)],
+        archives: &[Archive {
+            files: &[("run", B, "run")],
+            ..ONE
+        }],
         ..ARM64
     };
     const NEW: Artifact = Artifact {
-        files: &[("run", A)],
+        archives: &[Archive {
+            files: &[("run", A, "run")],
+            ..ONE
+        }],
         ..ARM64
     };
     const THERE: Artifact = Artifact {
         cpu: Cpu::X86_64,
-        files: &[("run", B)],
+        archives: &[Archive {
+            files: &[("run", B, "run")],
+            ..ONE
+        }],
         ..ARM64
     };
     const BAD: Artifact = Artifact {
-        files: &[("run", B)],
+        archives: &[Archive {
+            files: &[("run", B, "run")],
+            ..ONE
+        }],
         ..GONE
     };
     let named = |artifacts, digest| list(artifacts).other("thing", Cpu::Arm64, digest);
     assert_eq!(named(vec![NEW, THERE], B), Other::WrongCpu);
-    for artifacts in [vec![NEW, THERE, OLD], vec![OLD, THERE, NEW]] {
+    for artifacts in [vec![NEW, THERE, TOO_OLD], vec![TOO_OLD, THERE, NEW]] {
         assert_eq!(named(artifacts, B), Other::TooOld);
     }
-    assert_eq!(named(vec![OLD, THERE, NEW, BAD], B), Other::Withdrawn);
-    assert_eq!(named(vec![OLD, THERE, NEW, BAD], A), Other::Unlisted);
+    assert_eq!(named(vec![TOO_OLD, THERE, NEW, BAD], B), Other::Withdrawn);
+    assert_eq!(named(vec![TOO_OLD, THERE, NEW, BAD], A), Other::Unlisted);
     // Withdrawn under another name counts too. Anything else doesn't.
     let renamed = |a: Artifact| Artifact { name: "x", ..a };
     assert_eq!(named(vec![NEW, renamed(BAD)], B), Other::Withdrawn);
-    assert_eq!(named(vec![NEW, renamed(OLD)], B), Other::Unlisted);
-    let l = list(vec![NEW, THERE, OLD, BAD]);
+    assert_eq!(named(vec![NEW, renamed(TOO_OLD)], B), Other::Unlisted);
+    let l = list(vec![NEW, THERE, TOO_OLD, BAD]);
     assert_eq!(l.accepted("thing", Cpu::Arm64).unwrap().version, "v2.10");
     assert!(l.accepted("other", Cpu::Arm64).is_none());
+    // A script is the same for both CPUs. One of ours in a wrong place is nobody else's.
+    const SAME: Artifact = Artifact {
+        cpu: Cpu::X86_64,
+        ..NEW
+    };
+    assert_eq!(named(vec![NEW, SAME], A), Other::Unlisted);
 }

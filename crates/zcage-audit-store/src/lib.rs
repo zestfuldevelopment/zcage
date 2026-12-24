@@ -5,12 +5,14 @@
 //! service. It takes records that its caller built, from the peer that its
 //! caller names, and neither builds a record nor judges it against the schema.
 //!
-//! A store is [`check`]ed on any host. It is written only on Unix, where its
+//! A store is [`check`]ed on any host, and [`check_evidence`] does the same for
+//! it and the evidence that its intents name. It is written only on Unix, where its
 //! folder can be synced.
 
 #![forbid(unsafe_code)]
 
 mod check;
+mod evidence;
 mod format;
 mod record;
 mod scan;
@@ -18,6 +20,7 @@ mod scan;
 mod store;
 
 pub use check::{Conflict, Intent, Report, Session, check};
+pub use evidence::{Held, Named, Referred, check_evidence, compare, referred};
 pub use format::{MAX_RECORD, RECORD_SCHEMA};
 pub use scan::{Interrupted, Short};
 #[cfg(unix)]

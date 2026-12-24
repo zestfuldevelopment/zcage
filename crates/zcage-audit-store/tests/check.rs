@@ -266,9 +266,11 @@ fn a_damaged_or_foreign_segment_makes_the_store_unreadable() {
 #[test]
 fn another_format_is_unknown_and_nothing_changes() {
     let newer = format_text().replace("store 1", "store 2");
-    let other = format_text().replace("v1alpha1", "v2");
+    let other = format_text().replace("audit/v1", "audit/v2");
+    // The draft version, which no release wrote (SEC-CFG-002).
+    let draft = format_text().replace("audit/v1", "audit/v1alpha1");
     let extra = format_text() + "more\n";
-    for format in [newer.as_str(), &other, &extra, "", "zcage"] {
+    for format in [newer.as_str(), &other, &draft, &extra, "", "zcage"] {
         let dir = store_of(&session(1, 1));
         fs::write(dir.join("format"), format).unwrap();
         assert!(matches!(refused(&dir.0), Error::Unknown(_)), "{format:?}");

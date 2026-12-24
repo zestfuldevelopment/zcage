@@ -1,5 +1,5 @@
 {
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "event_id": "00000000-0000-4000-8000-000000000011",
   "event_type": "execution.outcome",
   "phase": "outcome",
@@ -135,6 +135,10 @@
       "status": "present",
       "value": "cancelled",
       "source": "host_observed"
+    },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
     },
     "cancellation_event_id": {
       "status": "present",

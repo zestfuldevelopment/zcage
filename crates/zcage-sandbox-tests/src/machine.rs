@@ -335,6 +335,14 @@ impl Machine {
         })
     }
 
+    /// As `order`, for a test without a collector: the decisions' IDs are made up.
+    #[cfg(test)]
+    pub fn order_unrecorded(asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
+        Machine::order_after(asked, |order| {
+            Ok((1..).take(order.decisions().len()).collect())
+        })
+    }
+
     /// As `order`, with another way to record it, which gives the decisions' IDs.
     pub fn order_after(
         asked: &Asked,
