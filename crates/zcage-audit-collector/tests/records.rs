@@ -222,6 +222,7 @@ fn launchers() -> Vec<(&'static str, Said)> {
         .collect()
 }
 
+/// Every kind of message, by the name of its fixture.
 fn all() -> Vec<(&'static str, Said)> {
     let (started, ended) = (at(3), at(5));
     let time_limit = |ended, cancellation| Outcome::TimeLimit {

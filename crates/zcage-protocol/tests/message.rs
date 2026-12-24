@@ -3,9 +3,9 @@
 
 use std::collections::BTreeSet;
 use zcage_protocol::message::{
-    ARGUMENTS_MAX, Ask, Command, Ending, Granted, Holder, Label, Launch, Limits, MESSAGE_MAX,
-    RULES_MAX, Reason, Reply, Rights, Unread, decode_reply_message, encode_ask, encode_reply,
-    read_ask, read_reply,
+    ARGUMENTS_MAX, Ask, Command, Ending, Granted, Holder, Label, Launch, Left, Limits, MESSAGE_MAX,
+    RULES_MAX, Reason, Reply, Rights, Unread, VERSION, decode_reply_message, encode_ask,
+    encode_reply, read_ask, read_greeting, read_reply, write_greeting,
 };
 
 fn label(text: &str) -> Label {
@@ -87,10 +87,17 @@ fn an_order_arrives_as_it_was_sent() {
 #[test]
 fn every_reply_arrives_as_it_was_sent() {
     let mut replies = vec![Reply::SendInput, Reply::Ready];
-    replies.extend((0..=255).map(|c| Reply::Ended(Ending::Exited(c))));
-    replies.extend((1..=64).map(|s| Reply::Ended(Ending::Signalled(s))));
-    replies.extend([Ending::TimeLimit, Ending::Unknown, Ending::Unresolved].map(Reply::Ended));
-    replies.extend(Reason::ALL.iter().map(|&r| Reply::Refused(r)));
+    replies.extend((0..=255).map(|c| Reply::Ended(Ending::Exited(c), Left::NOTHING)));
+    replies.extend((1..=64).map(|s| Reply::Ended(Ending::Signalled(s), Left::NOTHING)));
+    for how in [Ending::TimeLimit, Ending::Unknown, Ending::Unresolved] {
+        replies.push(Reply::Ended(how, Left::NOTHING));
+    }
+    let refused = |&reason| Reply::Refused(reason, Left::NOTHING);
+    replies.extend(Reason::ALL.iter().map(refused));
+    for left in PARTS {
+        replies.push(Reply::Ended(Ending::Exited(0), left));
+        replies.push(Reply::Refused(Reason::Noswap, left));
+    }
     let mut seen = BTreeSet::new();
     for reply in replies {
         let message = encode_reply(reply);
@@ -102,12 +109,62 @@ fn every_reply_arrives_as_it_was_sent() {
     assert_eq!(names.len(), Reason::ALL.len());
 }
 
+/// Everything that a launch can leave.
+const PARTS: [Left; 6] = [
+    Left::PROCESSES,
+    Left::GROUPS,
+    Left::MOUNTS,
+    Left::FILES,
+    Left::USERS,
+    Left::RECORDS,
+];
+
+#[test]
+fn what_was_left_has_a_name_for_each_part() {
+    assert!(Left::NOTHING.names().is_empty());
+    let all = PARTS.into_iter().fold(Left::NOTHING, Left::and);
+    assert_eq!(all.names().len(), PARTS.len());
+    for part in PARTS {
+        assert_eq!(part.names().len(), 1);
+        assert!(all.has(part) && !Left::NOTHING.has(part));
+    }
+    assert_eq!(
+        Left::MOUNTS.and(Left::RECORDS).names(),
+        ["mounts", "unkept records"]
+    );
+}
+
+#[test]
+fn only_the_same_version_is_read_any_further() {
+    let mut greeting = Vec::new();
+    write_greeting(&mut greeting).unwrap();
+    // Not one byte of the message behind it is taken.
+    let mut both = &[&greeting[..], &encoded()].concat()[..];
+    assert_eq!(read_greeting(&mut both), Ok(()));
+    assert_eq!(both, encoded());
+
+    for version in [0, VERSION + 1, u16::MAX] {
+        greeting[6..].copy_from_slice(&version.to_be_bytes());
+        let read = read_greeting(&mut &greeting[..]);
+        assert_eq!(read, Err(Unread::Version(version)));
+    }
+    greeting[0] ^= 1;
+    assert_eq!(read_greeting(&mut &greeting[..]), Err(Unread::Invalid));
+    // Without a greeting, an order is nothing that is known.
+    assert_eq!(read_greeting(&mut &encoded()[..]), Err(Unread::Invalid));
+    assert_eq!(read_greeting(&mut &greeting[..0]), Err(Unread::Closed));
+    for cut in 1..greeting.len() {
+        let read = read_greeting(&mut &greeting[..cut]);
+        assert_eq!(read, Err(Unread::Broken));
+    }
+}
+
 #[test]
 fn only_a_signal_that_exists_can_end_a_workload() {
-    let ended = encode_reply(Reply::Ended(Ending::Signalled(9)));
+    let ended = encode_reply(Reply::Ended(Ending::Signalled(9), Left::NOTHING));
     for signal in [0, 65, 127, 128, 137, 255] {
         let mut message = ended.clone();
-        *message.last_mut().unwrap() = signal;
+        message[6] = signal;
         assert_eq!(decode_reply_message(&message), Err(Unread::Invalid));
     }
 }
@@ -155,7 +212,7 @@ fn each_side_refuses_the_other_ones_messages() {
     for reply in [
         Reply::SendInput,
         Reply::Ready,
-        Reply::Refused(Reason::Noswap),
+        Reply::Refused(Reason::Noswap, Left::NOTHING),
     ] {
         assert_eq!(
             read_ask(&mut &encode_reply(reply)[..]),
@@ -165,11 +222,15 @@ fn each_side_refuses_the_other_ones_messages() {
     assert_eq!(read_reply(&mut &encoded()[..]), Err(Unread::Invalid));
     // An unknown reason, ending or kind is no reply, so never a success.
     for body in [
-        &[6, 0][..],
-        &[6, 255],
-        &[5, 4, 0],
-        &[5, 1, 1],
-        &[5, 0],
+        &[6, 0, 0][..],
+        &[6, 255, 0],
+        &[6, 1],
+        &[6, 1, 64],
+        &[5, 4, 0, 0],
+        &[5, 1, 1, 0],
+        &[5, 0, 0],
+        &[5, 0, 0, 64],
+        &[5, 0, 0, 0, 0],
         &[0],
         &[9],
     ] {
