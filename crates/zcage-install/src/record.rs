@@ -57,6 +57,9 @@ const DOING: [(Doing, &str); 5] = [
     (Doing::RemoveStore, "remove-store"),
 ];
 
+/// There was no `installed`.
+const NONE: &str = "none";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Thing {
     Path(&'static str),
@@ -82,6 +85,9 @@ pub struct Record {
     pub random: String,
     /// The SHA-256 of `sums`.
     pub sums: String,
+    /// The SHA-256 of the `installed` that the command found, if there was one. **It says
+    /// so only while the file is `begun`.** In `installed` nobody reads it.
+    pub over: Option<String>,
     /// What was there before, from an earlier installation.
     pub kept: Vec<Thing>,
     pub made: Vec<Thing>,
@@ -112,7 +118,8 @@ impl Record {
         let doing = DOING.iter().find(|d| d.0 == self.doing);
         let doing = doing.map_or("", |d| d.1);
         let (list, random, sums) = (self.list, &self.random, &self.sums);
-        let mut text = format!("zcage-install 1 {doing} {list} {random} {sums}\n");
+        let over = self.over.as_deref().unwrap_or(NONE);
+        let mut text = format!("zcage-install 2 {doing} {list} {random} {sums} {over}\n");
         for thing in &self.kept {
             let _ = write!(text, "kept {}", line(thing));
         }
@@ -137,13 +144,14 @@ impl Record {
         let mut lines = text.lines();
         let first = lines.next().unwrap_or_default();
         let odd = |line: &str| format!("the line {line:?} is not one of ours");
-        let [name, format, doing, list, random, sums] = words(first).ok_or(odd(first))?;
-        if name != "zcage-install" || format != "1" {
+        let [name, format, doing, list, random, sums, over] = words(first).ok_or(odd(first))?;
+        if name != "zcage-install" || format != "2" {
             return Err(odd(first));
         }
         let doing = DOING.iter().find(|d| d.1 == doing).ok_or(odd(first))?.0;
-        // Both become part of a path or are compared with a digest.
-        if !hex(random, 32) || !hex(sums, 64) {
+        let over = Some(over).filter(|over| *over != NONE);
+        // The first becomes part of a path, and the others are compared with a digest.
+        if !hex(random, 32) || !hex(sums, 64) || over.is_some_and(|over| !hex(over, 64)) {
             return Err(odd(first));
         }
         let mut record = Record {
@@ -151,6 +159,7 @@ impl Record {
             list: number(list).ok_or(odd(first))?,
             random: random.to_owned(),
             sums: sums.to_owned(),
+            over: over.map(str::to_owned),
             kept: Vec::new(),
             made: Vec::new(),
             new: None,
@@ -180,6 +189,10 @@ impl Record {
                 "make" => record.made.push(thing),
                 _ => return Err(odd(line)),
             }
+        }
+        // Both only begin in a whole installation.
+        if matches!(record.doing, Doing::NewStore | Doing::RemoveStore) && record.over.is_none() {
+            return Err("it doesn't say beside which record it was begun".to_owned());
         }
         // It is written as a whole, so the name is never missing.
         if record.doing == Doing::RemoveStore && record.old.is_none() {

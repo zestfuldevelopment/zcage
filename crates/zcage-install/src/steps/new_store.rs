@@ -87,18 +87,19 @@ impl<S: System> Installer<'_, S> {
         let mut record = self.new_record(Doing::NewStore, &installed)?;
         // What a killed one left goes before its record does.
         let cleared = begun.as_ref().map_or(Ok(()), |old| self.no_new_store(old));
-        let made = cleared.and_then(|()| self.begin(&record));
+        let made = cleared.and_then(|()| self.begin(&record, begun.as_ref()));
         let made = made.and_then(|()| self.change(&lock, &mut record, ids, end, broken));
         match made {
             Ok(notes) => self.complete(&lock, &record, ids, notes),
             // Only its sync failed.
             Err(why) if self.is_swapped(&record) => Err(self.unfinished(&record, &why)),
-            Err(why) => Err(self.go_back(why)),
+            Err(why) => Err(self.go_back(why, begun.as_ref(), &record)),
         }
     }
 
     /// What both commands about a store need: a whole installation of this list, and
     /// `begun` only if it is of the same kind. The lock is held until the file is closed.
+    /// The installation's record gets its own digest as [`Record::over`].
     pub(super) fn opened(&self, doing: Doing) -> Result<(File, Option<Record>, Record), Stop> {
         let there = self.place_is_there();
         if !there.or_else(|why| self.no_place(why, put_back))? {
@@ -111,9 +112,19 @@ impl<S: System> Installer<'_, S> {
             Some(begun) if begun.doing != doing => return refused(go_on_with(begun)),
             Some(begun) => {
                 same_list(begun)?;
-                self.older(begun).or_else(refused)?
+                let installed = self.older(begun).or_else(refused)?;
+                installed.map(|record| Record {
+                    over: begun.over.clone(),
+                    ..record
+                })
             }
-            None => self.record(INSTALLED).map_err(no_record).or_else(refused)?,
+            None => {
+                let found = self.read(INSTALLED).map_err(no_record).or_else(refused)?;
+                found.map(|(record, digest)| Record {
+                    over: Some(digest),
+                    ..record
+                })
+            }
         };
         let Some(installed) = installed.filter(|record| record.doing == Doing::Install) else {
             return refused("zcage is not installed");
@@ -131,6 +142,7 @@ impl<S: System> Installer<'_, S> {
             list: NUMBER,
             random: random.iter().map(|b| format!("{b:02x}")).collect(),
             sums: installed.sums.clone(),
+            over: installed.over.clone(),
             kept: Vec::new(),
             made: Vec::new(),
             new: None,
@@ -201,8 +213,9 @@ impl<S: System> Installer<'_, S> {
         self.sync_folder(&half)?;
 
         // From here on `old` can have either of the two, and the ID says which.
+        let before = record.clone();
         record.new = Some(made.id);
-        self.begin(record)?;
+        self.begin(record, Some(&before))?;
         let old = old_place(record);
         self.system.before();
         self.exchange(&half, &old, RenameFlags::NOREPLACE)?;
@@ -250,7 +263,7 @@ impl<S: System> Installer<'_, S> {
         self.system.before();
         let done = self.start(&standing(|_| true)).and_then(|()| {
             self.system.before();
-            self.take_record(BEGUN)
+            self.take_begun(record)
         });
         self.system.before();
         match done {
@@ -279,16 +292,27 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// Before the swap. What was made goes, and the old store is used again.
-    fn go_back(&self, why: String) -> Stop {
+    fn go_back(&self, why: String, killed: Option<&Record>, record: &Record) -> Stop {
         let back = || -> Done {
-            // It can be the one of a killed command, if this one didn't get as far.
-            if let Some(begun) = self.record(BEGUN)? {
-                self.no_new_store(&begun)?;
+            // It can be the one of a killed command, or this one's without the new ID, if this
+            // command didn't get as far. Any other isn't ours.
+            let first = Record {
+                new: None,
+                ..record.clone()
+            };
+            let begun = self.record(BEGUN)?;
+            if let Some(begun) = &begun {
+                if ![killed, Some(&first), Some(record)].contains(&Some(begun)) {
+                    return Err(format!("{BEGUN} is another record"));
+                }
+                self.no_new_store(begun)?;
             }
             self.system.before();
             self.start(&standing(|_| true))?;
             self.system.before();
-            self.take_record(BEGUN)?;
+            if let Some(begun) = &begun {
+                self.take_begun(begun)?;
+            }
             let mut left = Left::default();
             self.take_next(&mut left)?;
             left.other.first().cloned().map_or(Ok(()), Err)
