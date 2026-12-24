@@ -47,7 +47,11 @@ impl Folder {
     }
 
     fn evidence(&self) -> Evidence {
-        Evidence::at(&self.0.join("ev"), &self.0.join("keys"))
+        Evidence::at(
+            &self.0.join("ev"),
+            &self.0.join("keys"),
+            &self.0.join("audit.json"),
+        )
     }
 
     fn store(&self) -> PathBuf {

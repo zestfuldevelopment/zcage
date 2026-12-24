@@ -409,7 +409,7 @@ fn told_a_collector(
     let (files, keys) = (folder.join("evidence"), folder.join("keys"));
     let made = Files::init(&files).and_then(|_| Keys::init(&keys));
     at("the evidence", made)?;
-    let evidence = Evidence::at(&files, &keys);
+    let evidence = Evidence::at(&files, &keys, &files.with_file_name("audit.json"));
     let bound = |name: &str| at("a socket", UnixListener::bind(folder.join(name)));
     let sockets = Sockets {
         helper: bound("h")?,
