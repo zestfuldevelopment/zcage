@@ -615,7 +615,7 @@ fn a_read_that_cannot_be_recorded_is_not_answered() {
     let folder = Folder::new();
     fill(&folder);
     let limits = Limits {
-        refused: Duration::ZERO,
+        refused: Duration::from_millis(300),
         ..roomy()
     };
     let collector = try_start(&folder, limits).unwrap();
@@ -629,8 +629,14 @@ fn a_read_that_cannot_be_recorded_is_not_answered() {
             other => break other,
         }
     };
-    let again = collector.result(USER, UNUSED);
+    // One that was tried and not kept holds back what follows too.
+    let mut asker = collector.asker(USER);
+    let again = asker.ask(UNUSED).unwrap();
+    let begun = Instant::now();
+    assert_eq!(asker.ask(UNUSED).unwrap(), Err(Why::NotKept));
+    let took = begun.elapsed();
     mode(0o700).unwrap();
+    assert!(took >= limits.refused, "{took:?}");
     assert_eq!(last, Err(Why::NotKept));
     assert_eq!(again, Err(Why::NotKept));
     assert!(recorded > 0);
