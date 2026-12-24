@@ -108,9 +108,17 @@ pub fn remove_all(at: &Path) -> Result<(), Errno> {
     }
 }
 
-/// Whether any mount has the name `id` in its place or its source.
-pub fn any_left(mountinfo: &str, id: &str) -> bool {
-    mountinfo.contains(id)
+/// Whether any mount is at `folder` or below it. `mountinfo` is the text of
+/// `/proc/self/mountinfo`. **Only the place of each mount is looked at.** The rest of a
+/// line is free text for whoever made the mount, who may be any user of the computer.
+pub fn any_left(mountinfo: &str, folder: &str) -> bool {
+    mountinfo.lines().any(|line| {
+        let rest = line
+            .split(' ')
+            .nth(4)
+            .and_then(|at| at.strip_prefix(folder));
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
 }
 
 fn failed(_: Errno) -> Reason {
@@ -196,11 +204,39 @@ mod tests {
         }
     }
 
+    /// SEC-RES-002: only a mount at the place or below it counts.
     #[test]
     fn a_mount_that_is_left_is_seen() {
-        let network = "404 37 0:5 net:[4] /run/zcage/state/ab12/null-netns rw - nsfs nsfs rw\n";
-        assert!(any_left(&format!("{LINE}{network}"), "ab12"));
-        assert!(!any_left(LINE, "ab12"));
+        const WORK: &str = "/run/zcage/work";
+        let at = |place: &str, source: &str| {
+            let line = format!("404 37 0:5 / {place} rw - tmpfs {source} rw\n");
+            any_left(&format!("{LINE}{line}"), WORK)
+        };
+        assert!(at(WORK, "tmpfs"));
+        assert!(at("/run/zcage/work/task/copies", "none"));
+        // The source is free text, also for a user who mounts at a place of their own.
+        assert!(!at("/home/a/x", WORK));
+        assert!(!at("/home/a/x", "/run/zcage/work/task"));
+        assert!(!at("/run/zcage/workshop", "none"));
+        assert!(!at("/home/a/run/zcage/work", "none"));
+        assert!(!any_left(LINE, WORK));
+    }
+
+    /// SEC-RES-002: a user can mount at a path of their own with any bytes in it. That
+    /// takes nothing from what is read about the other mounts.
+    #[test]
+    fn a_stranger_s_mount_with_bytes_that_are_no_text_hides_nothing() {
+        let file = std::env::temp_dir().join(format!("zc-mounts-{}", std::process::id()));
+        let stranger: &[u8] = b"500 37 0:9 / /home/a/\xff\xfe rw - fuse \xc3 rw\n";
+        let ours = "404 37 0:5 / /run/zcage/work rw - tmpfs tmpfs rw\n";
+        let all = [stranger, LINE.as_bytes(), ours.as_bytes()].concat();
+        std::fs::write(&file, all).unwrap();
+        let read = zcage_protocol::text::read(&file);
+        std::fs::remove_file(&file).unwrap();
+        let text = read.unwrap();
+        assert_eq!(text.lines().count(), 3);
+        assert!(shown(&text, false));
+        assert!(any_left(&text, "/run/zcage/work"));
     }
 
     #[test]

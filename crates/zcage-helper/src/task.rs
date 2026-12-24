@@ -272,8 +272,7 @@ pub fn serve(
 
     let mut audit = None;
     let result = task.run(&mut channel, &launch, free, &mut audit, watch);
-    let mut left = task.clean(&held.places, watch);
-    let gone = !task.sandbox.exists();
+    let (mut left, gone) = task.clean(&held.places, watch);
     let result = match result {
         // Without this, a sandbox that is still there would count as ended.
         Ok(outcome) if !gone => Ok(unresolved(outcome)),
@@ -660,7 +659,7 @@ impl Task {
     }
 
     fn is_mounted_as_asked(&self, room: mount::Room, sealed: bool) -> Result<(), Reason> {
-        let text = fs::read_to_string("/proc/self/mountinfo").map_err(host("the mounts"))?;
+        let text = own_view::mountinfo().map_err(host("the mounts"))?;
         let as_asked = mount::is_as_asked(&text, &self.copies(), self.ids.writer, room, sealed);
         let reason = if sealed {
             Reason::CopiesNotSealed
@@ -916,8 +915,21 @@ impl Task {
     }
 
     /// Step 14: ends and removes everything, in the opposite order. It goes on
-    /// after a failure, and says at the end what is left.
-    fn clean(&self, places: &Places, watch: &mut Watchdog) -> Left {
+    /// after a failure, and says at the end what is left, and whether the sandbox's
+    /// group is gone.
+    fn clean(&self, places: &Places, watch: &mut Watchdog) -> (Left, bool) {
+        self.clean_then(places, watch, || self.view.leave())
+    }
+
+    /// [`clean`](Task::clean), with the step that leaves the helper's own view. **The
+    /// sandbox's group is asked for before it:** its path is one in that view, and
+    /// after it there is never anything there.
+    fn clean_then(
+        &self,
+        places: &Places,
+        watch: &mut Watchdog,
+        leave: impl FnOnce() -> io::Result<()>,
+    ) -> (Left, bool) {
         let mut left = Left::NOTHING;
         let mut did = |what: &'static str, part: Left, result: io::Result<()>| {
             if let Err(e) = result {
@@ -1002,9 +1014,10 @@ impl Task {
         );
         did("end the setup", Left::PROCESSES, self.end_setup(watch));
         did("remove the setup group", Left::GROUPS, self.setup.remove());
-        did("unmount its own view", Left::MOUNTS, self.view.leave());
+        let gone = self.sandbox.is_gone();
+        did("unmount its own view", Left::MOUNTS, leave());
         // Looked up and not only assumed.
-        let mounts = fs::read_to_string("/proc/self/mountinfo").and_then(|mounts| {
+        let mounts = own_view::mountinfo().and_then(|mounts| {
             let any = mount::any_left(&mounts, WORK);
             (!any)
                 .then_some(())
@@ -1013,7 +1026,7 @@ impl Task {
         did("look at the mounts", Left::MOUNTS, mounts);
         // Last, so that no other task gets these users while any of it is left.
         if left != Left::NOTHING {
-            return left.and(Left::USERS);
+            return (left.and(Left::USERS), gone);
         }
         // A slot that was never made has nothing to give back.
         let given = if self.taken {
@@ -1023,10 +1036,10 @@ impl Task {
         };
         if let Err(e) = given {
             note("give the users back", e);
-            return Left::USERS;
+            return (Left::USERS, gone);
         }
         note("clean", "nothing is left");
-        Left::NOTHING
+        (Left::NOTHING, gone)
     }
 }
 
@@ -1192,6 +1205,59 @@ mod tests {
         }
     }
 
+    /// SEC-AUD-003, SEC-RES-002: a sandbox that could not be ended is seen as one that
+    /// is still there, although its path is gone once the helper has left its view.
+    #[test]
+    fn a_sandbox_that_is_still_there_is_seen_before_the_view_is_left() {
+        let root = std::env::temp_dir().join(format!("zc-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        // Stands for the helper's view: the groups are below it until it is left.
+        let [view, left] = ["view", "left"].map(|name| root.join(name));
+        for there in [true, false] {
+            fs::create_dir_all(&view).unwrap();
+            if there {
+                // Not empty, so it can be neither ended nor removed.
+                fs::create_dir(view.join("sandbox")).unwrap();
+                fs::write(view.join("sandbox").join("cgroup.procs"), "1").unwrap();
+            }
+            let group = |name: &str| Group::at(view.join(name));
+            let task = Task {
+                id: format!("{:032x}", fresh_id().unwrap()),
+                name: Name {
+                    user: 1000,
+                    request_id: 1,
+                },
+                slot: 0,
+                taken: false,
+                ids: Ids {
+                    writer: FIRST_USER,
+                    files: FIRST_USER + 1,
+                    workload: FIRST_USER + 2,
+                },
+                folder: root.join("task"),
+                unit: "made-up".to_owned(),
+                view: View::default(),
+                top: group(""),
+                helper: group("helper"),
+                setup: group("setup"),
+                writer: group("writer"),
+                sandbox: group("sandbox"),
+                mounted: false,
+                created: false,
+                trial: Trial::default(),
+            };
+            let places = Places::open(&root).unwrap();
+            let watch = &mut Watchdog::unheard();
+            // As the real one: nothing of the view is at its place afterwards.
+            let leave = || fs::rename(&view, &left);
+            let (kept, gone) = task.clean_then(&places, watch, leave);
+            assert!(!task.sandbox.exists(), "the view was not left");
+            assert_eq!(gone, !there, "{kept:?}");
+            assert!(!there || kept != Left::NOTHING);
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
     #[test]
     fn only_a_whole_answer_for_this_sandbox_is_a_status() {
         let code = |text: &str| exit_code("a", text.as_bytes());
@@ -1258,7 +1324,8 @@ mod tests {
             created: false,
             trial: Trial::default(),
         };
-        let left = task.clean(&places, &mut Watchdog::unheard());
+        let (left, gone) = task.clean(&places, &mut Watchdog::unheard());
+        assert!(gone, "there was no sandbox");
         assert!(left.has(Left::FILES.and(Left::USERS)), "{left:?}");
         assert!(!left.has(Left::PROCESSES), "{left:?}");
         let there = fs::symlink_metadata(slots.join(slot.to_string()));
