@@ -44,6 +44,18 @@ fn says(sequence: u64, kind: Kind) -> Entry {
     })
 }
 
+/// `Folder::of` knows a launch that is over by its length alone.
+#[test]
+fn no_open_launch_is_as_short_as_one_that_is_over() {
+    let (at, folder) = folder("shortest");
+    let mut shortest = opened(7);
+    shortest.session = Label::new("s").unwrap();
+    shortest.group.unit = String::new();
+    drop(folder.begin(shortest).unwrap());
+    assert!(fs::metadata(at.join(NAME.text())).unwrap().len() > 50);
+    fs::remove_dir_all(at).unwrap();
+}
+
 /// A launch from its first message to its last.
 fn rest() -> Vec<Entry> {
     vec![

@@ -2,7 +2,7 @@
 
 Design for part P5 of the [ZB-M1 plan](zb-m1-plan.md): the helper as a system service, its cleanup, its installer and its threats (SEC-ISO-005, SEC-FS-002, SEC-AUTH-002, SEC-AUD-005, SEC-PLAT-007).
 
-**Three parts are built: P5-1, and P5-2a and P5-3a, which nothing uses yet.** Everything else here is a plan. These words say how far each fact is known:
+**P5-1 is built and in use. The [table of parts](#order-of-work) says which others are built, and nothing uses those yet.** Everything else here is a plan. These words say how far each fact is known:
 
 - **Seen:** tried with harmless user units on systemd 255.4, without root. Not tried with the real helper, with gVisor or as a system unit.
 - **Read:** found in the source of systemd v255, gVisor `release-20261222.0` or Linux 6.8.
@@ -160,13 +160,25 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 
 ### `settle`
 
+**Built without root in P5-3b (a), and not used yet:** [`settle.rs`](../../crates/zcage-helper/src/settle.rs) has all rules of `settle` and `recover`. What touches the machine is behind an interface: the boot ID, the control group, the slot and the collector. So far only a test fills it. In that test the helper dies after each entry of its file, and then `settle` dies at each of its own steps.
+
 1. Take the lock and read the file. An unknown version: change nothing, say so and fail.
 2. **Compare the boot ID and the inode number of the unit's group.** The counter in a unit's name starts again after a restart, so another launch can have the same name. If either differs, the old group is gone, and nothing is killed.
 3. End `sandbox`, `writer`, `setup` and `helper` of that unit through a handle on the group that was compared. Repeat until each is empty, for at most 10 seconds.
-4. Write the outcome, send it and note `delivered`. If the collector is away, go on.
-5. Remove the slot if it names this launch. Write `settled`.
+4. Write the outcome into the file.
+5. Remove the slot if it names this launch. Write `settled`. Take away the mark of a stop.
+6. Write the end of the session. Send what waits, for at most 10 seconds, and note `delivered`. If the collector is away, the records wait in the file.
+7. If nothing waits, cut the file down.
 
-If a process survives, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
+**The outcome comes from the file alone.** A record of it names the policy, the rules, the workload and the sandbox. The intent's message has all of these, and it is in the file before it is sent. So `settle` needs neither the caller nor the policy nor the collector, and says exactly what the intent said.
+
+**Sending comes last,** so that a collector that does not answer holds up neither the end of the processes nor the slot.
+
+**There is no mount to remove.** Each launch has a mount namespace of its own, which ends with its last process.
+
+The unit's stop command knows no request ID. It finds the launch by the unit's name, the boot ID and the inode number of the group, among the files of the user in the unit's name. If one of these files cannot be read, it does not say that there is no launch.
+
+If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
 
 ### `recover`
 
@@ -174,7 +186,10 @@ If a process survives, the outcome is `unresolved`, and that is said once. The p
 - The first look reads only the start of each file and takes no lock. A lock that is held only for a look could make a `settle` give up.
 - It skips a file whose lock is held, because that launch is running or being settled.
 - A damaged file is named and keeps its slot. So is one that the system does not let it read, with the system's error and not as damage. The others go on.
-- A file of an unknown version stops everything. No file is changed, and no launch is accepted.
+- A file of an unknown version stops everything. No file is changed, and no launch is accepted. If one appears while others are being settled, it stops there and says what it had done before.
+- The next launch begins after its own name in the order of the names and goes round. Otherwise four launches that cannot be settled would always take the four places.
+- A collector that did not answer once is not asked again for the other launches. Their records wait.
+- At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds. How long the next launch may spend on others is decided when the helper uses it.
 
 ### It cannot touch what is not ours
 
@@ -283,7 +298,7 @@ Any instance answers from the launch files. So this works when the program that 
 
 **No mark stays.** `settle` takes it away after it has written `settled`. Whoever leaves one looks at the launch again afterwards, and takes it away if that is over by then. So one of the two always sees the other.
 
-**Limits:** a list has 64 launches at most and reads 256 files at most. A list that reaches one of these limits, or the 5 seconds, says that it is not whole. So does one that found a file that is damaged, of another version or not readable, because that launch may still run. Files of launches that are over cost no reading, but their names are looked at. They are never deleted. Measured once on one computer, with a release build and the names already in memory:
+**Limits:** a list has 64 launches at most and reads 256 files at most. A list that reaches one of these limits, or the 5 seconds, says that it is not whole. So does one that found a file that is damaged, of another version or not readable, because that launch may still run. Files of launches that are over cost no reading, but their names and lengths are looked at. **Their length alone says that they are over,** because no open launch's file is so short. If something else had cut one to just that length, a list would leave it out, but `ended` and `stop` are not answered for it, and `recover` names it. Reading the start of each file was tried: the first list with 100,000 of them took 1.8 seconds, and with 300,000 it ran past the 5 seconds. They are never deleted. Measured once on one computer, with a release build and the names already in memory:
 
 | Finished launches | A list for their user | A list for another user |
 | --- | --- | --- |
@@ -339,7 +354,8 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | P5-2a | The connection, who may ask, the watchdog, the paths of the groups, and the text of the units. **Built, not used yet** | Nothing |
 | P5-2b | The helper in a unit: its use of P5-2a, access list, mount namespace | Units, group, test users |
 | P5-3a | The launch's file, its lock, and what is still to do after a death. **Built, not used yet** | Nothing |
-| P5-3b | ID range, `settle`, `recover` | `zcage-tasks` with its range |
+| P5-3b (a) | The rules of `settle` and `recover`. **Built, not used yet** | Nothing |
+| P5-3b (b) | ID range and slots, `settle` in the unit, `zcage-recover.service` | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
 | P5-5a | Used IDs, `list`, `stop` and `ended`: messages, answers and the mark. **Built, not used yet** | Nothing |
 | P5-5b | Their use in the helper and in `settle`, two sessions | Nothing new |

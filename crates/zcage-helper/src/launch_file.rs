@@ -673,9 +673,16 @@ impl Folder {
         })
     }
 
-    /// The launches of one user whose files are longer than that of one that is over. It
+    /// The launches of one user whose files have not the length of one that is over. It
     /// opens no file, and of other users' it sees the names only. `false`: there may be
     /// more, because `most` were found or the time was over.
+    ///
+    /// **The length is enough here.** A file gets its name after its first entry, which
+    /// alone is longer, and only `cut_down` makes it shorter, once its new start is on disk.
+    /// So a launch that runs has this length only if something else damaged its file. Then a
+    /// list leaves it out, but a question about its ID is not answered, and `recover`, which
+    /// reads the start, names it. To read each file here would cost a disk access for every
+    /// launch that this user ever had.
     pub fn of(&self, user: u32, most: usize, until: Instant) -> io::Result<(Vec<Name>, bool)> {
         let mut found = Vec::new();
         for entry in Dir::read_from(&self.0)? {
