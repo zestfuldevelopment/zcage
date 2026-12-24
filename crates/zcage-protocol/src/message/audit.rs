@@ -1,0 +1,488 @@
+//! What a producer of audit records says to the collector (SEC-AUD-002), and
+//! what the collector answers.
+//!
+//! A message holds only what its sender may say. Who sent it, when it arrived
+//! and where it stands in the log are the collector's to add, so there is no
+//! place for them here. Nor is there one for the sender's role.
+//!
+//! **Unfinished.** A decision, an intent and a refusal have no message yet.
+
+use super::{Fields, Label, Out, RULES_MAX, Unread, decode, read_message};
+use std::io::{self, Read, Write};
+use std::time::Duration;
+
+/// The largest sequence number that the audit format takes.
+const MAX_SEQUENCE: u64 = (1 << 53) - 1;
+/// The end of the year 9999, the last that a record's time can name.
+const MAX_SECONDS: u64 = 253_402_300_799;
+
+const SESSION_STARTED: u8 = 1;
+const SESSION_CLOSED: u8 = 2;
+const TIME_LIMIT: u8 = 3;
+const OUTCOME: u8 = 4;
+const WORKLOAD_STARTED: u8 = 5;
+
+const KEPT: u8 = 1;
+const CONFLICTING: u8 = 2;
+const REFUSED: u8 = 3;
+
+/// One event of the sender's session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub event_id: u128,
+    /// A new random ID for each run of the sender.
+    pub epoch: u128,
+    /// 1 for the first event of the run, then one more for each.
+    pub sequence: u64,
+    /// When it happened, since 1970, by the sender's clock.
+    pub at: Duration,
+    pub event: Event,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The sender's run starts. Nothing of an earlier run is known.
+    SessionStarted,
+    /// The sender's run ends, and it says nothing more.
+    SessionClosed,
+    /// The helper: the workload of an intent is running.
+    WorkloadStarted {
+        launch: Launched,
+        intent: u128,
+        started: Duration,
+    },
+    /// The helper: the task ran past its time and is about to be ended.
+    TimeLimit { launch: Launched, intent: u128 },
+    /// The helper: what became of an intent.
+    Outcome {
+        launch: Launched,
+        intent: u128,
+        outcome: Outcome,
+    },
+}
+
+/// The launch that an event is about, as far as the helper knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Launched {
+    pub request_id: u128,
+    /// The user whose order it was. The helper asked the kernel.
+    pub caller: u32,
+    /// The authority that the grant came from.
+    pub parent: u128,
+    pub workload: u128,
+    pub sandbox: u128,
+    pub gvisor: Label,
+    /// SHA-256 of the policy document.
+    pub policy_revision: [u8; 32],
+    pub rules: Vec<Label>,
+}
+
+/// What the helper saw. Each case holds only what a record of it may say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The workload never ran.
+    NotStarted,
+    /// The sandbox reported this exit code.
+    Exited {
+        started: Duration,
+        ended: Duration,
+        code: u8,
+    },
+    /// The sandbox reported that this signal, from 1 to 64, ended it.
+    Signalled {
+        started: Duration,
+        ended: Duration,
+        signal: u8,
+        core_dumped: bool,
+    },
+    /// It ran past its time and was ended.
+    TimeLimit {
+        started: Duration,
+        ended: Duration,
+        /// The record of that, unless it could not be kept.
+        cancellation: Option<u128>,
+    },
+    /// It is gone, and how it ended was lost.
+    Unknown { started: Duration, ended: Duration },
+    /// The host cannot say whether it is gone.
+    Unresolved {
+        started: Duration,
+        /// The record of the time limit, if there is one.
+        cancellation: Option<u128>,
+    },
+}
+
+impl Said {
+    /// Whether the values can stand in a record. No event names itself.
+    fn is_sound(&self) -> bool {
+        let in_range = |t: &Duration| t.as_secs() <= MAX_SECONDS;
+        let other = |id: u128| id != self.event_id;
+        let numbered = match self.event {
+            Event::SessionStarted => self.sequence == 1,
+            _ => (2..=MAX_SEQUENCE).contains(&self.sequence),
+        };
+        let event = match &self.event {
+            Event::SessionStarted | Event::SessionClosed => true,
+            Event::WorkloadStarted {
+                launch,
+                intent,
+                started,
+            } => are_rules(&launch.rules) && other(*intent) && in_range(started),
+            Event::TimeLimit { launch, intent } => are_rules(&launch.rules) && other(*intent),
+            Event::Outcome {
+                launch,
+                intent,
+                outcome,
+            } => {
+                let (times, cancellation) = match outcome {
+                    Outcome::NotStarted => ([None, None], None),
+                    Outcome::Exited { started, ended, .. }
+                    | Outcome::Signalled { started, ended, .. }
+                    | Outcome::Unknown { started, ended } => ([Some(started), Some(ended)], None),
+                    Outcome::TimeLimit {
+                        started,
+                        ended,
+                        cancellation,
+                    } => ([Some(started), Some(ended)], *cancellation),
+                    Outcome::Unresolved {
+                        started,
+                        cancellation,
+                    } => ([Some(started), None], *cancellation),
+                };
+                // The range that the helper's own reply takes.
+                let signalled = match outcome {
+                    Outcome::Signalled { signal, .. } => (1..=64).contains(signal),
+                    _ => true,
+                };
+                are_rules(&launch.rules)
+                    && signalled
+                    && other(*intent)
+                    && cancellation.is_none_or(other)
+                    && times.into_iter().flatten().all(in_range)
+            }
+        };
+        numbered && event && in_range(&self.at)
+    }
+}
+
+/// A record names at most [`RULES_MAX`] rules, and each only once.
+fn are_rules(rules: &[Label]) -> bool {
+    let once = |(i, rule)| !rules[..i].contains(rule);
+    rules.len() <= RULES_MAX && rules.iter().enumerate().all(once)
+}
+
+/// The whole message, its length included. An error means that the collector
+/// would not take it.
+pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
+    if !said.is_sound() {
+        return Err(io::Error::other("not an event that a record can hold"));
+    }
+    let mut out = Out(Vec::new());
+    out.0.push(match said.event {
+        Event::SessionStarted => SESSION_STARTED,
+        Event::SessionClosed => SESSION_CLOSED,
+        Event::WorkloadStarted { .. } => WORKLOAD_STARTED,
+        Event::TimeLimit { .. } => TIME_LIMIT,
+        Event::Outcome { .. } => OUTCOME,
+    });
+    out.id(said.event_id);
+    out.id(said.epoch);
+    out.u64(said.sequence);
+    out.time(said.at);
+    match &said.event {
+        Event::SessionStarted | Event::SessionClosed => {}
+        Event::WorkloadStarted {
+            launch,
+            intent,
+            started,
+        } => {
+            out.launched(launch)?;
+            out.id(*intent);
+            out.time(*started);
+        }
+        Event::TimeLimit { launch, intent } => {
+            out.launched(launch)?;
+            out.id(*intent);
+        }
+        Event::Outcome {
+            launch,
+            intent,
+            outcome,
+        } => {
+            out.launched(launch)?;
+            out.id(*intent);
+            out.outcome(*outcome);
+        }
+    }
+    out.framed()
+}
+
+/// Reads one message. Anything that [`encode`] would not write is refused.
+pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
+    let body = read_message(from)?;
+    let said = decode(&body, |kind, f| {
+        let event_id = f.id()?;
+        let epoch = f.id()?;
+        let sequence = f.u64()?;
+        let at = f.time()?;
+        let event = match kind {
+            SESSION_STARTED => Event::SessionStarted,
+            SESSION_CLOSED => Event::SessionClosed,
+            WORKLOAD_STARTED => Event::WorkloadStarted {
+                launch: f.launched()?,
+                intent: f.id()?,
+                started: f.time()?,
+            },
+            TIME_LIMIT => Event::TimeLimit {
+                launch: f.launched()?,
+                intent: f.id()?,
+            },
+            OUTCOME => Event::Outcome {
+                launch: f.launched()?,
+                intent: f.id()?,
+                outcome: f.outcome()?,
+            },
+            _ => return None,
+        };
+        Some(Said {
+            event_id,
+            epoch,
+            sequence,
+            at,
+            event,
+        })
+    })?;
+    said.is_sound().then_some(said).ok_or(Unread::Invalid)
+}
+
+/// What the collector says to each message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The record is on disk, now or from when it was sent before.
+    Kept,
+    /// It is on disk, and so is another record of the same user's under its
+    /// event ID that says something else.
+    Conflicting,
+    /// The record is not acknowledged. Nothing of it was written, except after
+    /// [`Why::NotKept`], when nothing is known.
+    Refused(Why),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The helper's socket, and the sender is not root.
+    NotRoot,
+    /// The launcher's socket, and the sender is root. `zcage` is not for root.
+    Root,
+    /// This socket does not take this message.
+    WrongSocket,
+    /// Not a message.
+    Invalid,
+    /// Too many connections are open.
+    Busy,
+    /// The store is missing, of an unknown format or unreadable.
+    StoreUnknown,
+    /// The record could not be made durable. None, part or all of it may be on
+    /// disk, and a later check of the store may show it. It may be sent again.
+    NotKept,
+    /// The collector is stopping.
+    Stopping,
+}
+
+/// In the order of their codes, from 1.
+const WHY: [Why; 8] = [
+    Why::NotRoot,
+    Why::Root,
+    Why::WrongSocket,
+    Why::Invalid,
+    Why::Busy,
+    Why::StoreUnknown,
+    Why::NotKept,
+    Why::Stopping,
+];
+
+/// The whole answer, its length included.
+pub fn encode_answer(answer: Answer) -> Vec<u8> {
+    let body: &[u8] = match answer {
+        Answer::Kept => &[KEPT],
+        Answer::Conflicting => &[CONFLICTING],
+        Answer::Refused(why) => {
+            let at = WHY.iter().position(|w| *w == why);
+            &[REFUSED, at.map_or(0, |at| at as u8 + 1)]
+        }
+    };
+    // At most two bytes.
+    let mut message = vec![0, 0, 0, body.len() as u8];
+    message.extend(body);
+    message
+}
+
+pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
+    let body = read_message(from)?;
+    decode(&body, |kind, f| match kind {
+        KEPT => Some(Answer::Kept),
+        CONFLICTING => Some(Answer::Conflicting),
+        REFUSED => {
+            let at = usize::from(f.byte()?).checked_sub(1)?;
+            WHY.get(at).copied().map(Answer::Refused)
+        }
+        _ => None,
+    })
+}
+
+/// Sends one message and reads the answer. An error means that nothing is known
+/// about the record, and the same message may be sent again.
+pub fn tell(to: &mut (impl Read + Write), said: &Said) -> io::Result<Answer> {
+    let bytes = encode(said)?;
+    // A collector that refuses the sender answers without reading, so the
+    // answer is read even if the message could not be written.
+    let sent = to.write_all(&bytes);
+    match (read_answer(to), sent) {
+        (Ok(answer), _) => Ok(answer),
+        (Err(_), Err(e)) => Err(e),
+        (Err(e), Ok(())) => Err(io::Error::other(format!("no answer: {e:?}"))),
+    }
+}
+
+impl Out {
+    fn time(&mut self, t: Duration) {
+        self.u64(t.as_secs());
+        self.u32(t.subsec_nanos());
+    }
+
+    fn maybe(&mut self, id: Option<u128>) {
+        self.0.push(u8::from(id.is_some()));
+        if let Some(id) = id {
+            self.id(id);
+        }
+    }
+
+    fn launched(&mut self, l: &Launched) -> io::Result<()> {
+        self.id(l.request_id);
+        self.u32(l.caller);
+        for id in [l.parent, l.workload, l.sandbox] {
+            self.id(id);
+        }
+        self.text(l.gvisor.as_str())?;
+        self.0.extend(l.policy_revision);
+        self.length(l.rules.len())?;
+        for rule in &l.rules {
+            self.text(rule.as_str())?;
+        }
+        Ok(())
+    }
+
+    fn outcome(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::NotStarted => self.0.push(0),
+            Outcome::Exited {
+                started,
+                ended,
+                code,
+            } => {
+                self.0.push(1);
+                self.time(started);
+                self.time(ended);
+                self.0.push(code);
+            }
+            Outcome::TimeLimit {
+                started,
+                ended,
+                cancellation,
+            } => {
+                self.0.push(2);
+                self.time(started);
+                self.time(ended);
+                self.maybe(cancellation);
+            }
+            Outcome::Unknown { started, ended } => {
+                self.0.push(3);
+                self.time(started);
+                self.time(ended);
+            }
+            Outcome::Unresolved {
+                started,
+                cancellation,
+            } => {
+                self.0.push(4);
+                self.time(started);
+                self.maybe(cancellation);
+            }
+            Outcome::Signalled {
+                started,
+                ended,
+                signal,
+                core_dumped,
+            } => {
+                self.0.push(5);
+                self.time(started);
+                self.time(ended);
+                self.0.push(signal);
+                self.0.push(u8::from(core_dumped));
+            }
+        }
+    }
+}
+
+impl Fields<'_> {
+    fn time(&mut self) -> Option<Duration> {
+        let (seconds, nanos) = (self.u64()?, self.u32()?);
+        (nanos < 1_000_000_000).then(|| Duration::new(seconds, nanos))
+    }
+
+    fn maybe(&mut self) -> Option<Option<u128>> {
+        match self.byte()? {
+            0 => Some(None),
+            1 => self.id().map(Some),
+            _ => None,
+        }
+    }
+
+    fn launched(&mut self) -> Option<Launched> {
+        Some(Launched {
+            request_id: self.id()?,
+            caller: self.u32()?,
+            parent: self.id()?,
+            workload: self.id()?,
+            sandbox: self.id()?,
+            gvisor: self.label()?,
+            policy_revision: self.array()?,
+            rules: self.list(RULES_MAX, Fields::label)?,
+        })
+    }
+
+    fn outcome(&mut self) -> Option<Outcome> {
+        Some(match self.byte()? {
+            0 => Outcome::NotStarted,
+            1 => Outcome::Exited {
+                started: self.time()?,
+                ended: self.time()?,
+                code: self.byte()?,
+            },
+            2 => Outcome::TimeLimit {
+                started: self.time()?,
+                ended: self.time()?,
+                cancellation: self.maybe()?,
+            },
+            3 => Outcome::Unknown {
+                started: self.time()?,
+                ended: self.time()?,
+            },
+            4 => Outcome::Unresolved {
+                started: self.time()?,
+                cancellation: self.maybe()?,
+            },
+            5 => Outcome::Signalled {
+                started: self.time()?,
+                ended: self.time()?,
+                signal: self.byte()?,
+                core_dumped: match self.byte()? {
+                    0 => false,
+                    1 => true,
+                    _ => return None,
+                },
+            },
+            _ => return None,
+        })
+    }
+}

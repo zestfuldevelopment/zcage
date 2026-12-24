@@ -10,6 +10,8 @@
 
 use std::io::{self, Read, Write};
 
+pub mod audit;
+
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
 /// The most arguments, the program's own name included.

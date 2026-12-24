@@ -52,6 +52,8 @@ pub struct Session {
     pub role: String,
     pub epoch: String,
     pub records: u64,
+    /// The highest sequence number that a record has.
+    pub last: u64,
     /// Sequence numbers that no record has.
     pub missing: Vec<Range>,
     /// Sequence numbers that more than one record has.
@@ -163,6 +165,7 @@ fn sessions(scanned: &Scanned, report: &mut Report) {
                 role: record.role.clone(),
                 epoch: record.epoch.clone(),
                 records: 0,
+                last: 0,
                 missing: Vec::new(),
                 repeated: Vec::new(),
                 closed: false,
@@ -180,6 +183,7 @@ fn sessions(scanned: &Scanned, report: &mut Report) {
     for (mut session, mut sequences, close) in runs {
         sequences.sort_unstable();
         session.records = sequences.len() as u64;
+        session.last = sequences.last().copied().unwrap_or_default();
         session.closed = close.is_some();
         let past = |s: &&u64| close.is_some_and(|c| **s > c);
         session.after_close = sequences.iter().filter(past).count() as u64;
