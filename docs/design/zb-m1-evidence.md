@@ -84,7 +84,7 @@ The exact patterns are a list in the tests, with made-up secrets and with ordina
 
 **Published limit: some arguments are withheld without need.** `max_token=100`, `--page-token 3` and `http://name@host` hold no secret and are withheld, because a name or a shape is all that the helper can judge. That is the right side to err on, and the record says that something was withheld.
 
-**Published limit:** this finds some secrets and not all. It does not find `-p secret`, `-u user:password`, a secret with no known shape, one split over two arguments or one that is encoded. That is why the rest is encrypted too. A command line is also shown to other local users in the process list while `zcage` runs, and is kept in the shell's history, so it is no place for a secret.
+**Published limit:** this finds some secrets and not all. It does not find `-p secret`, `-u user:password`, a name and value with spaces around the `=` such as `password = x`, a secret with no known shape, one split over two arguments or one that is encoded. That is why the rest is encrypted too. A command line is also shown to other local users in the process list while `zcage` runs, and is kept in the shell's history, so it is no place for a secret.
 
 **Left out.** Redacting in the collector: the helper's file would already hold the secret. Withholding part of an argument: the schema replaces a whole one, and a part shows the secret's shape. Patterns that the owner adds: more for root to read, and it can come later.
 
@@ -201,7 +201,7 @@ An expiry record for evidence younger than the time that it states is reported t
 `zcage.audit/v1alpha1` becomes `zcage.audit/v1` with these changes, all in one pull request.
 
 1. The version in every record, the schemas' IDs and the store's `format` file. A store of the draft version is refused. None is in use.
-2. `launch.intent`: `executable` and `arguments` go, and `command` comes: a reference to evidence. It may be absent with `capture_policy`, which leaves room for a switch. `working_directory` stays.
+2. `launch.intent`: `executable` and `arguments` go, and `command` comes: a reference to evidence. It may be absent with `capture_policy`, which leaves room for a switch. `working_directory` stays. The helper's own log, which it writes while nothing connects it to the collector, keeps no evidence, so it says `capture_policy`.
 3. A new schema for the evidence itself: the program and the arguments, in the forms that records use now. The checker's rules on arguments move to it, and still apply to `working_directory` in the record.
 4. `audit.read`: the target of a `read` is the request ID, and also the evidence ID when content was given. A new member says `given`, `expired`, `unavailable` or `nothing_recorded`, and is `not_applicable` when denied.
 5. A new event type, `evidence.expired`, from the collector. A new type alone would not need a new version.
@@ -221,7 +221,7 @@ The messages change too, with a new protocol version: redacted arguments in the 
 
 Decisions, refusals, outcomes, time limits and cancellations hold no content, so they are recorded as before, and running tasks can be stopped ([SEC-AUD-005](../requirements.md#sec-aud-005)). `result` and `check` are answered.
 
-**An intent sent again** is one that the collector may have. If it has, it opens the stored evidence and compares: the same is `Kept`, and another command is a conflict, as today. If it cannot open the evidence, for whatever reason (the key is gone, the file is lost or damaged, it has expired, or the setting cannot be read), it compares the clear members only. **A stored intent is never refused as `EvidenceUnavailable`.** That would tell the helper that nothing was written, and free a sequence number that is taken. **Published limit:** another command would then not be seen. Only root can send an intent.
+**An intent sent again** is one that the collector may have. If it has, it opens the stored evidence and compares: the same is `Kept`, and another command is a conflict, as today. If it cannot open the evidence, for whatever reason (the key is gone, the file is lost or damaged, it has expired, or the setting cannot be read), it compares the clear members only. If it opens the evidence and finds another command, and cannot write evidence for that one, the answer is `NotKept`. **A stored intent is never refused as `EvidenceUnavailable`.** That would tell the helper that nothing was written, and free a sequence number that is taken. **Published limit:** another command would then not be seen. Only root can send an intent.
 
 The helper's launch file holds the redacted command, readable by root alone, until the launch is over and the collector has its records.
 

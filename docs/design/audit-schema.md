@@ -8,6 +8,7 @@ This defines what one stored audit record must contain and which records a reade
 | --- | --- |
 | [`envelope.schema.json`](../../schemas/audit/envelope.schema.json) | What a reader can check without knowing the event type |
 | [`event.schema.json`](../../schemas/audit/event.schema.json) | The full rules for known event types |
+| [`evidence.schema.json`](../../schemas/audit/evidence.schema.json) | The protected evidence that a record refers to |
 | [`schemas/audit/check`](../../schemas/audit/check) | The checker, a development tool |
 | [`fixtures/audit`](../../fixtures/audit) | Accepted, unrecognised, rejected and malformed records, all synthetic |
 
@@ -69,17 +70,18 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | --- | --- | --- | --- |
 | `authorization.decision` | standalone | Operation, decision, committed, grant ID, parent, requester, recipient, rights vocabulary, requested rights, generation, requested expiry | Input, request time, decision time, prompt and tool input references, resource, reason, held, delegable and withheld rights, expiry |
 | `launch.refused` | standalone | Reason | Request time, unmet prerequisites, profile, authorization event, caller, workload, sandbox |
-| `launch.intent` | intent | Authorization events, profile, arguments, guest visibility | Executable, working directory |
+| `launch.intent` | intent | Authorization events, profile, guest visibility | Command, working directory |
 | `execution.started` | progress | Intent link | Start time |
 | `cancellation.request` | progress | Intent link | Trigger, requester |
 | `execution.outcome` | outcome | Intent link, result | Exit status, cause, cancellation link, start, end, elapsed time, guest visibility, each cost |
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
-| `audit.read` | standalone | Requester, operation, decision | Target, for `check` only |
+| `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
+| `evidence.expired` | standalone | Evidence, intent event, retention days | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
-See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last three types are not workload events.
+See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last four types are not workload events.
 
 The contract's dimensions map to the record as follows.
 
@@ -177,14 +179,15 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 
 ## Reads of the store
 
-`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. So far the collector writes one for each `result` that it refuses. A user's own result and a `check` of the user's own sessions are not protected evidence, and are not recorded.
+`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. So far the collector writes one for each `result` that it refuses, and there is no `read` yet. A user's own result and a `check` of the user's own sessions are not protected evidence, and are not recorded.
 
 | Field | What it holds |
 | --- | --- |
 | `requester` | The user the kernel named. Protected |
 | `operation` | `result`, `check` or `read` |
-| `target` | What was asked for: `request_id` for `result`, `store` and `object` for `read`, and nothing for `check`. It need not exist |
+| `target` | What was asked for: `request_id` for `result` and `read`, and nothing for `check`. It need not exist. A `read` that gave content names the evidence too, in `store` and `object` |
 | `decision` | `allowed` or `denied` |
+| `content` | What an allowed `read` gave: `given`, `expired`, `unavailable` or `nothing_recorded`. Otherwise `not_applicable` |
 
 There is no reason for a denial, so a request for something that does not exist looks like one for another user's record. An administrator can still tell them apart, by looking for the target in the store.
 
@@ -216,27 +219,35 @@ A producer that never restarts and has no open intent can still lose its last re
 
 ## Arguments and paths
 
+**No record holds an argument.** `launch.intent` names the command in `body.command`, a [reference to evidence](#protected-evidence), and the evidence holds `executable` and `arguments`. The forms below are those of the evidence and of `working_directory`.
+
 | Convention | Authoritative form | Encodings |
 | --- | --- | --- |
 | `posix` | The argument vector, including argument zero | `utf8`, or `base64` of the raw bytes |
 | `windows` | The command line, as segments that concatenate to the exact string | `utf8`, or `utf16le_base64` for unpaired surrogates |
 
-A Windows process receives one string, so its vector is always derived. `method` says whether the launcher held the vector and quoted it, or which parser split the string. `utf8` is required whenever the text is well formed, so equal arguments have equal records and readable text cannot hide behind base64.
+A Windows process receives one string, so its vector is always derived. `method` says whether the launcher held the vector and quoted it, or which parser split the string. `utf8` is required whenever the text is well formed, so equal arguments are written the same way and readable text cannot hide behind base64.
 
 The schema checks base64 syntax only. The checker also decodes each argument and path. It refuses a NUL, half a UTF-16 code unit, base64 that is not canonical, and text that should have been `utf8`. Any other reader or collector must do the same.
 
 A sensitive argument is replaced in place by `{"encoding": "withheld", "withheld_reason": …}`. Position and count survive, and its length and digest are not recorded. The reasons are `suspected_credential`, `declared_sensitive`, `capture_policy` and `exceeds_limit`. On Windows, an argument withheld from the vector must also be withheld from the command line, and the reverse.
 
-Detecting credentials in arguments is best effort. An undetected one will be recorded, so arguments are always in the protected class.
+Detecting credentials in arguments is best effort. An undetected one will be kept, so arguments are only ever in protected evidence.
 
 ## Sensitivity
 
 Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it. `fixtures/audit/protected-fields.json` lists the protected fields, and the checker fails if the schema differs.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester (of a decision, a cancellation or a read), snapshot digest, destination, executable, arguments, working directory, prompt and tool input references, requested rights, and all caller and workload statements.
+- `protected` fields stay in the evidence store: caller, requester (of a decision, a cancellation or a read), snapshot digest, destination, working directory, command, prompt and tool input references, requested rights, and all caller and workload statements.
 
 Credentials belong in neither class.
+
+## Protected evidence
+
+`body.command` of `launch.intent` is present with `store`, `object`, `digest`, `size_bytes` and `omissions`, or absent with `capture_policy` where capture is switched off. The digest and size are of the stored, encrypted file, so a check of them needs no key and the digest confirms no guess about the content. The collector writes the file before the record and takes no intent without it. The helper's own log, which it writes while nothing connects it to the collector, keeps no evidence and says `capture_policy`.
+
+The file's content is the document of `evidence.schema.json`: `schema_version`, `executable` and `arguments`. [The design](zb-m1-evidence.md) says how it is encrypted, bound to its record and expired. `evidence.expired` names the evidence, the intent's event and the retention time.
 
 ## Prompts and tool inputs
 

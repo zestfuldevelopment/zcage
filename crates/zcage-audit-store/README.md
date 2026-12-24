@@ -60,6 +60,16 @@ One record is written and synced before the next. So only the last record of a s
 
 A copy of a store that is still being written has a collector session without an end. It is never called complete. A check beside a running writer can also catch a record half written.
 
+## Evidence
+
+`check_evidence` checks a store, or a copy of one, together with its folder of
+evidence ([SEC-AUD-006](../../docs/requirements.md#sec-aud-006)). A
+`launch.intent` names a file by its ID, which is 32 hex digits, with the digest
+and size of the stored, encrypted bytes, so no key is needed. It reports the
+files that are **lost**, those that are **damaged** and the names that **no
+record holds**. None of these makes a session incomplete. It says nothing of
+expiry, which nothing does yet. There is no command for either check yet.
+
 ## What is not seen
 
 - **A cut at the end of a collector's session.** All that follows can be removed, whether by cutting a segment there, by taking later segment files away or both, and nothing shows. Only a header left behind with no record after it shows. A test takes away each file of a store and cuts each segment at each byte, and finds no other such place.
