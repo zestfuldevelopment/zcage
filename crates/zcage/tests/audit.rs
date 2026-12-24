@@ -287,6 +287,7 @@ fn wrong_arguments_of_a_read_are_refused_before_anything_is_asked() {
 #[test]
 fn the_socket_is_the_one_of_the_unit() {
     let unit = include_str!("../../../packaging/units/zcage-audit-launcher.socket");
-    let listens = format!("\nListenStream={}\n", zcage::SOCKET);
-    assert!(unit.contains(&listens), "{unit}");
+    let listens = format!("ListenStream={}", zcage::SOCKET);
+    // By lines, as git may check the file out with either line end.
+    assert!(unit.lines().any(|line| line == listens), "{unit}");
 }
