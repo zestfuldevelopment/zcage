@@ -520,3 +520,19 @@ fn a_look_at_the_collector_only_greets() {
     assert!(!there(SHORT));
     assert!(since.elapsed() < SHORT * 5, "{:?}", since.elapsed());
 }
+
+/// SEC-RES-004: after a start of the computer the helper says that it has
+/// recovered. Without a collector nothing has heard it.
+#[test]
+fn the_collector_is_told_of_a_recovery() {
+    let ground = Ground::new();
+    let socket = ground.helper();
+    let to = Collector {
+        socket: &socket,
+        within: PATIENT,
+    };
+    assert!(matches!(to.recovered(), Err(NotSaid::NotYet(_))));
+    let running = ground.collector();
+    to.recovered().unwrap();
+    running.stop().unwrap();
+}

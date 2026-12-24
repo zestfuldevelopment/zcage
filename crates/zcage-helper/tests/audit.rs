@@ -13,7 +13,7 @@ use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zcage_audit_collector::evidence::{Bound, Evidence};
@@ -670,4 +670,64 @@ fn a_start_over_the_audit_quota_is_given_up_and_the_outcome_says_why() {
         });
         assert_eq!(said_why, !late);
     }
+}
+
+/// SEC-RES-004: a launch that is refused room has nothing made of it, so the
+/// same order works once there is room. This holds the collector's side. That
+/// the helper asks before it makes anything is in `task.rs`, which needs root.
+#[test]
+fn a_refused_room_is_given_once_there_is_room_again() {
+    let launch = Launching::new();
+    let running = launch.ground.limited(Arc::new(AtomicU64::new(1000)));
+    launch.ground.decide();
+    let collector = launch.collector();
+    // Launches that are open hold all the room there is.
+    let mut held = Vec::new();
+    let refused = loop {
+        match collector.room(USER) {
+            Ok(room) => held.push(room),
+            Err(why) => break why.reason(),
+        }
+        assert!(held.len() < 100, "there is no limit");
+    };
+    assert_eq!(refused, Reason::Busy);
+    drop(held);
+    // The collector gives a room back when it has seen its connection end.
+    let since = Instant::now();
+    let room = loop {
+        match collector.room(USER) {
+            Ok(room) => break room,
+            Err(why) => assert!(since.elapsed() < PATIENT, "{why:?}"),
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let mut audit = launch.audit(PATIENT);
+    audit.begin(room).unwrap();
+    audit.intend().unwrap();
+    assert!(end(audit, Outcome::NotStarted(None)));
+    running.stop().unwrap();
+}
+
+/// A restart of the collector between the start of the session and the intent
+/// forgets the room and the decisions. The intent is refused, nothing starts,
+/// and the session ends.
+#[test]
+fn a_collector_started_again_before_the_intent_starts_nothing() {
+    let launch = Launching::new();
+    let running = launch.ground.collector();
+    launch.ground.decide();
+    let mut audit = launch.audit(PATIENT);
+    audit.begin(launch.collector().room(USER).unwrap()).unwrap();
+    running.stop().unwrap();
+    let again = launch.ground.collector();
+    let said = audit.intend();
+    assert!(matches!(said, Err(NotSaid::Refused(_))), "{said:?}");
+    assert!(audit.starting(now()).is_err());
+    assert!(end(audit, Outcome::NotStarted(None)));
+    assert!(launch.cut_down());
+    again.stop().unwrap();
+    assert_eq!(
+        launch.kinds(),
+        ["producer.epoch_started", "producer.epoch_closed"]
+    );
 }
