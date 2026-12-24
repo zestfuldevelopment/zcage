@@ -2,7 +2,7 @@
 
 **Design for [SEC-AUD-005](../requirements.md#sec-aud-005) and [SEC-RES-004](../requirements.md#sec-res-004) · ZCAG-84 · Proposed, 24 December 2026**
 
-Nothing here is built. It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
+**Only the folders `store` and `old` are built, and no command.** It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
 
 "Tried" marks what was tried on one Linux computer, "read" what was found in our own code or units.
 
@@ -46,7 +46,7 @@ All of them run without questions, without a terminal and without a network.
 
 ## 2. What goes along
 
-**One folder holds what has to move together.** Today `audit` and `evidence` are two folders in `/var/lib/zcage`, and two renames can't be one step. So they move into `/var/lib/zcage/store`. Nothing is released, so this is cheap now and would need a conversion later.
+**One folder holds what has to move together,** because two renames can't be one step. So `audit` and `evidence` are in `/var/lib/zcage/store`. **Built:** the installer's list and its steps, and the collector's unit. The steps treat `old` as kept data, whatever is in it.
 
 | Path | With a new store |
 | --- | --- |
@@ -61,7 +61,7 @@ All of them run without questions, without a terminal and without a network.
 
 **Owners.** `store`, `old` and each `old/<name>` are root's, 0755, so the collector can't move or swap a store. `audit` and `evidence` in them stay `zcage-audit`'s, 0700, so nobody but the collector and root reads an old store. The name is the random number of the command that moved it. It is not the store's ID, because a broken store may not have a readable one.
 
-**What this changes elsewhere:** the list in `entries.rs` and `packaging/admin-install.toml`, which are proof files, and the collector's unit. The list gets `store` and `old` and has `audit` and `evidence` in their new place. All four are kept data, and `old` is there, empty, from the installation on.
+**In the installer's list** all four are kept data, and `old` is there, empty, from the installation on. The collector's unit can't write in `old`.
 
 ### The allowances
 

@@ -38,11 +38,11 @@ path = "/var/lib/zcage/launches"
 directory = true
 
 [[path]]
-path = "/var/lib/zcage/audit"
+path = "/var/lib/zcage/store/audit"
 directory = true
 
 [[path]]
-path = "/var/lib/zcage/evidence"
+path = "/var/lib/zcage/store/evidence"
 directory = true
 
 [[path]]
@@ -51,6 +51,10 @@ directory = true
 
 [[path]]
 path = "/var/lib/zcage/usage"
+directory = true
+
+[[path]]
+path = "/var/lib/zcage/old"
 directory = true
 
 [[path]]
@@ -152,6 +156,9 @@ path = "/run/zcage/audit"
 
 [[folder]]
 path = "/var/lib/zcage"
+
+[[folder]]
+path = "/var/lib/zcage/store"
 
 [[link]]
 path = "/usr/local/bin/zcage"

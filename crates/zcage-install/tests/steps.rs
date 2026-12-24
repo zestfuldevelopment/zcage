@@ -569,8 +569,8 @@ impl System for Machine {
         }
         // The collector begins its store, and somebody may have asked for a launch.
         self.before();
-        if !self.at("/var/lib/zcage/audit/store").exists() {
-            fs::write(self.at("/var/lib/zcage/audit/store"), "first record")?;
+        if !self.at("/var/lib/zcage/store/audit/store").exists() {
+            fs::write(self.at("/var/lib/zcage/store/audit/store"), "first record")?;
         }
         if self.has("launch") {
             self.before();
@@ -766,11 +766,29 @@ fn fetched(name: &str) -> Fetched {
     Fetched::write(folder)
 }
 
+/// An earlier store and its evidence, under the name that the command for a new store
+/// gives it.
+const EARLIER: &str = "/var/lib/zcage/old/00112233445566778899aabbccddeeff";
+
 /// Data that a user would miss, in each folder that has some.
 fn use_it(machine: &Machine) {
+    let collector = [Id::User, Id::Group].map(|k| machine.number(k, ACCOUNTS[0]).unwrap());
+    let collector = (collector[0].unwrap(), collector[1].unwrap());
+    for (path, owner, mode) in [
+        (EARLIER.to_owned(), (0, 0), 0o755),
+        (format!("{EARLIER}/audit"), collector, 0o700),
+        (format!("{EARLIER}/evidence"), collector, 0o700),
+    ] {
+        if !machine.at(&path).exists() {
+            fs::create_dir(machine.at(&path)).unwrap();
+        }
+        machine.dress(&path, owner, mode);
+    }
+    fs::write(machine.at(&format!("{EARLIER}/audit/store")), "old records").unwrap();
+    fs::write(machine.at(&format!("{EARLIER}/evidence/1")), "old evidence").unwrap();
     for (path, text) in [
-        ("/var/lib/zcage/audit/store", "many records"),
-        ("/var/lib/zcage/evidence/1", "evidence"),
+        ("/var/lib/zcage/store/audit/store", "many records"),
+        ("/var/lib/zcage/store/evidence/1", "evidence"),
         ("/var/lib/zcage/keys/1", "a key"),
         ("/var/lib/zcage/usage/usage", "usage"),
         ("/var/lib/zcage/launches/1000-1", "a launch"),
@@ -810,7 +828,7 @@ fn an_installation_adds_the_list_and_an_uninstall_takes_it_away() {
         .into_keys()
         .collect();
     listed.insert(WANTS.to_owned());
-    listed.insert("/var/lib/zcage/audit/store".to_owned());
+    listed.insert("/var/lib/zcage/store/audit/store".to_owned());
     assert_eq!(added, listed);
     for (path, before) in before.iter().filter(|(path, _)| path.starts_with('/')) {
         assert_eq!(after.get(path), Some(before), "{path}");
@@ -820,7 +838,7 @@ fn an_installation_adds_the_list_and_an_uninstall_takes_it_away() {
     }
     let ranges = [Id::UserIds, Id::GroupIds].map(|k| machine.number(k, ACCOUNTS[1]).unwrap());
     assert_eq!(ranges[0], ranges[1]);
-    let audit = &after["/var/lib/zcage/audit"];
+    let audit = &after["/var/lib/zcage/store/audit"];
     let [user, group] = [Id::User, Id::Group].map(|k| machine.number(k, ACCOUNTS[0]).unwrap());
     assert_eq!(
         *audit,
@@ -1072,7 +1090,7 @@ fn a_launch_during_a_killed_installation_keeps_all_data() {
                 "{left:?}"
             );
             let kept = machine.picture();
-            assert!(kept["/var/lib/zcage/audit/store"].contains("first record"));
+            assert!(kept["/var/lib/zcage/store/audit/store"].contains("first record"));
             assert!(kept.contains_key("/var/lib/zcage/launches/1000-7"));
             for line in ENTRIES {
                 assert_eq!(kept.contains_key(line.0), line.4 == Kept::Yes, "{}", line.0);
@@ -1169,7 +1187,10 @@ fn an_uninstall_leaves_what_is_not_as_it_was_made() {
         ("/opt/zcage/mine", "extra"),
         ("/opt/zcage/sums", "content"),
         ("/run/zcage/work", "mode"),
-        ("/var/lib/zcage/audit", "owner"),
+        ("/var/lib/zcage/store/audit", "owner"),
+        ("/var/lib/zcage/store", "owner"),
+        ("/var/lib/zcage/store/mine", "extra"),
+        ("/var/lib/zcage/old", "mode"),
         ("/var/lib/zcage/mine", "extra"),
     ] {
         installer.install(&fetched.sources()).unwrap();
@@ -1482,7 +1503,7 @@ fn a_changed_unit_after_a_killed_installation_keeps_the_data() {
             break;
         }
         // Before the units are started the data folders are empty.
-        if !machine.at("/var/lib/zcage/audit/store").exists() {
+        if !machine.at("/var/lib/zcage/store/audit/store").exists() {
             continue;
         }
         tried += 1;
@@ -1496,11 +1517,15 @@ fn a_changed_unit_after_a_killed_installation_keeps_the_data() {
             .uninstall(false, false)
             .unwrap();
         assert!(
-            left.data.contains(&"/var/lib/zcage/audit".to_owned()),
+            left.data.contains(&"/var/lib/zcage/store/audit".to_owned()),
             "{left:?}"
         );
         let now = machine.picture();
-        for path in ["/var/lib/zcage/audit", "/var/lib/zcage/audit/store", unit] {
+        for path in [
+            "/var/lib/zcage/store/audit",
+            "/var/lib/zcage/store/audit/store",
+            unit,
+        ] {
             assert_eq!(now.get(path), was.get(path), "{path}");
         }
         assert!(!machine.has("active"));
@@ -1515,7 +1540,7 @@ fn a_changed_unit_after_a_killed_installation_keeps_the_data() {
         assert!(left.other.iter().any(|l| l.starts_with(unit)), "{left:?}");
         assert!(machine.read("stopped").contains("zcage-audit.service"));
         assert!(
-            left.data.contains(&"/var/lib/zcage/audit".to_owned()),
+            left.data.contains(&"/var/lib/zcage/store/audit".to_owned()),
             "{left:?}"
         );
     }
@@ -1996,7 +2021,9 @@ fn what_took_the_place_of_a_folder_is_named_and_the_rest_goes() {
         "/etc/zcage",
         "/opt/zcage",
         launches,
-        "/var/lib/zcage/audit",
+        "/var/lib/zcage/store",
+        "/var/lib/zcage/store/audit",
+        "/var/lib/zcage/old",
         WANTS,
     ];
     for (path, what) in folders.iter().flat_map(|f| INSTEAD.map(|what| (*f, what))) {
@@ -2029,7 +2056,9 @@ fn what_took_the_place_of_a_folder_is_named_and_the_rest_goes() {
         }
         if [launches, "/opt/zcage"].contains(&path) {
             // A launch may have been recorded, or a unit may still write. So all data stays.
-            assert!(!left.data.is_empty() && after.contains_key("/var/lib/zcage/audit/store"));
+            assert!(
+                !left.data.is_empty() && after.contains_key("/var/lib/zcage/store/audit/store")
+            );
             continue;
         }
         after.retain(|other, _| !before.contains_key(other) && !path.starts_with(other.as_str()));
@@ -2043,7 +2072,13 @@ fn what_came_before_a_folder_was_made_is_named_and_the_rest_goes() {
     let fetched = fetched("before");
     let (clean, _) = Machine::new("before");
     let before = clean.picture();
-    for path in [WANTS, "/var/lib/zcage/launches", "/etc/zcage"] {
+    for path in [
+        WANTS,
+        "/var/lib/zcage/launches",
+        "/var/lib/zcage/store",
+        "/var/lib/zcage/old",
+        "/etc/zcage",
+    ] {
         let last = |machine: &Machine| {
             let record = Record::parse(&fs::read(machine.at(BEGUN)).ok()?).ok()?;
             Some(record.made.last()?.to_owned())
@@ -2099,12 +2134,13 @@ fn what_stays_after_a_killed_installation_is_named() {
         let (machine, _) = nearly_installed("stays", &fetched);
         let installer = machine.installer(&fetched.list);
         fs::write(machine.at("/var/lib/zcage/mine"), "a stranger's").unwrap();
-        machine.dress("/var/lib/zcage/audit", (7, 7), 0o700);
+        machine.dress("/var/lib/zcage/store/audit", (7, 7), 0o700);
         let left = installer.uninstall(data, false).unwrap();
         assert_eq!(
             left.other,
             [
-                "/var/lib/zcage/audit has another owner".to_owned(),
+                "/var/lib/zcage/store/audit has another owner".to_owned(),
+                "/var/lib/zcage/store is not empty".to_owned(),
                 format!("{PLACE} is not empty"),
             ]
         );
@@ -2265,8 +2301,11 @@ fn no_record_beside(fetched: &Fetched, state: &str, what: &str, away: bool) {
     no_unit_runs(&machine);
     if state == "beside data" && away {
         // The data stays, and nothing says any more what it belongs to.
-        assert!(left.data.contains(&"/var/lib/zcage/evidence".to_owned()));
-        assert!(machine.at("/var/lib/zcage/evidence/1").exists());
+        assert!(
+            left.data
+                .contains(&"/var/lib/zcage/store/evidence".to_owned())
+        );
+        assert!(machine.at("/var/lib/zcage/store/evidence/1").exists());
         assert!(matches!(
             installer.uninstall(true, false),
             Err(Stop::Refused(_))
@@ -2409,7 +2448,7 @@ fn bad_disk(fetched: &Fetched, command: &str) {
             }
             (made, at, before)
         };
-        let evidence = made.at("/var/lib/zcage/evidence/1");
+        let evidence = made.at("/var/lib/zcage/store/evidence/1");
         let kept = evidence.exists();
         let machine = Machine {
             bad: Some(sync),
@@ -2556,7 +2595,7 @@ fn the_umask_changes_nothing() {
     // The made-up collector writes this one, and not the installation.
     let made = |machine: &Machine| {
         let mut picture = without_record(machine.picture());
-        assert!(picture.remove("/var/lib/zcage/audit/store").is_some());
+        assert!(picture.remove("/var/lib/zcage/store/audit/store").is_some());
         picture
     };
     let whole = made(&machine);
@@ -2614,14 +2653,19 @@ fn a_folder_that_is_swapped_at_any_step_is_not_followed() {
         "/etc/zcage",
         "/opt/zcage",
         "/opt/zcage/gvisor",
-        "/var/lib/zcage/audit",
+        "/var/lib/zcage/store",
+        "/var/lib/zcage/store/audit",
+        "/var/lib/zcage/old",
         "/var/lib/zcage/launches",
         WANTS,
     ];
     // Where the names of ours are too.
     let strange = |machine: &Machine| {
         let strange = machine.state.join("strange");
-        fs::create_dir_all(strange.join("gvisor-bin")).unwrap();
+        let earlier = format!("{}/audit", EARLIER.rsplit_once('/').unwrap().1);
+        for folder in ["gvisor-bin", "audit", "evidence", &earlier] {
+            fs::create_dir_all(strange.join(folder)).unwrap();
+        }
         for name in [
             "sums",
             "zcage-helper",
@@ -2631,6 +2675,9 @@ fn a_folder_that_is_swapped_at_any_step_is_not_followed() {
             "1000-1",
             "gvisor-bin/one",
             "zcage-audit.service",
+            "audit/store",
+            "evidence/1",
+            &format!("{earlier}/store"),
         ] {
             fs::write(strange.join(name), "a stranger's").unwrap();
         }

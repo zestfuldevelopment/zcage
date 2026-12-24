@@ -52,10 +52,14 @@ pub const ENTRIES: &[Line] = &[
     ("/var/lib/zcage", Folder, "root:root", 0o755, Yes),
     ("/var/lib/zcage/installed", Text, "root:root", 0o644, Yes),
     ("/var/lib/zcage/launches", Data, "root:root", 0o700, Yes),
-    ("/var/lib/zcage/audit", Data, "zcage-audit:zcage-audit", 0o700, Yes),
-    ("/var/lib/zcage/evidence", Data, "zcage-audit:zcage-audit", 0o700, Yes),
+    // One folder, so that a new store takes the place of both in one step.
+    ("/var/lib/zcage/store", Folder, "root:root", 0o755, Yes),
+    ("/var/lib/zcage/store/audit", Data, "zcage-audit:zcage-audit", 0o700, Yes),
+    ("/var/lib/zcage/store/evidence", Data, "zcage-audit:zcage-audit", 0o700, Yes),
     ("/var/lib/zcage/keys", Data, "zcage-audit:zcage-audit", 0o700, Yes),
     ("/var/lib/zcage/usage", Data, "zcage-audit:zcage-audit", 0o700, Yes),
+    // Earlier stores with their evidence. The collector can't move one.
+    ("/var/lib/zcage/old", Data, "root:root", 0o755, Yes),
 
     ("/run/zcage", Folder, "root:root", 0o755, No),
     ("/run/zcage/audit", Folder, "root:root", 0o755, No),

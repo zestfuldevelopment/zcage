@@ -337,10 +337,12 @@ fn an_uninstall_keeps_the_data_and_nothing_that_runs() {
     let data = [
         "installed",
         "launches",
-        "audit",
-        "evidence",
+        "store",
+        "store/audit",
+        "store/evidence",
         "keys",
         "usage",
+        "old",
     ];
     let data = data.map(|name| format!("/var/lib/zcage/{name}"));
     let mut wanted = set(data.iter().map(String::as_str));

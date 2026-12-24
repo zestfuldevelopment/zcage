@@ -43,7 +43,7 @@ fn holds(name: &str, wanted: &[(&str, &str, &str)]) {
 
 #[test]
 fn the_service_stays_down_once_it_has_ended_and_needs_both_sockets() {
-    let folders = "/var/lib/zcage/audit /var/lib/zcage/evidence /var/lib/zcage/keys";
+    let folders = "/var/lib/zcage/store/audit /var/lib/zcage/store/evidence /var/lib/zcage/keys";
     let start = format!("/opt/zcage/zcage-audit-collector {folders} {HELPER} {LAUNCHER}");
     holds(
         "zcage-audit.service",
@@ -65,7 +65,7 @@ fn the_service_stays_down_once_it_has_ended_and_needs_both_sockets() {
             (
                 "Service",
                 "ReadWritePaths",
-                "/var/lib/zcage/audit /var/lib/zcage/evidence",
+                "/var/lib/zcage/store/audit /var/lib/zcage/store/evidence",
             ),
             ("Service", "ProtectHome", "yes"),
             ("Service", "PrivateTmp", "yes"),
