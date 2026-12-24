@@ -1,0 +1,140 @@
+{
+  "schema_version": "zcage.audit/v1alpha1",
+  "event_id": "00000000-0000-4000-8000-000000000042",
+  "event_type": "cancellation.request",
+  "phase": "progress",
+  "intent_event_id": "00000000-0000-4000-8000-000000000006",
+  "producer": {
+    "id": "supervisor-fixture",
+    "role": "supervisor",
+    "epoch": "00000000-0000-4000-8000-000000000900",
+    "sequence": 42
+  },
+  "event_time": "2026-01-01T00:00:42.250000000Z",
+  "ingestion": {
+    "collector_id": "collector-fixture",
+    "ingested_at": "2026-01-01T00:00:42.750Z",
+    "log_position": 42
+  },
+  "request_id": "00000000-0000-4000-8000-000000000103",
+  "caused_by": {
+    "status": "present",
+    "value": "00000000-0000-4000-8000-000000000006",
+    "source": "host_observed"
+  },
+  "who": {
+    "caller": {
+      "status": "present",
+      "value": {
+        "kind": "agent",
+        "id": "caller-fixture"
+      },
+      "source": "host_observed"
+    },
+    "agent": {
+      "status": "present",
+      "value": "agent-fixture",
+      "source": "host_observed"
+    },
+    "parent": {
+      "status": "present",
+      "value": "authority-root",
+      "source": "host_observed"
+    },
+    "workload": {
+      "status": "present",
+      "value": "workload-fixture",
+      "source": "host_observed"
+    },
+    "model": {
+      "status": "absent",
+      "reason": "unknown"
+    },
+    "provider": {
+      "status": "absent",
+      "reason": "unknown"
+    }
+  },
+  "where": {
+    "host": {
+      "status": "present",
+      "value": "host-fixture",
+      "source": "host_observed"
+    },
+    "backend": {
+      "status": "present",
+      "value": {
+        "name": "backend-fixture",
+        "version": "0.0.0",
+        "guest_os": "linux",
+        "guest_arch": "aarch64"
+      },
+      "source": "host_observed"
+    },
+    "sandbox": {
+      "status": "present",
+      "value": "sandbox-fixture",
+      "source": "host_observed"
+    },
+    "snapshot": {
+      "status": "present",
+      "value": {
+        "digest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "rule": "snapshot-rule-fixture"
+      },
+      "source": "host_observed"
+    },
+    "destination": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "why": {
+    "task": {
+      "status": "present",
+      "value": "task-fixture",
+      "source": "host_observed"
+    },
+    "delegation_chain": {
+      "status": "present",
+      "value": [
+        "authority-root"
+      ],
+      "source": "host_observed"
+    },
+    "policy_revision": {
+      "status": "present",
+      "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "source": "host_observed"
+    },
+    "policy_rules": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "approval": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "body": {
+    "trigger": {
+      "status": "present",
+      "value": "launcher_gone",
+      "source": "host_observed"
+    },
+    "requested_by": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  },
+  "caller_statements": {
+    "rationale": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "claimed_identity": {
+      "status": "absent",
+      "reason": "not_applicable"
+    }
+  }
+}

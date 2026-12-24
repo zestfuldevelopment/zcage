@@ -18,17 +18,22 @@ Design for part P5 of the [ZB-M1 plan](zb-m1-plan.md): the helper as a system se
 
 ## Units
 
-The installer starts these in this order, and later the boot does. A connection starts an instance. Nothing else starts any of them.
+The installer starts these in this order, and later the boot does. A connection starts an instance. No other unit starts the collector.
 
 | Unit | What it is |
 | --- | --- |
 | `zcage.slice` | Everything of zcage. It stays active after the last launch (seen) |
-| `zcage-audit.service` | The collector, with its two sockets. `Restart=no` |
+| `zcage-audit.service` | The collector. `Restart=no`, and `Sockets=` with both of its sockets |
+| Two socket units of the collector, one for the helper and one for the launcher | Each has `BindsTo=zcage-audit.service`, so it ends whenever the collector does |
 | `zcage-recover.service` | Runs after the collector and before the socket. It settles what a restart interrupted and delivers records that were not acknowledged |
 | `zcage-helper.socket` | `/run/zcage/helper.sock`, `root:zcage`, mode 0660, `Accept=yes`, `MaxConnections=64`, `TriggerLimitIntervalSec=0` |
 | `zcage-helper@.service` | One for each connection |
 
-No socket and no launch starts the collector. A helper that cannot reach it refuses.
+**No launch starts the collector.** A helper that cannot reach it refuses. A collector that has stopped for good, for example after a failed sync, must not come back because somebody connects.
+
+- With `BindsTo=`, the collector's sockets end together with it, also while a connection is waiting. With a client that connected all the time, there was one start in each of 72 runs that ended in three ways, and five starts without the setting (seen).
+- The service has to name both sockets in `Sockets=`. Otherwise it started with only one of them (seen).
+- **Starting one of these sockets starts the collector** (seen). So no other unit may want or require them or the collector: not the helper's socket, not `zcage-recover.service` and no launch. These have only an order, `After=`. Only the installer and the boot start the collector, or an administrator.
 
 **`zcage-recover.service` runs at every start of the collector.** The collector's unit wants it, and it is a `oneshot` without `RemainAfterExit=yes`. With that setting it would count as running, and a second start would do nothing. Seen: it ran again when the collector was started again. The socket requires it, so it also runs at each start of the socket, and the socket did not start after it had failed (both seen). Running it twice changes nothing.
 
@@ -42,7 +47,7 @@ No socket and no launch starts the collector. A helper that cannot reach it refu
 | `RuntimeMaxSec=20min` | Stands behind the watchdog. See [time limits](#time-limits) |
 | `KillSignal=SIGKILL`, `KillMode=control-group` | One road for every end that is not clean: kill, then settle. With SIGTERM, a process that ignores it held everything up for the full time-out (seen) |
 | `ExecStopPost=` the helper with the one word `settle` | Runs after a kill of the helper, a time-out, a missed watchdog and a stop of the unit or the slice (seen for each) |
-| `Delegate=cpu memory pids`, `OOMPolicy=continue`, `Slice=zcage.slice` | Own groups below the unit, with only the controllers that we use. `Delegate=yes` would turn on all that systemd supports. A task that reaches its memory limit must not end its helper |
+| `Delegate=cpu memory pids io`, `OOMPolicy=continue`, `Slice=zcage.slice` | Own groups below the unit, with only the controllers that we use. `runsc` needs `io`, although no I/O limit is set yet. P5-2 checks whether that is still so. `Delegate=yes` would turn on all that systemd supports. A task that reaches its memory limit must not end its helper |
 | `CollectMode=inactive-or-failed` | No failed units pile up |
 | `StandardInput=socket`, output to the journal | The connection is the only handle that comes from outside |
 
@@ -85,11 +90,11 @@ Later operations are `list`, `stop <ID>` and `ended <ID>`. They carry no path an
 | Launcher: until everything is ready | 300 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, cleanup 60 |
 | Launcher: after the task's own time | 120 | End of the sandbox 5, or ending it 10, small steps 30, cleanup 60 |
 | Launcher: rest of the output after the answer or a loss | 5 | Nothing |
-| Cleanup | 60 | Ending the sandbox 10, `delete` 30, ending the writer 10 |
+| Cleanup | 60 | Ending the sandbox 10, `delete` 30, ending the writer 10, two unmounts of 1 |
 
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
-**The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether the output was read to its end. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
+**The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether all of the output was read and taken. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
 
 **Planned with the units.** The numbers are proposals. The test decides.
 

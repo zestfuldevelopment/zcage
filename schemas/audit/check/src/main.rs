@@ -210,10 +210,16 @@ fn check_links(record: &Value, faults: &mut Vec<Fault>) {
         ("/intent_event_id".to_owned(), &record["intent_event_id"]),
         ("/caused_by/value".to_owned(), &record["caused_by"]["value"]),
     ];
-    links.extend(
-        body.filter(|(name, _)| name.ends_with("event_id"))
-            .map(|(name, link)| (format!("/body/{name}/value"), &link["value"])),
-    );
+    for (name, fact) in body {
+        let path = format!("/body/{name}/value");
+        if name.ends_with("event_id") {
+            links.push((path, &fact["value"]));
+        } else if name.ends_with("event_ids") {
+            // A list, such as the decisions an intent names.
+            let items = fact["value"].as_array().into_iter().flatten();
+            links.extend(items.enumerate().map(|(i, id)| (format!("{path}/{i}"), id)));
+        }
+    }
     for (path, link) in links {
         if link.is_string() && *link == record["event_id"] {
             faults.push(Fault {

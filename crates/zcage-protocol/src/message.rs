@@ -14,6 +14,8 @@
 
 use std::io::{self, Read, Write};
 
+pub mod audit;
+
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here and of the stream of input files.

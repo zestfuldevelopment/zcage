@@ -166,7 +166,7 @@ impl Audit<'_> {
 }
 
 /// Serves one launcher and removes everything. `Err` means that something may be
-/// left on this machine.
+/// left on this machine, or that a record was not kept.
 pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     let caller = channel.caller()?;
     // Nothing exists yet, so nothing is left if this ends here.
@@ -206,7 +206,6 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
         .open_records(&launch, caller)
         .and_then(|opened| task.run(&mut channel, &launch, audit.insert(opened)));
     let mut left = task.clean();
-    let clean = left == Left::NOTHING;
     let gone = !task.sandbox.exists();
     let result = match result {
         // Without this, a sandbox that is still there would count as ended.
@@ -238,7 +237,7 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     if let Err(e) = channel.reply(reply, &[]) {
         note("the launcher was not told", e);
     }
-    clean
+    (left == Left::NOTHING)
         .then_some(())
         .ok_or_else(|| io::Error::other(format!("left behind: {}", left.names().join(", "))))
 }

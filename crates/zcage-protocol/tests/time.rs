@@ -7,8 +7,8 @@ use zcage_protocol::time::*;
 #[test]
 fn each_limit_is_longer_than_everything_inside_it() {
     let table: &[(&str, Duration, &[Duration])] = &[
-        // The sandbox and the writer are ended, one after the other.
-        ("CLEAN", CLEAN, &[EMPTY, DELETE, EMPTY]),
+        // The sandbox and the writer are ended, one after the other. Each has a mount.
+        ("CLEAN", CLEAN, &[EMPTY, DELETE, UNMOUNT, EMPTY, UNMOUNT]),
         ("TO_GREETING", TO_GREETING, &[GREETING]),
         ("TO_INPUT", TO_INPUT, &[MESSAGE, OTHER, CLEAN]),
         (
