@@ -45,6 +45,11 @@ fn interfaces(process: &Process) -> Vec<&str> {
         .collect()
 }
 
+/// Whether each of them has a network, and nothing in it but loopback.
+pub fn only_loopback(processes: &[Process]) -> bool {
+    !processes.is_empty() && processes.iter().all(|p| interfaces(p) == ["lo"])
+}
+
 /// One field of a status or a map, with single spaces.
 fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
