@@ -2,13 +2,14 @@
 //! user's own records, and what a question can do to those who write.
 
 use super::*;
+use serde_json::Value;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::AtomicBool;
-use zcage_protocol::message::Unread;
 use zcage_protocol::message::audit::{
     Checked, Connection, Found, LISTED_MAX, Listed, Redacted, Refusal, Refused, Standing, State,
     encode_check, encode_question, read_checked, read_reply,
 };
+use zcage_protocol::message::{Reason as HelperSaid, Unread};
 
 #[path = "compare.rs"]
 mod compare;
@@ -152,6 +153,42 @@ fn raw(collector: &Collector, user: u32, question: &[u8]) -> Vec<u8> {
 
 fn found(standing: Standing, session: State) -> Result<Found, Why> {
     Ok(Found { standing, session })
+}
+
+/// SEC-AUD-003: the helper's reason in a refusal is for the audit. It changes
+/// nothing of what the one who asked is told.
+#[test]
+fn a_refusal_with_a_detail_is_answered_like_one_without() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, roomy()).unwrap();
+    let mut launcher = Producer::start(&collector, USER, 1);
+    let requests = [(0x300, None), (0x301, Some(HelperSaid::OverCap))];
+    for (sequence, (request, detail)) in (2..).zip(requests) {
+        let refusal = Refusal {
+            request_id: request,
+            reason: Refused::OrderRefused { after: 1 },
+            profile: None,
+            correlation: Correlation::NotSupplied,
+            parent: None,
+            workload: None,
+            sandbox: None,
+            policy_revision: None,
+            rules: Vec::new(),
+            detail,
+        };
+        launcher.keep(sequence, Event::Refusal(Box::new(refusal)));
+    }
+    let [without, with] = requests.map(|(request, _)| collector.result(USER, request));
+    assert_eq!(without, found(Standing::Refused, State::NoEnd));
+    assert_eq!(with, without);
+    collector.stop();
+    let kept = folder.records();
+    let details: Vec<&Value> = kept
+        .iter()
+        .filter(|record| record["event_type"] == "launch.refused")
+        .map(|record| &record["body"]["detail"]["value"])
+        .collect();
+    assert_eq!(details, [&Value::Null, &Value::from("over_cap")]);
 }
 
 #[test]
