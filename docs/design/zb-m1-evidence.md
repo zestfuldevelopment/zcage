@@ -161,7 +161,7 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 - **The record is on disk before the answer.** If it cannot be written, the answer is `NotKept` and nothing else.
 - **A denied read says nothing about the record.** Another user's request and an unused ID take the same steps and give the same answer and record.
 - **Limits.** One request ID for each question. A command line that fitted into an order fits into an answer. After each read the connection is held for 100 ms and closed, as after a refused `result`.
-- **Published limit:** until P10, nothing limits how often a user reads, and each read makes a record.
+- **Published limit:** until [P10](zb-m1-users.md), nothing limits how often a user reads, and each read makes a record. After that, a read over the limit is refused and shows nothing.
 - **Root** is refused on this socket, so it cannot read through the collector. Root can read the key and the files, and we publish that.
 - `zcage audit read` shows the arguments through `zcage-display`, so they cannot act on the terminal ([SEC-OUT-002](../requirements.md#sec-out-002)). `--json` gives them as data.
 
@@ -207,7 +207,7 @@ An expiry record for evidence younger than the time that it states is reported t
 5. A new event type, `evidence.expired`, from the collector. A new type alone would not need a new version.
 6. `cancellation.request`: the trigger `caller_gone`, for ZB-M3. The messages get it when something sends it.
 
-The other changes that the plan names are in the schema already: the trigger `launcher_gone` and an intent that names several decisions. So are stop requests and the cancellation triggers for output, resources and audit quota. P10's count of requests that change nothing can be a new type, which leaves the version as it is. **Before the pull request merges, cage-lead asks whether another part needs to change an existing type.**
+The other changes that the plan names are in the schema already: the trigger `launcher_gone` and an intent that names several decisions. So are stop requests and the cancellation triggers for output, resources and audit quota. [P10's count](zb-m1-users.md#the-count) of requests that change nothing is a new type, `requests.counted`, which leaves the version as it is. **Before the pull request merges, cage-lead asks whether another part needs to change an existing type.**
 
 The messages change too, with a new protocol version: redacted arguments in the intent, the `read` question and its answers, and a reason that refuses an intent for lack of evidence, `EvidenceUnavailable`.
 

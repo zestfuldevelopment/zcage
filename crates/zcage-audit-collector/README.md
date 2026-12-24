@@ -140,8 +140,10 @@ refusals recorded a second. A record of one takes about 830 bytes, so that is
 up to about 6 GB a day for each user who does it. All users together have 64
 places, and so up to about eight times that.
 **That is no limit on how much.** Anyone who may open the socket can ask for IDs
-that nobody has used without end, and a full store stops every launch. The limit
-is the plan's P10, and is not built.
+that nobody has used without end, and a full store stops every launch. Records of
+refused launches have no pause and are larger, up to 15.4 KB: about 120 GB a day
+on the disk that we measured. The limit is the plan's P10. It is
+[designed](../../docs/design/zb-m1-users.md) and not built.
 
 **What an answer does not show.** `lost` in a `check` says that the store, when
 the collector opened it, showed that something that had been in it may be gone.
@@ -223,7 +225,9 @@ Not done here:
   Only root may be able to change the folder that holds the sockets.
 - **A test with the system's systemd.** The units were tried only as a user's
   own, without the users, groups and limits on the service that need root.
-- **A limit on how much one user writes.** That is the plan's P10.
+- **A limit on how much one user writes, and turns for the writer.** Whoever never
+  pauses can hold up the others. [P10](../../docs/design/zb-m1-users.md) is to
+  change both.
 - **The user of a peer on systems other than Linux.**
 
 ## Why the records fit the schema
