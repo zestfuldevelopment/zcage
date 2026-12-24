@@ -68,7 +68,7 @@ pub fn run_all() -> Outcome<bool> {
         .iter()
         .filter_map(|a| a.to_str().map(str::to_owned))
         .collect();
-    if let [word @ ("as-launcher" | "as-caller"), ..] =
+    if let [word @ ("as-launcher" | "as-sender" | "as-caller"), ..] =
         &words.iter().map(String::as_str).collect::<Vec<_>>()[..]
     {
         return crate::gone::stand_in(word, &words[1..]).map(|()| true);

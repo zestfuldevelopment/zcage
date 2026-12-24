@@ -12,13 +12,17 @@ use crate::settling::{kill_helper, outcome_of};
 use crate::users::LONGEST_END;
 use serde_json::{Value, json};
 use std::fmt::Debug;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_launcher::helper::{Output, WAITS, launch};
+use zcage_launcher::helper::{End, Output, WAITS, greet, launch, receive};
+use zcage_launcher::inputs::{Source, send};
+use zcage_protocol::message::{Ask, Ending, Reply, write_ask};
+use zcage_protocol::stream::{Caps, Sender};
 
 /// Enough for all that a launcher waits for before its task starts.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -28,9 +32,15 @@ const TIMES: usize = 5;
 /// second, so these are before, in and after it.
 const AFTER_THE_WORD: [u64; 8] = [0, 5, 20, 50, 100, 150, 250, 400];
 /// After the task's first line, in milliseconds. It ends by itself about one second later.
-const ABOUT_THE_END: [u64; 8] = [900, 970, 990, 1000, 1010, 1030, 1060, 1200];
+/// The first is clearly before that and the last clearly after, so that a slow machine
+/// sees both kinds of end.
+const ABOUT_THE_END: [u64; 10] = [600, 900, 970, 990, 1000, 1010, 1030, 1060, 1200, 2000];
+/// A large input, and how much of it `as-sender` sends before it waits. A pipe holds far
+/// less, so by then the copy of a part is made.
+const LARGE: usize = 8 << 20;
+const SENT: usize = 4 << 20;
 
-/// `as-launcher FOLDER COMMAND...` or `as-caller FOLDER COMMAND...`.
+/// `as-launcher FOLDER COMMAND...`, `as-sender ...` or `as-caller ...`.
 pub fn stand_in(word: &str, arguments: &[String]) -> Outcome<()> {
     let [folder, command @ ..] = arguments else {
         return Err("no folder".to_owned());
@@ -38,6 +48,7 @@ pub fn stand_in(word: &str, arguments: &[String]) -> Outcome<()> {
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     match word {
         "as-launcher" => as_launcher(Path::new(folder), &command),
+        "as-sender" => as_sender(Path::new(folder), &command),
         _ => as_caller(folder, &command),
     }
 }
@@ -65,6 +76,64 @@ fn as_launcher(folder: &Path, command: &[&str]) -> Outcome<()> {
     });
     say(&format!("end {:?}", told.end));
     Ok(())
+}
+
+/// Passes on `left` bytes, says `part` and then takes nothing more.
+struct Part<W> {
+    to: W,
+    left: usize,
+}
+
+impl<W: Write> Write for Part<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            say("part");
+            // The test kills it here. It gives up by itself if none does.
+            sleep(PATIENCE);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let written = self.to.write(&bytes[..bytes.len().min(self.left)])?;
+        self.left -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.to.flush()
+    }
+}
+
+/// What a launcher does until it has sent a part of its input. The rest never comes.
+fn as_sender(folder: &Path, command: &[&str]) -> Outcome<()> {
+    let mut asked = Asked::new(folder, command);
+    asked.limits.input_bytes = 2 * LARGE as u64;
+    let (order, folders) = Machine::order(&asked)?;
+    let name = order.granted.first().ok_or("no input")?.input.clone();
+    let (input, others) = folders.first().ok_or("no folder")?;
+    let stream = connect()?;
+    say("connected");
+    greet(&stream, Instant::now() + PATIENCE).map_err(|end| format!("{end:?}"))?;
+    let order = Ask::Launch(Box::new(order));
+    at("the order", write_ask(&mut &stream, &order))?;
+    let answer = receive(&stream, Instant::now() + PATIENCE);
+    let (reply, handles) = at("the reply", answer)?;
+    want(reply == Reply::SendInput, format!("{reply:?}"))?;
+    let to = handles.into_iter().next().ok_or("no handle")?;
+    let mut to = Sender::new(Part {
+        to: File::from(to),
+        left: SENT,
+    });
+    let source = Source {
+        name: &name,
+        folder: input.as_fd(),
+        others,
+    };
+    let mut left = Caps {
+        entries: asked.limits.input_entries.into(),
+        depth: 8,
+        bytes: asked.limits.input_bytes,
+    };
+    let sent = send(&[source], &mut left, &mut to);
+    Err(format!("it was not killed: {sent:?}"))
 }
 
 /// Starts a launcher and holds the pipes that it writes to.
@@ -212,6 +281,7 @@ impl All {
     pub fn gone(&mut self) -> Outcome<()> {
         let folder = self.folder("gone")?;
         let mut killed = Vec::new();
+        let copying = self.gone_copying(&folder);
         let preparing = self.gone_preparing(&folder);
         let started = self.gone_after(&folder);
         let running = self.gone_running(&folder, &mut killed);
@@ -221,6 +291,7 @@ impl All {
         let caller = self.caller_gone(&folder);
         let times = self.end_times(&folder, &killed);
         for (name, seen) in [
+            ("gone.while-copying", copying),
             ("gone.while-preparing", preparing),
             ("gone.after-the-start", started),
             ("gone.while-running", running),
@@ -267,6 +338,32 @@ impl All {
         self.after(&ended.records, ended.helper)?;
         in_time(ended.took)?;
         how(&ended.records)
+    }
+
+    /// In the middle of the copies: a part of a large input has arrived, and the rest
+    /// never will. `folder` is the one for the launch afterwards.
+    fn gone_copying(&mut self, folder: &Path) -> Outcome<String> {
+        let large = self.folder("gone-large")?;
+        at("a file", fs::write(large.join("large.bin"), vec![0; LARGE]))?;
+        let command = ["/probe", "exit=7"];
+        let mut running = self.begin("as-sender", &large, &command)?;
+        running.until("part")?;
+        let ended = running.kill()?;
+        self.after(&ended.records, ended.helper)?;
+        in_time(ended.took)?;
+        nothing_started(&ended.log, &ended.records)?;
+        let intent = |r: &Value| r["event_type"] == "launch.intent";
+        want(!ended.records.iter().any(intent), "there is an intent")?;
+        let named = ended.log.contains("result: Refused(LauncherGone");
+        want(named, "the log does not say that the launcher is gone")?;
+        want(!ended.log.contains("InputRefused"), "the input was blamed")?;
+        let took = ended.took;
+        let next = self.launch(&Asked::new(folder, &command), || ())?;
+        let worked = matches!(next.end, End::Ended(Ending::Exited(7)));
+        want(worked, format!("the next launch: {:?}", next.end))?;
+        Ok(format!(
+            "nothing started and nothing was left after {took:?}, and the next launch worked"
+        ))
     }
 
     /// In the middle of `runsc create`: its group is there, and it hasn't ended.
