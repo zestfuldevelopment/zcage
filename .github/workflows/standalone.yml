@@ -92,7 +92,7 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
           "$python" - <<'EOF'
-          import datetime, hashlib, json, os, pathlib, platform, re, shutil, subprocess, sys, tomllib
+          import csv, datetime, hashlib, json, os, pathlib, platform, re, shutil, subprocess, sys, time, tomllib, traceback
 
           temp = pathlib.Path(os.environ["RUNNER_TEMP"])
           root, hidden = pathlib.Path("product").resolve(), temp / "hidden-checkout"
@@ -159,9 +159,11 @@ jobs:
                                        **({"omitted_tests": omitted} if stage == "build" else {})})
               if verdict != "Passed":
                   level = "error" if verdict == "Failed" else "warning"
+                  # One line: a second one, out of the declaration, could be a command.
+                  why = scrub(why).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
                   print(f"::{level}::{stage} {name or ''}: {verdict}: {why}")
 
-          def scrub(value):  # the evidence holds no absolute home path
+          def scrub(value):  # neither the evidence nor the log holds an absolute home path
               if isinstance(value, dict):
                   return {k: scrub(v) for k, v in value.items()}
               if isinstance(value, list):
@@ -169,8 +171,27 @@ jobs:
               if isinstance(value, str):
                   for path, name in ((temp, "{temp}"), (root.parent, "{workspace}"),
                                      (pathlib.Path.home(), "~")):
-                      value = value.replace(str(path), name).replace(path.as_posix(), name)
+                      plain = str(path)
+                      anycase = re.I if re.match(r"[A-Za-z]:\\", plain) else 0  # a Windows path
+                      for form in (plain, plain.replace("\\", "/"), plain.replace("\\", "\\\\")):
+                          value = re.sub(re.escape(form), lambda _: name, value, flags=anycase)
+                  # Other spellings of a home folder: a short or lowercased Windows one, or
+                  # one a tool printed with its backslashes doubled. Not a folder in a
+                  # repository that happens to be called home.
+                  value = re.sub(r"(?i)(?<![a-z0-9])[a-z]:(?:\\+|/)users(?:\\+|/)[^\\/\s\"'`:,;)\]]+",
+                                 "~", value)
+                  value = re.sub(r"(?<![\w.~}-])/(?:home|Users)/[^/\s\"'`:,;)\]]+", "~", value)
               return value
+
+          def quoted(stream, text):  # into the log, with no line of it obeyed by the runner
+              mark = os.urandom(16).hex()
+              sys.stdout.flush()  # bytes: a Windows console encoding cannot take every character
+              stream.buffer.write(f"::stop-commands::{mark}\n{text}\n::{mark}::\n"
+                                  .encode("utf-8", "replace"))
+              stream.buffer.flush()
+
+          def show(argv, code, out, err):  # a record keeps only the end: the log keeps all of it
+              quoted(sys.stdout, f"--- {scrub(argv)} {code}\n{scrub(out)}\n{scrub(err)}")
 
           def first_line(argv):
               try:
@@ -226,7 +247,9 @@ jobs:
                                 "rule": None, "reason": entry["why"] or None,
                                 **({"omitted_tests": entry["omitted_tests"]}
                                    if stage == "build" else {})},
-                      "run": {"started": record["started"], "ended": entry["ended"]},
+                      "run": {"started": record["started"], "ended": entry["ended"],
+                              **({"checkout_moves": record["checkout_moves"]}
+                                 if "checkout_moves" in record else {})},
                       "commands": commands_,
                       **seen.get((stage, name), {}),
                       "review": record["review"],
@@ -252,20 +275,26 @@ jobs:
                       result(stage, "Blocked", empty)
 
           def crashed(kind, error, trace):  # whatever broke, leave evidence behind
-              result("harness", "Blocked", scrub(f"{kind.__name__}: {error}")[-500:])
-              why = "not reached: the job step failed"
-              if not any(s["stage"] == "build" for s in record["stages"]):
-                  result("build", "Blocked", why)
-              unrun(why, why)
-              save()
-              sys.__excepthook__(kind, error, trace)
+              said = "".join(traceback.format_exception(kind, error, trace))
+              try:
+                  result("harness", "Blocked", scrub(f"{kind.__name__}: {error}")[-500:])
+                  why = "not reached: the job step failed"
+                  if not any(s["stage"] == "build" for s in record["stages"]):
+                      result("build", "Blocked", why)
+                  unrun(why, why)
+                  save()
+              except Exception:  # Python would print both tracebacks unguarded
+                  said += traceback.format_exc()
+              quoted(sys.stderr, scrub(said))
 
+          # What split() reads about this file; None until it is read below.
+          workflow_path = workflow_sha256 = None
           sys.excepthook = crashed
 
           def finish(early=None):
               unrun(early or "not run", early or "nothing is declared for this stage and target")
               save()
-              print(json.dumps(record["stages"], indent=2))
+              print(json.dumps(scrub(record["stages"]), indent=2))
               failed = any(s["result"] == "Failed" for s in record["stages"])
               built = any(s["stage"] == "build" and s["result"] == "Passed" for s in record["stages"])
               sys.exit(0 if built and not failed else 1)
@@ -274,6 +303,50 @@ jobs:
               result("build", verdict, why)
               finish("not reached: the build stage did not pass")
 
+          refusable, patience = os.name == "nt", 60  # seconds; only Windows holds an open folder
+
+          def running():  # Windows: {pid: program name}, or None when it will not say
+              try:
+                  done = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True,
+                                        timeout=60, check=True)
+              except (OSError, subprocess.SubprocessError):
+                  return None
+              rows = csv.reader(done.stdout.decode(errors="replace").splitlines())
+              return {row[1]: row[0] for row in rows if len(row) > 1}
+
+          at_start = running() if refusable else None  # before any command of the product
+
+          def left_running():  # names only, of what has started since and is still there
+              found = running()
+              if at_start is None or found is None:
+                  return None
+              return sorted({name for pid, name in found.items()
+                             if at_start.get(pid) != name and name.lower() != "tasklist.exe"})
+
+          def move(old, new, way):  # a program the build started may hold it for a moment
+              started, tries, more = time.monotonic(), 0, {}
+              try:
+                  while True:
+                      tries += 1
+                      try:
+                          return old.rename(new)
+                      except PermissionError:
+                          if not refusable:
+                              raise
+                          if time.monotonic() - started >= patience:
+                              names = left_running()  # one of them may be what holds it
+                              more["left_running"] = names
+                              said = "not known" if names is None else ", ".join(names) or "none"
+                              print(f"::warning::checkout not moved {way}; started in this job "
+                                    f"and still running: {said.replace('%', '%25')}")
+                              raise
+                          time.sleep(1)
+              finally:
+                  if refusable:
+                      record.setdefault("checkout_moves", []).append(
+                          {"move": way, "tries": tries,
+                           "seconds": round(time.monotonic() - started, 1), **more})
+
           def cloned():  # what the clone step ran
               log = temp / "clone.log"
               lines = log.read_text(encoding="utf-8").split("\n") if log.is_file() else []
@@ -281,15 +354,14 @@ jobs:
                        "expected_exit": 0, "exit": int(line.split("\t", 1)[0]), "network": "on",
                        "environment": {"GIT_TERMINAL_PROMPT": "0"}} for line in lines if line]
 
-          record["commands"] = cloned()
-
           # Which version of this file ran; line endings do not count.
           workflow_path = (os.environ.get("GITHUB_WORKFLOW_REF", "").split("@")[0][len(repository) + 1:]
                            or ".github/workflows/standalone.yml")
           workflow_sha256 = (hashlib.sha256((root / workflow_path).read_bytes().replace(b"\r\n", b"\n"))
                              .hexdigest() if (root / workflow_path).is_file() else None)
+          record["commands"] = cloned()  # after the above, which a crash record needs
 
-          def call(stage, argv, cwd, offline=True, toolchain=True):
+          def call(stage, argv, cwd, offline=True, toolchain=True, expected_exit=0):
               argv = [a.replace("{prefix}", str(prefix)) for a in argv]
               path = os.environ["PATH"].split(os.pathsep)
               if not toolchain:  # an installed program gets only system directories
@@ -312,6 +384,10 @@ jobs:
                                         if toolchain else 300)
               except (OSError, subprocess.TimeoutExpired) as error:
                   entry["error"] = str(error)
+                  late = isinstance(error, subprocess.TimeoutExpired)
+                  show(argv, "did not finish" if late else "did not start",
+                       (getattr(error, "stdout", None) or b"").decode(errors="replace"),
+                       (getattr(error, "stderr", None) or b"").decode(errors="replace") or str(error))
                   return None, program
               entry["stdout_bytes"] = len(done.stdout)
               entry["stdout_sha256"] = sha256(done.stdout)
@@ -320,6 +396,8 @@ jobs:
               err = done.stderr.decode(errors="replace")
               # An end of each: cargo names failed tests on stdout, and stderr can fill one tail.
               entry.update(exit=done.returncode, output_tail=scrub(out)[-3000:] + scrub(err)[-3000:])
+              if done.returncode != expected_exit:
+                  show(argv, f"exited {done.returncode}", out, err)
               return (done.returncode, out, err, done.stdout), program
 
           def strict_json(data):  # one JSON value in UTF-8: no NaN, no Infinity
@@ -503,7 +581,7 @@ jobs:
                   work.mkdir(parents=True)
               ready.append((stage, name, check, work))
 
-          root.rename(hidden)  # an installed program cannot count on the source tree
+          move(root, hidden, "away")  # an installed program cannot count on the source tree
 
           def locked():  # the committed lockfiles, wherever the checkout is now
               return {lock: hashlib.sha256((hidden / lock).read_bytes()).hexdigest()
@@ -513,7 +591,8 @@ jobs:
           for stage, name, check, work in ready:
               before = digest(work)
               began = now()
-              done, program = call(stage, check["run"], work, toolchain=False)
+              done, program = call(stage, check["run"], work, toolchain=False,
+                                   expected_exit=check.get("exit", 0))
               record["commands"][-1]["name"] = name
               expected = {"exit": check.get("exit", 0),
                           **{k: check[k] for k in ("stdout_contains", "stderr_contains") if k in check}}
@@ -549,7 +628,7 @@ jobs:
               result(stage, "Failed" if why else "Passed", "; ".join(why), name,
                      {"S9": "checked in part", "S10": "checked in part",
                       "S11": "checked", "S12": "checked"})
-          hidden.rename(root)
+          move(hidden, root, "back")
           finish()
           EOF
 
