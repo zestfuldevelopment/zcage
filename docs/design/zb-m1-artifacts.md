@@ -309,7 +309,7 @@ Without a trace, a killed `install` would leave files that the next one takes fo
 
 **Nothing is ever half there under its real name.** A file or folder is made beside its place, as `.zcage-` with the random number, synced, and renamed only when it is whole. This rename never replaces anything. `/opt/zcage` is one such folder, so it appears as a whole. A kill can leave something half-made under that other name only, and nobody else has that name. The number has to be 32 hexadecimal digits before it becomes part of a path. Such a leftover is removed without following a link and without entering another mount.
 
-**The end is one step too:** `begun` is renamed to `installed`. It may replace an older `installed` of kept data. Killed right before it, both are there, and `uninstall` cleans up and leaves the older one. Killed right after it, the installation is complete. So `installed` has the same lines: the number of the newest list that was ever installed here, the numbers of the accounts, and whether we made `multi-user.target.wants`. Without that an uninstall couldn't know whose folder it is. An uninstall that keeps the data ends in the same way, and its `installed` says that only data is left.
+**The end is one step too:** `begun` is renamed to `installed`. It may replace an older `installed` of kept data. Killed right before it, both are there, and `uninstall` cleans up and leaves the older one. Killed right after it, the installation is complete. So `installed` has the same lines: the number of the newest list that was ever installed here, the numbers of the accounts, and whether we made `multi-user.target.wants`. Without that an uninstall couldn't know whose folder it is. An uninstall that keeps the data ends in the same way, and its `installed` says that only data is left. If the disk reports an error for just this step, `install` cleans nothing up, because it is all there. It fails and says to run `uninstall` and then install again, since a power cut could still undo the renaming.
 
 | Killed in | What the next command does |
 | --- | --- |
@@ -318,6 +318,17 @@ Without a trace, a killed `install` would leave files that the next one takes fo
 | `uninstall --remove-data` | Only `uninstall --remove-data` goes on. Everything else refuses, because half of the data could be gone |
 
 `uninstall --remove-data` after a killed `install` first cleans up as above. Then it begins as an ordinary one and says what will be lost.
+
+**Both records are looked at before the first change.** `uninstall` can replace or remove `installed` while it goes on with `begun`. So it refuses, and names it, if `installed` isn't a record of ours: another kind of file, another owner or mode, or other content. It also refuses a pair that no command of ours leaves:
+
+| `begun` is of | `installed` may be |
+| --- | --- |
+| an installation | missing, or the record of kept data |
+| an uninstall, with or without the data | missing, or the record of an installation or of kept data |
+
+The answer says what to do. The record of kept data has to be put back, or moved away if it is lost. Any other odd `installed` has to be moved away, because `begun` has all that is needed. If `begun` itself is odd, or the only record is, the record has to be put back: without it nobody can say what is ours, and what `zcage-install list` names has to be removed by hand. An odd `.begun` has to be moved away. A kill can leave half of it, also before its group is set. So any content is fine, but it has to be a plain file of root's that nobody else can write, and with another group only root may read it.
+
+**Each record is looked at again right before it is changed, replaced or removed.** If it was swapped by then, the command stops and names it. The lock is on the folder `/var/lib/zcage` itself, so there is no file for it.
 
 **Two renames may replace something,** both inside `/var/lib/zcage` and both only a record of ours: this one, and a new beginning of `begun`. That one is written as `.begun` first. It replaces `begun` when the cleaning up finds a recorded launch or a changed unit, and so goes on as an uninstall that keeps the data.
 
@@ -335,9 +346,10 @@ Without a trace, a killed `install` would leave files that the next one takes fo
 - **One rule is checked in every case, also after each kill.** After a refusal no file or folder has changed, not even back and forth. After an uninstall, whatever is still there of ours is named or is kept data. If a command can't go on, `begun` is still there. What isn't on the list is as it was.
 - **Links, files and pipes** in place of our folders are named, and nothing behind them changes. An uninstall is also repeated with a folder that becomes a link right before each of its steps.
 - **The same in place of each of the system's folders** is refused while the units still run, for a whole installation, after a kill and beside kept data. With the folder back, an uninstall leaves nothing. `install` and `uninstall` are also repeated with each of these folders swapped right before each step.
+- **A disk that reports an error** is tried at every sync of `install` and `uninstall`, also beside kept data and after a kill. The next `uninstall` then does its work, and no kept data is gone that wasn't asked for.
 - **Things of somebody else** under each of our names, before and during an installation, stay as they are and are named.
 
-**What this can't show:** a real power cut, because no test here takes the power away. The tests check only that each line is synced before its step. Also not shown: the system's own tools for accounts and systemd, and a second command that starts in the moment between opening `/var/lib/zcage` and locking it. The code looks for that, but no test can hit the moment.
+**What this can't show:** a real power cut, because no test here takes the power away. The tests check only that each line is synced before its step. Also not shown: the system's own tools for accounts and systemd, and a second command that starts in the moment between opening `/var/lib/zcage` and locking it. The code looks for that, but no test can hit the moment. A disk that fails a second time, while `install` cleans up after the first error, isn't tried either.
 
 **Two limits stay:**
 

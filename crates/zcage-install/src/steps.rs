@@ -173,6 +173,13 @@ fn no_folder_at(path: &str) -> String {
     format!("{path} is no folder")
 }
 
+/// Without its record nobody can say what belongs to an installation.
+fn no_record(odd: String) -> String {
+    format!(
+        "{odd}. Put the record back. Without it, remove by hand what `zcage-install list` names"
+    )
+}
+
 /// Another list has other digests and folders, so nothing would look like ours.
 fn same_list(record: &Record) -> Result<(), Stop> {
     match record.list {
@@ -243,6 +250,11 @@ impl<S: System> Installer<'_, S> {
         let made = made.and_then(|()| self.make(&mut record, from, &text, &sums));
         let done = match made {
             Ok(()) => Ok(()),
+            // Only the sync of the last step failed. Its record is needed from here on.
+            Err(why) if self.is_whole() => Err(self.stuck(format!(
+                "{why}. zcage is installed, but it may be half there after a power cut. \
+                 Run uninstall, and then install it again"
+            ))),
             Err(why) => match self.clean(record) {
                 Ok(left) => Err(Stop::Failed(why, left)),
                 Err(then) => Err(self.stuck(format!("{why}, and then {then}"))),
@@ -267,16 +279,18 @@ impl<S: System> Installer<'_, S> {
         let mut left = Left::default();
         // From then on nothing is a refusal any more.
         let mut changed = false;
-        if let Some(record) = self.record(BEGUN).or_else(refused)? {
+        let begun = self.record(BEGUN).map_err(no_record);
+        if let Some(record) = begun.or_else(refused)? {
             if record.doing == Doing::Remove && !data {
                 return refused("half of the data may be gone, so only --remove-data goes on");
             }
             // Also a killed uninstall can have left programs, with the digests of its list.
             same_list(&record)?;
             may_go_on(&running, launches)?;
+            // This command can replace or remove it.
+            let older = self.older(&record).or_else(refused)?;
             // With `data`, that of an earlier installation goes in the same command.
-            let kept = self.record(INSTALLED).ok().flatten().filter(|_| data);
-            self.look(&[Some(&record), kept.as_ref()])?;
+            self.look(&[Some(&record), older.as_ref().filter(|_| data)])?;
             let doing = record.doing;
             left = self.clean(record).map_err(stuck)?;
             changed = true;
@@ -289,16 +303,18 @@ impl<S: System> Installer<'_, S> {
         let mut record = match self.record(INSTALLED) {
             Ok(Some(record)) => record,
             Err(odd) if changed => {
-                left.other.push(odd);
+                if !left.other.contains(&odd) {
+                    left.other.push(odd);
+                }
                 return Ok(left);
             }
-            Err(odd) => return refused(odd),
+            Err(odd) => return refused(no_record(odd)),
             // What is left was named.
             Ok(None) if changed => return Ok(left),
             // Nothing was made yet, or nothing is left but the folder.
             Ok(None) => {
                 if !self.place_is_empty().or_else(refused)? {
-                    return refused(format!("{PLACE} doesn't say what was installed"));
+                    return refused(no_record(format!("{INSTALLED} is missing")));
                 }
                 self.last(&mut left).map_err(stuck)?;
                 return Ok(left);
@@ -308,7 +324,7 @@ impl<S: System> Installer<'_, S> {
             if !changed {
                 left.data = self.data().or_else(refused)?;
                 // A kill while a record was begun leaves this.
-                self.take_file(NEXT).map_err(stuck)?;
+                self.take_next(&mut left).map_err(stuck)?;
             }
             return Ok(left);
         }
@@ -475,6 +491,13 @@ impl<S: System> Installer<'_, S> {
         self.system.sync(&folder)
     }
 
+    /// Whether the last step of an installation was taken.
+    fn is_whole(&self) -> bool {
+        let installed = self.record(INSTALLED).ok().flatten();
+        matches!(self.facts(BEGUN), Ok(None))
+            && installed.is_some_and(|record| record.doing == Doing::Install)
+    }
+
     /// Held until the file is closed, also by a kill.
     fn lock(&self) -> Done<File> {
         let at = self.at(PLACE);
@@ -499,15 +522,24 @@ impl<S: System> Installer<'_, S> {
         // A kill can come before its mode is set.
         match facts.is_dir() && owner == (0, 0) && facts.mode() & 0o7777 & !0o755 == 0 {
             true => Ok(true),
-            false => Err(format!("{PLACE} is not ours")),
+            false => {
+                let right = "It has to be a folder with the owner root:root and the mode 755";
+                Err(format!("{PLACE} is not ours. {right}"))
+            }
         }
     }
 
-    /// A kill can leave a file there, and nothing else.
+    /// A kill can leave a file there, with any content and before its owner and mode are
+    /// set. Then it has the caller's group, and only root can use it.
     fn next_is_ours(&self) -> Done {
-        match self.facts(NEXT)? {
-            Some(facts) if !facts.is_file() => Err(format!("{NEXT} is something else")),
-            _ => Ok(()),
+        let Some(facts) = self.facts(NEXT)? else {
+            return Ok(());
+        };
+        let owner = self.system.owner(&self.at(NEXT), &facts);
+        let most = if owner.1 == 0 { 0o644 } else { 0o600 };
+        match facts.is_file() && owner.0 == 0 && facts.mode() & 0o7777 & !most == 0 {
+            true => Ok(()),
+            false => Err(format!("{NEXT} is something else. Move it away")),
         }
     }
 
@@ -525,7 +557,30 @@ impl<S: System> Installer<'_, S> {
             .map_err(|odd| format!("{path} {odd}"))?;
         let text = self.text(path).map_err(why(path))?;
         let record = Record::parse(&text).map_err(|odd| format!("{path}: {odd}"))?;
+        // Such a removal ends without a record.
+        if path == INSTALLED && record.doing == Doing::Remove {
+            return Err(format!("{path} says something else than ours"));
+        }
         Ok(Some(record))
+    }
+
+    /// The record of what was there before the command that `begun` is about. Whatever else
+    /// has its name isn't ours, and this command would replace or remove it.
+    fn older(&self, begun: &Record) -> Done<Option<Record>> {
+        let older = self.record(INSTALLED).and_then(|older| match &older {
+            // An installation begins only without one, or beside kept data.
+            Some(old) if begun.doing == Doing::Install && old.doing != Doing::Uninstall => {
+                Err(format!("{INSTALLED} doesn't belong to {BEGUN}"))
+            }
+            _ => Ok(older),
+        });
+        // An unfinished removal has all that the older one says.
+        let needed = begun.doing == Doing::Install && !begun.kept.is_empty();
+        let then = match needed {
+            true => "Put the record of the kept data back, or move this away if it is lost",
+            false => "Move it away",
+        };
+        older.map_err(|odd| format!("{odd}. {then}, and then run uninstall"))
     }
 
     fn source_sums(&self, from: &Sources) -> Done<(Vec<u8>, Sums)> {
@@ -568,7 +623,7 @@ impl<S: System> Installer<'_, S> {
             return Ok((problems, None));
         }
         problems.extend(self.next_is_ours().err());
-        let old = self.record(INSTALLED)?;
+        let old = self.record(INSTALLED).map_err(no_record)?;
         match &old {
             Some(old) if old.doing != Doing::Uninstall => {
                 problems.push("zcage is installed already".to_owned());
@@ -641,6 +696,7 @@ impl<S: System> Installer<'_, S> {
     /// Writes the beginning of a record. It appears as a whole.
     fn begin(&self, record: &Record) -> Done {
         self.system.before();
+        self.next_is_ours()?;
         match self.unlink(NEXT, AtFlags::empty()) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(why(NEXT)(e)),
             _ => {}
@@ -650,8 +706,11 @@ impl<S: System> Installer<'_, S> {
         self.rename_in_place(NEXT, BEGUN)
     }
 
-    /// The only rename that may replace something, and only a record of ours.
+    /// The only rename that may replace something. Both are records of ours, if there is
+    /// one at `to`.
     fn rename_in_place(&self, from: &str, to: &str) -> Done {
+        self.record(from)?.ok_or(format!("{from} is missing"))?;
+        self.record(to)?;
         let done = self.folder(PLACE).and_then(|folder| {
             renameat(&folder, name(from), &folder, name(to))?;
             self.system.sync(&folder)
@@ -662,8 +721,10 @@ impl<S: System> Installer<'_, S> {
     /// Writes down one more step and then nothing else: the caller takes it.
     fn next(&self, record: &mut Record, thing: Thing) -> Done {
         self.system.before();
-        let file = OpenOptions::new().append(true).open(self.at(BEGUN));
-        let written = file.and_then(|mut file| {
+        self.record(BEGUN)?.ok_or(format!("{BEGUN} is missing"))?;
+        // It follows no link and waits for no pipe.
+        let flags = OFlags::WRONLY | OFlags::APPEND | OFlags::NONBLOCK;
+        let written = tree::open(self.root, BEGUN, flags).and_then(|mut file| {
             file.write_all(record::made(&thing).as_bytes())?;
             self.system.sync(&file)
         });
@@ -1074,11 +1135,14 @@ impl<S: System> Installer<'_, S> {
             self.end()?;
             return Ok(left);
         }
+        self.system.before();
+        self.older(&record)?;
         if record.doing == Doing::Remove {
-            self.take_file(INSTALLED)?;
+            self.take_record(INSTALLED)?;
         }
         if !waits {
-            self.take_file(BEGUN)?;
+            self.system.before();
+            self.take_record(BEGUN)?;
         }
         if record.doing == Doing::Install && !record.kept.is_empty() {
             left.data = self.data()?;
@@ -1223,27 +1287,33 @@ impl<S: System> Installer<'_, S> {
         Ok(waits)
     }
 
-    fn take_file(&self, path: &str) -> Done {
+    /// Removes a record, and only one of ours.
+    fn take_record(&self, path: &str) -> Done {
+        match self.record(path)? {
+            Some(_) => self.unlink(path, AtFlags::empty()).map_err(why(path)),
+            None => Ok(()),
+        }
+    }
+
+    /// Removes what a kill left of a record that was being written.
+    fn take_next(&self, left: &mut Left) -> Done {
         self.system.before();
-        match self.unlink(path, AtFlags::empty()) {
-            Err(e) if e.kind() != ErrorKind::NotFound => Err(why(path)(e)),
-            _ => Ok(()),
+        match self.next_is_ours() {
+            Ok(()) => self.gone(NEXT, self.unlink(NEXT, AtFlags::empty()), left),
+            Err(odd) => {
+                left.other.push(odd);
+                Ok(())
+            }
         }
     }
 
     /// The last step: [`PLACE`] itself, if it is empty.
-    fn last(&self, left: &mut Left) -> Done<bool> {
-        self.take_file(NEXT)?;
+    fn last(&self, left: &mut Left) -> Done {
+        self.take_next(left)?;
         self.system.before();
-        match self.unlink(PLACE, AtFlags::REMOVEDIR) {
-            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {
-                left.other.push(format!("{PLACE} is not empty"));
-                return Ok(false);
-            }
-            gone => gone.map_err(why(PLACE))?,
-        }
+        self.gone(PLACE, self.unlink(PLACE, AtFlags::REMOVEDIR), left)?;
         self.system.before();
-        Ok(true)
+        Ok(())
     }
 }
 
