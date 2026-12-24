@@ -265,6 +265,7 @@ pub fn start_limited(
             writer.set_aside();
             // Handed over, so that nobody takes a turn to learn it.
             followed.reference = writer.commands.ages.reference();
+            followed.next = writer.commands.ages.next_reading();
             // Where this start of the computer began is on file before anybody
             // is served. Otherwise a crash would put it later than it was.
             let through = writer.store.next_position().saturating_sub(1);
@@ -459,12 +460,13 @@ fn compare(
     let go_on = || {
         let stopping = || shared.stopping.load(Ordering::SeqCst);
         let waits = shared.limits.check_waits;
-        followed.between(shared);
-        while waits.is_some_and(|waits| waits.load(Ordering::SeqCst)) && !stopping() {
-            thread::sleep(Duration::from_millis(10));
+        loop {
             followed.between(shared);
+            if stopping() || !waits.is_some_and(|waits| waits.load(Ordering::SeqCst)) {
+                return !stopping();
+            }
+            thread::sleep(Duration::from_millis(10));
         }
-        !stopping()
     };
     let folder = shared.evidence.files.folder();
     let found = listed.and_then(|listed| {
@@ -482,13 +484,17 @@ fn compare(
 struct Followed {
     /// The reading that the next one is compared with.
     reference: Option<Reading>,
-    /// A jump could not be recorded. It is tried again before the next round.
+    /// Since the computer started: when the clocks are due again, though they
+    /// have not jumped. `None` while the log is in no doubt.
+    next: Option<Duration>,
+    /// The clocks could not be recorded. It is tried again before the next round.
     failed: bool,
 }
 
 impl Followed {
-    /// Records the clocks if they jumped since the log last said what they are
-    /// (SEC-AUD-006). `false` if that is not stored, so that no round may run.
+    /// Records the clocks if they jumped since the log last said what they are,
+    /// and once an hour while the log is in doubt (SEC-AUD-006). `false` if a
+    /// jump is not stored, so that no round may run.
     fn follow(&mut self, shared: &Shared, (time, since_boot): (Duration, Duration)) -> bool {
         let now = Reading {
             boot: shared.boot,
@@ -496,26 +502,39 @@ impl Followed {
             since_boot,
         };
         let same = |then: &Reading| then.boot == now.boot && !now.jumped_from(then);
-        if self.reference.as_ref().is_some_and(same) {
+        let due = |next: Option<Duration>| next.is_some_and(|next| since_boot >= next);
+        if self.reference.as_ref().is_some_and(same) && !due(self.next) {
             return true;
         }
         let mut turn = shared.writer.take(Who::Member(None));
         let Ok(writer) = can_take(shared, &mut turn) else {
             return false;
         };
-        if !writer.commands.ages.reference().as_ref().is_some_and(same)
+        let known = writer.commands.ages.reference().as_ref().is_some_and(same);
+        if (!known || due(writer.commands.ages.next_reading()))
             && let Err(e) = writer.own_at(time, |own| own.clock_read(now.boot, since_boot))
         {
             let stopped = writer.store.stopped();
             shared.stopped.store(stopped, Ordering::SeqCst);
             if !self.failed {
-                eprintln!("a jump of the clock was not recorded, so no evidence expires: {e}");
+                match known {
+                    true => eprintln!(
+                        "the time that the computer has been on was not recorded, so none of \
+                         it is counted: {e}"
+                    ),
+                    false => {
+                        eprintln!(
+                            "a jump of the clock was not recorded, so no evidence expires: {e}"
+                        )
+                    }
+                }
             }
             self.failed = true;
-            return false;
+            return known;
         }
         self.failed = false;
         self.reference = writer.commands.ages.reference();
+        self.next = writer.commands.ages.next_reading();
         true
     }
 
@@ -602,7 +621,9 @@ impl Book for InUse<'_> {
         let oldest = commands::oldest(self.now, self.days);
         let mut turn = self.shared.writer.take(Who::Member(None));
         let writer = can_take(self.shared, &mut turn).map_err(|why| format!("{why:?}"))?;
-        Ok(writer.commands.due(files, oldest))
+        Ok(writer
+            .commands
+            .due(files, oldest, commands::kept(self.days)))
     }
 
     /// Each at a turn of its own, so that a launch waits for one at most.

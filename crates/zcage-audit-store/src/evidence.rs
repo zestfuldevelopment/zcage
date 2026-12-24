@@ -98,15 +98,16 @@ impl Expiries {
             Some(Duration::from_secs(days.checked_mul(86_400)?))
         };
         // Without one of the three nobody can say that it was too early. An
-        // intent whose age is not known yet was not due.
+        // intent whose age is not known yet was not due, unless the computer
+        // has been on for long enough since.
         let early = || {
             let (named, kept, at) = (self.got.get(object)?, kept()?, at()?);
-            let due = |&(place, got)| self.ages.counts_from(place, got)?.checked_add(kept);
-            Some(
-                named
-                    .iter()
-                    .any(|named| due(named).is_none_or(|due| at < due)),
-            )
+            let due = |&(intent, got)| {
+                let from = self.ages.counts_from(intent, got);
+                let due = from.and_then(|from| from.checked_add(kept));
+                self.ages.passed(intent) >= kept || due.is_some_and(|due| at >= due)
+            };
+            Some(!named.iter().all(due))
         };
         let early = early() == Some(true);
         *self.stated.entry(object.to_owned()).or_default() |= early;
@@ -537,6 +538,39 @@ mod tests {
         };
         assert!(early("2026-03-01T23:59:59Z"));
         assert!(!early("2026-03-02T00:00:00Z"));
+    }
+
+    /// Where the time of day says too little, the time that the computer was on
+    /// counts, and only up to the expiry: what it ran afterwards must not make
+    /// an early expiry look right.
+    #[test]
+    fn the_time_on_counts_only_up_to_the_expiry() {
+        let id = "0".repeat(32);
+        let reading = |since: u64| {
+            json!({
+                "event_type": "clock.read",
+                "producer": { "role": "collector" },
+                "ingestion": { "ingested_at": "2026-01-01T00:00:00Z" },
+                "body": {
+                    "boot_id": { "value": id },
+                    "since_boot_ms": { "value": since * 1000 },
+                },
+            })
+        };
+        let early = |on_before_it: u64| {
+            let mut expiries = Expiries::default();
+            let digest = format!("sha256:{}", "a0".repeat(32));
+            let mut record = intent(&id, &digest);
+            record["ingestion"] = json!({ "ingested_at": "2026-01-01T00:00:00Z" });
+            expiries.note(&record);
+            expiries.note(&reading(0));
+            expiries.note(&reading(on_before_it));
+            expiries.note(&expiry(&id, "2026-01-01T00:00:00Z", 1));
+            expiries.note(&reading(100_000));
+            expiries.stated[&id]
+        };
+        assert!(early(86_399));
+        assert!(!early(86_400));
     }
 
     /// The table of the design: what the file is, against what the store says.

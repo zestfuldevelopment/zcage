@@ -527,3 +527,63 @@ fn the_first_round_waits_for_the_check_and_for_the_log_to_know_of_a_jump() {
     assert!(there(&folder, &object));
     collector.stop();
 }
+
+/// The time of day a year before the computer's own, which the records have.
+/// To a collector that reads it, what was recorded before is a year ahead.
+fn a_year_behind() -> u64 {
+    Hands::after(0).0.lock().unwrap().0 - 365 * DAY
+}
+
+/// The clock was a year ahead when a command was recorded, and the computer was
+/// switched off before it was set right. The time of day does not catch up, so
+/// the command goes by the time that the computer has been on.
+#[test]
+fn after_a_clock_far_ahead_evidence_goes_by_the_time_that_the_computer_was_on() {
+    let folder = Folder::new();
+    let (collector, object) = took(&folder, Hands::after(0));
+    collector.stop();
+    // Five starts of the computer, each a day after the last and read once an
+    // hour.
+    let mut day = a_year_behind();
+    let mut boot = 100;
+    let mut on = |hours: u64| {
+        boot += 1;
+        let next = Hands::at(boot, day + DAY);
+        let collector = with(&folder, next);
+        for _ in 0..hours {
+            next.pass(HOUR);
+        }
+        collector.stop();
+        day = next.0.lock().unwrap().0;
+    };
+    // 29 days and 23 hours.
+    for _ in 0..4 {
+        on(7 * 24);
+    }
+    on(2 * 24 - 1);
+    assert!(there(&folder, &object));
+    on(1);
+    assert!(!there(&folder, &object));
+    assert_eq!(held(&folder), (0, 1, 0));
+}
+
+/// Never on for a whole hour, so nothing is ever counted: the published limit.
+#[test]
+fn a_computer_that_is_never_on_for_an_hour_counts_no_time() {
+    let folder = Folder::new();
+    let (collector, object) = took(&folder, Hands::after(0));
+    collector.stop();
+    set(&folder, r#"{"format": 1, "evidence_days": 1}"#);
+    let day = a_year_behind();
+    for boot in 0..50 {
+        let next = Hands::at(200 + boot, day + u64::try_from(boot).unwrap() * DAY);
+        let collector = with(&folder, next);
+        next.pass(HOUR - 1);
+        collector.stop();
+    }
+    assert!(there(&folder, &object));
+    let readings = folder.records().into_iter();
+    let readings = readings.filter(|r| r["event_type"] == "clock.read");
+    // One for each start and no more.
+    assert_eq!(readings.count(), 51);
+}

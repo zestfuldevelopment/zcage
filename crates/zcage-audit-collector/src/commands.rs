@@ -37,8 +37,12 @@ impl Intent {
     }
 
     /// Whether it counts from before `oldest`, by what `ages` says of the
-    /// clock. One whose age is not known yet does not.
-    fn is_older(&self, ages: &Ages, oldest: Option<Duration>) -> bool {
+    /// clock, or the computer has been on for `kept` since. One whose age is
+    /// not known yet is older only by the second.
+    fn is_older(&self, ages: &Ages, oldest: Option<Duration>, kept: Duration) -> bool {
+        if ages.passed(self.place) >= kept {
+            return true;
+        }
         // One without a time is no record of the collector's.
         let counts = self.got.and_then(|got| ages.counts_from(self.place, got));
         oldest
@@ -111,7 +115,7 @@ impl Commands {
 
     /// Which of `files` are due if evidence from before `oldest` is not kept. One
     /// that several intents name is kept until all of them are old enough.
-    pub(crate) fn due(&self, files: &[u128], oldest: Option<Duration>) -> Due {
+    pub(crate) fn due(&self, files: &[u128], oldest: Option<Duration>, kept: Duration) -> Due {
         // The latest intent of each, and whether all are old enough.
         let mut named: HashMap<u128, Option<(&Intent, bool)>> =
             files.iter().map(|&file| (file, None)).collect();
@@ -120,7 +124,7 @@ impl Commands {
             let Some(place) = place else {
                 continue;
             };
-            let old = intent.is_older(&self.ages, oldest);
+            let old = intent.is_older(&self.ages, oldest, kept);
             *place = Some(match *place {
                 Some((latest, all)) if latest.got > intent.got => (latest, all && old),
                 Some((_, all)) => (intent, all && old),
@@ -186,7 +190,7 @@ impl Commands {
         let (Some(days), Some(now)) = (days, now) else {
             return unavailable;
         };
-        if intent.is_older(&self.ages, oldest(now, days)) {
+        if intent.is_older(&self.ages, oldest(now, days), kept(days)) {
             return expired;
         }
         let bound = Bound {
@@ -424,7 +428,7 @@ mod tests {
         let tick = Duration::from_nanos(1);
         let files = [object, 5];
         let due = |commands: &Commands, now| {
-            let mut due = commands.due(&files, oldest(now, 1));
+            let mut due = commands.due(&files, oldest(now, 1), kept(1));
             assert_eq!(mem::take(&mut due.unnamed), [5]);
             due
         };
@@ -460,7 +464,7 @@ mod tests {
         };
         assert_eq!(due(&stored.commands, GOT), recorded);
         // Only what has a file is due.
-        assert_eq!(stored.commands.due(&[], None), Due::default());
+        assert_eq!(stored.commands.due(&[], None, kept(1)), Due::default());
     }
 
     #[test]

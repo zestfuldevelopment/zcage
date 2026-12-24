@@ -6,6 +6,12 @@
 //! computer's boot ID in `clock.read`, at each of its starts and at each jump,
 //! and the ages are corrected by these. **Where a correction is not certain, a
 //! record counts from a later time, so it is kept too long and not too short.**
+//!
+//! A clock that was far ahead would keep what comes after it for years. So
+//! there is a second measure that needs no time of day: **how long the
+//! computer has been on since the record, for certain,** added up from the
+//! readings of the clock that nobody sets, over all starts. While the log is
+//! in doubt the collector reads once an hour for this.
 
 use serde_json::Value;
 use std::ops::Range;
@@ -53,6 +59,13 @@ pub struct Ages {
     moved: Vec<(Range<usize>, Duration)>,
     /// Starts of the computer whose records wait for a clock that can be used.
     waiting: Vec<Waiting>,
+    /// The start of the computer of the last reading, and the furthest that
+    /// its steady clock was read.
+    steady: Option<(u128, Duration)>,
+    /// How long the computer was on for certain, between all readings so far.
+    on: Duration,
+    /// The place of each reading, and `on` as it was then.
+    readings: Vec<(usize, Duration)>,
 }
 
 /// The records of a start of the computer that began more than [`STEP`] before
@@ -80,6 +93,17 @@ impl Ages {
     }
 
     fn clock(&mut self, place: usize, now: Reading) {
+        // Between two readings of one start the computer was on. What lies
+        // between the last one and a shutdown is not counted.
+        let furthest = match self.steady {
+            Some((boot, furthest)) if boot == now.boot => {
+                self.on += now.since_boot.saturating_sub(furthest);
+                furthest.max(now.since_boot)
+            }
+            _ => now.since_boot,
+        };
+        self.steady = Some((now.boot, furthest));
+        self.readings.push((place, self.on));
         match self.boot {
             Some((first, then)) if then.boot == now.boot => {
                 if now.jumped_from(&then) {
@@ -115,6 +139,25 @@ impl Ages {
             }
             !passed
         });
+    }
+
+    /// How long the computer has been on since the record at `place`, for
+    /// certain, by the readings noted so far. It is never more than the time
+    /// that has passed, whatever the time of day said.
+    pub fn passed(&self, place: usize) -> Duration {
+        let first = self.readings.partition_point(|&(at, _)| at <= place);
+        match self.readings.get(first..) {
+            Some([(_, from), .., (_, to)]) => to.saturating_sub(*from),
+            _ => Duration::ZERO,
+        }
+    }
+
+    /// The time on the steady clock at which the next reading of this start is
+    /// due, for [`Ages::passed`]. `None` while no time of day is in doubt, so
+    /// that no more readings are taken than at starts and jumps.
+    pub fn next_reading(&self) -> Option<Duration> {
+        let (_, furthest) = self.steady?;
+        (!self.waiting.is_empty()).then_some(furthest + STEP)
     }
 
     /// The reading that the next one of the same start is compared with.
@@ -307,6 +350,47 @@ mod tests {
         log.clock(4, 10, later).record(later);
         let wanted = [JUNE, later, later, later, later].map(Some);
         assert_eq!(log.counted(), wanted);
+    }
+
+    /// The clock once said 2050, and was set right only after the computer was
+    /// switched off. What came in 2050 waits for that time of day, and the time
+    /// that passes is counted all the same.
+    #[test]
+    fn what_a_clock_far_ahead_left_behind_is_measured_by_the_time_on() {
+        let far = JUNE + 8766 * DAY;
+        let mut log = Log::default();
+        log.clock(1, 10, far).record(far);
+        assert_eq!(log.ages.next_reading(), None);
+        log.clock(2, 10, JUNE).record(JUNE);
+        assert_eq!(
+            log.ages.next_reading(),
+            Some(Duration::from_secs(10 + HOUR))
+        );
+        let passed = |log: &Log| {
+            let all = log.all.iter();
+            all.map(|&(place, _)| log.ages.passed(place).as_secs())
+                .collect::<Vec<_>>()
+        };
+        // The first reading after a record is where its count begins.
+        assert_eq!(passed(&log), [0, 0]);
+        log.clock(2, 10 + HOUR, JUNE + HOUR);
+        log.clock(2, 10 + 2 * HOUR, JUNE + 2 * HOUR);
+        assert_eq!(passed(&log), [2 * HOUR, HOUR]);
+        // Another start: the time that it was off counts for nothing.
+        log.clock(3, 500, JUNE + DAY);
+        assert_eq!(passed(&log), [2 * HOUR, HOUR]);
+        log.clock(3, 500 + 3 * HOUR, JUNE + DAY + 3 * HOUR);
+        assert_eq!(passed(&log), [5 * HOUR, 4 * HOUR]);
+    }
+
+    /// A steady clock that goes back, as after a snapshot, is not counted twice.
+    #[test]
+    fn a_steady_clock_that_goes_back_adds_nothing() {
+        let mut log = Log::default();
+        log.record(JUNE).clock(1, 0, JUNE).clock(1, 5 * HOUR, JUNE);
+        log.clock(1, HOUR, JUNE).clock(1, 4 * HOUR, JUNE);
+        let place = log.all[0].0;
+        assert_eq!(log.ages.passed(place).as_secs(), 5 * HOUR);
     }
 
     #[test]

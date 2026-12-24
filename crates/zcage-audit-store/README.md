@@ -88,7 +88,8 @@ reported with the error, and isn't called lost. None of these makes a session
 incomplete.
 
 The days count from when the collector got the intent, **corrected by its
-`clock.read` records** where its clock was wrong
+`clock.read` records** where its clock was wrong, or by how long the computer
+has been on since, whichever says first that they have passed
 ([retention](../../docs/design/zb-m1-evidence.md#6-retention)). There is no command for either check yet.
 
 ## What is not seen

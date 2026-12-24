@@ -193,7 +193,7 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 
 A request that is refused because its user's [allowance](zb-m1-users.md#4-the-allowance) has no room gets no record of its own. The collector counts it, and once a day writes `requests.counted` for each user with a count. `requester` is the user, protected. `since` is when the first of them was refused. `counts` has `launches`, `results` and `reads`, each of which means at least that many: a crash can lose the counts of its last seconds.
 
-`clock.read` records the collector's two clocks: the time of day, which is the record's event time, and the time since the computer started, on a clock that nobody sets and that also runs while the computer sleeps. `boot_id` says which start of the computer it is. The collector writes one at each of its starts, before it serves anybody, and one when the first clock moved by more than an hour against the second. [Retention](zb-m1-evidence.md#6-retention) says how ages are corrected by them.
+`clock.read` records the collector's two clocks: the time of day, which is the record's event time, and the time since the computer started, on a clock that nobody sets and that also runs while the computer sleeps. `boot_id` says which start of the computer it is. The collector writes one at each of its starts, before it serves anybody, and one when the first clock moved by more than an hour against the second. While a start is behind the latest time in the log, it also writes one each hour. [Retention](zb-m1-evidence.md#6-retention) says how ages are corrected by them.
 
 ## Reads of the store
 

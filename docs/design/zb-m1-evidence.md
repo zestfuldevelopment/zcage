@@ -192,7 +192,16 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 - **After a jump,** all that was recorded since the computer's start counts from the time of the jump. That also covers a clock that was ahead and is set back.
 - **A start of the computer that is behind the log,** by more than an hour, shows that its time may be wrong, also if no jump ever comes. What it records is kept until the collector reads a time that is past the latest one in the log, and counts from then.
 
-Each makes evidence count as newer than it is, so it is kept too long and not too short. The records stay with their store, so the check of a copy counts ages the same way.
+Each makes evidence count as newer than it is, so it is kept too long and not too short.
+
+**Evidence also expires once the computer has been on for the retention time since it was recorded.** A clock that was once far ahead, say in 2050, would otherwise keep what came then until 2050, and the log can't tell which of two clocks was wrong. It doesn't have to: the clock that nobody sets shows how much time has passed at least.
+
+- **The time on is added up over all starts of the computer:** for each, from the first reading after the evidence was recorded to the last one of that start. What lies before the first and after the last isn't counted, and neither is the time that the computer is off. So the sum is never more than the time that has passed.
+- **While the log is in doubt,** which is while a start is behind the latest time in the log, the collector also writes `clock.read` once an hour. Without doubt no more records are written than at starts and jumps.
+- **The first of the two measures to say "expired" decides.** A computer that is always on is then late by little.
+- If the hourly record can't be written, such as with a full store, that time is not counted, and the collector says so in its log.
+
+The records stay with their store, so the check of a copy counts ages the same way.
 
 **A jump ahead also stops expiry.** It would make everything old at once. So before each later round the collector compares the two clocks with the round before. If its clock has gained more than an hour on the other one, it expires nothing until its next start, and writes a line in the log. A computer that only slept is not mistaken for one whose clock jumped. A computer that sets its clock after the collector's start looks like a jump too.
 
@@ -200,7 +209,7 @@ Each makes evidence count as newer than it is, so it is kept too long and not to
 
 - A clock that is far ahead when the collector starts deletes evidence of earlier starts of the computer that is not old.
 - A computer that starts with the time at which it was switched off, and never gets the right time, shows nothing in the log. What it records counts as older by the time that the computer was off. The same holds if it is switched off right after the time is set, before the collector has recorded the jump.
-- **A clock that was once ahead, on a computer that was switched off before it was set right,** leaves a time in the log that later starts are behind. What they record is kept until a time past it is read, which can be far longer than the retention time.
+- **A clock that was once ahead, on a computer that was switched off before it was set right,** leaves a time in the log that later starts are behind. What was recorded then and since goes only by the time that the computer was on. A computer that is on for 8 hours and some minutes a day counts 8 of them, so 30 days take 90 days, or 103 if it is switched off just before the eighth hourly reading. **One that is never on for a whole hour counts nothing,** and keeps that evidence until a time past the log's latest is read.
 - A step of an hour or less is not noticed.
 - A file that no record names goes by its own date, which nothing corrects.
 - A store from before these records has none, and counts by the times of its records.
@@ -265,7 +274,7 @@ All secrets and source text in them are made up.
 | Encryption | A marker is in no byte of the store or evidence. A file moved to another record or store, or to a launch of another user, or with a changed byte or key ID, does not open | Without root |
 | Key and setting | The current key missing, open to others or damaged: intents are refused, and `result` and `check` work. An old key damaged: launches go on. After `new-key`, the next launch uses it and old evidence still reads. A setting of another format: nothing is taken, expired or shown, a recorded expiry still says `Expired`, and another user's ID still gets `NoResult` | Without root |
 | Reads | Allowed and denied, each with its record on disk before the answer. Another user's ID and an unused one look the same. No content when the record cannot be written | Without root, with a made-up sender |
-| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, after which no second record is written, a longer retention time after it, a clock stepped back during a round, a jump forward between two rounds, after which nothing expires, a command recorded before the time was set, a start of the computer that is behind the log, a clock that was ahead and is set back, and that the check of a copy says the same | Without root |
+| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, after which no second record is written, a longer retention time after it, a clock stepped back during a round, a jump forward between two rounds, after which nothing expires, a command recorded before the time was set, a start of the computer that is behind the log, a clock that was ahead and is set back, one that was far ahead when the computer was switched off, where the time on decides, and that the check of a copy says the same | Without root |
 | An intent sent again | After its evidence was lost, damaged or expired, its key was lost or the setting could not be read, it is `Kept` and never `EvidenceUnavailable` | Without root |
 | Only the collector reads the key | A second ordinary user cannot open the key, the evidence or the store | GitHub machine |
 | Source text | A marker in an input file is in no file of the store, the evidence or the launch files after a real launch | GitHub machine |
