@@ -503,7 +503,7 @@ impl All {
         let command = ["/probe", LAST];
         let mut asked = Asked::new(&folder, &command);
         // The collector takes an intent only for a decision that it has.
-        asked.change = |order| order.granted.event_id ^= 1;
+        asked.change = |order| order.granted[0].event_id ^= 1;
         let unknown = self.refused(&asked, Reason::AuditUnavailable);
         self.case("deny.intent-not-decided", unknown);
 
@@ -793,7 +793,7 @@ impl All {
     fn sink_away(&mut self) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
         let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
-        let another = authorize(&store(&folder, true)?, &["source"])
+        let another = authorize(&store(&folder, true, LIMITS)?, &["source"])
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         self.machine.collector("stop")?;
         let seen = self.without_collector(order, &another);
