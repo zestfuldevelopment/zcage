@@ -3,9 +3,11 @@
 //! and how long each side waits, which is in [`time`]. [`message::audit`] is what both
 //! say to the audit collector.
 //!
-//! This crate opens nothing and decides nothing. It is outside the proof.
+//! [`setting`] is how both read the settings of the computer. Nothing else here opens a
+//! file, and the crate decides nothing. It is outside the proof.
 #![forbid(unsafe_code)]
 
 pub mod message;
+pub mod setting;
 pub mod stream;
 pub mod time;

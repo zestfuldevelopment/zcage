@@ -15,6 +15,7 @@
 
 use crate::launch_file::Name;
 use crate::mount::{room, writer_memory};
+use crate::order::CAPS;
 use crate::unit_group::number;
 use rustix::fs::{AtFlags, CWD, Dir, FlockOperation, Mode, OFlags};
 use rustix::fs::{flock, openat, readlinkat, symlinkat, unlinkat};
@@ -24,10 +25,11 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_protocol::message::{Limits, Reason};
+use zcage_protocol::message::{self, Reason};
+use zcage_protocol::setting::Limits;
 
 /// How many slots there are. Each has three user IDs and three group IDs.
-pub const SLOTS: u16 = 1024;
+pub const SLOTS: u16 = Limits::MOST_LAUNCHES as u16;
 /// The most launches of one member, however few members there are.
 pub const OF_ONE: u32 = 16;
 /// What the questions of one member can take: 8 at a time with 8 MiB each.
@@ -55,6 +57,18 @@ pub struct Held {
 }
 
 impl Shares {
+    /// What `limits.json` gives to this many members, on a machine with this much memory
+    /// and pages of this size.
+    pub fn of(limits: &Limits, members: u32, machine: u64, page: u64) -> Shares {
+        Shares {
+            members,
+            launches: limits.launches,
+            // More than the machine has would promise what nobody can give.
+            memory: limits.memory_bytes.unwrap_or(machine / 2).min(machine),
+            largest: needs(&CAPS, page),
+        }
+    }
+
     /// The launches of one member. Never less than one.
     pub fn launches_of_one(&self) -> u32 {
         (self.launches / self.members.max(1)).clamp(1, OF_ONE)
@@ -112,7 +126,7 @@ impl Shares {
 /// [`order::check`](crate::order::check) has let pass. It has all that the task and the
 /// writer may use, with the copies. **The writer's own 32 MiB also have to do for the
 /// helper, which is an estimate.**
-pub fn needs(limits: &Limits, page: u64) -> u64 {
+pub fn needs(limits: &message::Limits, page: u64) -> u64 {
     limits.memory_bytes + writer_memory(room(limits, page)) + PROGRAMS
 }
 

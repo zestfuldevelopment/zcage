@@ -12,7 +12,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use zcage_helper::facts::{call_filter, groups, namespaces, ranges};
+use zcage_helper::facts::{call_filter, groups, memory, namespaces, ranges};
 use zcage_helper::group;
 use zcage_helper::preflight::{Facts, Groups, IDS, NAMESPACES, judge};
 use zcage_protocol::message::Reason;
@@ -278,4 +278,29 @@ fn a_controller_that_the_parent_does_not_get_is_named() {
         }
         assert_eq!(failed.collect::<Vec<_>>(), wanted, "{missing}");
     }
+}
+
+#[test]
+fn the_memory_of_the_machine_is_read_or_not_known() {
+    let proc = common::folder("facts-memory");
+    assert_eq!(memory(&proc), None);
+    let file = |text: &str| {
+        write(proc.join("meminfo"), text);
+        memory(&proc)
+    };
+    let usual = "MemTotal:       16384 kB\nMemFree:         1 kB\n";
+    assert_eq!(file(usual), Some(16 << 20));
+    assert_eq!(file("MemFree: 1 kB\nMemTotal: 2 kB\n"), Some(2048));
+    for bad in [
+        "",
+        "MemFree: 1 kB\n",
+        "MemTotal: 1\n",
+        "MemTotal: 1 MB\n",
+        "MemTotal: x kB\n",
+        "MemTotal: -1 kB\n",
+        "MemTotal: 18446744073709551615 kB\n",
+    ] {
+        assert_eq!(file(bad), None, "{bad}");
+    }
+    assert!(memory(Path::new("/proc")).unwrap() > 64 << 20);
 }
