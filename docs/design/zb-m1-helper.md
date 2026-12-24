@@ -432,7 +432,7 @@ The plan's text changes with the part that each of these belongs to.
 
 ## What has not been tried
 
-- The helper, gVisor and the collector in any unit, and any system unit of ours.
+- The helper and gVisor in any unit. Of our system units, only the collector's three have run, in the sandbox tests on GitHub's machines (ZCAG-54).
 - `runsc` in a control group namespace, and `runsc` with fewer rights.
 - A member's own socket, and a connection through the collector's access list, with other users than the owner. Without root, one member was tried: the socket, a restart, a changed group and a stop.
 - `useradd` with a set count of IDs.
