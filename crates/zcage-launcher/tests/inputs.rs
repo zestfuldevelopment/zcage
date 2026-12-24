@@ -512,11 +512,14 @@ fn the_limits_count_for_all_inputs_together() {
             ..CAPS
         };
         let sent = all_sent_to(&named(&at), caps, Vec::new());
-        sent.map(drop).map_err(|unsent| (unsent.input, unsent.why))
+        sent.map(drop)
+            .map_err(|unsent| (unsent.input, unsent.entry, unsent.why))
     };
     assert_eq!(with(6, 15), Ok(()));
-    assert_eq!(with(5, 15), Err(("third".into(), Why::TooManyEntries)));
-    assert_eq!(with(6, 14), Err(("third".into(), Why::TooLarge)));
+    let third = |entry: &str, why| Err(("third".to_owned(), entry.as_bytes().to_vec(), why));
+    // It sees that in the list of the folder, before it looks at the file.
+    assert_eq!(with(5, 15), third("", Why::TooManyEntries));
+    assert_eq!(with(6, 14), third("x", Why::TooLarge));
     // The depth starts again in each.
     let deep = Caps { depth: 1, ..CAPS };
     assert!(all_sent_to(&named(&at), deep, Vec::new()).is_ok());

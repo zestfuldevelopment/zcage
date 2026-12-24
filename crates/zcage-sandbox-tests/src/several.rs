@@ -136,7 +136,7 @@ fn not_sent(ran: &Ran, input: &str, entry: &str, why: &Why) -> Outcome<String> {
     let named = unsent.input == input && unsent.entry == entry.as_bytes() && unsent.why == *why;
     want(named, format!("{unsent:?}"))?;
     nothing_started(&ran.log, &ran.records)?;
-    Ok(format!("{why:?}: {entry} of {input}"))
+    Ok(format!("{why:?}: {entry:?} in {input}"))
 }
 
 impl All {
@@ -211,8 +211,8 @@ impl All {
         want(ended, format!("six of six: {:?}", ran.end))?;
         let store = owner.store(&ALL, &["source"], 5)?;
         let ran = self.launch(&asked(owner, &store, &["/probe"]), || ())?;
-        let file = "only-three-data.txt";
-        let seen = not_sent(&ran, "data", file, &Why::TooManyEntries)?;
+        // The list of its folder is one too long already, so no file in it is named.
+        let seen = not_sent(&ran, "data", "", &Why::TooManyEntries)?;
         Ok(format!("six of six go in. With room for five, {seen}"))
     }
 
