@@ -4,7 +4,7 @@
 
 use crate::cases::{All, nothing_started};
 use crate::inputs::{lines, wrote};
-use crate::machine::{Asked, LIMITS, Outcome, Ran, at, made, want};
+use crate::machine::{Asked, LIMITS, Mark, Outcome, Ran, at, made, want};
 use rustix::process::getuid;
 use serde_json::{Value, json};
 use std::fs::{self, Permissions};
@@ -175,7 +175,10 @@ impl All {
         );
         let sealed = sealed.map(|()| format!("{} tries refused", all.count()));
         self.case("several.read-only", sealed);
-        self.case("several.recorded", recorded(&ran.records));
+        // The launcher's decisions were in the store before the helper started.
+        let stored = self.machine.since(&Mark::beginning());
+        let seen = stored.and_then(|stored| recorded(&ran.records, &stored));
+        self.case("several.recorded", seen);
 
         let store = owner.store(&["data", "source"], &["source"], ENTRIES)?;
         let ran = self.launch(&asked(&owner, &store, &["/probe", "read=/in"]), || ())?;
@@ -235,21 +238,24 @@ impl All {
 }
 
 /// One decision for each input, and one intent that names them all, in the order asked
-/// for.
-fn recorded(records: &[Value]) -> Outcome<String> {
-    let of = |kind: &str| -> Vec<&Value> {
-        let all = records.iter().filter(|r| r["event_type"] == kind);
-        all.collect()
+/// for. `records` are the helper's, and `stored` is all that the collector has.
+fn recorded(records: &[Value], stored: &[Value]) -> Outcome<String> {
+    let mut intents = records
+        .iter()
+        .filter(|r| r["event_type"] == "launch.intent");
+    let (Some(intent), None) = (intents.next(), intents.next()) else {
+        return Err("not one intent".to_owned());
     };
-    let decisions = of("authorization.decision");
+    let decisions: Vec<&Value> = stored
+        .iter()
+        .filter(|r| r["event_type"] == "authorization.decision")
+        .filter(|r| r["request_id"] == intent["request_id"])
+        .collect();
     let inputs: Vec<&Value> = decisions
         .iter()
         .map(|d| &d["body"]["input"]["value"])
         .collect();
     want(inputs == ALL, format!("{inputs:?}"))?;
-    let [intent] = of("launch.intent")[..] else {
-        return Err("not one intent".to_owned());
-    };
     let ids: Vec<Value> = decisions.iter().map(|d| d["event_id"].clone()).collect();
     let named = &intent["body"]["authorization_event_ids"]["value"];
     want(*named == json!(ids), format!("{named}, not {ids:?}"))?;

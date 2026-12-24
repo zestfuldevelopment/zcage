@@ -94,8 +94,8 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | --- | --- | --- |
 | Launcher: the helper's greeting | 15 | The greeting (5) |
 | Launcher: from the order to the request for the input | 120 | Message 10, small steps 30, cleanup 60 |
-| Launcher: until everything is ready | 300 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, cleanup 60 |
-| Launcher: after the task's own time | 120 | End of the sandbox 5, or ending it 10, small steps 30, cleanup 60 |
+| Launcher: until everything is ready | 300 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, cleanup 60, three records at 10 each |
+| Launcher: after the task's own time | 120 | The word of the start 1, end of the sandbox 5, or ending it 10, small steps 30, cleanup 60, the last records 10 |
 | Launcher: rest of the output after the answer or a loss | 5 | Nothing |
 | Cleanup | 60 | Ending the sandbox 10, `delete` 30, ending the writer 10, two unmounts of 1 |
 
@@ -133,7 +133,7 @@ If no slot is free, the launch is refused with `no_identity`. A user can also ha
 
 ## The launch's file
 
-**Built without root in P5-3a, and not used yet:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. [`delivery.rs`](../../crates/zcage-helper/src/delivery.rs) writes each message to it and then sends it to the collector. No helper does any of this so far.
+**Built without root in P5-3a:** [`launch_file.rs`](../../crates/zcage-helper/src/launch_file.rs) reads and writes the file, and [`launch_state.rs`](../../crates/zcage-helper/src/launch_state.rs) says what its entries mean. [`delivery.rs`](../../crates/zcage-helper/src/delivery.rs) writes each message to it and sends it to the collector. Since P4d the test-only helper writes one for each launch ([`audit.rs`](../../crates/zcage-helper/src/audit.rs)). It settles only its own launch, and nothing settles another's yet. It has no unit, so `opened` names the task's own group and is written after the slot is taken and that group is made.
 
 `/var/lib/zcage/launches/<user>-<request ID>`, for root only. It starts with the version of its format. Each entry has its length and a SHA-256 and is synced before the step that it announces. A cut last entry is ignored, because its step was never taken. Everything else that is not as written is damage. Each sum also covers the one before. Otherwise a file without its `starting` entry would still read well, and would say that the task never ran.
 

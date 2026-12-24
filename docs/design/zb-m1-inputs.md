@@ -36,17 +36,15 @@ The copies are one folder in memory with one size, as today, and `/in` is one re
 
 It fits: 16 inputs with 64 rules take less than 13 KiB of the 64 KiB, and the rest stays for the command.
 
-**What `zcag-54-helper` changes in the messages: nothing.** It changes no field, and the version stays 2. It adds one time limit (`NOTE`) beside the messages. But it moves the use of `Granted` from `records.rs` to `audit.rs`, in five places:
+**The helper says these things to the collector, and waits for it, with several inputs as with one.** The launcher has recorded every decision before it asks the helper, and the collector refuses an intent that names a decision it does not have. The helper's `audit.rs` takes this from the list:
 
-| There | With several inputs |
+| What it says | With several inputs |
 | --- | --- |
 | `decisions` of the intent | The decision of each input, in order |
 | `parent` | None, if the inputs have different ones. Each input has an authority of its own today, so that is always so with two or more |
 | `workload`, `sandbox` | From the launch |
 | `rules` | Those of all inputs, in order |
 | The helper's own IDs | Differ from the ID of every decision, not only of one |
-
-So the two fit together in either order. Whoever comes second changes these five places.
 
 **The helper checks the list again,** because it can't tell who made the order. It refuses with `invalid_order` if the list is empty or too long, if two inputs have the same name, resource, grant or decision, or if one grant contradicts itself. Two checks go across the inputs:
 

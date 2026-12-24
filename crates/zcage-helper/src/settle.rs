@@ -8,7 +8,8 @@
 //! twice.** So `settle` can die anywhere, and the next one goes on from there.
 //!
 //! All rules are here. What touches the machine is behind [`Host`], so a test can take
-//! its place. **Not used yet.**
+//! its place. **`settle` and `recover` are not used yet.** The end of the records is
+//! also the end of the helper's own launch ([`audit`](crate::audit)).
 
 use crate::delivery::NotSaid;
 use crate::launch_file::{Disk, Fault, Folder, LaunchFile, Look, Name, Stopped, Taken};
@@ -192,7 +193,8 @@ impl<H: Host> Settler<'_, H> {
             }
         };
         // Last, so that a collector that does not answer holds up nothing else.
-        match self.hand_over(&mut file, name, within, log) {
+        let send = |file: &mut LaunchFile<D>, left| self.host.send(file, left);
+        match hand_over(&mut file, within, log, send) {
             Ok(true) => {}
             Ok(false) if end == End::Over => end = End::Records,
             Ok(false) => {}
@@ -228,7 +230,7 @@ impl<H: Host> Settler<'_, H> {
             }
             // Before the slot is free, and before anything is sent.
             if let Some(word) = missing.and_then(|missing| missing.word(gone)) {
-                write_outcome(file, word)?;
+                write_outcome(file, outcome_of(word))?;
             }
             if !gone {
                 return Ok(false);
@@ -269,70 +271,55 @@ impl<H: Host> Settler<'_, H> {
             _ => Ok(()),
         }
     }
+}
 
-    /// Ends the session and sends what waits. `false`: the collector does not have all.
-    fn hand_over<D: Disk>(
-        &self,
-        file: &mut LaunchFile<D>,
-        name: Name,
-        within: &mut Duration,
-        log: &mut Log,
-    ) -> io::Result<bool> {
-        let deadline = Instant::now() + *within;
-        loop {
-            if file.state().to_do().close {
-                write(file, Kind::SessionClosed, Event::SessionClosed)?;
-            }
-            if file.state().to_do().send.is_empty() {
-                return Ok(true);
-            }
-            let Some(left) = left(deadline) else {
+/// The end of a launch's records: the end of the session and what waits, by
+/// `send`. `within` is for all of it, and zero afterwards if the collector did not
+/// answer. `false`: it does not have all.
+pub(crate) fn hand_over<D: Disk>(
+    file: &mut LaunchFile<D>,
+    within: &mut Duration,
+    log: &mut Log,
+    mut send: impl FnMut(&mut LaunchFile<D>, Duration) -> Result<(), NotSaid>,
+) -> io::Result<bool> {
+    let name = Name::from(&file.state().opened).text();
+    let deadline = Instant::now() + *within;
+    loop {
+        if file.state().to_do().close {
+            write(file, Kind::SessionClosed, Event::SessionClosed)?;
+        }
+        if file.state().to_do().send.is_empty() {
+            return Ok(true);
+        }
+        let Some(left) = left(deadline) else {
+            return Ok(false);
+        };
+        // Each of the first two takes something away from what waits.
+        match send(file, left) {
+            Ok(()) => {}
+            Err(NotSaid::Refused) => log.push(format!("{name}: the intent was refused")),
+            Err(NotSaid::Disputed) => log.push(format!("{name}: a record says something else")),
+            Err(NotSaid::NotYet(e)) => {
+                log.push(format!("{name}: records wait: {e}"));
+                *within = Duration::ZERO;
                 return Ok(false);
-            };
-            // Each of the first two takes something away from what waits.
-            match self.host.send(file, left) {
-                Ok(()) => {}
-                Err(NotSaid::Refused) => {
-                    log.push(format!("{}: the intent was refused", name.text()));
-                }
-                Err(NotSaid::Disputed) => {
-                    log.push(format!("{}: a record says something else", name.text()));
-                }
-                Err(NotSaid::NotYet(e)) => {
-                    log.push(format!("{}: records wait: {e}", name.text()));
-                    *within = Duration::ZERO;
-                    return Ok(false);
-                }
-                Err(NotSaid::File(e)) => return Err(e),
             }
+            Err(NotSaid::File(e)) => return Err(e),
         }
     }
 }
 
-/// The intent names everything that a record of its outcome needs.
-fn write_outcome<D: Disk>(file: &mut LaunchFile<D>, word: Word) -> io::Result<()> {
+/// Writes what became of the launch. The intent names everything that a record of
+/// it needs.
+pub(crate) fn write_outcome<D: Disk>(file: &mut LaunchFile<D>, outcome: Outcome) -> io::Result<()> {
     let lost = || io::Error::other("the intent cannot be read");
     let intent = file.state().said(Kind::Intent).ok_or_else(lost)?;
     let Event::Intent { launch, .. } = intent.event else {
         return Err(lost());
     };
-    let (kind, outcome) = match word {
-        Word::NotStarted => (Kind::Outcome, Outcome::NotStarted(None)),
-        Word::Unknown { started } => {
-            // When it was found gone. The clock may have been set back since the start.
-            let ended = now().max(started);
-            (Kind::Outcome, Outcome::Unknown { started, ended })
-        }
-        Word::Unresolved {
-            started,
-            cancellation,
-        } => {
-            let outcome = Outcome::Unresolved {
-                started,
-                cancellation,
-            };
-            (Kind::Unresolved, outcome)
-        }
+    let kind = match outcome {
+        Outcome::Unresolved { .. } => Kind::Unresolved,
+        _ => Kind::Outcome,
     };
     let event = Event::Outcome {
         launch,
@@ -340,6 +327,25 @@ fn write_outcome<D: Disk>(file: &mut LaunchFile<D>, word: Word) -> io::Result<()
         outcome,
     };
     write(file, kind, event)
+}
+
+/// What `word` says, as of now.
+fn outcome_of(word: Word) -> Outcome {
+    match word {
+        Word::NotStarted => Outcome::NotStarted(None),
+        Word::Unknown { started } => {
+            // When it was found gone. The clock may have been set back since the start.
+            let ended = now().max(started);
+            Outcome::Unknown { started, ended }
+        }
+        Word::Unresolved {
+            started,
+            cancellation,
+        } => Outcome::Unresolved {
+            started,
+            cancellation,
+        },
+    }
 }
 
 /// Into the file, as the next message of the helper's own run.

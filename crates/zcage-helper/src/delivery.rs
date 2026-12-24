@@ -8,8 +8,6 @@
 //! Each message has a connection of its own, and one deadline covers all that a
 //! call waits for. Nothing is taken as kept but the collector's `Kept` on the
 //! connection that the message went out on.
-//!
-//! **Not used yet.** The running helper still writes a file of its own.
 
 use crate::launch_file::{Disk, LaunchFile};
 use crate::launch_state::{Entry, Kind, Message};
@@ -49,9 +47,8 @@ pub struct Collector<'a> {
 }
 
 impl Collector<'_> {
-    /// Puts a message of the launch into its file, under the next number, and
-    /// sends what the collector does not have yet. `Ok` means that the
-    /// collector has all of it, this one included.
+    /// [`write`]s the message and sends what the collector does not have yet.
+    /// `Ok` means that the collector has all of it, this one included.
     pub fn say<D: Disk>(
         &self,
         file: &mut LaunchFile<D>,
@@ -60,24 +57,7 @@ impl Collector<'_> {
         at: Duration,
         event: Event,
     ) -> Result<(), NotSaid> {
-        let unfit = |what| NotSaid::File(io::Error::other(what));
-        let kind = kind(&event).ok_or_else(|| unfit("the helper does not send this"))?;
-        let sequence = file.state().next_sequence();
-        let said = Said {
-            event_id,
-            epoch,
-            sequence,
-            at,
-            event,
-        };
-        let bytes = encode(&said).map_err(NotSaid::File)?;
-        let message = Message {
-            kind,
-            sequence,
-            event_id,
-            bytes,
-        };
-        add(file, &Entry::Message(message))?;
+        write(file, event_id, epoch, at, event)?;
         self.send(file)
     }
 
@@ -140,6 +120,35 @@ impl Collector<'_> {
             .map_err(|why| NotSaid::NotYet(io::Error::other(format!("no greeting: {why:?}"))))?;
         connection.tell(&said).map_err(NotSaid::NotYet)
     }
+}
+
+/// Puts a message of the launch into its file, under the next number, and sends
+/// nothing. It goes out with whatever is sent next.
+pub fn write<D: Disk>(
+    file: &mut LaunchFile<D>,
+    event_id: u128,
+    epoch: u128,
+    at: Duration,
+    event: Event,
+) -> Result<(), NotSaid> {
+    let unfit = |what| NotSaid::File(io::Error::other(what));
+    let kind = kind(&event).ok_or_else(|| unfit("the helper does not send this"))?;
+    let sequence = file.state().next_sequence();
+    let said = Said {
+        event_id,
+        epoch,
+        sequence,
+        at,
+        event,
+    };
+    let bytes = encode(&said).map_err(NotSaid::File)?;
+    let message = Message {
+        kind,
+        sequence,
+        event_id,
+        bytes,
+    };
+    add(file, &Entry::Message(message))
 }
 
 fn add<D: Disk>(file: &mut LaunchFile<D>, entry: &Entry) -> Result<(), NotSaid> {
