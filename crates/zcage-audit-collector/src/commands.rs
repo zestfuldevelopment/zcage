@@ -357,6 +357,22 @@ mod tests {
         assert_eq!(stored.read(Some(GOT)), nothing);
     }
 
+    /// The text to encrypt has its whole length from the start, so no part of
+    /// it is left where a shorter buffer grew (SEC-AUD-006). JSON escapes most of
+    /// these characters, so the text is far longer than the command.
+    #[test]
+    fn the_text_of_a_command_is_written_into_a_buffer_that_never_grows() {
+        let hard = "\"\\\n\t\u{1}\u{1f}é\u{2028}".repeat(500);
+        let command = Command::new(vec!["/bin/tool".to_owned(), hard.clone(), hard]).unwrap();
+        let command = Redacted::of(&command);
+        let text = records::evidence_text(&command);
+        assert_eq!(
+            text.as_slice(),
+            records::evidence(&command).to_string().as_bytes()
+        );
+        assert_eq!(text.capacity(), text.len());
+    }
+
     #[test]
     fn a_command_is_read_as_it_was_written_and_nothing_else_is() {
         let given = |text: &str| Argument::Given(text.to_owned());
@@ -367,11 +383,7 @@ mod tests {
         ];
         let command = Redacted::of(&Command::new(command).unwrap());
         let written = records::evidence(&command);
-        // What is encrypted is the same text, in a buffer that never grew.
-        let text = records::evidence_text(&command);
-        assert_eq!(text.as_slice(), written.to_string().as_bytes());
-        assert_eq!(text.capacity(), text.len());
-        let read = command_of(&text);
+        let read = command_of(written.to_string().as_bytes());
         let expected = vec![given("/bin/tool"), Argument::Withheld, given("é")];
         assert_eq!(read, Some(expected));
 
