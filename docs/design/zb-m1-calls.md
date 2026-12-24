@@ -27,11 +27,11 @@ Every call on our list is also on both runtimes' lists, and gVisor has it, some 
 
 ## The list
 
-There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on at least one of the two CPUs: 123 of them. Three of these, `dup`, `flock` and `setpriority`, come from the first run on ARM64 only, and not from `tools.sh`. Of the four with an argument, all were measured, but not every allowed value. The other 75 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
+There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on at least one of the two CPUs: 124 of them. Three of these, `dup`, `flock` and `setpriority`, come from the first run on ARM64 only, and not from `tools.sh`. Of the four with an argument, all were measured, but not every allowed value. The other 74 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
 
 | Group, and why a read-only task needs it | Measured | From a source only | Only on x86-64, measured | Only on x86-64, from a source only |
 | --- | --- | --- | --- | --- |
-| **Start and end.** Run a program and wait for it | `execve`, `exit`, `exit_group`, `wait4` | `waitid`, `restart_syscall` | `arch_prctl`, `vfork` | `fork` |
+| **Start and end.** Run a program and wait for it | `execve`, `exit`, `exit_group`, `wait4`, `restart_syscall` | `waitid` | `arch_prctl`, `vfork` | `fork` |
 | **Memory.** Every program | `brk`, `mmap`, `munmap`, `mprotect`, `mremap`, `madvise` | `mincore`, `msync`, `membarrier` | – | – |
 | **Find and read files.** The task itself | `openat`, `close`, `close_range`, `read`, `pread64`, `lseek`, `fstat`, `newfstatat`, `statx`, `faccessat`, `faccessat2`, `readlinkat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fadvise64`, `lgetxattr`, `fgetxattr`, `listxattr`, `fcntl`, `flock`, `dup`, `dup3`, `sendfile`, `copy_file_range` | `openat2`, `readv`, `preadv`, `preadv2`, `readahead`, `getxattr`, `llistxattr`, `flistxattr` | `access`, `readlink`, `dup2` | `open`, `stat`, `lstat`, `getdents` |
 | **Write files.** Temporary files in `/tmp` | `write`, `ftruncate`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `fchmod`, `fchmodat`, `fchown`, `utimensat`, `fsync`, `umask`, `fsetxattr` | `writev`, `pwrite64`, `pwritev`, `pwritev2`, `truncate`, `fallocate`, `fchownat`, `fdatasync`, `setxattr`, `lsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr` | `creat`, `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `chmod` | `symlink`, `chown`, `lchown`, `utime`, `utimes`, `futimesat` |
@@ -45,7 +45,9 @@ The files are protected by the read-only mounts, not by this list. The writing c
 
 ### The measurement on x86-64
 
-**No call was missing.** The same commands ran once with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox: [run 51500441709](https://github.com/zestfuldevelopment/zcage/actions/runs/51500441709) at `8c64cd9`, on 24 December 2026. The tools were those of the test image below. They used 121 calls. [`measured-calls.txt`](../../crates/zcage-sandbox-tests/tools/measured-calls.txt) has the count of each, for both CPUs, because GitHub keeps a run's files for 90 days only. Three of them are not on this list, and all three are left out on purpose: `clone3`, `io_uring_setup` and `io_uring_enter`.
+**No call was missing.** The same commands ran once with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox: [run 51500441709](https://github.com/zestfuldevelopment/zcage/actions/runs/51500441709) at `8c64cd9`, on 24 December 2026. The tools were those of the test image below. They used 121 calls. Three of them are not on this list, and all three are left out on purpose: `clone3`, `io_uring_setup` and `io_uring_enter`.
+
+**Measured again with Ubuntu's security updates, on both CPUs, and no call was missing** (ZCAG-79): [run 51538765009](https://github.com/zestfuldevelopment/zcage/actions/runs/51538765009) at `63d7021`, on 24 December 2026, with the same commands and without root. The tools used 123 calls on x86-64 and 113 on ARM64. Compared with the first measurement, `sched_getparam` and `sched_getscheduler` are new on x86-64, and `mremap` and `restart_syscall` on ARM64. All four were on this list already. [`measured-calls.txt`](../../crates/zcage-sandbox-tests/tools/measured-calls.txt) has the count of each, because GitHub keeps a run's files for 90 days only.
 
 The older forms that no tool used stay on the list for programs with another C library. They can do nothing that the newer forms on the list can't.
 
@@ -155,7 +157,7 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 
 ### The image with the tools
 
-**It is for these tests only, and is not the root image of the preview (P6).** The tools come as packages from the Ubuntu snapshot of 15 December 2026. Only Node comes from nodejs.org, and only the program `node`: Ubuntu's Node needs files at a fixed path, so it can't be measured outside a sandbox. [`packages.txt`](../../crates/zcage-sandbox-tests/tools/packages.txt) names each download with its version, CPU, address, SHA-256, source and licence. No program is in the repository. `git` has no network parts, and no Perl scripts.
+**It is for these tests only, and is not the root image of the preview (P6).** The [root image](zb-m1-artifacts.md#5-the-root-image) has some of the same packages, in the same versions. The tools come as packages of Ubuntu 24.04 with its security updates, from the snapshot of 24 December 2026. Only Node comes from nodejs.org, and only the program `node`: Ubuntu's Node needs files at a fixed path, so it can't be measured outside a sandbox. [`packages.txt`](../../crates/zcage-sandbox-tests/tools/packages.txt) names each download with its version, CPU, address, SHA-256, source and licence. No program is in the repository. `git` has no network parts, and no Perl scripts.
 
 **The image has no links.** The helper checks each file of a root image by its digest and refuses a link, so `fetch.sh` puts a copy in the place of each. The root image of the preview will need an answer to that too (P6).
 

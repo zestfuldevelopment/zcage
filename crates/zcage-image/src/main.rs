@@ -32,13 +32,11 @@ mod linux {
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     use zcage_artifacts::{Cpu, LIST};
-    use zcage_image::build::{build, check, downloads};
+    use zcage_image::build::{build, check, downloads, may_use};
 
     pub fn run() -> Result<String, String> {
         let user = std::fs::metadata("/proc/self").map_err(|e| format!("/proc/self: {e}"))?;
-        if user.uid() == 0 {
-            return Err("not as root".to_owned());
-        }
+        may_use(user.uid()).map_err(|why| why.to_string())?;
         let arguments: Vec<_> = std::env::args_os().skip(1).collect();
         let words: Vec<_> = arguments.iter().map(|a| a.to_str()).collect();
         let cpu = match words.get(1) {

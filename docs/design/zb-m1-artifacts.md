@@ -167,7 +167,9 @@ What isn't there can't be started. This is from reading, so the first run with f
 
 **The image is `preview-1`:** 95 files with 24 MB on each CPU (measured), in [`image.rs`](../../crates/zcage-artifacts/src/image.rs). They come from 25 packages of Ubuntu 24.04, which the [tests' image](zb-m1-calls.md#the-image-with-the-tools) already uses. The list of calls was measured with these tools. Where a package has a link, such as `sh`, `awk`, the loader and most names of libraries, the image has a copy.
 
-**The packages are those of Ubuntu's release in April 2024, without later updates.** The snapshot of 15 December 2026 only fixes the address. On that day, 15 of the 25 packages had a newer version in Ubuntu's security updates (looked up for ARM64), among them `libc6`, `jq`, `tar`, `patch` and `libssl3t64`. What each of them fixes was not looked at. **This is open,** see [below](#what-is-still-open).
+**The packages have Ubuntu's security updates** of the snapshot of 24 December 2026. The date in an address only says when the list was looked up. A package that never got such an update is still the one of April 2024. The digests come from Ubuntu's lists for the release and for its security updates, whose signatures were checked.
+
+**So that the image doesn't get old,** [`updates.py`](../../crates/zcage-image/updates.py) compares our versions with Ubuntu's signed lists and names each package with a newer one. It needs no root. The squad lead runs it once a week and before each release of zcage, together with gVisor's release notes. What an update fixes is then looked up and not guessed. If it concerns us, a new image comes as a pull request, and the old one goes below the minimum or is withdrawn. It is no required check, because it would fail without a change of ours. *Limit:* it compares only packages that come from Ubuntu, so not the tests' Node.
 
 | Part | Size | In `preview-1` |
 | --- | --- | --- |
@@ -192,9 +194,10 @@ What isn't there can't be started. This is from reading, so the first run with f
 2. It reads each download once, and checks the SHA-256 of these bytes before anything opens them.
 3. `dpkg-deb` turns the same bytes into a `tar` stream. It writes no file, and no script of a package runs.
 4. [Our own reader](../../crates/zcage-image/src/tar.rs) takes the listed files out of the stream. **One path that leads outside, or one kind of entry that it doesn't know, refuses the whole package,** also if nobody asked for that entry. A listed file that is a link, is there twice, or would run with its owner's rights is refused too.
-5. Only when every file has its listed digest, it writes them: 0755 for programs and folders, 0644 for the rest. Then the finished folder has to pass the check of a launch. If anything fails, the folder is removed.
+5. Only when every file has its listed digest, it writes them: 0755 for programs and folders, 0644 for the rest. Then the finished folder has to pass the check of a launch. If anything fails, the folder is removed. That last check is a second net: no test notices if it is taken out, because no list was found that gets so far and is still wrong.
 
 - **Tested with made-up packages** for each refusal. The real packages were unpacked for both CPUs, twice each in different folders, with the same result. A separate script with another `tar` reader found the same files and modes.
+- **The `sandbox` workflow makes the image twice** on each CPU, as the ordinary user, and compares the two. Nothing of it is installed or runs there yet.
 - **No file of the image was run,** and nothing of this ran as root.
 - *Limit:* `dpkg-deb` and its decompression come from the computer that builds. They only see bytes with a listed digest, and what they return is checked again.
 - *Left out:* a package for `tar` or `.deb`. The reader is small, refuses what it doesn't know, and brings no outside code into the build.
@@ -344,5 +347,4 @@ P6-1 and the first halves of P6-2 and P6-4 need only `main`. The others wait for
 ## What is still open
 
 1. **`ruzstd`.** Approved in principle, for the installer only. The final approval comes with P5-6, after its code was read and its `unsafe` parts were counted.
-2. **Security updates for the image.** Newer packages mean new digests, a new tests' image and a new look at the calls that its programs make. This has to be decided before a launch uses the image.
-3. **For the project owner to know:** zcage refuses every system that wasn't tested, and the first image has no `git`, Python or Node. Both hold unless the project owner decides otherwise.
+2. **For the project owner to know:** zcage refuses every system that wasn't tested, and the first image has no `git`, Python or Node. Both hold unless the project owner decides otherwise.

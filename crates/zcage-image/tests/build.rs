@@ -11,7 +11,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use zcage_artifacts::example::{ARM64, FROM, ONE};
 use zcage_artifacts::{Archive, Artifact, Cpu, File, List, State};
-use zcage_image::build::{IMAGE, Wrong, build, check, downloads};
+use zcage_image::build::{IMAGE, Wrong, build, check, downloads, may_use};
 use zcage_image::tar::Refused;
 use zcage_protocol::message::Reason;
 
@@ -372,6 +372,14 @@ fn each_change_of_the_image_has_its_name() {
         symlink("../usr/bin/dash", i.join("bin/sh")).unwrap();
     };
     assert_eq!(after(&link), changed);
+}
+
+#[test]
+fn root_is_refused() {
+    assert!(matches!(may_use(0), Err(Wrong::Root)));
+    for user in [1, 1000, 65534] {
+        assert!(may_use(user).is_ok(), "{user}");
+    }
 }
 
 #[test]

@@ -1,12 +1,11 @@
 //! **A proof file:** every change needs the proof owner's approval (SEC-GOV-004).
 //!
-//! What the root image `preview-1` is made of: packages of Ubuntu 24.04 as it was released
-//! in April 2024, **without later updates**. The date in the addresses is that of the
-//! snapshot.
+//! What the root image `preview-1` is made of: packages of Ubuntu 24.04 with its security
+//! updates, as they were on 24 December 2026.
 //!
-//! It has data only, like `list.rs`, which names the rest. Each line of
-//! a package is a file of the image: its path there, its SHA-256 and its path in the
-//! package. Where the two paths differ, others have a link, and the image has a copy.
+//! It has data only, like `list.rs`, which names the rest. Each line of a package is a
+//! file of the image: its path there, its SHA-256 and its path in the package. Where the
+//! two paths differ, others have a link, and the image has a copy.
 
 use crate::Archive;
 
@@ -16,7 +15,7 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     Archive {
         name: "bash",
         version: "5.2.21-2ubuntu4",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/b/bash/bash_5.2.21-2ubuntu4_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/b/bash/bash_5.2.21-2ubuntu4_arm64.deb",
         sha256: "1cb8aa182b8124a5304b5d5cf24300e295c9f6ff22a2565fcecae686c0492f09",
         #[rustfmt::skip]
         files: &[
@@ -25,76 +24,76 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "coreutils",
-        version: "9.4-3ubuntu6",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/c/coreutils/coreutils_9.4-3ubuntu6_arm64.deb",
-        sha256: "6a49cb31be2c0d5403da0c675a5b3af9e7b2461b2d4c6a0e243f1627bed9cc81",
+        version: "9.4-3ubuntu6.3",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/c/coreutils/coreutils_9.4-3ubuntu6.3_arm64.deb",
+        sha256: "1a0b163febf032934ecc3c7a71769c90a9b68cdbdd8c3afa7f3ef985b4c962da",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/base64", "18001f0edd51bb2d4125c1841771639603c5f116d4d71b92ecf3ef676f0bab14", "usr/bin/base64"),
-            ("usr/bin/basename", "385052662d7d365d8b47810670d4bc0af0f48c0f5564786a5bc1b819be2dcb06", "usr/bin/basename"),
-            ("usr/bin/cat", "26b759d8838d10b0ad5bd0142f004f8b1ae94b32664834f9fa0cc4f21bc815b7", "usr/bin/cat"),
-            ("usr/bin/chmod", "8b93b575ba20149573f8e64ed7c3e43e44de44b439dbebf9df87997ec1b4a719", "usr/bin/chmod"),
-            ("usr/bin/comm", "be157842ee112705b22fff823f5781c82b5ec9a9319c6bbb3c24731366f7ee34", "usr/bin/comm"),
-            ("usr/bin/cp", "1b9b90064637c58fda2b6bb3940ae67d6eac6bea94c21a694f341feca8f24f49", "usr/bin/cp"),
-            ("usr/bin/csplit", "1d5a63cb7e3ddc0cc9fd7deaabe3e5ad3a864dd7ad844a09bcde67526ff0830c", "usr/bin/csplit"),
-            ("usr/bin/cut", "fbe5ce94e6b3ec092182e30954c1f25e3c938d8aaf50537d30d9ef41fd47b8ad", "usr/bin/cut"),
-            ("usr/bin/date", "db2758b407abf39d6efda276347d2e6203799952ba43b842c2e7d18e35700875", "usr/bin/date"),
-            ("usr/bin/dd", "c7a3838b96202c5f5a76afccad2c396e709b2a5c1962600334ce1b6f80ff73cc", "usr/bin/dd"),
-            ("usr/bin/df", "c0ee177035ace333e433a158c244336c663284aafa434e1254a1b37868ceac75", "usr/bin/df"),
-            ("usr/bin/dirname", "9506bcf988e064657688589bea0f2c32fa766bf6041c049f5b8c8b877cd8ec37", "usr/bin/dirname"),
-            ("usr/bin/du", "c4a6aa099b1aa7a3a642e4f03730b73b74afe2b51756c4deea5919b2e7ed509b", "usr/bin/du"),
-            ("usr/bin/echo", "7a0fe70cb4aff15bf90afc94b5c4a0be602d0890900cdd856becf12b96e973b8", "usr/bin/echo"),
-            ("usr/bin/env", "e0cf7e677aa546fad67b1579ca1cabb9364caebf7988a59018d0a4e8376cefe7", "usr/bin/env"),
-            ("usr/bin/expr", "58e31084826705d13758bd5f19bd23a626e58fac8274d00bb23d2b756c210795", "usr/bin/expr"),
-            ("usr/bin/false", "6628dc629bbef484407447cb464dc217ccaadf3625dfe1be652f7c51aedd867c", "usr/bin/false"),
-            ("usr/bin/fold", "28a0cf3aa5730222c6246d9d55ff62cbc1e3d7b4086bfc6f2d6c9550eb6fa544", "usr/bin/fold"),
-            ("usr/bin/head", "abdec3f987a13f4c04133d742656381f10d2be1989d369b16d0def330cf8b7cb", "usr/bin/head"),
-            ("usr/bin/id", "af1cb469d4a017e28359248cf8ae16a08b3fe013c54b243210ef5b9f74158a51", "usr/bin/id"),
-            ("usr/bin/join", "9f42a4d45f11571f01ca0c7d607ff81315d23c7788e7129dc6312dca0d44787c", "usr/bin/join"),
-            ("usr/bin/ln", "c1f69a9d24daaa70c560413a47324b49ee79728fee1c703938590a26ad8a5e58", "usr/bin/ln"),
-            ("usr/bin/ls", "7e104be971478cbf9406c8c718659473122ea8e39723f0aba27e3b28825b8274", "usr/bin/ls"),
-            ("usr/bin/md5sum", "4d95c1f611e29f1f0cb35a45a65aa9e6644d0e2bff92cb524fa9dc649450463b", "usr/bin/md5sum"),
-            ("usr/bin/mkdir", "abce017cc2ad649b9e8407eefdb3d6219d3cc7e9a35d47f6eea86e41ea0af43c", "usr/bin/mkdir"),
-            ("usr/bin/mktemp", "c27ef5801c7f79253f4c03f7c42cd1c4e664c4c79f4d99fbe32b60e02585c35d", "usr/bin/mktemp"),
-            ("usr/bin/mv", "1ba802f8ef74870f12d8a59460a37c68ffa742e0c0c21d847d7d580e8941f01f", "usr/bin/mv"),
-            ("usr/bin/nice", "2a7ce400bfa01bba0f9dbce8cecdd68e68651d64cce9b1bbdac23dc81a74ca5b", "usr/bin/nice"),
-            ("usr/bin/nl", "e2cefb8f373f6e68f6694fffa746f5cac227da482c4f16d8c30eba3c43a16fd8", "usr/bin/nl"),
-            ("usr/bin/nproc", "bcd3571d91663ee5a7018be0e2ed739e712c4524507d32df5e8914f89e659e0f", "usr/bin/nproc"),
-            ("usr/bin/od", "dc1dfe595e965a52c5ba7f417fe6795083e416201a65dce9843c8b8356b7f9fe", "usr/bin/od"),
-            ("usr/bin/paste", "f1fb51628380714631e262ae587ab50915750092776cfce97f3533a07b7569d8", "usr/bin/paste"),
-            ("usr/bin/printenv", "46773a0b8fbee27a09e6cf535dac177f5fe3da01ac60b21d5314a358774cdc70", "usr/bin/printenv"),
-            ("usr/bin/printf", "aa576cbbaac205d89dde12f59e52e3eba8dc092017d66aef38c89ff3855389fc", "usr/bin/printf"),
-            ("usr/bin/pwd", "ae2b3b1d78bfea9cb4ffdcb0531dd5da26b7df32784c4a3fc7d486254491315c", "usr/bin/pwd"),
-            ("usr/bin/readlink", "0b3c9b95118dbb6c31848729f708607cdc696631a2a9cb33fe65164b1c169f38", "usr/bin/readlink"),
-            ("usr/bin/realpath", "68ee4a42816035c780283d28c0c1b5be9fb2a3e10c6bd1a9f8ee5e87159d4567", "usr/bin/realpath"),
-            ("usr/bin/rm", "4ae6774eca121005b8e6187616ba675f9af7abdda20818e3df55c1539711e241", "usr/bin/rm"),
-            ("usr/bin/rmdir", "94f260dfef324400252e456882e723600a3a09a3baf1c79c608dfa3e1664e4ad", "usr/bin/rmdir"),
-            ("usr/bin/seq", "6c4a0e31873b5738d70a9bd4785a32a4698791c470ed47bfbd8383438957a26f", "usr/bin/seq"),
-            ("usr/bin/sha256sum", "ffb52ec22da029403b8e2a2ee4e07bc4f111f1ec3c6d8fac2f2b5788891dd825", "usr/bin/sha256sum"),
-            ("usr/bin/sleep", "1ae5e306bce2eca707ff5cd25ede118b24a80ca85cd85a6eb7d658d81abd3dfa", "usr/bin/sleep"),
-            ("usr/bin/sort", "498a613c3b46d4cde3823730bc2858fa36ec916d7f9c5c9471c2cd8ccfb2c560", "usr/bin/sort"),
-            ("usr/bin/split", "370fb09e14129a8ecb5833ae02f56df7e0e1b8feaada4029161d109feb025181", "usr/bin/split"),
-            ("usr/bin/stat", "3edb4ce3aff580faae2e28181621f98c7ca1ecc3901426288583e4c88bacb807", "usr/bin/stat"),
-            ("usr/bin/sync", "d66160b9c6185170779322aa37f4133309ec8b65874736e825b7d34c5347b085", "usr/bin/sync"),
-            ("usr/bin/tac", "023ca407fffa32a7b7407279aa2066d2f5518e39bb0f3fa5f6171ff69afe4087", "usr/bin/tac"),
-            ("usr/bin/tail", "9d3b4c4c9f60e389062e77b22493316123b92ff19327d30437e5e4583933a738", "usr/bin/tail"),
-            ("usr/bin/tee", "b436767b713dbc7d2213aa77d49710709de6e944fea451674d9f6c96912d6d51", "usr/bin/tee"),
-            ("usr/bin/test", "29dfe60e7c5287d0349362ef26c0f6dd7b217abeab953e8247530ddef3ae6de0", "usr/bin/test"),
-            ("usr/bin/timeout", "7976e8e48857e7ca08fde1695e867935ad43f6949f205a286fa27ffd1ee25c90", "usr/bin/timeout"),
-            ("usr/bin/touch", "a95219a95160120ffe2f418bb4302280da98184d0e08b4e02c1b2459de7efa69", "usr/bin/touch"),
-            ("usr/bin/tr", "0af0ba9ebed6f3e93d4ba44f897831687e4595545a084d8af74eddbca31ea178", "usr/bin/tr"),
-            ("usr/bin/true", "bf7c7360f1d567ad9dfeee7a8749c601c351a46fd60bb6e735aa65883435590c", "usr/bin/true"),
-            ("usr/bin/truncate", "e042d5c51c40ef8b66dc73a46be64ecde250f6760356f8fd120a7904a44dc36a", "usr/bin/truncate"),
-            ("usr/bin/uname", "76f61a0c1f44f040454835d45424d0ae740eaf1515709bbfc9b1fc4de6a8ec41", "usr/bin/uname"),
-            ("usr/bin/uniq", "f59e76cb8ca911f21b0178ebf7461edf18bc742ae8a42b1f3a4543feb77b6c46", "usr/bin/uniq"),
-            ("usr/bin/wc", "31914bd93c191e2d6d81d3aac3ce4cfec21d83679708babc760c42d20e7c4f94", "usr/bin/wc"),
-            ("usr/bin/yes", "445bd81373a1da0f91dc96dc6b4b8a5fccce3a5293229ea2c87561f1bea58245", "usr/bin/yes"),
+            ("usr/bin/base64", "87ab58037f65de5dd1e586baf1b8ddbe29dbfc184c520d1f176bddaa43190184", "usr/bin/base64"),
+            ("usr/bin/basename", "3121c5d58bd2b0d3bbed06b497aa2f528f6ac0ad5b3c61a440715ec147780adf", "usr/bin/basename"),
+            ("usr/bin/cat", "d781e83def092309b927149dbf8449d10c491c663231a116cec1eecc903264eb", "usr/bin/cat"),
+            ("usr/bin/chmod", "cc2ff09648706f1a3f0f4e2344e5c318748b704a735c86686ebdbb12ec5dc277", "usr/bin/chmod"),
+            ("usr/bin/comm", "9ee140cc31ef458f38ba8015d7bd20377c2f0bf2a9d76eea12d6be35830b7183", "usr/bin/comm"),
+            ("usr/bin/cp", "fd8f21d72f0dc509f8585ef1750d4de56640d8e82fb0030802dab20828f0b3fe", "usr/bin/cp"),
+            ("usr/bin/csplit", "96d0d26c31d25a0d4eb1750bdae0205116b5c7a0115effe9c78c6ee37534ddbf", "usr/bin/csplit"),
+            ("usr/bin/cut", "4037c5c24f5cc794653edb5ffb067014c72b706dd1ddf80f581ab51a25b21323", "usr/bin/cut"),
+            ("usr/bin/date", "b6e8d0068b369013f18be0bb5fe0e8a28c9077a53fd114bf7fae0438ab81261a", "usr/bin/date"),
+            ("usr/bin/dd", "c15f999532da0bfaa22cdb3e6ec361bcfcfc3a07608a24d074bdac639a8c9374", "usr/bin/dd"),
+            ("usr/bin/df", "57ef9a6cb23031eb0ec1400af1393b23a1a314593f032c43125110624546b5bd", "usr/bin/df"),
+            ("usr/bin/dirname", "9cde0ccab6ad7bda20bb562fb83cccd378d68d4f7fd1bb83fefff56efcf3e3d7", "usr/bin/dirname"),
+            ("usr/bin/du", "3880bfb27734a458bb67872cfd7ced31b41928e78671373520a7474328b43ec0", "usr/bin/du"),
+            ("usr/bin/echo", "a54dbac70bf94d2d3163aee0a43aadeb96c15b29713c1443a0514326660dd205", "usr/bin/echo"),
+            ("usr/bin/env", "d38fa7db8452a564868961fd5e9a0aa787095676b0fd6e497b766ac40ec65c8b", "usr/bin/env"),
+            ("usr/bin/expr", "c2c0052b3ba7f6928a96d2e1743a1adc7da44ccd8c1b24bf122a0fbb4d069308", "usr/bin/expr"),
+            ("usr/bin/false", "9082861f13e3e176b0b43839a36bc80b454393858e4f5ed24f3a7e51d9c255b7", "usr/bin/false"),
+            ("usr/bin/fold", "5b34d282188c3cf0635e0e5914b048f35588d6f3a3924cb66b7332eb402dc84a", "usr/bin/fold"),
+            ("usr/bin/head", "0684f563fa5972986eb7ce9dd3af9948ace350e7d1630a0c9d69d27c8e8a042e", "usr/bin/head"),
+            ("usr/bin/id", "aa7f875861c8e64c4fd6a0b4832ad8ca2a5cda90f4148cbba4e9dc2d2234b9da", "usr/bin/id"),
+            ("usr/bin/join", "09f059fe07c45725cad4fc0dda8833dae1f12aee17fd4bdc46baf311a6bf1f2d", "usr/bin/join"),
+            ("usr/bin/ln", "3ebecec09cbbe1edcf8c36850995c8ab23f761a4745197cf56f625a29db4ebd1", "usr/bin/ln"),
+            ("usr/bin/ls", "fd9344759be2490eb7f1053ac1bb52924bc54695c420a973b9875bb60863d427", "usr/bin/ls"),
+            ("usr/bin/md5sum", "d9df4abbdc029ddfbc758e2c8f9aab1513e6e5901aaf04e9cccb18d1b5d2ef7d", "usr/bin/md5sum"),
+            ("usr/bin/mkdir", "c6b74da2a9ed761863676979dacb866171bad41ec129ef4c78719818691f2971", "usr/bin/mkdir"),
+            ("usr/bin/mktemp", "6ce8c9ba6a27500baed441615abce2674612c1bf0991f7274291d2c8d5122b73", "usr/bin/mktemp"),
+            ("usr/bin/mv", "f0dcd30bdbee2065bd4a9149eb9de767c78eba023c94482b5a2d586128aeab23", "usr/bin/mv"),
+            ("usr/bin/nice", "7e567eba797de909a48f94f8562f019c6c5ba4e0a00831201e0d821fc89b97bc", "usr/bin/nice"),
+            ("usr/bin/nl", "5ae122dc92825e0e23e4c4b0e532aece40d59b761019507fbbe524c2971c6e0c", "usr/bin/nl"),
+            ("usr/bin/nproc", "edf7f6b0e9bfc3ed9c4eb4877994c56c385aa0a5bf155771a8e55ca38f197016", "usr/bin/nproc"),
+            ("usr/bin/od", "c103e7f653d6b968b2538584d61b1084b9942c9d93d4b65b4d9525b5bd6bec1d", "usr/bin/od"),
+            ("usr/bin/paste", "d27a174e91016d0a091edcc2f134bbe3e82a729452e7e45e2faceec2d3e9fea1", "usr/bin/paste"),
+            ("usr/bin/printenv", "5ecb128501e3b647394e9fbf150fa6ff7e183af37bef713e8e474530036404c0", "usr/bin/printenv"),
+            ("usr/bin/printf", "6979d9268494252778e0a6c2cee7dc553c6f2972e3e0e8f9b430a1db2c44439f", "usr/bin/printf"),
+            ("usr/bin/pwd", "467c8185c9a12c326b567fd0ece4ddba26a39e22d3a663e0c3df9eee481c77f2", "usr/bin/pwd"),
+            ("usr/bin/readlink", "ca85270bfc923c930577f93d5123ce9d09193df7d8ed040c80b5ab8ff99d2fc5", "usr/bin/readlink"),
+            ("usr/bin/realpath", "3e544caaf21b36684807b1cdc49e3eb05944deffbcbc09d436061b0ebbdd6285", "usr/bin/realpath"),
+            ("usr/bin/rm", "65d7b44db9c8f2efb2e0fa8995593838ae35eaa32afe82dc1b389b6cf36e0d82", "usr/bin/rm"),
+            ("usr/bin/rmdir", "c4814494f65124b38f83766ec98214c74591fb0e54234200afca58c858eee21b", "usr/bin/rmdir"),
+            ("usr/bin/seq", "099ad288ae027b13d11c4f50c7c306f63f1e903b5a6362227919174315e7098b", "usr/bin/seq"),
+            ("usr/bin/sha256sum", "a077f232a92c082920430659ec57b49a388b3564c4f4f512698d9cbd6e7512a9", "usr/bin/sha256sum"),
+            ("usr/bin/sleep", "5b814cc93d7f2110d40c936f5f86a6135de783ae2a28afe25eabac4ecc25bf10", "usr/bin/sleep"),
+            ("usr/bin/sort", "b3ce36cee55096f27e272a99cf77e38e13ce3dc3a2a6410282e400948aa16e55", "usr/bin/sort"),
+            ("usr/bin/split", "f965269c115f831bd76e36b4c581b1d1a10bc6a7b8ab0dc6270ff3ba175d3264", "usr/bin/split"),
+            ("usr/bin/stat", "cb620f40df0a87f49ffa0b2e3f587f26a0f7040c42d2e4955a32952196389ae1", "usr/bin/stat"),
+            ("usr/bin/sync", "99ab089c0f9b548e033e5ebb29279dc48e5c8d0d6b643e29236a5964ab8aa248", "usr/bin/sync"),
+            ("usr/bin/tac", "c49c7aee3bc4ad311ec36ab5d23331a1bbb40cf9ceb07b2ef92b7c9f4cf34188", "usr/bin/tac"),
+            ("usr/bin/tail", "55411ac808c8057508665c5760e444b3a0f46105ad652d1bfe0d37799e5f4e1c", "usr/bin/tail"),
+            ("usr/bin/tee", "8183a4fb9cfb3d2b4ff6db44ca1ae771e3d1aa9f7886fc14cb4bc4debb23763f", "usr/bin/tee"),
+            ("usr/bin/test", "ddd36aa26acb90592c58bbeeb9d1917cdd8594ddb84978261f7c57b5fe82ffbc", "usr/bin/test"),
+            ("usr/bin/timeout", "e9019c0a2fc634096cc1237f68b015fa8eb72f80cfc7d3fe69a1a4e2d9a24980", "usr/bin/timeout"),
+            ("usr/bin/touch", "b0c84980c81f208e7f7763782c6ad79f2b7734365add539b956c44a6fdba2ad3", "usr/bin/touch"),
+            ("usr/bin/tr", "8921ec5afe3898e9f1dbe2e0f568d36de759332547aa28874ddd03ff3954e92e", "usr/bin/tr"),
+            ("usr/bin/true", "a82c1b5fd392d72148d53992a860224ff3753cb2dc8909e9bdd1620e54ee1b88", "usr/bin/true"),
+            ("usr/bin/truncate", "651b678b45f37af6f2ec5fedfae69daffbe871367d02dc51bd5d9cde734875f6", "usr/bin/truncate"),
+            ("usr/bin/uname", "3546dcb97c9bf54b891d85c64fb876584e2cb9b589c6efcab4a45f3b0a8994ac", "usr/bin/uname"),
+            ("usr/bin/uniq", "cf9d72682ee0d95b7952f9a84451dfc79376cd7ed007f384e902f87d2888d7f4", "usr/bin/uniq"),
+            ("usr/bin/wc", "6563a48d60c202eeca372277d01f6a6b1947503471548a2c96b85f13132179a0", "usr/bin/wc"),
+            ("usr/bin/yes", "8d3b19c0753868a021af892e58300b0da40d40152111770f7f04cc35e1b6b1ff", "usr/bin/yes"),
         ],
     },
     Archive {
         name: "dash",
         version: "0.5.12-6ubuntu5",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/dash/dash_0.5.12-6ubuntu5_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/d/dash/dash_0.5.12-6ubuntu5_arm64.deb",
         sha256: "ff6f0bbd178f02160f3b1de49650b2d9686aace1ac7bf14f85201f8502f1df20",
         #[rustfmt::skip]
         files: &[
@@ -105,19 +104,19 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "diffutils",
-        version: "1:3.10-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/diffutils/diffutils_3.10-1build1_arm64.deb",
-        sha256: "701c359987d41f5ed649e1c93850af242ead4b861ea5f3da5ed097dfd5916270",
+        version: "1:3.10-1ubuntu0.1",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/d/diffutils/diffutils_3.10-1ubuntu0.1_arm64.deb",
+        sha256: "ff3729fe2ae35a0861566a11255cc5d7e2fd2e4a6e2dd0d389507307d084614d",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/cmp", "e7a3863a965c20d9b4beaad4736ff4406108bb88ba2d09a122c931ca246a0db4", "usr/bin/cmp"),
-            ("usr/bin/diff", "8a4e71dc45f025517c4df4bb4ff97e671754dbe6eb365f71cfbb57c6aad3cf20", "usr/bin/diff"),
+            ("usr/bin/cmp", "58f9f2038d6eb030a70357c2e67ad9b048af0ca09eca754a5a70990e3e79b41f", "usr/bin/cmp"),
+            ("usr/bin/diff", "b625bd93c2e95289175b29fcf1b740794dce60e1472057e502d08501145ebbfc", "usr/bin/diff"),
         ],
     },
     Archive {
         name: "findutils",
         version: "4.9.0-5build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/f/findutils/findutils_4.9.0-5build1_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/f/findutils/findutils_4.9.0-5build1_arm64.deb",
         sha256: "260f15b1da771ce33c9179970aab3fbc0104620628d1826b8b9de19ea4483fe4",
         #[rustfmt::skip]
         files: &[
@@ -128,7 +127,7 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     Archive {
         name: "grep",
         version: "3.11-4build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/grep/grep_3.11-4build1_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/grep/grep_3.11-4build1_arm64.deb",
         sha256: "275938cc6b1e4ab16f803bcc62961ee88312298d9d36b5b1e7a3590d795e3921",
         #[rustfmt::skip]
         files: &[
@@ -139,40 +138,40 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "gzip",
-        version: "1.12-1ubuntu3",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gzip/gzip_1.12-1ubuntu3_arm64.deb",
-        sha256: "f5e58ece5f9bbe6b90c6692d08ade8af050b6673e112b5ae29c8b415cecf3ffc",
+        version: "1.12-1ubuntu3.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/gzip/gzip_1.12-1ubuntu3.2_arm64.deb",
+        sha256: "2b9d72b48c5fb2bf266295a87a73cf69646b34f24f0249c04d051ee765a6b72b",
         #[rustfmt::skip]
         files: &[
             ("usr/bin/gunzip", "55c2f67ca4c3cca0ebac659f0075461dd671ec4937ecd6c71123bb49ed322ebd", "usr/bin/gunzip"),
-            ("usr/bin/gzip", "1a00ba97fa8878c4e9a6e728eca3c6765ca8a31f33f55726f3571d5fb95601da", "usr/bin/gzip"),
+            ("usr/bin/gzip", "1c1a57a660e7b675923730961f496e6429767e416913cb97258816a650d67eca", "usr/bin/gzip"),
             ("usr/bin/zcat", "f0b4d86b6a10064b7f2f41a452ab5437f61d4f17d8b1ab3488f3f345519f4f8d", "usr/bin/zcat"),
         ],
     },
     Archive {
         name: "jq",
-        version: "1.7.1-3build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/j/jq/jq_1.7.1-3build1_arm64.deb",
-        sha256: "5d41870b5e22674b0919078c101894cbc1b29a9dfb4d0b234d41b9effc9f8ce0",
+        version: "1.7.1-3ubuntu0.24.04.4",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/j/jq/jq_1.7.1-3ubuntu0.24.04.4_arm64.deb",
+        sha256: "b0c0b1e73b99de3af227025e449beffa4f6b7f1db1131ed33e39005d671c1fb9",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/jq", "1db60a59f97766b3df3c13959a442f9849d658b80628a3124004443b596ab826", "usr/bin/jq"),
+            ("usr/bin/jq", "4465f399667ff8919e9eecf0635613365db650781dbd22fdfd828fbeb1e3da11", "usr/bin/jq"),
         ],
     },
     Archive {
         name: "less",
-        version: "590-2ubuntu2",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/l/less/less_590-2ubuntu2_arm64.deb",
-        sha256: "e3952081e47f611e911484d5ed1e620cafbc89a22219f54af6307bb46338d6f3",
+        version: "590-2ubuntu2.1",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/l/less/less_590-2ubuntu2.1_arm64.deb",
+        sha256: "8afcfde098723965c4a11981ce09551d0e2da0733db4631415e3aa876ffa858c",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/less", "4ab78cc0057835eca638e7b4dbe9af753652e1064889b05d735070242c62d752", "usr/bin/less"),
+            ("usr/bin/less", "039b19ff05ac123d77b7056664d72a40c5d0ace9b2faac4368146019b03b2c11", "usr/bin/less"),
         ],
     },
     Archive {
         name: "libacl1",
         version: "2.3.2-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/a/acl/libacl1_2.3.2-1build1_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/a/acl/libacl1_2.3.2-1build1_arm64.deb",
         sha256: "9085ce0c1a9ff8da0ffdbfa3aaf34c2f7504c46ba17198d3a6b9c968398ce495",
         #[rustfmt::skip]
         files: &[
@@ -181,41 +180,41 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "libattr1",
-        version: "1:2.5.2-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/a/attr/libattr1_2.5.2-1build1_arm64.deb",
-        sha256: "a1258f17a222fef2125baec48cef37946cdcbf51a92ce02cfbc51088ec680d3d",
+        version: "1:2.5.2-1ubuntu0.1",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/a/attr/libattr1_2.5.2-1ubuntu0.1_arm64.deb",
+        sha256: "750d0f25a7e4cfbcb16efffb9ef83c099b8af75db38f77675dd8d0ad88db5ec0",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/aarch64-linux-gnu/libattr.so.1", "dd776b7d7e606a840fd9c79f1c0ffd7fdd4776727138eb046b357d47eeccbb79", "usr/lib/aarch64-linux-gnu/libattr.so.1.1.2502"),
+            ("usr/lib/aarch64-linux-gnu/libattr.so.1", "939aaf3a68ae53277dc86a296f4964da5ccbd749d7f898c754e6793ec06c135b", "usr/lib/aarch64-linux-gnu/libattr.so.1.1.2502"),
         ],
     },
     Archive {
         name: "libc6",
-        version: "2.39-0ubuntu8",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8_arm64.deb",
-        sha256: "04d7cb73e608b41713b63ef915577f7f5d75e95b1b33174e82e05687fdb6cfaf",
+        version: "2.39-0ubuntu8.14",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8.14_arm64.deb",
+        sha256: "c19b04f568eb86e020b2f5e6726e4c6a28409855fbc0eacd9bdaa9e43be92c2c",
         #[rustfmt::skip]
         files: &[
-            ("lib/ld-linux-aarch64.so.1", "bd29514c1b45cc29b152011dd7c504e00dce240c19e4dd120196053873af9180", "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"),
-            ("usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", "bd29514c1b45cc29b152011dd7c504e00dce240c19e4dd120196053873af9180", "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"),
-            ("usr/lib/aarch64-linux-gnu/libc.so.6", "9afdc5d81e698fae93da3d7f244c248ea9850c88002c4041314d46d6f42eba33", "usr/lib/aarch64-linux-gnu/libc.so.6"),
-            ("usr/lib/aarch64-linux-gnu/libm.so.6", "73339d71a889a70ac3f2b882b1fdd463ecf7896226bf12d1319edc63948c47fd", "usr/lib/aarch64-linux-gnu/libm.so.6"),
+            ("lib/ld-linux-aarch64.so.1", "17aafd60b8af29e13d97cb95a97fc50e9983c2513e38b8e5f05150aef991ccb7", "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"),
+            ("usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", "17aafd60b8af29e13d97cb95a97fc50e9983c2513e38b8e5f05150aef991ccb7", "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"),
+            ("usr/lib/aarch64-linux-gnu/libc.so.6", "9db693e382cb4cda12f704feccff81c48a26e5d47887671f52cc9431c2c80947", "usr/lib/aarch64-linux-gnu/libc.so.6"),
+            ("usr/lib/aarch64-linux-gnu/libm.so.6", "e342cb3abe6053f695187bacef656bc7a1c583efe33af46308bb2da53dfaf8fc", "usr/lib/aarch64-linux-gnu/libm.so.6"),
         ],
     },
     Archive {
         name: "libgcc-s1",
-        version: "14-20240412-0ubuntu1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gcc-14/libgcc-s1_14-20240412-0ubuntu1_arm64.deb",
-        sha256: "bb1c262f2ac9aeb357d3344a06f22f1057306694f6200896775a03ecced08b13",
+        version: "14.2.0-4ubuntu2~24.04.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.2_arm64.deb",
+        sha256: "4523d90c86019f5c8c2306694e9406af7e52c77b4ec49712e6a289206bbfd26f",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/aarch64-linux-gnu/libgcc_s.so.1", "2a417ca4e1da148b874d510c5356c2652eb934dd761a138454aefbeb61539fa2", "usr/lib/aarch64-linux-gnu/libgcc_s.so.1"),
+            ("usr/lib/aarch64-linux-gnu/libgcc_s.so.1", "4b1fc3679b4d1a1881b53e8f86c68c204f36964719676f9caf367b44da547926", "usr/lib/aarch64-linux-gnu/libgcc_s.so.1"),
         ],
     },
     Archive {
         name: "libgmp10",
         version: "2:6.3.0+dfsg-2ubuntu6",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gmp/libgmp10_6.3.0+dfsg-2ubuntu6_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/gmp/libgmp10_6.3.0+dfsg-2ubuntu6_arm64.deb",
         sha256: "8b09803a6318428836ed522f8891edb2a7cf3197433d6aa1bbdedcd07d4124db",
         #[rustfmt::skip]
         files: &[
@@ -224,18 +223,18 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "libjq1",
-        version: "1.7.1-3build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/j/jq/libjq1_1.7.1-3build1_arm64.deb",
-        sha256: "95d05fa2db72a77721f571e7f89a4a3144927a844e87395c67de1cf54217b248",
+        version: "1.7.1-3ubuntu0.24.04.4",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/j/jq/libjq1_1.7.1-3ubuntu0.24.04.4_arm64.deb",
+        sha256: "a004b9654f3d1423f74298ef50549ff6bb320330e01ecdb237a0d5d57c9f5b2c",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/aarch64-linux-gnu/libjq.so.1", "422e58d01a7ad7efd84535ca6499f70b040b92f04ca0ce2c80a0743df9eab761", "usr/lib/aarch64-linux-gnu/libjq.so.1.0.4"),
+            ("usr/lib/aarch64-linux-gnu/libjq.so.1", "46b33c7e39c77cb26fb261e9c404d2bacfd652b1bbbb6ecdf6efd3495c17fd90", "usr/lib/aarch64-linux-gnu/libjq.so.1.0.4"),
         ],
     },
     Archive {
         name: "libonig5",
         version: "6.9.9-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libo/libonig/libonig5_6.9.9-1build1_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/libo/libonig/libonig5_6.9.9-1build1_arm64.deb",
         sha256: "12044a8919f3aae339652bfcd8b424245d6606a6124ae3ce08682485c12b124f",
         #[rustfmt::skip]
         files: &[
@@ -244,18 +243,18 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "libpcre2-8-0",
-        version: "10.42-4ubuntu2",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2_arm64.deb",
-        sha256: "9ebb6ce8788d75beeb127ee13ebd28746511cf6f2d0499cab5f8f031858152ee",
+        version: "10.42-4ubuntu2.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2.2_arm64.deb",
+        sha256: "3209171ab2f528843351af0cb51fced4eab5b5f3456f3f2b025c40bec70bf7a0",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/aarch64-linux-gnu/libpcre2-8.so.0", "10539d8fd15b2ed45309a7a58db3da8c5b6d286cbd06f390609312dccef4eec6", "usr/lib/aarch64-linux-gnu/libpcre2-8.so.0.11.2"),
+            ("usr/lib/aarch64-linux-gnu/libpcre2-8.so.0", "127de4a771344c3fe17cfe896007d618e1fd904dd322a364698fea2d79d363a8", "usr/lib/aarch64-linux-gnu/libpcre2-8.so.0.11.2"),
         ],
     },
     Archive {
         name: "libselinux1",
         version: "3.5-2ubuntu2",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_arm64.deb",
         sha256: "07a4937bc8eb5a30373a6dcbd54f72761981d4dc342cd62b2e5fb5efe7f0b9b7",
         #[rustfmt::skip]
         files: &[
@@ -264,28 +263,28 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "libssl3t64",
-        version: "3.0.13-0ubuntu3",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3_arm64.deb",
-        sha256: "d2207f12435060893997880a34d7ed91d14e163862d5d1394d51918d0723d7e0",
+        version: "3.0.13-0ubuntu3.18",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_arm64.deb",
+        sha256: "c32cf1b23fd72bce119ddd73f742cbc988fab9cb72d183b6838f53e022eb0e61",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/aarch64-linux-gnu/libcrypto.so.3", "136996fb4f53b67b36aafb93a37721bc2965fb95ae02cc8477d5fc0374c56156", "usr/lib/aarch64-linux-gnu/libcrypto.so.3"),
+            ("usr/lib/aarch64-linux-gnu/libcrypto.so.3", "dfcf0d909d6c3ea0ad05410d54504d2fb92a45a96d1d2918cd40f3e67b0a2ee4", "usr/lib/aarch64-linux-gnu/libcrypto.so.3"),
         ],
     },
     Archive {
         name: "libtinfo6",
-        version: "6.4+20240113-1ubuntu2",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2_arm64.deb",
-        sha256: "e8d06277be81d0f6e7d49ce796a477a9fc88e755bf3048e0afe44fc14a310b72",
+        version: "6.4+20240113-1ubuntu2.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_arm64.deb",
+        sha256: "00570dce13bd89b31e4f433001fb0a55436e57a76370afbae6c5ac491b3dd3e9",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/aarch64-linux-gnu/libtinfo.so.6", "7bbaee1535d845b4baf8323e75f25cb58d3bcab18bd1bc5b231932a17bc029e8", "usr/lib/aarch64-linux-gnu/libtinfo.so.6.4"),
+            ("usr/lib/aarch64-linux-gnu/libtinfo.so.6", "2d2f2bb5a2dd09a3f54dfe7847a7f601203a0e3fed210cb58df740d07989f554", "usr/lib/aarch64-linux-gnu/libtinfo.so.6.4"),
         ],
     },
     Archive {
         name: "mawk",
         version: "1.3.4.20240123-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/m/mawk/mawk_1.3.4.20240123-1build1_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/m/mawk/mawk_1.3.4.20240123-1build1_arm64.deb",
         sha256: "a6fa75e49de6327ccdbf664e905cde229df77116a966c310e81c778eba756dca",
         #[rustfmt::skip]
         files: &[
@@ -295,18 +294,18 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "patch",
-        version: "2.7.6-7build3",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/patch/patch_2.7.6-7build3_arm64.deb",
-        sha256: "29c96f8e8cd1f6470c7a13cfd76d4127a977d849f83d616648369fd87c0a6907",
+        version: "2.7.6-7ubuntu0.24.04.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/p/patch/patch_2.7.6-7ubuntu0.24.04.2_arm64.deb",
+        sha256: "4a553e82ea4277bdf514e45c6c3cb2fc3a467756dc8a670ca2ce7a70aad4ccfb",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/patch", "1b04b2a8dffbcfa9d75d17eb386a73f271415142d4e48baab2acfc10b1cca8f5", "usr/bin/patch"),
+            ("usr/bin/patch", "70a166f0fb00465f35c477c0e547ada2a0f29bc8c168fa65a39464ce45abc568", "usr/bin/patch"),
         ],
     },
     Archive {
         name: "ripgrep",
         version: "14.1.0-1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/universe/r/rust-ripgrep/ripgrep_14.1.0-1_arm64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/r/rust-ripgrep/ripgrep_14.1.0-1_arm64.deb",
         sha256: "71fe8a5667bc87d2bca175a3426c6ec518e0679cc821d23ae7056de7096f04de",
         #[rustfmt::skip]
         files: &[
@@ -315,22 +314,22 @@ pub const PREVIEW_1_ARM64: &[Archive] = &[
     },
     Archive {
         name: "sed",
-        version: "4.9-2build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/s/sed/sed_4.9-2build1_arm64.deb",
-        sha256: "fdcaa3eaaaa511ec87d7847622aa4036d56f17f251c48b4113b515f589a0b121",
+        version: "4.9-2ubuntu0.24.04.1",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/s/sed/sed_4.9-2ubuntu0.24.04.1_arm64.deb",
+        sha256: "b1c2453ed3616c1f0ab948db0aacceb213205182e108df6bec1278378ade39a9",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/sed", "875bbfa64ca563363629ce4aa4778e937e48ffc668562a798159095dcaf365be", "usr/bin/sed"),
+            ("usr/bin/sed", "39ca7d42a112f32abd4f2a016c8a0d1777a5fd75608f8e1a5d80ac161337a0fe", "usr/bin/sed"),
         ],
     },
     Archive {
         name: "tar",
-        version: "1.35+dfsg-3build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/t/tar/tar_1.35+dfsg-3build1_arm64.deb",
-        sha256: "2df76253d79fd27b8e10b4b1426e2a229c1f374406a80607878eb66bdc1edcf6",
+        version: "1.35+dfsg-3ubuntu0.5",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/t/tar/tar_1.35+dfsg-3ubuntu0.5_arm64.deb",
+        sha256: "615f7cd4df806ad057c15000fbe676af9067e9adecbb0b02c80185a1440f8f08",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/tar", "867ff0dfd2d702cfebcff6a64eee5835c928fe359b9deced92e442211362d16d", "usr/bin/tar"),
+            ("usr/bin/tar", "7fa9a971732862e37c82066f8677b9f146a60da7404ba3a3d90a08b89a91f11a", "usr/bin/tar"),
         ],
     },
 ];
@@ -339,7 +338,7 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     Archive {
         name: "bash",
         version: "5.2.21-2ubuntu4",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/b/bash/bash_5.2.21-2ubuntu4_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/b/bash/bash_5.2.21-2ubuntu4_amd64.deb",
         sha256: "73de311a21e094e29ac01527d2b52226cc87fde0a5b57032902251b426d92c66",
         #[rustfmt::skip]
         files: &[
@@ -348,76 +347,76 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "coreutils",
-        version: "9.4-3ubuntu6",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/c/coreutils/coreutils_9.4-3ubuntu6_amd64.deb",
-        sha256: "0d19c3e94f04ff1aafde46701fe1783da0a068a4904adc3794c30140f1aaeb8f",
+        version: "9.4-3ubuntu6.3",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/c/coreutils/coreutils_9.4-3ubuntu6.3_amd64.deb",
+        sha256: "e1e9a17892be0cc83b7cea747edf331ffeb6d6c010b4db296e60d888e8e9274c",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/base64", "40e5639fa360b47ffb5f512c0644280dc6f7fdb7a3141e1df11bab4bb4253d60", "usr/bin/base64"),
-            ("usr/bin/basename", "13ee3a2036d5ebaf1dcc940f563bd9fbaaf79f8f4a4d94821a52a7191bf22e95", "usr/bin/basename"),
-            ("usr/bin/cat", "dda0961715677dff3cd560e1933379c0eca73c0b6e19fef2737492ebc1de1700", "usr/bin/cat"),
-            ("usr/bin/chmod", "f162501708c719c786ddceb78c2cc3b48dc2e33683114da199223c978bd62324", "usr/bin/chmod"),
-            ("usr/bin/comm", "d95aaaff03f2bb1fb9e475c975af6f6845a5bfae5332fb3e80443fcc63f41e27", "usr/bin/comm"),
-            ("usr/bin/cp", "2e17fe58f9bd77232d9565a503fb43f20bdc2206a3c6bf0d841071a1da6efd35", "usr/bin/cp"),
-            ("usr/bin/csplit", "30a51333821c76e840ceae0f3165cde483db933672a8b3643aa3b20a0ff2a357", "usr/bin/csplit"),
-            ("usr/bin/cut", "e7b6384461bc020f30bbfa21e932eaaeccc282f73b77b6721f451d442231d202", "usr/bin/cut"),
-            ("usr/bin/date", "570f4d0df87a59cb75490671d7b3eac88671ad72bbc194540c713d2fa2be573b", "usr/bin/date"),
-            ("usr/bin/dd", "51f8ce55882af86c5c9ffd9f1b1ecafec4549e94c6deef6c28e74229dcdc7fb2", "usr/bin/dd"),
-            ("usr/bin/df", "c6328e689687f3469cda78a836d99e30f9fede268146f23398ee07cef7034e84", "usr/bin/df"),
-            ("usr/bin/dirname", "a4971d130c32ab627ced7aae414fe32304159b31df2c86ace516eef795e91a14", "usr/bin/dirname"),
-            ("usr/bin/du", "ea80a98104973f74439085c07941b62eb583089b2be5f784aa01db3ef0ac3d0b", "usr/bin/du"),
-            ("usr/bin/echo", "75775b3c920d5c6686814bfb4c270e4d186c1155fb9136c9400581f9ef535835", "usr/bin/echo"),
-            ("usr/bin/env", "1490a663e7312c4347987b2e12d7d73950ed1e9a322449daf8e4836660396e31", "usr/bin/env"),
-            ("usr/bin/expr", "a872f57f9836f87abf697f26f6e86e574618c143d3a5e9d6383e9c682b7a89b0", "usr/bin/expr"),
-            ("usr/bin/false", "3dde3116642bc3649c61165127edcb9939767b3014e4d01ebfc2dc190143dc59", "usr/bin/false"),
-            ("usr/bin/fold", "7557f6e2aa10136909626c825d3c6145b3c43d1bfcc769d49721d540bda35dd2", "usr/bin/fold"),
-            ("usr/bin/head", "f3e0bed1ad6f878e8f5518d4ed757357c6856f33bd553cb443003dc2f496723c", "usr/bin/head"),
-            ("usr/bin/id", "5a5817d18b918a366ef4c07e2806e0aeb3d9b144ff90c036f0a4a94f347a96fc", "usr/bin/id"),
-            ("usr/bin/join", "befed6b9e0e641e5b9b3e109f5bb522bdd23e5cdf973df5671cb0ab1cfbe368c", "usr/bin/join"),
-            ("usr/bin/ln", "4a69330163565546dcea5c08c930291ee2576ef532832ddb99df450a385113ad", "usr/bin/ln"),
-            ("usr/bin/ls", "1bea8094b78a3910345d80af3d182390fda07ae5788352651eb7773505dc39af", "usr/bin/ls"),
-            ("usr/bin/md5sum", "1b1a21e57e2edb7fa0cb4c9e3d24e9867cbd2edbb92f48682a1cab5abeb6d968", "usr/bin/md5sum"),
-            ("usr/bin/mkdir", "27f01f0f33fe6cee575f8f4f570b0695ba6f3eb33359b282c5a1152174f31e76", "usr/bin/mkdir"),
-            ("usr/bin/mktemp", "f580f6b40b1c1c8f515fa45ac794ea784fea5370d17888339c1cd9b7213d5589", "usr/bin/mktemp"),
-            ("usr/bin/mv", "cbb3b945526115f913573c5f2bccf3e1b51c51aace3ba95c18fc30128d9b282d", "usr/bin/mv"),
-            ("usr/bin/nice", "9ef32a9cb2b468870f49924828fa0a14267a0f24c3bfa840ef9ace1d069704d4", "usr/bin/nice"),
-            ("usr/bin/nl", "7f6e4e69129a713aa1c05eb729e9e9145a5d5582167670830ed4678d324d8c72", "usr/bin/nl"),
-            ("usr/bin/nproc", "a9ee7e5218271aa7d500256441ae7f2114243e0e8d915cc06bdef39d4fab9ebf", "usr/bin/nproc"),
-            ("usr/bin/od", "6f6799b93cc2b79d8ead3175c8500e4d193f3f273198c87d436d9a28afb2f2e0", "usr/bin/od"),
-            ("usr/bin/paste", "1f9187ee6958e01ba629d8449154c26cec74cd6976876ee04bb94e45ad4df8e0", "usr/bin/paste"),
-            ("usr/bin/printenv", "ee8786619f1dddc92d5fc830788b2e4b2cf853b69c1cbfbb0e52cdefe9cf964d", "usr/bin/printenv"),
-            ("usr/bin/printf", "02d94798fa136959ce5b997b1c1345e22ad6ac39cffdceb5ab030eb5b8659cde", "usr/bin/printf"),
-            ("usr/bin/pwd", "7a72ec63d0e2552e6113c67f068368fa65c9cad6fbd03258a36b6835a34cb879", "usr/bin/pwd"),
-            ("usr/bin/readlink", "50ed90349234d4db9575c4945f20467666387695a4abf619f14066d097700891", "usr/bin/readlink"),
-            ("usr/bin/realpath", "7150f0dbd25ec38d112360119d31a3abb6d60f6c1b4fb3a59f627bc7922aec89", "usr/bin/realpath"),
-            ("usr/bin/rm", "8e3faaa5eb4a2a4d0e2788fe442bcac6d604be5a0c5a9f09d08f06e3a3fcf570", "usr/bin/rm"),
-            ("usr/bin/rmdir", "9a9a290bebc3a7bf96d5a8923a8ed03b89bc3534196ede2bb6d7ece5b40eb618", "usr/bin/rmdir"),
-            ("usr/bin/seq", "8bebfe3b1aaa672679bb40c173b7d101fc690a65462ab349e622a2b198bc6e73", "usr/bin/seq"),
-            ("usr/bin/sha256sum", "f293048f656688883ee919eb3f4b12926aaa13362de0eb6e3b5716b915b18b35", "usr/bin/sha256sum"),
-            ("usr/bin/sleep", "4a193eb6f25eecf27bad523cb8a53ec4d40775eb498f44760b19bfc421cc90aa", "usr/bin/sleep"),
-            ("usr/bin/sort", "ee2d0669d4033ef13a5f0141b77799aec696da3df7f6464dfd0c67601f91f077", "usr/bin/sort"),
-            ("usr/bin/split", "0689b44064c892b5cb11f710c8fd86c79308965511afe630feec883bcb7b3e88", "usr/bin/split"),
-            ("usr/bin/stat", "708bae43fa1b9ca0c507e026566dc151852e935db3fa9e292ac4a5f3e42f76cc", "usr/bin/stat"),
-            ("usr/bin/sync", "287be64fc27d5ce609eb8407d9e44c44c8a808a4b615b8369f4ca14d9d4c19d4", "usr/bin/sync"),
-            ("usr/bin/tac", "5763f0f6e69b5e415d4106fb78123040f2f7b014c76f1693c34b82d2bed444b9", "usr/bin/tac"),
-            ("usr/bin/tail", "80f08f3d456c221b584dfecd607025b7883047f586761bb2e1d04738b7513d39", "usr/bin/tail"),
-            ("usr/bin/tee", "b881898ddde6c9be9ddb2ad315ce7ac78e08889da2326f46e341e06b22fc47e5", "usr/bin/tee"),
-            ("usr/bin/test", "52b0ca5cef7e104ad5e0a8a29bd1522c205cc8404e46e153e5afc54605857c4d", "usr/bin/test"),
-            ("usr/bin/timeout", "2ee918a5358c0388719e710134bc32cffb934f4bd2a8fb9beb86ef4d6ec8bd8a", "usr/bin/timeout"),
-            ("usr/bin/touch", "8b0047b0de380f0bac3855400263214e33fbc2995b5637e9104a9de3f738ec82", "usr/bin/touch"),
-            ("usr/bin/tr", "c9922d03a2125b71d4a0dc6045c4a26681006383227c060ef37e6072c45d7aef", "usr/bin/tr"),
-            ("usr/bin/true", "7e419b0d95e2ae12993878ad13ad4b911ce5464c15cde7a6adce2fca7ee22706", "usr/bin/true"),
-            ("usr/bin/truncate", "bd25263079cc31ac333b9d827d74a6e9a4d1fa9fcc3ca620a0a6f3879e07671c", "usr/bin/truncate"),
-            ("usr/bin/uname", "ca548e23cdccdf65e6d15b9f181f94a51d817edb60e83cd7013fab0e2a18568f", "usr/bin/uname"),
-            ("usr/bin/uniq", "1d8440219175d7cbb52ec537b8085333824dc388dc4d92a98adaddbc0f9e5cbd", "usr/bin/uniq"),
-            ("usr/bin/wc", "4c90e928fc25f2a67074b79b591b5ad8390be143927c7acd004f1c691ae914ef", "usr/bin/wc"),
-            ("usr/bin/yes", "5c4d18e5f2da4cfe822814a36865626198544088ff07033c870abbb11c53961c", "usr/bin/yes"),
+            ("usr/bin/base64", "6ea972c8cb3fe829c13a030c2b4f4a5194f792d7305b19005197d085aad5001f", "usr/bin/base64"),
+            ("usr/bin/basename", "fc455c57afe3afb1772c097c6be408725ece261be9182840a490bbe1545992c8", "usr/bin/basename"),
+            ("usr/bin/cat", "0d5c6788b9e87eb2f6672ae7dd1fb1fc9e4d13b930d988f28e4c040ff5b79c19", "usr/bin/cat"),
+            ("usr/bin/chmod", "636dc2e0792244a537121ec10b6e140797cb8d27d231f5c1d025148d1b0c6fc8", "usr/bin/chmod"),
+            ("usr/bin/comm", "b7d01216432beb6b35012fc884c7d5c52c85a4ad7798d5aa000fb01a80b67e7b", "usr/bin/comm"),
+            ("usr/bin/cp", "95cdd604fdf0a292e349d27d1a80170ca0913bd3bbd9d2c0fcfc6c8adaebe2f0", "usr/bin/cp"),
+            ("usr/bin/csplit", "4e8e75e25ef5560bec12a18f12df4f55e9bfbbebc571e60d77f98cc79b22c937", "usr/bin/csplit"),
+            ("usr/bin/cut", "74e458a2da3a338c2b9e9a9180c300ed344f214d5f9de79dc39f7fa050d9c476", "usr/bin/cut"),
+            ("usr/bin/date", "7d870c845fe650dffb1f55f3db9233a1815213de3f4d1db5d0c2af06c2d22752", "usr/bin/date"),
+            ("usr/bin/dd", "12ad2eac319076241332f01205749b7a2ede42c07a95ea0f789cbcc31cf60512", "usr/bin/dd"),
+            ("usr/bin/df", "83dbe7428a5c042b6199c2ee147684fa578b71e9fd4b83e7d1bdb03b9510bba8", "usr/bin/df"),
+            ("usr/bin/dirname", "0c6767fd8f78935fef72524709bf57e147498a077eaf47ad29eacf8f8e8d4413", "usr/bin/dirname"),
+            ("usr/bin/du", "872ef616defa9ecfc93c50a8da5d6144b4dfc93378882ad82198369433bd16c1", "usr/bin/du"),
+            ("usr/bin/echo", "5c63567e30e1e9c99aabecc1b87a3780b3c134e3854de88c4ed48bedab736bf7", "usr/bin/echo"),
+            ("usr/bin/env", "886e5fa8be716b03eeda48856e0f04493f2969fc148fb7812594ffac647fa050", "usr/bin/env"),
+            ("usr/bin/expr", "4e159963030de45b4ebada281b17f819fc07e210998a7f67aeb85dc89caec356", "usr/bin/expr"),
+            ("usr/bin/false", "e51fc98d1215569a555c03c991835c234d6f05ded01a23ae99a33b8854270e86", "usr/bin/false"),
+            ("usr/bin/fold", "d196b816df8bf67282fd7095261b31882c65be4b5fa0fc62dc2dc6b4ebdfddf0", "usr/bin/fold"),
+            ("usr/bin/head", "2f990e7472d0c4dc6826c4afd827c61288d8a7f5e12debe8b116a99eeab7b83e", "usr/bin/head"),
+            ("usr/bin/id", "0e967a87e22a60b330c6dbdc7affe1dda41f342f14d20877725f0486d8777df2", "usr/bin/id"),
+            ("usr/bin/join", "b4b2b25ae04bcebd4a7a3b39be93abd9d2f2b2a92db7e9c8e9c6dc71db5a387d", "usr/bin/join"),
+            ("usr/bin/ln", "059a363e62adcc10e14e55b5c82df6945509303eb32370b02c461311329ad261", "usr/bin/ln"),
+            ("usr/bin/ls", "2726eb35864608ff34969fbf45ef4afcbba95eefed5ce5653c9c0124c4cd26cf", "usr/bin/ls"),
+            ("usr/bin/md5sum", "21968db5562ce701ba4a652264118949f325eaa2beea252111543b301bda24bf", "usr/bin/md5sum"),
+            ("usr/bin/mkdir", "430c3f949d7d328cd835722f5bbddeac0956fbdfbbb6a197e0abb1def3ed27e2", "usr/bin/mkdir"),
+            ("usr/bin/mktemp", "7e4b5260cd8eebb68c28c66dd279394aee9139ff6e3b7023d21c875821bc3110", "usr/bin/mktemp"),
+            ("usr/bin/mv", "c5ef5f09e99844e7c49049d78ed26e23ff0e8b65a04da9ac2d62164882b9945e", "usr/bin/mv"),
+            ("usr/bin/nice", "2f92f24856db2e178fd91b02d28a5dbe0b4678de62738edfde0ece66b0f57c5d", "usr/bin/nice"),
+            ("usr/bin/nl", "14f7165df986194d9465a0cc042b06bc5a288a0679b24bd4dbe34738378218b3", "usr/bin/nl"),
+            ("usr/bin/nproc", "5d25a8867b414553be24f2aa1c37bb90295f7dae8c1d25e4cedd57ee1f18e1cc", "usr/bin/nproc"),
+            ("usr/bin/od", "4effe765b188099f41fcb8ac6009d065b0859a97f1b2dd50c222dee0843195c6", "usr/bin/od"),
+            ("usr/bin/paste", "9d0ac518136b059c37f8e6dbad3a6a091067ab160957e83870be9302de19a683", "usr/bin/paste"),
+            ("usr/bin/printenv", "7522ab6ff863af560dc7ffc55e534d75b828c36972a60016a85db25a66d8c2de", "usr/bin/printenv"),
+            ("usr/bin/printf", "e6b0e5cee964f1bbee2111700cabb1b1c9d15821b062f197dd8efa2993d202ab", "usr/bin/printf"),
+            ("usr/bin/pwd", "f173f66d77b31d7e49036a3bf9b06eb12d21a067fc030e4ba8a456608f925bfa", "usr/bin/pwd"),
+            ("usr/bin/readlink", "4c6117ae99adf14e90ee49c860ca6f827db657423d0d0b3e4f6eb29d39daebe0", "usr/bin/readlink"),
+            ("usr/bin/realpath", "3e57a30f3d83065ac5a5feaf47b5c0fe94bac4207b9d9ce148caac7359b68a89", "usr/bin/realpath"),
+            ("usr/bin/rm", "78721a1709e77e74163f73067cef7049496463325adb300f4b7fd6155fca1c62", "usr/bin/rm"),
+            ("usr/bin/rmdir", "a5f021a2a7ebbde761e035114aacc1ef071bbc81d85e6431b843d9e25a0ce85f", "usr/bin/rmdir"),
+            ("usr/bin/seq", "1382e6983a5e69b202a5941483b5208157eda15aace592c7ee75497cb7123ee1", "usr/bin/seq"),
+            ("usr/bin/sha256sum", "4d2db56c867e5324e0084c9e897f6360d37517de77ac96f2bd31494223d69a60", "usr/bin/sha256sum"),
+            ("usr/bin/sleep", "8ac215ec4c1ce4a9c23a10cd3e5898d60419bdfab1ac7444d6bdd1690701de24", "usr/bin/sleep"),
+            ("usr/bin/sort", "0052ad741146f4c344e61a9606b37209df7113ae9d569c620d1640e176d982d3", "usr/bin/sort"),
+            ("usr/bin/split", "5f9cc578c48bce4f13a1edbc3bec537308387680b94078723049c9a2b4818bc1", "usr/bin/split"),
+            ("usr/bin/stat", "166809d4415b69e598e9ad20539e85223394cb7db38903b0b0a9104a13434739", "usr/bin/stat"),
+            ("usr/bin/sync", "e26bfa29a87f5b859bf0281e6b6e5d6aa3e2e5e68f6b72698a4a1dc6158a2974", "usr/bin/sync"),
+            ("usr/bin/tac", "c881001d336258d2df953d11aa1aa5bebda797057c78c49934c3e4410e515f1e", "usr/bin/tac"),
+            ("usr/bin/tail", "03806be6481b4232405b9a16cb6d2a615977f12b2fd49fc6eabcefc6c6abbbdc", "usr/bin/tail"),
+            ("usr/bin/tee", "743845c7f838dfb667f5557ae4f7144fe1ca329b94bd8fc2b23029a705f67e51", "usr/bin/tee"),
+            ("usr/bin/test", "f789529392eab055ddbd6d4e3f44f6499ce7706ed623078c704406bc9f085b53", "usr/bin/test"),
+            ("usr/bin/timeout", "12690a043dfd555a6c14ccc1564f5649c18f1762c0d6ff66729948130898ec52", "usr/bin/timeout"),
+            ("usr/bin/touch", "7b8215bcfe35218b0c084d89a2e0c42d921b94a7d92af525e72bbb460c68b9dc", "usr/bin/touch"),
+            ("usr/bin/tr", "35ee22fe3bc5387017902f243d19f5d967e74d9f682b10d1c25fe0bce2b03733", "usr/bin/tr"),
+            ("usr/bin/true", "8a63c98320173f79e263115e10cefc170155e47d1fd4b5a70e4429d2699cae28", "usr/bin/true"),
+            ("usr/bin/truncate", "e6ec904a5419d3cf75b44f889e710f04bc31ee542b60d0127f440cbc6b4616f0", "usr/bin/truncate"),
+            ("usr/bin/uname", "c6e023b172383fae5318c600e6f2f3a153513df62bf06ad6c9269296d2a78e89", "usr/bin/uname"),
+            ("usr/bin/uniq", "d41e6d21d82a59878ce50fd5a8ec60d0ca33e107b52d6f633fa40bddb953a764", "usr/bin/uniq"),
+            ("usr/bin/wc", "9005273a966c875547a4317288bdd92e7b2aa49ad86bc9978121242106405e6b", "usr/bin/wc"),
+            ("usr/bin/yes", "f7bee5c97e510592cc16f088ecfb6a2af84d61ad5821abfb2628b43850e9551e", "usr/bin/yes"),
         ],
     },
     Archive {
         name: "dash",
         version: "0.5.12-6ubuntu5",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/dash/dash_0.5.12-6ubuntu5_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/d/dash/dash_0.5.12-6ubuntu5_amd64.deb",
         sha256: "e97728d8deaa51300255f0572bbd68b9549e0894a184c056dc420fc4e0ba0781",
         #[rustfmt::skip]
         files: &[
@@ -428,19 +427,19 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "diffutils",
-        version: "1:3.10-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/diffutils/diffutils_3.10-1build1_amd64.deb",
-        sha256: "f9b8ff6528114ba4c6a9ec94570c838a266f9f196969ae08f310725fa830d958",
+        version: "1:3.10-1ubuntu0.1",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/d/diffutils/diffutils_3.10-1ubuntu0.1_amd64.deb",
+        sha256: "c2acc7889f1d75986c40bee57c0875c02146a9c8833980abfb0a6c62c52301d3",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/cmp", "e10750ef3db9bd3595d3cbb1e25bcfd6a964dc6aa0ba9561034067913ee1cc04", "usr/bin/cmp"),
-            ("usr/bin/diff", "4d57f4cdb814475fb6fee307ef007fcb2fbc0f03d73a129356dcec4484b2a1fa", "usr/bin/diff"),
+            ("usr/bin/cmp", "b4589abb5222ad6aa4ef63ac31006766f99d1b82cdee30316349f3ad37b80189", "usr/bin/cmp"),
+            ("usr/bin/diff", "0c153b6b0a4270d47b0282651202c2fe34d6d8895f478aa383c34a8867c26b04", "usr/bin/diff"),
         ],
     },
     Archive {
         name: "findutils",
         version: "4.9.0-5build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/f/findutils/findutils_4.9.0-5build1_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/f/findutils/findutils_4.9.0-5build1_amd64.deb",
         sha256: "96490acdee09245bb47ff4684dc59a7ac3b29619da868ef3e9d8323c61a02ac4",
         #[rustfmt::skip]
         files: &[
@@ -451,7 +450,7 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     Archive {
         name: "grep",
         version: "3.11-4build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/grep/grep_3.11-4build1_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/grep/grep_3.11-4build1_amd64.deb",
         sha256: "fc0fdc5983ea3d3579ccf335e51dec69684a0dd9bb915734999c5733add9507a",
         #[rustfmt::skip]
         files: &[
@@ -462,40 +461,40 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "gzip",
-        version: "1.12-1ubuntu3",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gzip/gzip_1.12-1ubuntu3_amd64.deb",
-        sha256: "d38bb6657d6bd909422ec862c268fb44256eb50df27a8229ceb525cdfafe92a4",
+        version: "1.12-1ubuntu3.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/gzip/gzip_1.12-1ubuntu3.2_amd64.deb",
+        sha256: "4067522fbffe22672e4cf683bfc32e4a304bc872cf76f10049ab36d1a9eedb91",
         #[rustfmt::skip]
         files: &[
             ("usr/bin/gunzip", "55c2f67ca4c3cca0ebac659f0075461dd671ec4937ecd6c71123bb49ed322ebd", "usr/bin/gunzip"),
-            ("usr/bin/gzip", "99873309b1f3197f3b4e6014c9c32b0c3ed75a3c66eeaaf42833be3941d28b17", "usr/bin/gzip"),
+            ("usr/bin/gzip", "afea077ce127d4fa9ad410d3066ba2b54dea19c0b44f04adf56c72d5f7b7a9bb", "usr/bin/gzip"),
             ("usr/bin/zcat", "f0b4d86b6a10064b7f2f41a452ab5437f61d4f17d8b1ab3488f3f345519f4f8d", "usr/bin/zcat"),
         ],
     },
     Archive {
         name: "jq",
-        version: "1.7.1-3build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/j/jq/jq_1.7.1-3build1_amd64.deb",
-        sha256: "36276dcac711c742776377001886f5a72293391446b5d5e7646541336f2234aa",
+        version: "1.7.1-3ubuntu0.24.04.4",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/j/jq/jq_1.7.1-3ubuntu0.24.04.4_amd64.deb",
+        sha256: "afa803034086dfc969acde018c61c1962e01d699be180bb15a1c9bf01348a190",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/jq", "ffad3f8668bf0c05aa08fec41626c1d2da42d2b009cd9b0ff96a9a9f0f8a9722", "usr/bin/jq"),
+            ("usr/bin/jq", "eee6f2ae7194cf9ea6d8fbfb7132a1556bb54ed19b21f89e2f1de8a2452eec85", "usr/bin/jq"),
         ],
     },
     Archive {
         name: "less",
-        version: "590-2ubuntu2",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/l/less/less_590-2ubuntu2_amd64.deb",
-        sha256: "e8560662fbf944dd4a4348faa0d8b4652fbc24939e6fe4ac06c0bdf946f9f935",
+        version: "590-2ubuntu2.1",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/l/less/less_590-2ubuntu2.1_amd64.deb",
+        sha256: "f26481c7f5e492e7536f9e75a9aa237f4772b637cdc933f356bc567e180b8a39",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/less", "364042200011d42a6e2468f4380ecb7fc9fa98424d723c061511d2ed4d06912d", "usr/bin/less"),
+            ("usr/bin/less", "e20f1a08ab7d3b00e67967eaf34d282bfebcf21e246b95617ca12c237f834f67", "usr/bin/less"),
         ],
     },
     Archive {
         name: "libacl1",
         version: "2.3.2-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/a/acl/libacl1_2.3.2-1build1_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/a/acl/libacl1_2.3.2-1build1_amd64.deb",
         sha256: "892dd9edaded972367e19713e5b0a3144409d9ef6613da5b7734a56f8e8f582b",
         #[rustfmt::skip]
         files: &[
@@ -504,41 +503,41 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "libattr1",
-        version: "1:2.5.2-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/a/attr/libattr1_2.5.2-1build1_amd64.deb",
-        sha256: "204e45dde86d1cf762114bd91fdab9d820de08e3da8216c7b25382924a96aa9f",
+        version: "1:2.5.2-1ubuntu0.1",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/a/attr/libattr1_2.5.2-1ubuntu0.1_amd64.deb",
+        sha256: "a99e2e2dfcefbc0e9c99fdc0b284c8b35eaa58744163aaed476de1c93d3c4ef4",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/x86_64-linux-gnu/libattr.so.1", "7df9f6f2b25c7a08d22d1aeedaf8df1a37b46f62d7078c6817aa7b159262c543", "usr/lib/x86_64-linux-gnu/libattr.so.1.1.2502"),
+            ("usr/lib/x86_64-linux-gnu/libattr.so.1", "5651ee014f2f42621f80995f44c10b478a0781fbfc54d2d120fb22df35ba3f22", "usr/lib/x86_64-linux-gnu/libattr.so.1.1.2502"),
         ],
     },
     Archive {
         name: "libc6",
-        version: "2.39-0ubuntu8",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8_amd64.deb",
-        sha256: "af36c7ac770770fe3d3c10e85d6bc538e76e57570ba7db7d397fb9f654783ef3",
+        version: "2.39-0ubuntu8.14",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8.14_amd64.deb",
+        sha256: "d8a19cfaa7f524f8027ba84763c984c2ca1667cc73f22c8bf9b9f8160e1019b6",
         #[rustfmt::skip]
         files: &[
-            ("lib64/ld-linux-x86-64.so.2", "1d7133d7b9f94465978b2ae8d21ca3751c8dfaaecaa2d462aeaf1ec50e5c3a90", "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"),
-            ("usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "1d7133d7b9f94465978b2ae8d21ca3751c8dfaaecaa2d462aeaf1ec50e5c3a90", "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"),
-            ("usr/lib/x86_64-linux-gnu/libc.so.6", "269ffadc51484e5e2cbcb9100a5e1cd78a72493c0e3e7b0611a5a4778718d8e9", "usr/lib/x86_64-linux-gnu/libc.so.6"),
-            ("usr/lib/x86_64-linux-gnu/libm.so.6", "4e7324196b5d12cc5040d71b17fefb9891d103611f5e66debc7225d1884b0505", "usr/lib/x86_64-linux-gnu/libm.so.6"),
+            ("lib64/ld-linux-x86-64.so.2", "f71b2e91eeb83b69f3ab1b68cb85e1092fcf7c722782f26c4621e6b4d1e0c978", "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"),
+            ("usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", "f71b2e91eeb83b69f3ab1b68cb85e1092fcf7c722782f26c4621e6b4d1e0c978", "usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"),
+            ("usr/lib/x86_64-linux-gnu/libc.so.6", "18840a43bdeaf17ca5ff5d8f05c1faf72eba59697d0f272594fd35aa6d3a8e8a", "usr/lib/x86_64-linux-gnu/libc.so.6"),
+            ("usr/lib/x86_64-linux-gnu/libm.so.6", "9741a2484ff6349e54c4ad74eae707c59f8e3e8b1cc690154b0100bb04dc0bf4", "usr/lib/x86_64-linux-gnu/libm.so.6"),
         ],
     },
     Archive {
         name: "libgcc-s1",
-        version: "14-20240412-0ubuntu1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gcc-14/libgcc-s1_14-20240412-0ubuntu1_amd64.deb",
-        sha256: "a39efdcaa2245f026dc3254ce14fcff255fc430a17064632b6ba7c5da974a912",
+        version: "14.2.0-4ubuntu2~24.04.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.2_amd64.deb",
+        sha256: "7f73898296df2842701361260233d9938c7d3b4a8bbdf358db315ad7f156f193",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/x86_64-linux-gnu/libgcc_s.so.1", "4f502dd464a54d841973a22d6f2585ec548c1950507ab1c89e3efae4f542b2cd", "usr/lib/x86_64-linux-gnu/libgcc_s.so.1"),
+            ("usr/lib/x86_64-linux-gnu/libgcc_s.so.1", "96c052980c61f341ed58c5286b8c4f14d798ddfd83bd72a2e80a4a8262b0a76f", "usr/lib/x86_64-linux-gnu/libgcc_s.so.1"),
         ],
     },
     Archive {
         name: "libgmp10",
         version: "2:6.3.0+dfsg-2ubuntu6",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gmp/libgmp10_6.3.0+dfsg-2ubuntu6_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/g/gmp/libgmp10_6.3.0+dfsg-2ubuntu6_amd64.deb",
         sha256: "649a5ee5f74f0aa1e1b9c4f169eabbae56a79aa5aac51ef733eb9e18700bd8fc",
         #[rustfmt::skip]
         files: &[
@@ -547,18 +546,18 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "libjq1",
-        version: "1.7.1-3build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/j/jq/libjq1_1.7.1-3build1_amd64.deb",
-        sha256: "aaecde9f29e7485de2e6bb12f1d322b6da7bee5a63914c40b599bce517ef3938",
+        version: "1.7.1-3ubuntu0.24.04.4",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/j/jq/libjq1_1.7.1-3ubuntu0.24.04.4_amd64.deb",
+        sha256: "12ac7f0f3e8bc0a284c4be21d6f7f1e69e06f998e1988119a7c03262ae561be6",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/x86_64-linux-gnu/libjq.so.1", "e0b545b22f50074dfb613679da31ef2e084c4fce095ef8ec63a8307fda050fd1", "usr/lib/x86_64-linux-gnu/libjq.so.1.0.4"),
+            ("usr/lib/x86_64-linux-gnu/libjq.so.1", "1d776b7a6d64cdbe08845df06deb47fa5f2059c5824d435edc10c421dc061916", "usr/lib/x86_64-linux-gnu/libjq.so.1.0.4"),
         ],
     },
     Archive {
         name: "libonig5",
         version: "6.9.9-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libo/libonig/libonig5_6.9.9-1build1_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/libo/libonig/libonig5_6.9.9-1build1_amd64.deb",
         sha256: "605f42287d2bcb6c84f5a02377c7cd777090c5e857259a4030a571989f19dde2",
         #[rustfmt::skip]
         files: &[
@@ -567,18 +566,18 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "libpcre2-8-0",
-        version: "10.42-4ubuntu2",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2_amd64.deb",
-        sha256: "bb38c38adb4ef548f2851b5cf7f70bbdbcb27d582c17550aa053edb9e4098d84",
+        version: "10.42-4ubuntu2.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2.2_amd64.deb",
+        sha256: "f41da7cb7e979d6b037ea92650c72ec8ec532ec3c93aa8d5b997207de56695ea",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/x86_64-linux-gnu/libpcre2-8.so.0", "9fb501baf5ceec1ff4c9abb0473492ab4a66893203b932e28dfaa5c73c05e191", "usr/lib/x86_64-linux-gnu/libpcre2-8.so.0.11.2"),
+            ("usr/lib/x86_64-linux-gnu/libpcre2-8.so.0", "6075a70c30fd7216b9214ae50f2def0ce835092b034088ed9bd64c6a376c740f", "usr/lib/x86_64-linux-gnu/libpcre2-8.so.0.11.2"),
         ],
     },
     Archive {
         name: "libselinux1",
         version: "3.5-2ubuntu2",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_amd64.deb",
         sha256: "c0fe6dfac61d458f3e65c4a2bf6a920030a97d2429e33d0b405a8c4a63ef2864",
         #[rustfmt::skip]
         files: &[
@@ -587,28 +586,28 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "libssl3t64",
-        version: "3.0.13-0ubuntu3",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3_amd64.deb",
-        sha256: "6cde53feabd28f26586a4db2ffb9fc84e7b0598aee15b33bee907b6392a92d24",
+        version: "3.0.13-0ubuntu3.18",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.18_amd64.deb",
+        sha256: "c2c941886904b537c1ce781eb0f6a4ff212c57daa699a1c721863693422049b9",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/x86_64-linux-gnu/libcrypto.so.3", "fd24b7719b3ba32a747604634f05eb672b44fbb1975ff8c5dc139c6834ffcab2", "usr/lib/x86_64-linux-gnu/libcrypto.so.3"),
+            ("usr/lib/x86_64-linux-gnu/libcrypto.so.3", "2785b623b3867b92d9c996b65b475a2e7ea048fd62155b80db5fbc1ead88b05e", "usr/lib/x86_64-linux-gnu/libcrypto.so.3"),
         ],
     },
     Archive {
         name: "libtinfo6",
-        version: "6.4+20240113-1ubuntu2",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2_amd64.deb",
-        sha256: "53e1e1753729d04cf65b05e6e58abe06e2bb76cc07eff0e1b2a638a638ca209b",
+        version: "6.4+20240113-1ubuntu2.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb",
+        sha256: "b67a6df2bdab61d273eabebd208bb6a3fb12618a390a067e1ee305a409ff03d9",
         #[rustfmt::skip]
         files: &[
-            ("usr/lib/x86_64-linux-gnu/libtinfo.so.6", "61f693cd7f8e55ad3ab518b20a00c01adb46ef829cf90773c97615a73f99e09b", "usr/lib/x86_64-linux-gnu/libtinfo.so.6.4"),
+            ("usr/lib/x86_64-linux-gnu/libtinfo.so.6", "e6089d7bb95eee5b545f3770dd69095b0bca47d26701cad145af429561d16306", "usr/lib/x86_64-linux-gnu/libtinfo.so.6.4"),
         ],
     },
     Archive {
         name: "mawk",
         version: "1.3.4.20240123-1build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/m/mawk/mawk_1.3.4.20240123-1build1_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/m/mawk/mawk_1.3.4.20240123-1build1_amd64.deb",
         sha256: "dc7f7f4dad4b48f6012ea65de3198d8376604afef39f06d65ec6167740e203c9",
         #[rustfmt::skip]
         files: &[
@@ -618,18 +617,18 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "patch",
-        version: "2.7.6-7build3",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/patch/patch_2.7.6-7build3_amd64.deb",
-        sha256: "fb7d78ed25c2788a607802270f3c28ac5ed6857bfb6cce9f73ad2cafac9159b3",
+        version: "2.7.6-7ubuntu0.24.04.2",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/p/patch/patch_2.7.6-7ubuntu0.24.04.2_amd64.deb",
+        sha256: "a8741fed962a5999e88e93d41710c750efbca63ff2f47ee5e032bbbd8d526cf9",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/patch", "a7ae8b838a75711c06f86a2a8293dcad85a20b564670a120717e704c436e6f3a", "usr/bin/patch"),
+            ("usr/bin/patch", "fddc0deb3d3ddc0ab68670b10b1da2d32ff36d1218a214595ddb7f5a33a2ab86", "usr/bin/patch"),
         ],
     },
     Archive {
         name: "ripgrep",
         version: "14.1.0-1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/universe/r/rust-ripgrep/ripgrep_14.1.0-1_amd64.deb",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/universe/r/rust-ripgrep/ripgrep_14.1.0-1_amd64.deb",
         sha256: "c5ae63c7bee915b1cfc9f0bd07c55b4ce7f2bcd1133cba4da56719aac26101a4",
         #[rustfmt::skip]
         files: &[
@@ -638,22 +637,22 @@ pub const PREVIEW_1_X86_64: &[Archive] = &[
     },
     Archive {
         name: "sed",
-        version: "4.9-2build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/s/sed/sed_4.9-2build1_amd64.deb",
-        sha256: "a09b856849cf36190f8cd39da33486b14bcaf81b592530b2f3236da17daaad2f",
+        version: "4.9-2ubuntu0.24.04.1",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/s/sed/sed_4.9-2ubuntu0.24.04.1_amd64.deb",
+        sha256: "5406c0950df2653be3d4acaf9f169c51d30cf4a617b63423e64d2853b0d72b5c",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/sed", "db67d4895f868617bfd19786247ebda7c2f50f4cb3857a987f732a2c267a799e", "usr/bin/sed"),
+            ("usr/bin/sed", "23f70dd6496d75419823039e1cebf95a2fd0508c6dfec72ac2352f7e08391dd5", "usr/bin/sed"),
         ],
     },
     Archive {
         name: "tar",
-        version: "1.35+dfsg-3build1",
-        from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/t/tar/tar_1.35+dfsg-3build1_amd64.deb",
-        sha256: "015b65ef176021c1846ec8b6152167d5d266c1949ec30ee3367e95fa2b2ead27",
+        version: "1.35+dfsg-3ubuntu0.5",
+        from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/main/t/tar/tar_1.35+dfsg-3ubuntu0.5_amd64.deb",
+        sha256: "179af9f65a1823b510bd298b4007b7948b339c939e5e2bd48c1d441051c4d8ef",
         #[rustfmt::skip]
         files: &[
-            ("usr/bin/tar", "6453fce2cf2dde32b86557bb44f533afb3b5171b59b8d21cc797b9b20d9c7b06", "usr/bin/tar"),
+            ("usr/bin/tar", "c5040264a2663f3e0fe0963c4518d54e6292f1a84a7279144ac00ed1079d9df5", "usr/bin/tar"),
         ],
     },
 ];

@@ -16,7 +16,7 @@ use zcage_helper::calls::{Calls, Cpu, ENOSYS, EPERM, filter, of};
 
 const DESIGN: &str = include_str!("../../../docs/design/zb-m1-calls.md");
 const MEASURED: &str = include_str!("../../zcage-sandbox-tests/tools/measured-calls.txt");
-/// These were measured and are refused on purpose. Programs go on without them.
+/// These were measured, now or in ZCAG-68, and are refused on purpose. Programs go on without them.
 const LEFT_OUT: [&str; 4] = ["clone3", "fchmodat2", "io_uring_enter", "io_uring_setup"];
 /// The upper half of an argument, which the kernel does not read here.
 const UPPER: u64 = 0xffff_ffff_0000_0000;
@@ -276,7 +276,7 @@ fn every_measured_call_is_allowed_or_left_out_on_purpose() {
             assert_eq!(listed, !LEFT_OUT.contains(&name), "{name} on {cpu:?}");
         }
     }
-    assert_eq!(seen, 121 + 112);
+    assert_eq!(seen, 123 + 113);
 }
 
 /// The words in code marks of one cell.

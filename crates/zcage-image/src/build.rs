@@ -22,6 +22,8 @@ const DOWNLOAD_MAX: u64 = 64 << 20;
 /// Why there is no image.
 #[derive(Debug)]
 pub enum Wrong {
+    /// Root has no reason to build one.
+    Root,
     /// The list has no image for this CPU.
     NotListed,
     /// A download is not there, or no plain file.
@@ -43,6 +45,7 @@ pub enum Wrong {
 impl fmt::Display for Wrong {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
+            Wrong::Root => write!(f, "not as root"),
             Wrong::NotListed => write!(f, "the list has no image for this CPU"),
             Wrong::Missing(name) => write!(f, "the download {name:?} is missing"),
             Wrong::Changed(name) => write!(f, "the download {name:?} is not the listed one"),
@@ -53,6 +56,11 @@ impl fmt::Display for Wrong {
             Wrong::Refused(why) => write!(f, "a launch would refuse it: {}", why.name()),
         }
     }
+}
+
+/// Whether the user with this number may use the program: everybody but root.
+pub fn may_use(user: u32) -> Result<(), Wrong> {
+    (user != 0).then_some(()).ok_or(Wrong::Root)
 }
 
 /// The addresses of the downloads and the name of each, in the form that `curl --config`

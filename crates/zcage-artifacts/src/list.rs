@@ -20,7 +20,7 @@ pub const LIST: List = List {
         // Ubuntu signs its lists of packages. The reviewer compared each digest with them.
         Publisher {
             name: "ubuntu",
-            from: "https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/",
+            from: "https://snapshot.ubuntu.com/ubuntu/20261224T000000Z/pool/",
         },
     ],
     minimum: &[("gvisor", GVISOR), ("image", "preview-1")],
