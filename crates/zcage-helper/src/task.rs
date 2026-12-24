@@ -7,8 +7,10 @@
 //! dies, nothing is removed.
 
 use crate::channel::Channel;
+use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
+use crate::preflight::{Facts, judge, may_go_on};
 use crate::question::{Answer, Question, Status};
 use crate::records::{Outcome, Producer, Records, Stamp, append};
 use crate::runsc::{Runsc, Streams};
@@ -25,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zcage_artifacts::{LIST, list::GVISOR};
+use zcage_artifacts::list::GVISOR;
 use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
 use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, QUESTION, READY};
 
@@ -197,8 +199,22 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
         _ => return refuse(&channel, Reason::InvalidOrder),
     };
     let checked = now_ms().and_then(|now| order::check(&launch, now));
-    let ready = checked.and_then(|()| check_installed());
-    let mut task = match ready.and_then(|()| Task::prepare()) {
+    if let Err(reason) = checked {
+        return refuse(&channel, reason);
+    }
+    // Step 3: every file that will run is the listed one, on a system that was tested.
+    let facts = Facts::of_files_and_system(Path::new(INSTALLED), launch.profile.as_str());
+    let found = judge(&facts, SYSTEMS);
+    for (condition, reason) in found.failed() {
+        note(
+            "refused",
+            format!("{}: {}", condition.name(), reason.name()),
+        );
+    }
+    if !may_go_on(found.answer()) {
+        return channel.reply(Reply::NotReady(found), &[]);
+    }
+    let mut task = match Task::prepare() {
         Ok(task) => task,
         Err(reason) => return refuse(&channel, reason),
     };
@@ -280,25 +296,6 @@ fn unresolved(outcome: Outcome) -> Outcome {
         started,
         cancellation,
     }
-}
-
-/// Step 3: every file that will run is the listed one, and only root can have
-/// put it there. zcage's own files are listed beside them.
-fn check_installed() -> Result<(), Reason> {
-    let installed = Path::new(INSTALLED);
-    let list = installed.join("own.sums");
-    release::only_root_can_replace(&list)?;
-    release::check_artifact(&installed.join("gvisor"), 0, &LIST, "gvisor")?;
-    let text = fs::read_to_string(&list).map_err(|_| Reason::ReleaseMissing)?;
-    let own: Option<Vec<(&str, &str)>> = text
-        .lines()
-        .map(|line| line.split_once("  ").map(|(digest, path)| (path, digest)))
-        .collect();
-    release::check(
-        &installed.join("own"),
-        0,
-        own.ok_or(Reason::ReleaseChanged)?,
-    )
 }
 
 impl Task {

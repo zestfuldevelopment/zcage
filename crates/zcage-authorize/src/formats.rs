@@ -5,7 +5,7 @@
 
 use crate::settings::LIMITS;
 use crate::unusable::Fault;
-use crate::{Profile, Resource};
+use crate::{BACKEND, Profile, Resource};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -93,7 +93,8 @@ pub(crate) fn profiles(bytes: &[u8], user: u32) -> Result<(Vec<Profile>, usize),
     for (n, node) in items(list, "/profiles")?.iter().enumerate() {
         let at = format!("/profiles/{n}");
         let names = ["name", "rights", "required", "grant_ms", "limits"];
-        let ([name, allowed, required, grant, limits], []) = members(node, &at, names, [])?;
+        let ([name, allowed, required, grant, limits], [backend]) =
+            members(node, &at, names, ["backend"])?;
         let name = label(name, &format!("{at}/name"))?;
         if all.iter().any(|p| p.name == name) {
             return Err(wrong(&format!("{at}/name"), "is the name of two profiles"));
@@ -107,6 +108,10 @@ pub(crate) fn profiles(bytes: &[u8], user: u32) -> Result<(Vec<Profile>, usize),
             }
             needed.push(input);
         }
+        let backend = match backend {
+            Some(node) => label(node, &format!("{at}/backend"))?,
+            None => BACKEND.to_owned(),
+        };
         let grant = above_zero(grant, &format!("{at}/grant_ms"))?;
         let at_limits = format!("{at}/limits");
         let some = some_limits(limits, &at_limits)?;
@@ -117,6 +122,7 @@ pub(crate) fn profiles(bytes: &[u8], user: u32) -> Result<(Vec<Profile>, usize),
             lifetime: Duration::from_millis(grant),
             rights: rights(allowed, &format!("{at}/rights"))?,
             required: needed,
+            backend,
             limits,
         });
     }

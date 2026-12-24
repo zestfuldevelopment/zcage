@@ -1,6 +1,6 @@
 # Preflight, checked files, the root image and the installation
 
-**Status:** design of P6 (ZCAG-76). **Its first part, P6-1, is built:** the [list of files](#3-the-list-of-files) and the comparison of two builds. Nothing else is. It touches SEC-PLAT-002, SEC-PLAT-003, SEC-ISO-001 and SEC-GOV-005, which stay Pending until P13. It adds to [the installer in the helper's design](zb-m1-helper.md#the-installer), and says where it differs.
+**Status:** design of P6 (ZCAG-76). **Built so far:** P6-1, which is the [list of files](#3-the-list-of-files) and the comparison of two builds, and the [first half of P6-2](#what-of-this-is-built) (ZCAG-78). Nothing else is. It touches SEC-PLAT-002, SEC-PLAT-003, SEC-ISO-001 and SEC-GOV-005, which stay Pending until P13. It adds to [the installer in the helper's design](zb-m1-helper.md#the-installer), and says where it differs.
 
 "Read" marks what was found in the source of gVisor `release-20261222.0`. "Measured" marks what was counted on this image's files without running them. Nothing here was tried as root.
 
@@ -62,6 +62,17 @@ If one of the last two fails, it is named and everything in the next table is "n
 
 **A tested system.** The [backend decision](../decisions/0001-linux-backend.md#what-evaluated-means) allows only evaluated configurations, and wants a mismatch refused. A new list, `evaluated`, has one entry for each: kernel series (such as `7.0`), CPU, page size, gVisor version and profile. The helper's build is part of it by itself, because the list is compiled in. **The list is empty until P13** has reviewed results. Until then only the test build has entries, for GitHub's machines. **So a normal build refuses everywhere until then,** and the first complete test of a normal build comes only after P13. The guard for disposable machines leaves later still.
 
+**[`evaluated.rs`](../../crates/zcage-helper/src/evaluated.rs) holds this list, and it is a proof file:** an entry lets zcage run on a system, so it needs the proof owner's approval (SEC-GOV-004). gVisor's version is written out there. A new gVisor on the list of files is therefore not tested until somebody says so here. The entries for GitHub's machines are in it too. If GitHub changes to another kernel series, every case refuses with `not_evaluated`, and the run's first lines name the kernel that it found and the one that was expected.
+
+### What of this is built
+
+[`judge`](../../crates/zcage-helper/src/preflight.rs) holds all rules of the second table except the image, which comes with P6-4. It only compares facts and touches nothing. So each rule is tested with made-up machines, without root.
+
+- **A launch uses it today** for gVisor's files, zcage's own files and the tested system. If one of them does not hold, the launch is refused before anything is made.
+- **All other facts are still "not checked".** So no answer can be `available` yet. **A normal build therefore refuses every launch,** also if somebody adds a system to the list too early. Only the build for the sandbox tests goes on when something was not checked, because nothing could start there otherwise. A test in each of the two builds shows it. In the test build, each of today's checks is still where it was, such as `noswap` at the mount and the limits at the control groups, and ends the launch there.
+- **The refusal** is a new message, `NotReady`, in version 6. It has one byte for each condition: it holds, it was not checked, or the reason why it fails. So nothing can be left out, and no text of the machine gets into it. The three controllers and the two ID ranges are conditions of their own. A launch is refused with the first reason in the message's order.
+- **Not built:** the facts about control groups, `noswap`, namespaces, filters, IDs, slots and the collector, the question `check`, and its cases in the sandbox. They come after ZCAG-70 and ZCAG-71. Then the exception for the test build goes away.
+
 **Published limit.** A kernel series says more than we test. Distributions change their kernels, so another `7.0` can behave differently from the one in our runs.
 
 *Left out:* a warning instead of a refusal. SEC-ISO-001 asks for an evaluated sandbox, and a warning is soon ignored. A range such as "7.0 or newer" claims what nobody has tested. A file in which an administrator accepts another system would be possible, but it weakens a decision of the project owner, so only they can add it.
@@ -70,8 +81,8 @@ If one of the last two fails, it is named and everything in the next table is "n
 
 There is one backend, `gvisor`, and it is compiled in. So there is nothing to fall back to.
 
-- A profile may name it: `"backend": "gvisor"`. Any other name refuses the launch with `backend_unsupported` and shows the name. Without the member it is `gvisor`. The order has no such field, so no caller can ask the helper for another.
-- If gVisor's folder is not there, the refusal is `backend_missing`. If a file is wrong, it has that file's reason.
+- A profile may name it: `"backend": "gvisor"`. Any other name refuses the launch with `backend_unsupported` and shows the name. Without the member it is `gvisor`. The order has no such field, so no caller can ask the helper for another. **Built:** the launcher's core makes no order for such a profile, and asks the policy nothing. The audit record says `profile_unsupported` with `gvisor_backend`. `zcage settings` shows the name.
+- If gVisor's folder is not there, the refusal is `backend_missing` (built). If a file is wrong, it has that file's reason.
 - **The only programs that the helper starts are `runsc` and its own writer.** Neither gets the task's command as a program to run on the host. The writer gets no command at all, and `runsc` gets a specification.
 
 *Left out:* choosing by what the machine has, such as KVM. gVisor has this as `--platform=auto`, and it is off (GV15). An environment variable or option for the backend: nobody needs it while there is one.
@@ -92,7 +103,7 @@ There is one backend, `gvisor`, and it is compiled in. So there is nothing to fa
 
 **A withdrawn entry keeps its digests, and always wins.** Otherwise the refusal could not say `release_withdrawn`. An accepted entry with a digest that is withdrawn anywhere is a contradiction. So if a new release has a file that is the same as in a withdrawn one, that file is left out of the withdrawn entry.
 
-Three parts come later, with what uses them: the tested systems (P6-2), Ubuntu's packages and the image (P6-4), and the number of the list (P5-6).
+Two parts come later, with what uses them: Ubuntu's packages and the image (P6-4), and the number of the list (P5-6).
 
 *Left out:* the same as JSON. The program that runs as root would then need a strict reader, only for a text that is compiled into it. A contradiction would show in a test or at the start, not in the build.
 
@@ -106,7 +117,7 @@ Three parts come later, with what uses them: the tested systems (P6-2), Ubuntu's
 | Nowhere, or in another place | `release_changed` |
 | A listed file is missing | `release_missing` |
 
-If a digest is in several of them, the first of these names counts. The first three are new, so the messages between launcher, helper and collector have version 4.
+If a digest is in several of them, the first of these names counts. The first three came with version 4 of the messages between launcher, helper and collector.
 
 A file that is not on the list, a link where a file belongs, or anything that others can write also refuses, as before. The check is in [`release.rs`](../../crates/zcage-helper/src/release.rs).
 
@@ -256,7 +267,7 @@ Each release has a file `build.json`: the commit, the Rust version, the target, 
 
 - **The same bytes twice.** It builds `zcage`, `zcage-audit-collector` and `zcage-copy-writer` from the same commit in two folders, with two home folders for Cargo, and compares them. Rust writes these paths into a program, so the build replaces them with fixed names. `zcage-helper` is missing here, because it has no release build before its guard leaves.
 - **A dependency with a wrong digest fails the build.** `Cargo.lock` has the digests, and every command has `--locked`. The script changes one digest in a copy and expects this failure and no other.
-- **Not shown:** the same bytes on another machine, or with another version of the linker. P14 does that for a release.
+- **Seen once on two machines:** for commit `90dd26f` on ARM64, GitHub's machine and one of our own gave the same three digests. Both had Ubuntu 24.04. **Not shown:** a second machine for x86-64, or another version of the linker or the C library. P14 does that for a release.
 - **What we can't rebuild:** gVisor's programs and Ubuntu's packages. We take them as their publishers built them. Only the digest says that everybody has the same ones.
 - **Not covered:** the C linker and the C library's parts that go into our programs come from the machine that builds. Their versions are written down, not pinned.
 
@@ -268,12 +279,12 @@ All with made-up files or changed copies. The names are for `sandbox-cases.txt`.
 | --- | --- | --- |
 | `check.available`, `check.leaves-nothing` | All conditions named and true. Same mounts, groups, processes and files before and after | Sandbox |
 | `check.no-noswap`, `check.no-controller` | The refusal has this name, and the other conditions are there too | Sandbox |
-| `check.several` | Two conditions fail at once, and both are named | Sandbox |
+| `check.several` | Two conditions fail at once, and both are named. **Built without root,** for every pair | Without root, and in the sandbox |
 | `check.no-helper`, `check.not-a-member` | The name, everything behind it "not checked", and `unknown`. A launch starts nothing | Sandbox |
-| `check.not-evaluated` | A made-up kernel series that isn't listed refuses | Without root |
+| `check.not-evaluated` | A made-up kernel series that isn't listed refuses. **Built** | Without root |
 | `backend.missing`, `backend.disabled` | With gVisor's folder gone, or `runsc` not executable, there is no marker of the workload, and the trace shows no start of its program on the host | Sandbox |
 | `backend.identity` | From outside: each process of the sandbox runs a file with a listed digest | Sandbox |
-| `backend.other-name` | A profile with another backend is refused with the name | Without root |
+| `backend.other-name` | A profile with another backend is refused with the name. **Built** | Without root |
 | `files.changed`, `files.missing`, `files.extra`, for gVisor and the image | The name of the table, before `runsc` starts | Sandbox |
 | `files.withdrawn`, `files.too-old`, `files.wrong-cpu`, for both | The same, with made-up lists. **Built without root** | Without root, and in the sandbox with the tests' own helper |
 | An unlisted publisher | The list does not compile. **Built** | Without root |
@@ -303,12 +314,12 @@ The [helper's design](zb-m1-helper.md) changes with the part that each of these 
 | Part | What | New as root, on GitHub's machines only |
 | --- | --- | --- |
 | P6-1 | The list of files, the names of the refusals, the minimum and withdrawn entries. Two builds compared. **Built** | Nothing |
-| P6-2 | Preflight: the conditions, `check`, the list in a refusal, the profile's `backend` | The mount and the group that `check` tries. The helper does both today for a launch |
+| P6-2 | Preflight: the conditions, the list in a refusal, the profile's `backend`. **Built** (ZCAG-78). The facts of the real machine and `check` follow | The mount and the group that `check` tries. The helper does both today for a launch |
 | P6-3 | Programs from their handles, the image in memory, four files of gVisor | Mounts in the helper's own mount namespace. The new word of the tests' helper |
 | P6-4 | `preview-1` and its cases | A second image in `/opt/zcage` |
 | P5-6 | The installer, with the tables of part 6 | All of it, as the helper's design says |
 
-P6-1 needs only `main`. The others wait for the helper in its unit (P5-2b and P5-3b).
+P6-1 and the first half of P6-2 need only `main`. The others wait for the helper in its unit (P5-2b and P5-3b).
 
 ## What is still open
 

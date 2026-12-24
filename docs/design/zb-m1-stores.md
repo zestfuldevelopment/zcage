@@ -63,6 +63,7 @@ All are strict JSON like the policy: every member is required unless it says oth
 - **A device number can change with a restart** on some disks and filesystems. zcage then refuses. It says to look at the folder first, and how to get the new numbers only if it is the one that is meant. It never corrects the file.
 - **IDs are not in the files.** The key of a resource is a SHA-256 over its device, inode and creation time, cut to 128 bits. A profile's is one over the user ID and its name. So records of different launches can be compared, and nobody has to invent a number. Two equal keys are refused, as today.
 - `profiles.json` can hold several profiles, so a policy can have rules for each. `use` is the owner's choice. A launch also needs a profile that this version of zcage can enforce, and so far that is `explorer` with only `read`. The launcher checks this before the core is asked, and `launch.refused` says `profile_unsupported`.
+- **`backend` in a profile may be left out.** It names what has to isolate the task, and only `gvisor` exists. With any other name nothing starts, and `zcage settings` says `backend_unsupported` with that name. See [the choice of the backend](zb-m1-artifacts.md#2-the-choice-of-the-backend).
 - In `settings.json`, `messages` (`text` or `json`) and each limit may be left out.
 
 ## Which value applies
@@ -74,7 +75,7 @@ All are strict JSON like the policy: every member is required unless it says oth
 | Each limit | The chosen profile, `settings.json`, the repository file, the caller | **The smallest.** The profile has every limit, so it is the ceiling. A larger value elsewhere has no effect and is reported |
 | Inputs | The caller names them, the repository file can leave some out | What both want, and the policy grants. Without a required one nothing starts |
 | `messages` | The caller, then `settings.json`, then the default `text` | The first that has it |
-| Rights, `required`, `grant_ms`, `use` | The profile only | Nobody else can set them |
+| Rights, `required`, `grant_ms`, `backend`, `use` | The profile only | Nobody else can set them |
 
 The order holds the limits that apply, and the message to the helper takes them from there. So no caller can hand over others.
 

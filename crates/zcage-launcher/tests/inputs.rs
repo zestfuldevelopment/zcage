@@ -10,7 +10,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use zcage_authorize::{Others, Profile, Resource, Store, authorize};
+use zcage_authorize::{BACKEND, Others, Profile, Resource, Store, authorize};
 use zcage_launcher::inputs::{Source, Unsent, Why, send};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::{Label, Limits};
@@ -461,6 +461,7 @@ fn two_resources(base: &Path, later: u64) -> Store {
         lifetime: Duration::from_secs(60),
         rights: RightSet::none().with(Right::Read),
         required: Vec::new(),
+        backend: BACKEND.to_owned(),
         limits: Limits {
             cpu_thousandths: 1,
             memory_bytes: 1,

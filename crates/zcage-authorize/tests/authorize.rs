@@ -5,13 +5,14 @@
 #[test]
 fn another_host_refuses_to_launch() {
     use std::time::Duration;
-    use zcage_authorize::{Profile, Store, Why, authorize};
+    use zcage_authorize::{BACKEND, Profile, Store, Why, authorize};
     let profile = Profile {
         name: "explorer".into(),
         subject: zcage_policy::SubjectId::new(1),
         lifetime: Duration::from_secs(60),
         rights: zcage_policy::RightSet::none(),
         required: Vec::new(),
+        backend: BACKEND.to_owned(),
         limits: zcage_protocol::message::Limits {
             cpu_thousandths: 1,
             memory_bytes: 1,
@@ -125,6 +126,7 @@ mod linux {
                 lifetime: Duration::from_secs(60),
                 rights: read(),
                 required: vec!["project".into()],
+                backend: BACKEND.to_owned(),
                 limits: Limits {
                     cpu_thousandths: 1000,
                     memory_bytes: 1 << 28,
