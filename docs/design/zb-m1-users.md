@@ -163,6 +163,14 @@ A refused request keeps its connection for 100 ms, as today.
 - If the file is missing or damaged, every allowance starts empty, and the log says so. The next launch then waits a minute or a few.
 - The part of the store is worked out from the records themselves at each start. For the records that name no user, the file has the member. If it is lost, they count as the collector's own.
 
+**Built and not used yet:** the collector's [`allowance.rs`](../../crates/zcage-audit-collector/src/allowance.rs) and [`usage.rs`](../../crates/zcage-audit-collector/src/usage.rs) have the two allowances, the file, the counts and `requests.counted`, for a caller of `start_limited`. **The program calls `start`, which has no allowances, so nothing is limited yet.** For that it needs the size of the store and the number of members (ZCAG-84), the boot ID, and the folder `usage` with a first file in it: **the collector's unit must be allowed to write that folder, and the installer's list must have it.** Without the first file every allowance would start empty.
+
+What is built differs from the above in this:
+
+- A launch over the limit is refused at its first record. The question before the policy comes with `Room`.
+- The collector's own 64 MiB are not counted, so `requests.counted` is always written.
+- Not built: the member's part of the store and `store_part_full`, the helper's counts of unknown stops, and what `check` shows.
+
 ## 5. The writer takes turns
 
 One record at a time is written and synced, for everybody. So the order decides who waits.
@@ -171,6 +179,8 @@ One record at a time is written and synced, for everybody. So the order decides 
 2. Then each member in turn, one record or question each, no matter how often somebody asks.
 
 **So a member waits for one record of each other member at most,** and for the ends of launches, of which there can be 64. An intent takes three syncs, for its evidence, the folder and the record, and everything else one. On the measured disk, with 8 members, that is about a second. The helper waits up to 10 seconds. A disk that needs more than 100 ms for each sync could reach that with 64 launches ending at once. Their records then wait in the launch files, and nothing is lost.
+
+**Built:** [`turns.rs`](../../crates/zcage-audit-collector/src/turns.rs), which the collector's program uses already. A record or question that has waited 10 seconds for its turn is refused as `busy`, and **then it was not kept**. A launcher that gets that for its first record starts nothing, and the helper sends its own again. What has arrived completely keeps its place, also if its sender hangs up, and its connection counts until then. Half a message takes no place.
 
 ## 6. Places and memory
 
