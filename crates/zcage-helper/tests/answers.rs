@@ -670,15 +670,23 @@ fn asking_takes_no_lock_and_needs_none() {
     let w = World::new("lock");
     drop(w.launch(ANN, 1, RUNNING));
     let done = AtomicBool::new(false);
+    let rounds = AtomicU32::new(0);
     thread::scope(|scope| {
         scope.spawn(|| {
             while !done.load(Ordering::SeqCst) {
                 for question in [Question::List, Question::Ended(1), Question::Stop(1)] {
                     w.told(ANN, question);
                 }
+                rounds.fetch_add(1, Ordering::SeqCst);
             }
         });
-        for _ in 0..500 {
+        // Not before somebody asks, and not without questions in between.
+        while rounds.load(Ordering::SeqCst) == 0 {
+            thread::yield_now();
+        }
+        let mut taken = 0;
+        while taken < 500 || rounds.load(Ordering::SeqCst) < 50 {
+            taken += 1;
             let taken = w.launches.take(name(ANN, 1));
             if !matches!(taken, Taken::Open(_)) {
                 done.store(true, Ordering::SeqCst);

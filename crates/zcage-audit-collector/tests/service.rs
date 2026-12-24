@@ -361,12 +361,14 @@ fn a_greeting_that_comes_slowly_is_taken_only_inside_its_limit() {
     collector.user.store(ROOT, Ordering::SeqCst);
     let mut greeting = Vec::new();
     write_greeting(&mut greeting).unwrap();
+    let sent = AtomicUsize::new(0);
     let drip = |stream: &mut UnixStream, apart: u64| {
         for byte in &greeting {
             // It fails once the collector has closed.
             if stream.write_all(&[*byte]).is_err() {
                 break;
             }
+            sent.fetch_add(1, Ordering::SeqCst);
             thread::sleep(Duration::from_millis(apart));
         }
     };
@@ -376,12 +378,19 @@ fn a_greeting_that_comes_slowly_is_taken_only_inside_its_limit() {
     assert_eq!(read_greeting(&mut slow), Ok(()));
 
     let mut slower = connect(&collector.helper);
+    sent.store(0, Ordering::SeqCst);
     thread::scope(|scope| {
-        scope.spawn(|| drip(&mut slower, 400));
+        let dripping = scope.spawn(|| drip(&mut slower, 400));
+        while sent.load(Ordering::SeqCst) == 0 {
+            thread::sleep(Duration::from_millis(1));
+        }
         // While it drips, another is served.
         let mut other = collector.helper();
         let answer = tell(&mut other, &said(1, 1, Event::SessionStarted));
         assert_eq!(answer.unwrap(), KEPT);
+        // Its limit is not over yet, so the other did not wait for that.
+        assert!(!dripping.is_finished());
+        assert!(sent.load(Ordering::SeqCst) < 5);
     });
     assert!(closed(&mut slower));
     collector.stop();

@@ -1,6 +1,8 @@
 //! A valid launch order for the tests. All of it is made up.
 #![allow(dead_code)]
 
+pub mod filter;
+
 use std::path::PathBuf;
 use zcage_protocol::message::{Command, Granted, Holder, Label, Launch, Limits, Rights};
 
