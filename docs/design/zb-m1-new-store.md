@@ -16,7 +16,9 @@ Nothing here is built. It has to exist before the [limits for each member](zb-m1
 
 ## For the project owner
 
-| Choice | Proposed | Other choices |
+Both are the default until the project owner says otherwise.
+
+| Choice | Default | Other choices |
 | --- | --- | --- |
 | What happens to launches that are running | New ones are refused at once, and the command waits for the others: 21 minutes at most, usually less. `--end-launches` ends them instead | Refuse as long as one runs. With several members there might never be such a moment |
 | How long an old store is kept | Until an administrator removes it. How long **evidence** is kept is a question of its own, and this page holds for each answer | Remove it by itself after a time. Then records would disappear without anybody asking for it |
@@ -75,15 +77,15 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 
 | | Step | Written before | If it is killed here |
 | --- | --- | --- | --- |
-| 1 | Look: there is a complete installation, no other command was interrupted, and `store` and `old` are ours and on the same filesystem | Nothing | Nothing was changed |
+| 1 | Look: there is a complete installation, no other command was interrupted, `store` and `old` are ours and on the same filesystem, and [there is space](#7-space) | Nothing | Nothing was changed |
 | 2 | Swap two empty folders of our own, to see that the filesystem can. Then stop the helper's sockets, so no launch begins | `begun` with `new-store` | The old store is in place. Until the next start of the computer, no launches |
 | 3 | [Wait for the launches](#4-open-launches), and let the helper hand over the ends that still wait | | As 2 |
 | 4 | Stop the collector and its sockets | | As 2 |
-| 5 | `next` locks the old store and makes the new one beside it, as `.zcage-<number>`. It is synced | | As 2, with something half-made that nobody else has the name of |
+| 5 | Look at the space again. `next` locks the old store and makes the new one beside it, as `.zcage-<number>`. It is synced | | As 2, with something half-made that nobody else has the name of |
 | 6 | Rename it to `old/<number>`, which replaces nothing | The new store's ID | As 2. `old/<number>` is the new store and still empty |
 | 7 | **Swap `store` and `old/<number>`** | | **From here on the new store is in place, and the old one has its final name** |
 | 8 | Let the lock go. `close` writes the last records of the old store and gives back the space behind its end | | The old store ends with the record that the new one names. Nothing is missing |
-| 9 | Start the units. Remove `begun` | | All is done but for the file |
+| 9 | Start the units. When all of them run, remove `begun` | | All is done but for the file, and maybe some units |
 
 **The new store is never swapped into a half-made name.** The clean-up removes whatever is called `.zcage-<number>`. If the old store ever had such a name, a kill at the wrong moment would delete it. So the new one gets its place in `old` first.
 
@@ -91,12 +93,20 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 
 **What comes after a kill:**
 
-- `new-store` again goes on: before the swap it begins anew, after the swap it finishes.
+- `new-store` again goes on. Before the swap it begins anew. After it, it only finishes with steps 8 and 9 and begins no further store. It stops nothing and waits for nobody then, because nothing uses the old store any more.
 - `uninstall` works too. It first removes the half-made store or the empty new one, and then does what it always does.
 - `install` and `remove-store` refuse and name `new-store`.
-- **A start of the computer in between is harmless.** It starts the units with the store that is in place, and that one is whole. Launches may run then, so the next `new-store` stops and waits again.
+- **A start of the computer in between is harmless.** It starts the units with the store that is in place, and that one is whole. If that was before the swap, launches may run again, so the next `new-store` stops and waits again.
 
-**After a failure before the swap** the command removes what it made, starts the units with the old store, says that nothing has changed and why. After the swap it only goes forward.
+**After a failure before the swap** the command removes what it made, starts the units with the old store, says that the old store is still in use and why. After the swap it only goes forward.
+
+**If a unit doesn't start in step 9,** the new store is in place already, and going back would help nobody. The command fails and `begun` stays. It says:
+
+- that the new store is in use and where the old one is
+- which unit didn't start, and that `journalctl -u` with its name says why
+- that `new-store` is to be run again once that is repaired. It starts what doesn't run yet and removes `begun`.
+
+Until then, `install` and `remove-store` refuse, and launches work as far as the units that run allow. The next start of the computer tries the units again, but only the command removes `begun`. The same holds if the old store's units can't be started again after a failure before the swap: then it says that the old store is in place.
 
 **Why the lock is held until the swap.** The collector finds its files by their path (read). If somebody started its unit by hand between steps 4 and 7, it would go on writing into the old folder and make its next segment in the new one. With the lock it finds the store in use and takes nothing.
 
@@ -166,14 +176,24 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 
 **This command is needed most when the disk is full, and a new store wants 128 MiB,** two segments that are allocated whole.
 
-1. The new store is made beside the old one, with its space. Usually that is all.
-2. If it doesn't fit, the old store gives back what it doesn't need: the segment that was kept ready, which is empty, and the space behind the end of the last one, except for 64 KiB for its last records. **That is between 64 and 128 MiB** in a store with a segment kept ready, and no byte of a record changes. Then it is tried once more.
-3. If that isn't enough, the command says how many bytes are missing. The new store is removed and the old one starts again. It then has to find its own space again, and starts no launches until it does.
+**The command works it out before it changes anything:** what is free for the collector's user, and what the old store could give back, against what the new store needs. That is 128 MiB and one more for the first records. Only sizes are read for this, so it works with a broken store as well.
+
+The old store can give back the segment that was kept ready, which is empty, and the space behind the end of the last one, except for 64 KiB for its last records. **That is between 64 and 128 MiB** if a segment is kept ready, and no byte of a record changes.
+
+| What is there | What the command does |
+| --- | --- |
+| Enough is free | The new store is made beside the old one, which gives its space back at the end |
+| Enough only with what the old store gives back | It gives it back right before the new one is made |
+| Not enough | **It changes nothing** and says how many bytes are missing. The old store keeps its space, so whoever could launch before still can |
+
+It looks **twice**: in step 1, so nobody waits for the launches only to hear this, and again before step 5, when the collector has stopped. If the second look finds too little, the old store starts again with everything it had.
+
+**Published limit:** somebody else can fill the disk after the second look. If the old store has given its space back by then and the new one still can't be made, the old one starts again without a segment kept ready. It has to find that space again, and until then no launch starts.
 
 **Tried** on ext4: a segment with 3 MB in it had 64 MiB on the disk, 3 MB after its end was given back, and 64 KiB more could be allocated behind it again.
 
 - **The command never removes an old store to make room.** It names those that are there, with their size.
-- `begun` and the first records need a few KiB themselves. If `begun` doesn't fit, the command refuses before it stops anything.
+- If not even `begun` fits, the command refuses before it stops anything.
 - **Published limit:** the size in `limits.json` holds for the store in use. Old ones come on top, each with up to that size and its evidence. So do the helper's small files, 4 KiB for each launch ever made, also after a store is removed.
 
 ## 8. Removing an old store for good
@@ -225,7 +245,8 @@ After a kill, the same command goes on. `uninstall` finishes it too, `install` a
 - The old and the new store checked together, whole and with the last record taken away.
 - An older program with the new kinds in `begun`, and this one with an unknown kind.
 - `remove-store` with the store in use, an unknown name, a path and a link as its name.
-- A disk without space, played by a store whose allocation fails.
+- **Space:** enough, enough only with what the old store gives back, and one byte too little. In the last case nothing has changed, and the old store has its segment ready. Also with space that disappears between the two looks and after the second.
+- **A unit that doesn't start,** each of them, after the swap and after a failure before it. `begun` is there, the unit is named, and the command goes on once it can start.
 
 **On a real machine only:**
 
@@ -243,7 +264,7 @@ After a kill, the same command goes on. `uninstall` finishes it too, `install` a
 
 | Part | Content | Needs |
 | --- | --- | --- |
-| a | `store` and `old` in the list, the unit and the tests, without a command | The steps of the installer on main |
+| a | `store` and `old` in the list, the unit and the tests, without a command. A pull request of its own | The steps of the installer on main |
 | b | The collector's `next` and `close`, `store.began`, the check of two stores | Version 1 of the schema, and the segments that are allocated whole |
 | c | The commands' steps with a made-up system | a and b |
 | d | The commands with real units, and the messages | The installer's part for real machines, the helper's `recover` in a unit |
