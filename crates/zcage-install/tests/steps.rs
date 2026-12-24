@@ -2275,6 +2275,137 @@ fn unfinished(
     (machine, at, before)
 }
 
+fn away_with(path: &str) -> String {
+    format!("Move {path} away, keep it, and then run uninstall")
+}
+
+/// Two records that don't belong together, and an administrator who does what the answer
+/// says, word for word. **Whichever of the two is the stranger, no data goes without
+/// `--remove-data`.**
+#[test]
+fn the_advice_about_two_records_costs_no_data() {
+    let fetched = fetched("advice");
+    let data = |machine: &Machine| {
+        let mut there = machine.picture();
+        there.retain(|path, _| {
+            ["audit", "evidence", "keys", "usage", "launches"]
+                .iter()
+                .any(|part| path.starts_with(&format!("{PLACE}/{part}")))
+        });
+        there
+    };
+    let write = |machine: &Machine| {
+        fs::write(machine.at("/var/lib/zcage/audit/store"), "many records").unwrap();
+        fs::write(machine.at("/var/lib/zcage/keys/1"), "a key").unwrap();
+    };
+    // Refuses without a change, and names the record to move. Then that is done.
+    let follow = |machine: &Machine, about: &str| {
+        let installer = machine.installer(&fetched.list);
+        let before = machine.picture();
+        for data in [false, true] {
+            let seen = installer.uninstall(data, false);
+            let Err(Stop::Refused(why)) = seen else {
+                panic!("{about}: {seen:?}");
+            };
+            assert!(
+                why.len() == 1 && why[0].contains(&away_with(BEGUN)),
+                "{why:?}"
+            );
+        }
+        assert_eq!(machine.picture(), before, "{about}");
+        fs::rename(machine.at(BEGUN), machine.state.join("moved")).unwrap();
+        // Not through the rule that this command names all that stays, see below.
+        let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+        installer.0.uninstall(false, false).unwrap()
+    };
+
+    // `installed` is genuine, and `begun` is an old one that somebody put back.
+    for state in ["install", "launched"] {
+        let (machine, _, before) = unfinished("advice-old-begun", &fetched, state);
+        let installer = machine.installer(&fetched.list);
+        let old = fs::read_to_string(machine.at(BEGUN)).unwrap();
+        fs::remove_file(machine.state.join("launch")).ok();
+        installer.uninstall(true, false).unwrap();
+        installer.install(&fetched.sources()).unwrap();
+        write(&machine);
+        // Also while zcage is still installed.
+        for kept in [false, true] {
+            if kept {
+                installer.uninstall(false, false).unwrap();
+            }
+            let there = data(&machine);
+            assert!(there.len() >= 2, "{state}: {there:?}");
+            machine.put_right(BEGUN, &old);
+            let left = follow(&machine, state);
+            assert!(!left.data.is_empty(), "{state} {kept}");
+            assert_eq!(data(&machine), there, "{state} {kept}");
+            if !kept {
+                installer.install(&fetched.sources()).unwrap();
+            }
+        }
+        assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+        assert_eq!(machine.picture(), before, "{state}");
+    }
+
+    // `begun` is genuine, from a killed installation, and `installed` is the stranger.
+    // It is a real one, of another time or of another computer with other numbers.
+    let (other, _) = Machine::new("advice-other");
+    let installer = other.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    let whole = fs::read_to_string(other.at(INSTALLED)).unwrap();
+    installer.uninstall(false, false).unwrap();
+    let kept = fs::read_to_string(other.at(INSTALLED)).unwrap();
+    for (stranger, text) in [
+        ("an installation", whole.clone()),
+        ("an installation with other numbers", another_record(&whole)),
+        ("kept data", kept.clone()),
+        ("kept data with other numbers", another_record(&kept)),
+    ] {
+        let (machine, _, before) = unfinished("advice-stranger", &fetched, "install");
+        write(&machine);
+        let there = data(&machine);
+        machine.put_right(INSTALLED, &text);
+        let left = follow(&machine, stranger);
+        assert_eq!(data(&machine), there, "{stranger}");
+        assert_eq!(left.other, Vec::<String>::new(), "{stranger}");
+        // Beside a record of kept data, that answer knows nothing of what the killed
+        // installation made. The next installation does, changes nothing and names it.
+        let installer = machine.installer(&fetched.list);
+        let stays = machine.picture().into_keys().filter(|path| {
+            let line = ENTRIES.iter().find(|line| line.0 == path);
+            line.is_some_and(|line| line.4 == Kept::No) && ![INSTALLED, PLACE].contains(&&path[..])
+        });
+        // The programs are named with their folder.
+        let stays: Vec<_> = stays.filter(|p| !p.starts_with("/opt/zcage/")).collect();
+        let seen = installer.install(&fetched.sources());
+        if stranger == "an installation" {
+            assert_eq!((seen, stays.len()), (Ok(()), 0));
+            continue;
+        }
+        let Err(Stop::Refused(why)) = seen else {
+            panic!("{stranger}: {seen:?}");
+        };
+        for path in &stays {
+            let named = format!("{path} is there already");
+            assert!(why.contains(&named), "{stranger}: {path} in {why:?}");
+        }
+        if !stranger.starts_with("kept") {
+            assert_eq!(
+                (why, stays.len()),
+                (vec!["zcage is there already".into()], 0)
+            );
+        }
+        assert_eq!(data(&machine), there, "{stranger}");
+        // And `begun` was kept, so nothing is lost for good.
+        if stranger.starts_with("kept") {
+            fs::rename(machine.at(INSTALLED), machine.state.join("stranger")).unwrap();
+            fs::rename(machine.state.join("moved"), machine.at(BEGUN)).unwrap();
+            assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+            assert_eq!(machine.picture(), before, "{stranger}");
+        }
+    }
+}
+
 /// With `away` the older record isn't put back afterwards, unless it has to be.
 fn no_record_beside(fetched: &Fetched, state: &str, what: &str, away: bool) {
     let about = format!("{state} {what} {away}");
@@ -2303,9 +2434,21 @@ fn no_record_beside(fetched: &Fetched, state: &str, what: &str, away: bool) {
             panic!("{about}: {seen:?}");
         };
         assert!(why[0].starts_with(INSTALLED) && why.len() == 1, "{why:?}");
-        let then = match needed {
-            true => format!("{BEGUN} needs the one that was there. Put the record back"),
-            false => format!("{BEGUN} doesn't need it. Move it away, and then run uninstall"),
+        // One that reads well can be the genuine one, unless the data was to go anyway.
+        let theirs = [
+            "an installation",
+            "kept data",
+            "kept data without a line",
+            "another number",
+        ];
+        // The others are no plain file of root's. A pipe would never end.
+        let genuine = state != "remove"
+            && theirs.contains(&what)
+            && Record::parse(&fs::read(machine.at(INSTALLED)).unwrap()).is_ok();
+        let then = match (needed, genuine) {
+            (true, _) => format!("{BEGUN} needs the one that was there. Put the record back"),
+            (_, true) => away_with(BEGUN),
+            _ => format!("{BEGUN} doesn't need it. {}", away_with(INSTALLED)),
         };
         assert!(why[0].contains(&then), "{why:?}");
         // Whoever has to do it by hand hears where to look.

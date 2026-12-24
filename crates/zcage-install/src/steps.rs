@@ -182,6 +182,11 @@ fn no_record(odd: String) -> String {
     )
 }
 
+/// Nobody knows whether it is needed after all, so the advice is never to delete it.
+fn move_away(path: &str) -> String {
+    format!("Move {path} away, keep it, and then run uninstall")
+}
+
 /// Another list has other digests and folders, so nothing would look like ours.
 fn same_list(record: &Record) -> Result<(), Stop> {
     match record.list {
@@ -605,11 +610,19 @@ impl<S: System> Installer<'_, S> {
             Ok(Some((older, digest))) if begun.over.as_ref() == Some(&digest) => {
                 return Ok(Some(older));
             }
+            // Either can be the stranger. Without `begun`, data goes only with --remove-data,
+            // and without `installed` it could go with a plain uninstall.
+            Ok(Some(_)) if begun.over.is_none() && !removal => {
+                return Err(format!(
+                    "{INSTALLED} is another record, and {BEGUN} was begun without one. {}",
+                    move_away(BEGUN)
+                ));
+            }
             Ok(Some(_)) => format!("{INSTALLED} is another record"),
             Err(odd) => odd,
         };
         Err(match removal || begun.over.is_none() {
-            true => format!("{odd}. {BEGUN} doesn't need it. Move it away, and then run uninstall"),
+            true => format!("{odd}. {BEGUN} doesn't need it. {}", move_away(INSTALLED)),
             false => {
                 let needs = no_record(format!("{odd}. {BEGUN} needs the one that was there"));
                 format!("{needs}. {BEGUN} lists what was there, with the numbers of its owners")
