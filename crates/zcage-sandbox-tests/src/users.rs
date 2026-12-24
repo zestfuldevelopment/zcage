@@ -198,6 +198,7 @@ impl All {
     fn after_removal(&mut self) -> Outcome<String> {
         let member = number_of(MEMBER)?;
         let old_session = format!("--groups={}", group_number("zcage")?);
+        let mark = self.machine.mark()?;
         for groups in [NO_GROUP, &old_session] {
             self.unheard("caller_not_a_member", |machine| {
                 as_user(machine, member, groups, &["connect", SOCKET])
@@ -207,7 +208,10 @@ impl All {
             let refused = said == "connected: no word\n";
             want(refused, format!("the collector, {groups}: {said}"))?;
         }
-        Ok("no word from the helper or the collector, also with an old session".to_owned())
+        // Or somebody who may not ask could fill the store.
+        let records = self.machine.since(&mark)?.len();
+        want(records == 0, format!("{records} records of it"))?;
+        Ok("no word and no record, also with an old session".to_owned())
     }
 
     /// Somebody whom the kernel lets in, and the helper refuses for `reason` without a

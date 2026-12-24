@@ -19,17 +19,16 @@ mod program {
     use crate::handles;
     use signal_hook::consts::{SIGINT, SIGTERM};
     use std::ffi::OsString;
-    use std::fs;
-    use std::io;
     use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
-    use zcage_audit_collector::service::{Limits, start, user_of};
+    use zcage_audit_collector::launchers::Launchers;
+    use zcage_audit_collector::service::{Limits, start};
     use zcage_audit_store::Store;
-    use zcage_protocol::members::{Accounts, Caller, TASKS, may_ask};
+    use zcage_protocol::members::Caller;
     use zcage_protocol::message::Label;
 
     pub fn run(arguments: &[OsString]) -> Result<(), String> {
@@ -48,25 +47,6 @@ mod program {
         }
     }
 
-    /// The user of a launcher has to be a member now. A session that is older than their
-    /// removal still has the group, so the kernel lets it in. Root is the helper, and
-    /// whoever runs the collector writes the store itself.
-    fn member_of(peer: &UnixStream) -> io::Result<u32> {
-        let user = user_of(peer)?;
-        if user == 0 || user == rustix::process::geteuid().as_raw() {
-            return Ok(user);
-        }
-        let group = rustix::net::sockopt::socket_peercred(peer)?.gid.as_raw();
-        let accounts = Accounts {
-            users: &fs::read_to_string("/etc/passwd")?,
-            groups: &fs::read_to_string("/etc/group")?,
-            reserved: &[TASKS],
-        };
-        may_ask(Caller { user, group }, &accounts)
-            .map_err(|why| io::Error::new(io::ErrorKind::PermissionDenied, why.name()))?;
-        Ok(user)
-    }
-
     fn serve(store: &Path, helper: &Path, launcher: &Path) -> Result<(), String> {
         // Before anything is written, so that a stop never cuts a record off.
         let asked = Arc::new(AtomicBool::new(false));
@@ -78,7 +58,17 @@ mod program {
         let name = rustix::system::uname();
         let host = name.nodename().to_str().ok().and_then(Label::new);
         let host = host.ok_or("the host's name cannot go into a record")?;
-        let running = start(store, sockets, host, Box::new(member_of), Limits::default())
+        let own = rustix::process::geteuid().as_raw();
+        let launchers = Launchers::new("/etc/passwd".into(), "/etc/group".into(), own);
+        let say = |why: &str| eprintln!("{why}");
+        // Said at the start as well, and not only when the first launcher comes.
+        let _ = launchers.lists(say);
+        let user_of = move |peer: &UnixStream| {
+            let seen = rustix::net::sockopt::socket_peercred(peer)?;
+            let (user, group) = (seen.uid.as_raw(), seen.gid.as_raw());
+            launchers.user(Caller { user, group }, say)
+        };
+        let running = start(store, sockets, host, Box::new(user_of), Limits::default())
             .map_err(|e| format!("the store: {e}"))?;
         if running.found.is_none() {
             eprintln!("the store is missing or not understood: every message is refused");

@@ -140,7 +140,7 @@ trace.tool                  the same, for Python with its libraries, from the im
 user.sockets-shown          both sockets belong to root with mode 0660. The access lists of both name exactly the members, the masks are rw, and others have nothing
 user.member-before-new-login  a member whose session does not have the group yet connects to both sockets, and the helper and the collector greet
 user.stranger-refused       the kernel refuses a user outside the group, the Sentries' user and two reserved ones at both sockets. No helper starts
-user.removed-member-refused  the kernel still lets them in at both sockets, by the access list and with an old session that has the group. The helper and the collector close without a word
+user.removed-member-refused  the kernel still lets them in at both sockets, by the access list and with an old session that has the group. The helper and the collector close every new connection without a word and without a record
 user.root-refused           the same for root
 user.stores-of-another      neither test user can write, replace or remove one of the owner's four files, or add one. No byte changes
 
