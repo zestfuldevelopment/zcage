@@ -112,9 +112,11 @@ path = "/opt/zcage/image/preview-1/in"
 
 [[folder]]
 path = "/opt/zcage/image/preview-1/lib"
+targets = ["linux-arm64"]
 
 [[folder]]
 path = "/opt/zcage/image/preview-1/lib64"
+targets = ["linux-x86_64"]
 
 [[folder]]
 path = "/opt/zcage/image/preview-1/proc"
@@ -136,9 +138,11 @@ path = "/opt/zcage/image/preview-1/usr/lib"
 
 [[folder]]
 path = "/opt/zcage/image/preview-1/usr/lib/aarch64-linux-gnu"
+targets = ["linux-arm64"]
 
 [[folder]]
 path = "/opt/zcage/image/preview-1/usr/lib/x86_64-linux-gnu"
+targets = ["linux-x86_64"]
 
 [[folder]]
 path = "/run/zcage"

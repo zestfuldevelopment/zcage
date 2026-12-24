@@ -9,7 +9,7 @@
 pub mod entries;
 
 use entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, IDS, MEMBERS, THERE_BEFORE};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use zcage_artifacts::{Archive, Artifact, Cpu, List};
 
@@ -179,7 +179,8 @@ const UNITS: &str = "/etc/systemd/system/";
 pub fn toml(list: &List) -> Result<String, String> {
     let mut paths = String::new();
     let (mut links, mut sockets, mut units) = (String::new(), String::new(), String::new());
-    let mut folders = BTreeSet::new();
+    // For each folder, the CPUs that have it.
+    let mut folders: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     let mut fetched = String::new();
     for &(path, kind, owner, mode, _) in ENTRIES {
         let (user, group) = owner.split_once(':').ok_or("an owner without a group")?;
@@ -199,7 +200,7 @@ pub fn toml(list: &List) -> Result<String, String> {
                 paths += &table("path", &keys);
             }
             Kind::Folder => {
-                folders.insert(path.to_owned());
+                folders.insert(path.to_owned(), CPUS.map(target).to_vec());
             }
             Kind::Link(target) => {
                 links += &table("link", &[("path", text(path)), ("target", text(target))]);
@@ -214,18 +215,16 @@ pub fn toml(list: &List) -> Result<String, String> {
         }
     }
     for cpu in CPUS {
-        let target = match cpu {
-            Cpu::Arm64 => "linux-arm64",
-            Cpu::X86_64 => "linux-x86_64",
-        };
         for (top, artifact) in from_others(list, cpu)? {
             let below = artifact.all_folders();
-            folders.extend(below.iter().map(|folder| format!("{top}/{folder}")));
-            folders.insert(top.clone());
+            let below = below.iter().map(|folder| format!("{top}/{folder}"));
+            for folder in below.chain([top.clone()]) {
+                folders.entry(folder).or_default().push(target(cpu));
+            }
             for a in artifact.archives {
                 let keys = [
                     ("name", text(file_name(a))),
-                    ("targets", format!("[{}]", text(target))),
+                    ("targets", format!("[{}]", text(target(cpu)))),
                     ("url", text(a.from)),
                     ("sha256", text(a.sha256)),
                 ];
@@ -238,9 +237,14 @@ pub fn toml(list: &List) -> Result<String, String> {
             }
         }
     }
-    let folders = folders
-        .iter()
-        .map(|path| table("folder", &[("path", text(path))]));
+    let folders = folders.iter().map(|(path, targets)| {
+        let mut keys = vec![("path", text(path))];
+        // One that every CPU has says nothing about it.
+        if let [target] = targets[..] {
+            keys.push(("targets", format!("[{}]", text(target))));
+        }
+        table("folder", &keys)
+    });
     let named = |kind: &str, names: &[&str]| -> String {
         names
             .iter()
@@ -261,6 +265,13 @@ pub fn toml(list: &List) -> Result<String, String> {
         units,
     ]
     .concat())
+}
+
+fn target(cpu: Cpu) -> &'static str {
+    match cpu {
+        Cpu::Arm64 => "linux-arm64",
+        Cpu::X86_64 => "linux-x86_64",
+    }
 }
 
 const HEAD: &str = "\

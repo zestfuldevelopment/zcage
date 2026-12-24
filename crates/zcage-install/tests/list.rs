@@ -83,8 +83,10 @@ fn it_has_exactly_the_accepted_files_of_others() {
             ("image", "/opt/zcage/image/preview-1"),
         ] {
             let artifact: &Artifact = LIST.accepted(name, cpu).unwrap();
-            folders.insert(top.to_owned());
-            folders.extend(artifact.all_folders().iter().map(|f| format!("{top}/{f}")));
+            let below = artifact.all_folders();
+            let below = below.iter().map(|f| format!("{top}/{f}"));
+            let all = below.chain([top.to_owned()]);
+            folders.extend(all.map(|path| (path, target)));
             for a in artifact.archives {
                 let from = [target, a.from, a.sha256].map(str::to_owned);
                 for (path, digest, _) in a.files {
@@ -121,10 +123,35 @@ fn it_has_exactly_the_accepted_files_of_others() {
     );
 
     let ours = ENTRIES.iter().filter(|line| line.1 == Kind::Folder);
-    folders.extend(ours.map(|line| line.0.to_owned()));
-    let listed = each("folder", "path");
+    let both = ["linux-arm64", "linux-x86_64"];
+    folders.extend(ours.flat_map(|line| both.map(|target| (line.0.to_owned(), target))));
+    // One that a single CPU has must say so, or the other would miss it.
+    let mut listed = Vec::new();
+    for (_, table) in tables(&file()).iter().filter(|(kind, _)| kind == "folder") {
+        let named = table.get("targets");
+        let has = |target: &&str| named.is_none_or(|named| named == target);
+        listed.extend(
+            both.into_iter()
+                .filter(has)
+                .map(|t| (table["path"].clone(), t)),
+        );
+    }
     assert_eq!(set(listed.clone()), folders);
     assert_eq!(listed.len(), folders.len());
+    let of_one = folders.iter().filter(|(path, target)| {
+        let other = both.iter().find(|other| *other != target).unwrap();
+        !folders.contains(&(path.clone(), *other))
+    });
+    let of_one: Vec<_> = of_one
+        .map(|(path, _)| path.rsplit_once("/preview-1/").unwrap().1)
+        .collect();
+    let libraries = [
+        "lib",
+        "lib64",
+        "usr/lib/aarch64-linux-gnu",
+        "usr/lib/x86_64-linux-gnu",
+    ];
+    assert_eq!(of_one, libraries);
 }
 
 /// What the units name is on the list, and each unit is there.
