@@ -421,7 +421,33 @@
     },
     "launched": {
       "description": "From launch.intent onward the host has selected the backend, snapshot and policy.",
-      "allOf": [{ "$ref": "#/$defs/identified" }],
+      "allOf": [
+        { "$ref": "#/$defs/identified" },
+        {
+          "description": "Decisions that name different parents give a launch no parent of its own and no chain.",
+          "if": {
+            "required": ["who"],
+            "properties": {
+              "who": {
+                "required": ["parent"],
+                "properties": { "parent": { "required": ["status"], "properties": { "status": { "const": "absent" } } } }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "why": {
+                "properties": {
+                  "delegation_chain": { "properties": { "status": { "const": "absent" }, "reason": { "const": "not_applicable" } } }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": { "why": { "properties": { "delegation_chain": { "properties": { "reason": { "enum": ["unknown"] } } } } } }
+          }
+        }
+      ],
       "properties": {
         "where": {
           "properties": {
@@ -597,7 +623,7 @@
               "minItems": 1,
               "items": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
             },
-            "reason": { "enum": ["unknown"] }
+            "reason": { "enum": ["not_applicable", "unknown"] }
           },
           "x-sensitivity": "routine"
         },
@@ -1422,7 +1448,10 @@
       "allOf": [
         { "$ref": "#/$defs/identified" },
         {
-          "properties": { "who": { "properties": { "parent": { "properties": { "status": { "const": "present" } } } } } }
+          "properties": {
+            "who": { "properties": { "parent": { "properties": { "status": { "const": "present" } } } } },
+            "why": { "properties": { "delegation_chain": { "properties": { "reason": { "enum": ["unknown"] } } } } }
+          }
         },
         {
           "if": {
@@ -1542,6 +1571,20 @@
         "body": { "$ref": "#/$defs/launch_body" },
         "workload_statements": false,
         "caller_statements": false
+      },
+      "if": {
+        "required": ["who"],
+        "properties": {
+          "who": {
+            "required": ["parent"],
+            "properties": { "parent": { "required": ["status"], "properties": { "status": { "const": "absent" } } } }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "body": { "properties": { "authorization_event_ids": { "properties": { "value": { "minItems": 2 } } } } }
+        }
       }
     },
     "execution_started": {
@@ -1927,7 +1970,8 @@
                   "properties": { "reason": { "enum": ["not_supplied", "not_observed", "capture_policy", "unknown"] } }
                 }
               }
-            }
+            },
+            "why": { "properties": { "delegation_chain": { "properties": { "reason": { "enum": ["unknown"] } } } } }
           }
         },
         {

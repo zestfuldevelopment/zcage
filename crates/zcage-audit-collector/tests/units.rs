@@ -1,0 +1,102 @@
+//! SEC-AUD-004: every setting of the collector's units in `packaging/units`,
+//! with its section, held against a second list. A setting that is missing, new,
+//! changed or in another section fails. systemd only logs one in the wrong
+//! section and goes on without it. Nothing here runs systemd.
+
+use std::fs;
+use std::path::Path;
+
+const HELPER: &str = "/run/zcage/audit/helper.sock";
+const LAUNCHER: &str = "/run/zcage/audit/launcher.sock";
+const SOCKETS: &str = "zcage-audit-helper.socket zcage-audit-launcher.socket";
+
+type Setting = (String, String, String);
+
+/// Every setting of a unit, in its order.
+fn unit(name: &str) -> Vec<Setting> {
+    let units = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/units");
+    let text = fs::read_to_string(units.join(name)).unwrap();
+    let mut section = "";
+    let mut settings = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name;
+            continue;
+        }
+        let (name, value) = line.split_once('=').expect(line);
+        settings.push((section.to_owned(), name.to_owned(), value.to_owned()));
+    }
+    settings
+}
+
+#[track_caller]
+fn holds(name: &str, wanted: &[(&str, &str, &str)]) {
+    let wanted: Vec<Setting> = wanted
+        .iter()
+        .map(|&(section, name, value)| (section.into(), name.into(), value.into()))
+        .collect();
+    assert_eq!(unit(name), wanted, "{name}");
+}
+
+#[test]
+fn the_service_stays_down_once_it_has_ended_and_needs_both_sockets() {
+    let start =
+        format!("/opt/zcage/zcage-audit-collector /var/lib/zcage/audit {HELPER} {LAUNCHER}");
+    holds(
+        "zcage-audit.service",
+        &[
+            ("Unit", "Description", "zcage audit collector"),
+            ("Unit", "Requires", SOCKETS),
+            ("Unit", "After", SOCKETS),
+            ("Service", "User", "zcage-audit"),
+            ("Service", "Group", "zcage-audit"),
+            ("Service", "Slice", "zcage.slice"),
+            ("Service", "Sockets", SOCKETS),
+            ("Service", "ExecStart", &start),
+            ("Service", "Restart", "no"),
+            ("Service", "LimitNOFILE", "1024"),
+            ("Service", "NoNewPrivileges", "yes"),
+            ("Service", "CapabilityBoundingSet", ""),
+            ("Service", "ProtectSystem", "strict"),
+            ("Service", "ReadWritePaths", "/var/lib/zcage/audit"),
+            ("Service", "ProtectHome", "yes"),
+            ("Service", "PrivateTmp", "yes"),
+            ("Service", "PrivateNetwork", "yes"),
+            ("Install", "WantedBy", "multi-user.target"),
+        ],
+    );
+}
+
+/// Neither has an `Install` section, so no unit wants one at boot.
+#[test]
+fn each_socket_ends_with_the_service_and_is_the_one_that_the_program_expects() {
+    for (role, path, group, mode, description) in [
+        ("helper", HELPER, "root", "0600", "the helper's socket"),
+        (
+            "launcher",
+            LAUNCHER,
+            "zcage",
+            "0660",
+            "the launcher's socket",
+        ),
+    ] {
+        let description = format!("zcage audit collector, {description}");
+        holds(
+            &format!("zcage-audit-{role}.socket"),
+            &[
+                ("Unit", "Description", &description),
+                ("Unit", "BindsTo", "zcage-audit.service"),
+                ("Socket", "ListenStream", path),
+                ("Socket", "Service", "zcage-audit.service"),
+                ("Socket", "FileDescriptorName", role),
+                ("Socket", "SocketUser", "root"),
+                ("Socket", "SocketGroup", group),
+                ("Socket", "SocketMode", mode),
+                ("Socket", "RemoveOnStop", "yes"),
+            ],
+        );
+    }
+}

@@ -1,0 +1,272 @@
+//! SEC-AUD-002 and SEC-AUD-004: the collector's program, started as systemd
+//! starts it. The sockets and the user are real, and nothing here is root.
+#![cfg(target_os = "linux")]
+
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, listen, socket};
+use rustix::process::{Pid, Signal, geteuid, kill_process};
+use std::fs;
+use std::net::TcpListener;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_audit_store::{Report, check};
+use zcage_protocol::message::audit::{Answer, Connection, Event, Said, Why};
+
+const PROGRAM: &str = env!("CARGO_BIN_EXE_zcage-audit-collector");
+
+/// A folder for one test, with a store that the program made and two listening
+/// sockets. Short, as a socket's path is.
+struct Folder {
+    path: PathBuf,
+    helper: UnixListener,
+    launcher: UnixListener,
+}
+
+impl Folder {
+    fn new() -> Folder {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("zc-p-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        let init = Command::new(PROGRAM)
+            .arg("init")
+            .arg(path.join("s"))
+            .status();
+        assert!(init.unwrap().success());
+        let at = |name| UnixListener::bind(path.join(name)).unwrap();
+        let (helper, launcher) = (at("h"), at("l"));
+        Folder {
+            path,
+            helper,
+            launcher,
+        }
+    }
+
+    fn report(&self) -> Report {
+        check(&self.path.join("s")).unwrap()
+    }
+
+    /// Copies of the two sockets, the helper's first.
+    fn both(&self) -> [OwnedFd; 2] {
+        let copy = |l: &UnixListener| OwnedFd::from(l.try_clone().unwrap());
+        [copy(&self.helper), copy(&self.launcher)]
+    }
+
+    /// The program with `passed` as descriptors 3 and 4 under `names`. A shell
+    /// puts them there, as safe Rust cannot, and then becomes the program, so
+    /// `LISTEN_PID` is its own.
+    fn run(&self, passed: [OwnedFd; 2], names: &str, set: &str) -> Running {
+        let [third, fourth] = passed;
+        let script = format!(
+            "exec 3<&0 4<&1 0</dev/null 1>&2; export LISTEN_PID=$$ LISTEN_FDS=2; {set} exec \"$@\""
+        );
+        let child = Command::new("/bin/sh")
+            .args(["-c", &script, "sh", PROGRAM])
+            .args([
+                self.path.join("s"),
+                self.path.join("h"),
+                self.path.join("l"),
+            ])
+            .env("LISTEN_FDNAMES", names)
+            .stdin(Stdio::from(third))
+            .stdout(Stdio::from(fourth))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Running(Some(child))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Killed if a test fails before it has ended.
+struct Running(Option<Child>);
+
+impl Running {
+    fn stop(self) -> Output {
+        let pid = Pid::from_child(self.0.as_ref().unwrap());
+        kill_process(pid, Signal::TERM).unwrap();
+        self.ended()
+    }
+
+    /// Waits for it to end by itself.
+    fn ended(mut self) -> Output {
+        let child = self.0.as_mut().unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < until, "the program did not end");
+            thread::sleep(Duration::from_millis(10));
+        }
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Starts a session on a socket and says what the collector answered. The
+/// program may not be up yet, but the socket takes the connection.
+fn session(socket: &Path, event_id: u128) -> Answer {
+    let stream = UnixStream::connect(socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    Connection::open(stream)
+        .unwrap()
+        .tell(&started(event_id))
+        .unwrap()
+}
+
+/// The first message of a session of its own.
+fn started(event_id: u128) -> Said {
+    Said {
+        event_id,
+        epoch: event_id + 1,
+        sequence: 1,
+        at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap(),
+        event: Event::SessionStarted,
+    }
+}
+
+#[test]
+fn it_serves_the_sockets_by_their_names_and_ends_its_session_when_stopped() {
+    // The order in which systemd passes them says nothing.
+    for swapped in [false, true] {
+        let folder = Folder::new();
+        let [helper, launcher] = folder.both();
+        let running = match swapped {
+            false => folder.run([helper, launcher], "helper:launcher", ""),
+            true => folder.run([launcher, helper], "launcher:helper", ""),
+        };
+        // Tests run as an ordinary user, so only the launcher's socket takes us.
+        assert!(!geteuid().is_root());
+        assert_eq!(
+            session(&folder.path.join("h"), 1 << 64),
+            Answer::Refused(Why::NotRoot)
+        );
+        assert_eq!(session(&folder.path.join("l"), 2 << 64), Answer::Kept);
+
+        let output = running.stop();
+        assert!(output.status.success(), "{output:?}");
+        let report = folder.report();
+        let collectors = report.sessions.iter().filter(|s| s.role == "collector");
+        let collectors: Vec<_> = collectors.collect();
+        assert!(
+            matches!(collectors[..], [own] if own.complete()),
+            "{report:?}"
+        );
+        assert_eq!(report.records, 3);
+    }
+}
+
+/// SEC-AUD-004 and SEC-AUD-005: of a message that SIGTERM meets, the record is
+/// either whole and answered `Kept`, or it is not there.
+#[test]
+fn a_stop_among_writes_leaves_what_was_answered_and_no_more() {
+    // At a different moment each time, among writes that each take a sync.
+    for round in 0..10u64 {
+        let folder = Folder::new();
+        let running = folder.run(folder.both(), "helper:launcher", "");
+        let stream = UnixStream::connect(folder.path.join("l")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut connection = Connection::open(stream).unwrap();
+        let (first, stop_now) = mpsc::channel();
+        let sender = thread::spawn(move || {
+            let mut kept = 0;
+            for n in 1.. {
+                match connection.tell(&started(n << 64)) {
+                    Ok(Answer::Kept) => kept += 1,
+                    Ok(Answer::Refused(Why::Stopping)) | Err(_) => break,
+                    Ok(other) => panic!("{other:?}"),
+                }
+                let _ = first.send(());
+            }
+            kept
+        });
+        stop_now.recv().unwrap();
+        thread::sleep(Duration::from_micros(round * 700));
+        let output = running.stop();
+        assert!(output.status.success(), "{output:?}");
+        let kept: u64 = sender.join().unwrap();
+        let report = folder.report();
+        assert!(report.interrupted.is_empty(), "{report:?}");
+        // And the start and the end of the collector's session.
+        assert_eq!(report.records, kept + 2, "{report:?}");
+    }
+}
+
+#[test]
+fn with_anything_missing_extra_or_swapped_it_does_not_start() {
+    let refuses = |folder: &Folder, passed, names: &str, set: &str| {
+        let output = folder.run(passed, names, set).ended();
+        assert_eq!(output.status.code(), Some(1), "{names} {set}: {output:?}");
+        assert_eq!(folder.report().records, 0, "{names} {set}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let folder = Folder::new();
+    let why = |names, set| refuses(&folder, folder.both(), names, set);
+    assert!(why("launcher:helper", "").contains("another address"));
+    assert!(why("helper:other", "").contains("not named"));
+    assert!(why("helper:helper", "").contains("not named"));
+    assert!(why("helper", "").contains("two sockets"));
+    assert!(why("helper:launcher:more", "").contains("two sockets"));
+    assert!(why("helper:launcher", "LISTEN_FDS=1;").contains("two sockets"));
+    assert!(why("helper:launcher", "LISTEN_FDS=3;").contains("two sockets"));
+    assert!(why("helper:launcher", "LISTEN_PID=1;").contains("another process"));
+    assert!(why("helper:launcher", "unset LISTEN_PID;").contains("LISTEN_PID is not set"));
+    assert!(why("helper:launcher", "exec 4<&-;").contains("/l: "));
+
+    // Something else in the launcher's place.
+    let other = |passed: OwnedFd| {
+        let [helper, _] = folder.both();
+        refuses(&folder, [helper, passed], "helper:launcher", "")
+    };
+    let connected = UnixStream::pair().unwrap().0;
+    assert!(other(connected.into()).contains("not a listening stream socket"));
+    let datagram = UnixDatagram::bind(folder.path.join("d")).unwrap();
+    assert!(other(datagram.into()).contains("not a listening stream socket"));
+    let network = TcpListener::bind("127.0.0.1:0").unwrap();
+    assert!(other(network.into()).contains("/l: "));
+    let elsewhere = UnixListener::bind(folder.path.join("e")).unwrap();
+    assert!(other(elsewhere.into()).contains("another address"));
+    // Listening and at the right address, but not a stream.
+    let at = folder.path.join("l");
+    fs::remove_file(&at).unwrap();
+    let packets = socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+    bind(&packets, &SocketAddrUnix::new(&at).unwrap()).unwrap();
+    listen(&packets, 1).unwrap();
+    assert!(other(packets).contains("not a listening stream socket"));
+}
+
+#[test]
+fn a_store_that_is_not_there_is_not_made_and_is_said_to_senders() {
+    let folder = Folder::new();
+    fs::remove_dir_all(folder.path.join("s")).unwrap();
+    let running = folder.run(folder.both(), "helper:launcher", "");
+    assert_eq!(
+        session(&folder.path.join("l"), 1 << 64),
+        Answer::Refused(Why::StoreUnknown)
+    );
+    let output = running.stop();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not understood"));
+    assert!(!folder.path.join("s").exists());
+}

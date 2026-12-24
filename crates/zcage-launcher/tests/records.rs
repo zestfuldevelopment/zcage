@@ -1,0 +1,614 @@
+//! SEC-AUD-003 and SEC-AUD-005: what the core answered and why a launch did not
+//! go ahead reach the collector, in order, and `Ok` is said only when the
+//! collector has them. Orders and refusals are real ones. The collector is told
+//! who its peers are, so nothing here runs as root.
+#![cfg(target_os = "linux")]
+
+use serde_json::Value;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
+use zcage_audit_store::{Store as AuditStore, check};
+use zcage_authorize::{
+    Asked, LaunchOrder, Profile, Refusal, Resource, SomeLimits, Store, authorize, authorize_as,
+};
+use zcage_launcher::order;
+use zcage_launcher::records::{NotRecorded, Records, Stopped};
+use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
+use zcage_protocol::message::audit::{
+    Answer, Connection, Event, Launched, Said, Why, encode_answer,
+};
+use zcage_protocol::message::{Command, Label, read_greeting, write_greeting};
+
+const USER: u32 = 1001;
+/// Long enough for a busy runner, where the collector answers.
+const PATIENT: Duration = Duration::from_secs(30);
+
+/// A new folder for one test, short, as a socket's path is.
+struct Ground(PathBuf);
+
+impl Ground {
+    fn new() -> Ground {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("zc-l-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        AuditStore::init(&path.join("s")).unwrap();
+        Ground(path)
+    }
+
+    fn launcher(&self) -> PathBuf {
+        self.0.join("l")
+    }
+
+    fn records(&self) -> Records {
+        Records::new(self.launcher(), PATIENT).unwrap()
+    }
+
+    fn collector(&self) -> Running {
+        let bound = |name| {
+            let path = self.0.join(name);
+            let _ = fs::remove_file(&path);
+            UnixListener::bind(path).unwrap()
+        };
+        let sockets = Sockets {
+            helper: bound("h"),
+            launcher: bound("l"),
+        };
+        let helper = self.0.join("h");
+        let user_of: UserOf = Box::new(move |peer| {
+            let at = peer.local_addr()?;
+            let root = at.as_pathname() == Some(helper.as_path());
+            Ok(if root { 0 } else { USER })
+        });
+        let host = Label::new("host-fixture").unwrap();
+        start(&self.0.join("s"), sockets, host, user_of, Limits::default()).unwrap()
+    }
+
+    /// The stored records that launchers sent, read without the store's crate.
+    fn stored(&self) -> Vec<Value> {
+        let bytes = fs::read(self.0.join("s/segment-0000000000000001")).unwrap();
+        let mut rest = &bytes[92..];
+        let mut records = Vec::new();
+        while !rest.is_empty() {
+            let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            let record: Value = serde_json::from_slice(&rest[12..12 + length]).unwrap();
+            if record["producer"]["role"] == "launcher" {
+                records.push(record);
+            }
+            rest = &rest[12 + length + 32..];
+        }
+        records
+    }
+
+    /// An order or a refusal for the inputs `asked`, of which the policy lets
+    /// those in `allowed` be read, and those in `write` written too. Where there
+    /// is one of those, the profile needs both rights. `required` must be
+    /// granted.
+    fn ask(
+        &self,
+        asked: &[&str],
+        allowed: &[&str],
+        required: &[&str],
+    ) -> Result<LaunchOrder, Refusal> {
+        self.ask_to_write(asked, allowed, &[], required)
+    }
+
+    fn ask_to_write(
+        &self,
+        asked: &[&str],
+        allowed: &[&str],
+        write: &[&str],
+        required: &[&str],
+    ) -> Result<LaunchOrder, Refusal> {
+        authorize(&self.store(allowed, write, required), asked)
+    }
+
+    fn store(&self, allowed: &[&str], write: &[&str], required: &[&str]) -> Store {
+        self.store_at(["source", "notes"], allowed, write, required)
+    }
+
+    /// `folders` says where `source` and `notes` are.
+    fn store_at(
+        &self,
+        folders: [&str; 2],
+        allowed: &[&str],
+        write: &[&str],
+        required: &[&str],
+    ) -> Store {
+        let mut resources = Vec::new();
+        let mut rules = Vec::new();
+        for (key, name) in (7..).zip(["source", "notes"]) {
+            let path = self.0.join(folders[usize::from(name == "notes")]);
+            fs::create_dir_all(&path).unwrap();
+            let path = fs::canonicalize(path).unwrap();
+            let facts = fs::metadata(&path).unwrap();
+            if allowed.contains(&name) {
+                let rights = match write.contains(&name) {
+                    true => r#""read","write""#,
+                    false => r#""read""#,
+                };
+                rules.push(format!(
+                    r#"{{"id":"allow-{key}","subject":"explorer","resource":{{"kind":"file_tree","name":"{name}"}},"allow":[{rights}]}}"#
+                ));
+            }
+            resources.push(Resource {
+                name: name.to_owned(),
+                key: ResourceKey::new(key),
+                path,
+                device: facts.dev(),
+                inode: facts.ino(),
+                created: made(&facts),
+            });
+        }
+        let policy = format!(
+            r#"{{"format":"zcage.policy/v1alpha1","rules":[{}]}}"#,
+            rules.join(",")
+        );
+        let profile = Profile {
+            name: "explorer".into(),
+            subject: SubjectId::new(5),
+            lifetime: Duration::from_secs(60),
+            rights: match write.is_empty() {
+                true => RightSet::none().with(Right::Read),
+                false => RightSet::none().with(Right::Read).with(Right::Write),
+            },
+            required: required.iter().map(|r| (*r).to_owned()).collect(),
+            limits: zcage_protocol::message::Limits {
+                cpu_thousandths: 1000,
+                memory_bytes: 1 << 28,
+                processes: 16,
+                scratch_bytes: 1 << 20,
+                wall_ms: 60_000,
+                input_bytes: 1 << 20,
+                input_entries: 100,
+            },
+        };
+        Store::fixture(policy.into_bytes(), profile, resources)
+    }
+
+    fn order(&self) -> LaunchOrder {
+        self.ask(&["source"], &["source"], &["source"]).unwrap()
+    }
+}
+
+impl Drop for Ground {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The type of each stored record of a launcher, and the reason where there is
+/// one.
+fn told(records: &[Value]) -> Vec<String> {
+    let of = |r: &Value| {
+        let kind = r["event_type"].as_str().unwrap().to_owned();
+        let body = &r["body"];
+        let said = body["reason"]["value"].as_str();
+        let said = said.filter(|_| kind == "launch.refused");
+        let said = said.or_else(|| body["decision"]["value"].as_str());
+        said.map_or(kind.clone(), |said| format!("{kind} {said}"))
+    };
+    records.iter().map(of).collect()
+}
+
+const STARTED: &str = "producer.epoch_started";
+const CLOSED: &str = "producer.epoch_closed";
+const GRANTED: &str = "authorization.decision granted";
+const DENIED: &str = "authorization.decision denied";
+
+#[test]
+fn the_collector_takes_an_intent_for_the_decision_that_the_launcher_recorded() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let order = ground.order();
+    let mut records = ground.records();
+    let [decision] = records.ordered(&order).unwrap()[..] else {
+        panic!("one input, one decision");
+    };
+    let command = Command::new(vec!["/probe".to_owned()]).unwrap();
+    let launch = order::message(&order, decision, command).unwrap();
+    let granted = &launch.granted;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let said = |event_id, sequence, event| Said {
+        event_id,
+        epoch: 0x900,
+        sequence,
+        at: now,
+        event,
+    };
+    let stream = UnixStream::connect(ground.0.join("h")).unwrap();
+    let mut helper = Connection::open(stream).unwrap();
+    let started = said(1, 1, Event::SessionStarted);
+    assert_eq!(helper.tell(&started).unwrap(), Answer::Kept);
+    let intent = Event::Intent {
+        launch: Launched {
+            request_id: launch.request_id,
+            caller: USER,
+            parent: Some(granted.parent),
+            workload: granted.recipient.subject,
+            sandbox: granted.recipient.sandbox,
+            gvisor: Label::new("release-fixture").unwrap(),
+            policy_revision: launch.policy_revision,
+            rules: granted.rules.clone(),
+        },
+        profile: launch.profile.clone(),
+        decisions: vec![granted.event_id],
+        command: launch.command.clone(),
+    };
+    assert_eq!(helper.tell(&said(2, 2, intent)).unwrap(), Answer::Kept);
+    records.close().unwrap();
+    running.stop().unwrap();
+    assert_eq!(told(&ground.stored()), [STARTED, GRANTED, CLOSED]);
+}
+
+#[test]
+fn a_launch_that_stops_after_its_order_says_which_decision_it_followed() {
+    for (what, reason) in [
+        (Stopped::Input, "input_refused"),
+        (Stopped::Order, "order_refused"),
+        (Stopped::Audit, "audit_unavailable"),
+    ] {
+        let ground = Ground::new();
+        let running = ground.collector();
+        let order = ground.order();
+        let mut records = ground.records();
+        let ids = records.ordered(&order).unwrap();
+        records.stopped(what, None).unwrap();
+        records.close().unwrap();
+        running.stop().unwrap();
+        let stored = ground.stored();
+        let refused = format!("launch.refused {reason}");
+        assert_eq!(told(&stored), [STARTED, GRANTED, &refused, CLOSED]);
+        let refusal = &stored[2];
+        let after = &refusal["body"]["authorization_event_id"]["value"];
+        assert_eq!(*after, stored[1]["event_id"], "{reason}");
+        assert_eq!(
+            after.as_str().unwrap().replace('-', ""),
+            format!("{:032x}", ids[0])
+        );
+        assert_eq!(refusal["request_id"], stored[1]["request_id"]);
+        assert_eq!(refusal["body"]["profile"]["value"], "explorer");
+        assert_eq!(refusal["who"]["workload"], stored[1]["who"]["workload"]);
+    }
+}
+
+#[test]
+fn a_refusal_records_each_decision_and_a_reason_only_where_they_do_not_say_all() {
+    type Asked = [&'static [&'static str]; 3];
+    let cases: [(&str, Asked, &[&str]); 4] = [
+        // Nothing granted: the decisions say all.
+        (
+            "nothing",
+            [&["source", "notes"], &[], &["source"]],
+            &[STARTED, DENIED, DENIED, CLOSED],
+        ),
+        (
+            "a required one",
+            [&["source", "notes"], &["notes"], &["source"]],
+            &[
+                STARTED,
+                DENIED,
+                GRANTED,
+                "launch.refused input_not_granted",
+                CLOSED,
+            ],
+        ),
+        (
+            "one not asked for",
+            [&["notes"], &["notes"], &["source"]],
+            &[STARTED, "launch.refused invalid_request", CLOSED],
+        ),
+        (
+            "one asked for twice",
+            [&["source", "source"], &["source"], &[]],
+            &[STARTED, "launch.refused invalid_request", CLOSED],
+        ),
+    ];
+    for (name, [asked, allowed, required], want) in cases {
+        let ground = Ground::new();
+        let running = ground.collector();
+        let refusal = ground.ask(asked, allowed, required).unwrap_err();
+        let mut records = ground.records();
+        records.refused(&refusal, "explorer").unwrap();
+        records.close().unwrap();
+        running.stop().unwrap();
+        let stored = ground.stored();
+        assert_eq!(told(&stored), want, "{name}");
+        if name == "a required one" {
+            let after = &stored[3]["body"]["authorization_event_id"]["value"];
+            assert_eq!(*after, stored[1]["event_id"]);
+        }
+        let report = check(&ground.0.join("s")).unwrap();
+        assert!(report.conflicts.is_empty(), "{name}: {report:?}");
+    }
+}
+
+/// SEC-POL-004: the file is refused, or it leaves out an input that nothing starts
+/// without. The record names the decision about that input, and not the last one.
+#[test]
+fn a_repository_file_that_ends_a_launch_is_recorded_with_its_input() {
+    let head = r#"{"format":"zcage.repository/v1alpha1""#;
+    for (input, rest) in [
+        ("source", r#","rights":["write"]}"#),
+        ("notes", r#","leave_out":["source"]}"#),
+    ] {
+        let ground = Ground::new();
+        let running = ground.collector();
+        fs::create_dir(ground.0.join(input)).unwrap();
+        let file = ground.0.join(input).join(".zcage.json");
+        fs::write(file, format!("{head}{rest}")).unwrap();
+        let both = ["source", "notes"];
+        let refusal = ground.ask(&both, &both, &["source"]).unwrap_err();
+        let mut records = ground.records();
+        records.refused(&refusal, "explorer").unwrap();
+        records.close().unwrap();
+        running.stop().unwrap();
+        let stored = ground.stored();
+        let refused = "launch.refused input_refused";
+        assert_eq!(told(&stored), [STARTED, GRANTED, GRANTED, refused, CLOSED]);
+        let after = &stored[3]["body"]["authorization_event_id"]["value"];
+        assert_eq!(*after, stored[1]["event_id"], "{input}");
+        assert_eq!(stored[1]["body"]["committed"]["value"], true);
+        let report = check(&ground.0.join("s")).unwrap();
+        assert!(report.conflicts.is_empty(), "{report:?}");
+    }
+}
+
+/// SEC-POL-004: the caller asks for what only the owner can choose.
+#[test]
+fn a_caller_that_asks_for_more_is_recorded_as_an_invalid_request() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let store = ground.store(&["source"], &[], &["source"]);
+    let mut records = ground.records();
+    let ask = |profile, wall_ms| {
+        let asked = Asked {
+            inputs: &["source"],
+            profile,
+            limits: SomeLimits {
+                wall_ms,
+                ..SomeLimits::default()
+            },
+            messages: None,
+        };
+        authorize_as(&store, &asked).0
+    };
+    for refused in [ask(Some("builder"), None), ask(None, Some(0))] {
+        records.refused(&refused.unwrap_err(), "explorer").unwrap();
+    }
+    running.stop().unwrap();
+    let invalid = "launch.refused invalid_request";
+    assert_eq!(told(&ground.stored()), [STARTED, invalid, invalid]);
+}
+
+#[test]
+fn a_profile_that_this_version_cannot_enforce_is_recorded_with_what_is_missing() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    let unmet = vec!["explorer_profile".to_owned(), "read_only_inputs".to_owned()];
+    records.unsupported("builder", unmet.clone()).unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    assert_eq!(
+        told(&stored),
+        [STARTED, "launch.refused profile_unsupported"]
+    );
+    assert_eq!(stored[1]["body"]["profile"]["value"], "builder");
+    let said = &stored[1]["body"]["unmet"];
+    assert_eq!(*said.get("value").unwrap_or(said), Value::from(unmet));
+}
+
+/// SEC-POL-004: a mistake in the owner's store, so no decision is recorded, and the
+/// refusal says which kind it is.
+#[test]
+fn a_folder_that_no_input_may_be_is_recorded_as_a_missing_prerequisite() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    let store = ground.store_at(["source", "source/deep"], &["source"], &[], &[]);
+    let refusal = authorize(&store, &["source"]).unwrap_err();
+    records.refused(&refusal, "explorer").unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    let refused = "launch.refused prerequisite_unmet";
+    assert_eq!(told(&stored), [STARTED, refused]);
+    let said = stored[1]["body"]["unmet"].to_string();
+    assert!(said.contains("input_without_other_resource"), "{said}");
+    let report = check(&ground.0.join("s")).unwrap();
+    assert!(report.conflicts.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_input_without_a_resource_is_recorded_as_unresolved() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    fs::create_dir_all(ground.0.join("source")).unwrap();
+    let mut records = ground.records();
+    // The policy has a rule for `source`, and a link is there now.
+    let store = ground.store(&["source"], &[], &[]);
+    fs::rename(ground.0.join("source"), ground.0.join("moved")).unwrap();
+    std::os::unix::fs::symlink("moved", ground.0.join("source")).unwrap();
+    let refusal = authorize(&store, &["source"]).unwrap_err();
+    records.refused(&refusal, "explorer").unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    assert_eq!(told(&stored), [STARTED, DENIED]);
+    let said = stored[1]["body"].to_string();
+    assert!(said.contains("resource_unresolved"), "{said}");
+    // No rule matches a resource that nobody knows.
+    let rules = |record: &Value| record["why"]["policy_rules"]["value"].clone();
+    assert_eq!(rules(&stored[1]), Value::Array(Vec::new()));
+    let report = check(&ground.0.join("s")).unwrap();
+    assert!(report.conflicts.is_empty(), "{report:?}");
+}
+
+#[test]
+fn an_input_granted_in_part_is_recorded_as_not_committed() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let both = ["source", "notes"];
+    let refusal = ground.ask_to_write(&both, &both, &["notes"], &both);
+    let mut records = ground.records();
+    records.refused(&refusal.unwrap_err(), "explorer").unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    let refused = "launch.refused input_not_granted";
+    assert_eq!(told(&stored), [STARTED, GRANTED, GRANTED, refused]);
+    let committed = |n: usize| stored[n]["body"]["committed"]["value"].clone();
+    assert_eq!([committed(1), committed(2)], [false, true]);
+    let after = &stored[3]["body"]["authorization_event_id"]["value"];
+    assert_eq!(*after, stored[1]["event_id"]);
+}
+
+#[test]
+fn a_refused_input_is_named_by_its_own_decision() {
+    let both = ["source", "notes"];
+    for (input, decision) in [(Some("source"), 1), (Some("notes"), 2), (None, 2)] {
+        let ground = Ground::new();
+        let running = ground.collector();
+        let mut records = ground.records();
+        records
+            .ordered(&ground.ask(&both, &both, &both).unwrap())
+            .unwrap();
+        records.stopped(Stopped::Input, input).unwrap();
+        running.stop().unwrap();
+        let stored = ground.stored();
+        let after = &stored[3]["body"]["authorization_event_id"]["value"];
+        assert_eq!(*after, stored[decision]["event_id"], "{input:?}");
+    }
+}
+
+#[test]
+fn what_did_not_arrive_goes_first_when_the_collector_is_back() {
+    let ground = Ground::new();
+    let order = ground.order();
+    let mut records = ground.records();
+    // No collector: it is not waited for.
+    let since = Instant::now();
+    let said = records.ordered(&order);
+    assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
+    assert!(since.elapsed() < PATIENT / 2);
+    let running = ground.collector();
+    records.stopped(Stopped::Audit, None).unwrap();
+    records.close().unwrap();
+    running.stop().unwrap();
+    let want = [STARTED, GRANTED, "launch.refused audit_unavailable", CLOSED];
+    assert_eq!(told(&ground.stored()), want);
+}
+
+/// A collector that greets and answers each message of a connection as `answer`
+/// says, by the number of the message over all connections. `None` hangs up.
+fn made_up(
+    ground: &Ground,
+    answer: impl Fn(usize) -> Option<Answer> + Send + 'static,
+) -> Receiver<Vec<u8>> {
+    let path = ground.launcher();
+    let listener = UnixListener::bind(path).unwrap();
+    let (taken, messages) = mpsc::channel();
+    thread::spawn(move || {
+        let mut n = 0;
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut serve = || -> io::Result<()> {
+                read_greeting(&mut stream).map_err(|_| io::ErrorKind::Other)?;
+                write_greeting(&mut stream)?;
+                loop {
+                    let mut length = [0; 4];
+                    stream.read_exact(&mut length)?;
+                    let mut body = vec![0; u32::from_be_bytes(length) as usize];
+                    stream.read_exact(&mut body)?;
+                    let _ = taken.send([length.to_vec(), body].concat());
+                    n += 1;
+                    let Some(answer) = answer(n) else {
+                        return Ok(());
+                    };
+                    stream.write_all(&encode_answer(answer))?;
+                }
+            };
+            let _ = serve();
+        }
+    });
+    messages
+}
+
+#[test]
+fn a_message_whose_connection_breaks_goes_out_again_as_it_was() {
+    let ground = Ground::new();
+    // The second message gets no answer the first two times.
+    let messages = made_up(&ground, |n| (!(2..=3).contains(&n)).then_some(Answer::Kept));
+    let order = ground.order();
+    ground.records().ordered(&order).unwrap();
+    let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+    assert_eq!(taken.len(), 4);
+    assert!(taken[1] == taken[2] && taken[2] == taken[3], "{taken:?}");
+    assert_ne!(taken[0], taken[1]);
+}
+
+#[test]
+fn a_busy_collector_is_asked_again_and_one_that_did_not_keep_is_not() {
+    let ground = Ground::new();
+    let messages = made_up(&ground, |n| match n {
+        1 => Some(Answer::Refused(Why::Busy)),
+        _ => Some(Answer::Kept),
+    });
+    let order = ground.order();
+    ground.records().ordered(&order).unwrap();
+    assert_eq!(messages.try_iter().count(), 3);
+
+    for why in [Why::NotKept, Why::Stopping, Why::StoreUnknown, Why::Invalid] {
+        let ground = Ground::new();
+        let messages = made_up(&ground, move |_| Some(Answer::Refused(why)));
+        let said = ground.records().ordered(&ground.order());
+        assert!(
+            matches!(said, Err(NotRecorded::NotKept(_))),
+            "{why:?} {said:?}"
+        );
+        assert_eq!(messages.try_iter().count(), 1, "{why:?}");
+    }
+    let ground = Ground::new();
+    let _messages = made_up(&ground, |_| Some(Answer::Conflicting));
+    let said = ground.records().ordered(&ground.order());
+    assert!(matches!(said, Err(NotRecorded::Disputed)), "{said:?}");
+}
+
+#[test]
+fn a_call_ends_at_its_deadline() {
+    let ground = Ground::new();
+    // It hangs up at once, every time.
+    let _messages = made_up(&ground, |_| None);
+    let short = Duration::from_millis(400);
+    let order = ground.order();
+    let mut records = Records::new(ground.launcher(), short).unwrap();
+    let since = Instant::now();
+    let said = records.ordered(&order);
+    assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
+    let took = since.elapsed();
+    assert!(took >= short && took < short * 3, "{took:?}");
+}
+
+#[test]
+fn nothing_is_said_before_there_is_something_to_say() {
+    let ground = Ground::new();
+    let mut records = ground.records();
+    records.close().unwrap();
+    let stopped = records.stopped(Stopped::Order, None);
+    assert!(matches!(stopped, Err(NotRecorded::Unfit(_))), "{stopped:?}");
+}
+
+/// When it was made, as the owner's store says it.
+fn made(facts: &fs::Metadata) -> u64 {
+    let made = facts.created().ok();
+    made.map_or(0, |at| {
+        at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+    })
+}

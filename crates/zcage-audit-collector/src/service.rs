@@ -5,7 +5,8 @@
 //! work. Nothing is read from a connection until the user behind it is known to
 //! be one that its socket takes.
 
-use crate::records::{Own, Received, Socket, admit, record};
+use crate::grants::Grants;
+use crate::records::{Own, Received, Socket, admit, record, uuid};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -19,12 +20,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_store::{Appended, Error, Report, Store};
-use zcage_protocol::message::Label;
 use zcage_protocol::message::audit::{Answer, Said, Why, encode_answer, read};
+use zcage_protocol::message::{Label, Unread, read_greeting, write_greeting};
+use zcage_protocol::time::{self, Until};
 
 /// What one side can make the collector hold, and for how long.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
+    /// The sender's whole greeting, from when its connection is taken.
+    pub greeting: Duration,
     /// From the first byte of a message to its last, and for a write.
     pub message: Duration,
     /// How long a launcher's connection may say nothing. The helper's may for as
@@ -41,6 +45,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Limits {
         Limits {
+            greeting: time::GREETING,
             message: Duration::from_secs(5),
             launcher_idle: Duration::from_secs(5),
             helpers: 256,
@@ -76,6 +81,9 @@ pub struct Running {
 struct Shared {
     writer: Mutex<Option<Writer>>,
     stopping: AtomicBool,
+    /// The store takes nothing more. Read without waiting for the writer, which
+    /// a sender that never pauses can keep busy.
+    stopped: AtomicBool,
     host: Label,
     limits: Limits,
 }
@@ -87,6 +95,7 @@ struct Writer {
     sequence: u64,
     /// The user that the collector runs as.
     user: u32,
+    grants: Grants,
 }
 
 /// Opens the store, writes the start of the collector's session and takes
@@ -109,6 +118,7 @@ pub fn start(
                 epoch: random()?,
                 sequence: 0,
                 user: rustix::process::geteuid().as_raw(),
+                grants: Grants::default(),
             };
             let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
             let previous = latest.and_then(|s| {
@@ -126,6 +136,7 @@ pub fn start(
     let shared = Arc::new(Shared {
         writer: Mutex::new(writer),
         stopping: AtomicBool::new(false),
+        stopped: AtomicBool::new(false),
         host,
         limits,
     });
@@ -141,6 +152,12 @@ pub fn start(
 }
 
 impl Running {
+    /// Whether it can do no more: the store failed to sync, or the thread that
+    /// takes connections has ended.
+    pub fn failed(&self) -> bool {
+        self.shared.stopped.load(Ordering::SeqCst) || self.accepting.is_finished()
+    }
+
     /// Takes no more messages, lets a record that is being written finish and
     /// its sender be told, and then ends the collector's session. That is the
     /// last record.
@@ -261,6 +278,7 @@ fn welcome(
         .or_else(|| full.then_some(Why::Busy));
     if let Some(why) = refusal {
         // Too small to fill the socket's buffer, so this cannot block.
+        let _ = write_greeting(&mut stream);
         let _ = stream.write_all(&encode_answer(Answer::Refused(why)));
         return None;
     }
@@ -281,8 +299,27 @@ fn welcome(
     })
 }
 
+/// Reads the sender's word and version, and sends ours. Nothing more is read
+/// from one that does not speak this version.
+fn greet(shared: &Shared, mut stream: &UnixStream) -> bool {
+    // However slowly it comes, byte by byte.
+    let mut theirs = Until::new(stream, Instant::now() + shared.limits.greeting);
+    match read_greeting(&mut theirs) {
+        Ok(()) => write_greeting(&mut stream).is_ok(),
+        // It learns which version this is, and may understand nothing else.
+        Err(Unread::Version(_)) => {
+            let _ = write_greeting(&mut stream);
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 /// Answers the messages of one connection until it ends.
 fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
+    if !greet(shared, stream) {
+        return;
+    }
     let idle = match socket {
         Socket::Helper => None,
         Socket::Launcher => Some(shared.limits.launcher_idle),
@@ -297,7 +334,7 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
         let (answer, more) = match read(&mut message) {
             Ok(said) => (keep(shared, socket, user, &said), true),
             // What follows cannot be told apart from it.
-            Err(zcage_protocol::message::Unread::Invalid) => (Answer::Refused(Why::Invalid), false),
+            Err(Unread::Invalid) => (Answer::Refused(Why::Invalid), false),
             Err(_) => return,
         };
         let mut stream = stream;
@@ -317,22 +354,40 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
     let Some(writer) = writer.as_mut() else {
         return Answer::Refused(Why::StoreUnknown);
     };
+    // One reading of the clock. Before 1970 there is no time to judge a grant by.
+    let clock = SystemTime::now().duration_since(UNIX_EPOCH).ok();
     let from = Received {
         socket,
         sender,
-        at: now(),
+        at: clock.unwrap_or_default(),
         log_position: writer.store.next_position(),
         host: &shared.host,
         arch: std::env::consts::ARCH,
     };
+    let now_ms = clock.map(|at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
     let record = match record(said, &from) {
         Ok(record) => record,
         Err(why) => return Answer::Refused(why),
     };
-    match writer.store.append(sender, &record) {
-        Ok(Appended::Stored(_) | Appended::Again(_)) => Answer::Kept,
+    // After the socket was checked, so the message is the helper's. The store
+    // asks only about a record that it does not have: what is stored was checked
+    // when it was written, and a refusal says that nothing of it is there.
+    let Writer { store, grants, .. } = writer;
+    let allowed = |store: &Store| {
+        let disputed = |user, decision| store.disputed(user, &uuid(decision));
+        grants.allow(&said.event, now_ms, uptime(), disputed)
+    };
+    match store.append_if(sender, &record, allowed) {
+        Ok(Appended::Stored(_) | Appended::Again(_)) => {
+            grants.kept(sender, said, now_ms, uptime());
+            Answer::Kept
+        }
         Ok(Appended::Conflicting(_)) => Answer::Conflicting,
-        Err(_) => Answer::Refused(Why::NotKept),
+        Ok(Appended::Refused) => Answer::Refused(Why::NotDecided),
+        Err(_) => {
+            shared.stopped.store(store.stopped(), Ordering::SeqCst);
+            Answer::Refused(Why::NotKept)
+        }
     }
 }
 
@@ -370,6 +425,23 @@ fn now() -> Duration {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
+}
+
+/// The time on a clock that nobody sets, which also runs while the computer
+/// sleeps.
+#[cfg(target_os = "linux")]
+fn uptime() -> Duration {
+    let at = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
+    // This clock starts at zero and counts up.
+    Duration::new(at.tv_sec.unsigned_abs(), at.tv_nsec.unsigned_abs() as u32)
+}
+
+/// Elsewhere it stands still during sleep. The collector knows no peer's user
+/// there.
+#[cfg(not(target_os = "linux"))]
+fn uptime() -> Duration {
+    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    FIRST.get_or_init(Instant::now).elapsed()
 }
 
 fn random() -> io::Result<u128> {
