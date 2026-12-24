@@ -8,7 +8,8 @@ name: sandbox
 # machines only, no secrets, pinned gVisor, harmless programs, made-up files.
 #
 # It also makes the system account `zcage-audit` and the group `zcage`, installs
-# the units of the audit collector and runs it under that account.
+# the units of the audit collector and runs it under that account. The helper's own
+# units are installed as well, and systemd starts a helper for each connection.
 #
 # A run on a pull request is a test. Only a run on main counts as evidence.
 on:
@@ -189,6 +190,27 @@ jobs:
           sudo systemctl daemon-reload
           sudo systemctl start zcage-audit.service
 
+      # The real units, with two additions for the tests: what the helper's guard asks
+      # for, and files for its messages and its exit status. The recovery is a stand-in.
+      - name: Install the helper's units and start its socket
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo install -d -m 0755 /run/zcage-tests /run/zcage-tests/log /run/zcage-tests/ended
+          sudo install -m 0644 crates/zcage-sandbox-tests/src/in-user-namespace.sh /run/zcage-tests/
+          tests=crates/zcage-sandbox-tests/units
+          guard="Environment=GITHUB_ACTIONS=$GITHUB_ACTIONS RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT"
+          { cat "$tests/helper-tests.conf"; echo "$guard"; } > "$WORK/service-tests.conf"
+          { echo '[Socket]'; echo "$guard"; } > "$WORK/socket-tests.conf"
+          cd /etc/systemd/system
+          units="$GITHUB_WORKSPACE/packaging/units"
+          sudo install -m 0644 "$units/zcage.slice" "$units/zcage-helper.socket" \
+            "$units/zcage-helper@.service" "$GITHUB_WORKSPACE/$tests/zcage-recover.service" .
+          sudo install -D -m 0644 "$WORK/service-tests.conf" zcage-helper@.service.d/tests.conf
+          sudo install -D -m 0644 "$WORK/socket-tests.conf" zcage-helper.socket.d/tests.conf
+          sudo systemctl daemon-reload
+          sudo systemctl start zcage-helper.socket
+          stat -c '%n %U %G %a' /run/zcage/helper.sock | tee "$EVIDENCE/helper-socket.txt"
+
       # Before any case: the collector has no right that it should not have, and
       # its sockets and folders belong to whom they should.
       - name: Check how the collector runs
@@ -260,6 +282,21 @@ jobs:
       - name: Leave out the raw traces
         if: always()
         run: rm -f "$RUNNER_TEMP"/evidence/cases/raw-trace-*.txt
+
+      # Also after a failure, and before the collector, which every helper needs.
+      - name: Stop the helper's socket and what it started
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          cd /etc/systemd/system
+          test -e zcage-helper.socket || exit 0
+          failed=0
+          sudo systemctl stop zcage-helper.socket 'zcage-helper@*.service' || failed=1
+          sudo rm -r zcage-helper.socket zcage-helper.socket.d zcage-helper@.service \
+            zcage-helper@.service.d zcage-recover.service zcage.slice || failed=1
+          sudo rm -rf /run/systemd/system/zcage-helper@.service.d || failed=1
+          sudo systemctl daemon-reload || failed=1
+          exit "$failed"
 
       # Also after a failure. The log is saved before the units are removed.
       - name: Stop the audit collector

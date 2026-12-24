@@ -297,8 +297,9 @@ impl All {
         let folder = self.folder("host")?;
         let seen = RefCell::new(Err("nobody looked".to_owned()));
         let command = ["/probe", LAST];
+        let root = self.machine.another();
         self.launch(&Asked::new(&folder, &command), || {
-            *seen.borrow_mut() = host("sandbox");
+            *seen.borrow_mut() = host(&root, "sandbox");
         })?;
         let seen: Outcome<Host> = seen.into_inner();
         let limits = seen.clone().and_then(|h| {
@@ -411,8 +412,9 @@ impl All {
         let command = ["/probe", LAST];
         let mut asked = Asked::new(&folder, &command);
         asked.limits.input_entries = CAPS.input_entries;
+        let root = self.machine.another();
         let ran = self.launch(&asked, || {
-            if let Ok(host) = host("sandbox") {
+            if let Ok(host) = host(&root, "sandbox") {
                 *mount.borrow_mut() = host.mount;
             }
         })?;
@@ -433,7 +435,7 @@ impl All {
         let helper = self.machine.helper(&[])?;
         let input = helper.ask(order)?;
         // It has had no input yet.
-        let seen = host("writer");
+        let seen = host(&self.machine, "writer");
         drop(input);
         let (_, status, records) = helper.finish()?;
         self.after(&records, status)?;
@@ -503,7 +505,7 @@ impl All {
         let command = ["/probe", LAST];
         let mut asked = Asked::new(&folder, &command);
         // The collector takes an intent only for a decision that it has.
-        asked.change = |order| order.granted.event_id ^= 1;
+        asked.change = |order| order.granted[0].event_id ^= 1;
         let unknown = self.refused(&asked, Reason::AuditUnavailable);
         self.case("deny.intent-not-decided", unknown);
 
@@ -533,12 +535,7 @@ impl All {
 
         // Not the machine's first user namespace, but all of its users.
         let mut asked = Asked::new(&folder, &command);
-        asked.before = &[
-            "sh",
-            "-c",
-            include_str!("in-user-namespace.sh"),
-            "/run/zcage-tests/wait",
-        ];
+        asked.before = &["/bin/sh", "/run/zcage-tests/in-user-namespace.sh"];
         let noswap = self.refused(&asked, Reason::Noswap);
         self.case("deny.noswap", noswap);
 
@@ -793,7 +790,7 @@ impl All {
     fn sink_away(&mut self) -> Outcome<String> {
         let folder = self.machine.base.join("denied");
         let (order, _) = self.machine.order(&Asked::new(&folder, &["/probe"]))?;
-        let another = authorize(&store(&folder, true)?, &["source"])
+        let another = authorize(&store(&folder, true, LIMITS)?, &["source"])
             .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         self.machine.collector("stop")?;
         let seen = self.without_collector(order, &another);
@@ -1178,9 +1175,10 @@ impl All {
     ) -> Outcome<Seen> {
         let tracing = self.machine.trace(name)?;
         let device = RefCell::new(None);
+        let root = self.machine.another();
         let mut look = || {
             // While the writer waits for its input, there is no sandbox yet.
-            let seen = host("sandbox").or_else(|_| host("writer"));
+            let seen = host(&root, "sandbox").or_else(|_| host(&root, "writer"));
             *device.borrow_mut() = seen.ok().and_then(|h| h.device);
         };
         let launched = launch(self, folder, &mut look);
@@ -1213,7 +1211,7 @@ impl All {
         ] {
             let mut words = vec!["env", "-i"];
             words.extend(variables);
-            words.extend([&helper, "/run/zcage-tests/never"]);
+            words.push(&helper);
             let seen = self.machine.root_status(Path::new("/"), words);
             let seen = seen.and_then(|(status, said)| {
                 let named = said.trim_end() == "helper: refused: not_disposable";

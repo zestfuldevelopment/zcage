@@ -278,6 +278,8 @@ impl Task {
     /// Names everything and takes the users. Nothing else exists yet, but for the
     /// helper's own mounts.
     fn prepare(unit: &Unit) -> Result<Task, Reason> {
+        // First, because its own view needs it as well and could not name the reason.
+        mount::can_do_without_swap()?;
         own_view::enter(unit).map_err(|why| {
             note("its own view of the machine", format!("{why:?}"));
             match why {
@@ -285,6 +287,14 @@ impl Task {
                 _ => Reason::HostFailure,
             }
         })?;
+        Task::named(unit).inspect_err(|_| {
+            if let Err(e) = own_view::leave() {
+                note("unmount its own view", e);
+            }
+        })
+    }
+
+    fn named(unit: &Unit) -> Result<Task, Reason> {
         let running = Path::new(RUNNING);
         for part in ["users", "work/state"] {
             let made = DirBuilder::new()

@@ -5,7 +5,7 @@
 
 use rustix::fs::{major, minor};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
@@ -18,6 +18,9 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_authorize::{Others, Profile, Resource, Store, authorize};
+use zcage_helper::connection::SOCKET;
+use zcage_helper::own_view::WORK;
+use zcage_helper::unit_group::INSTANCE;
 use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
 use zcage_launcher::records::{NotRecorded, Records};
@@ -31,9 +34,11 @@ pub type Outcome<T> = Result<T, String>;
 
 pub const INSTALLED: &str = "/opt/zcage";
 const HELPER: &str = zcage_helper::units::PROGRAM;
-/// Only root can change this folder, as the helper asks.
+/// Only root can change this folder. The workflow makes it, with `log` and `ended` for
+/// the units in it.
 pub const MEETING: &str = "/run/zcage-tests";
-const GROUPS: &str = "/sys/fs/cgroup/zcage";
+/// The slice of all launches. The collector is in it as well.
+const GROUPS: &str = "/sys/fs/cgroup/zcage.slice";
 /// The trace covers files in memory, so the originals are there as well.
 const MEMORY: &str = "/dev/shm";
 /// The collector's store, which only its own account can open.
@@ -72,6 +77,8 @@ pub struct Machine {
     /// Changes in how the helper asks for the status (`task::Trial`).
     pub trial: Vec<&'static str>,
     count: u32,
+    /// What the unit starts now.
+    starts: String,
 }
 
 /// A place in the collector's store.
@@ -142,6 +149,7 @@ impl Machine {
             out,
             trial: Vec::new(),
             count: 0,
+            starts: HELPER.to_owned(),
         };
         machine.root(["install", "-d", "-m", "0755", MEETING])?;
         Ok(machine)
@@ -154,6 +162,7 @@ impl Machine {
             out: self.out.clone(),
             trial: Vec::new(),
             count: 0,
+            starts: HELPER.to_owned(),
         }
     }
 
@@ -248,43 +257,55 @@ impl Machine {
         Ok((done.status.code(), said))
     }
 
-    /// Starts the helper and connects to it. `before` goes in front of it.
+    /// Has every later launch start `words` in its unit. The unit itself comes from the
+    /// workflow, and without it this does nothing.
+    fn start_with(&mut self, words: &str) -> Outcome<()> {
+        if words == self.starts {
+            return Ok(());
+        }
+        let place = format!("/run/systemd/system/{INSTANCE}.service.d/trial.conf");
+        if words == HELPER {
+            self.root(["rm", &place])?;
+        } else {
+            let file = self.out.join("trial.conf");
+            let text = format!("[Service]\nExecStart=\nExecStart={words}\n");
+            at("a unit's change", fs::write(&file, text))?;
+            let words = ["install", "-D", "-m", "0644"].map(OsStr::new);
+            self.root(words.into_iter().chain([file.as_ref(), place.as_ref()]))?;
+        }
+        self.root(["systemctl", "daemon-reload"])?;
+        words.clone_into(&mut self.starts);
+        Ok(())
+    }
+
+    /// Connects to the helper's socket, and systemd starts a helper for it. `before` goes
+    /// in front of its program.
     pub fn helper(&mut self, before: &[&str]) -> Outcome<Helper> {
         self.count += 1;
-        let socket = format!("{MEETING}/{}", self.count);
+        let mut words = before.to_vec();
+        words.push(HELPER);
+        words.extend(&self.trial);
+        self.start_with(&words.join(" "))?;
         // The helper has said nothing yet.
         let mark = self.mark()?;
-        let log = self.out.join(format!("helper-{}.txt", self.count));
-        let [hosted, actions] = hosted();
-        let mut words = before.to_vec();
-        words.extend(["env", "-i", &hosted, &actions, HELPER, &socket]);
-        words.extend(&self.trial);
-        let mut command = self.as_root(words)?;
-        let file = at("the helper's log", File::create(&log))?;
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(file);
-        let mut child = at("the helper", command.spawn())?;
+        let known = logs()?;
+        let stream = at("the helper's socket", UnixStream::connect(SOCKET))?;
         let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            // It removes the socket as soon as somebody has connected.
-            if let Ok(stream) = UnixStream::connect(&socket) {
-                return Ok(Helper {
-                    stream,
-                    child,
-                    log,
-                    store: self.another(),
-                    mark,
-                });
+        // systemd makes its log before it runs it.
+        let name = loop {
+            if let Some(name) = logs()?.difference(&known).next() {
+                break name.clone();
             }
-            let ended = at("the helper", child.try_wait())?;
-            if ended.is_some() || Instant::now() > deadline {
-                let said = fs::read_to_string(&log).unwrap_or_default();
-                return Err(format!("the helper does not answer: {said}"));
-            }
-            sleep(Duration::from_millis(10));
-        }
+            want(Instant::now() < deadline, "no helper was started")?;
+            sleep(Duration::from_millis(5));
+        };
+        Ok(Helper {
+            stream,
+            name,
+            count: self.count,
+            store: self.another(),
+            mark,
+        })
     }
 
     /// An order for `folder` from a policy that allows reading it, or for what
@@ -459,9 +480,7 @@ impl Machine {
     /// Everything of zcage that is still on the machine.
     pub fn left(&self) -> Outcome<Vec<String>> {
         let mut left = Vec::new();
-        if Path::new(GROUPS).exists() {
-            left.push(format!("the control group {GROUPS}"));
-        }
+        left.extend(units().iter().map(|u| format!("a unit: {}", u.display())));
         let mounts = at("the mounts", fs::read_to_string("/proc/self/mountinfo"))?;
         for line in mounts.lines().filter(|l| l.contains("/run/zcage/")) {
             left.push(format!("a mount: {line}"));
@@ -570,8 +589,9 @@ pub fn made(facts: &fs::Metadata) -> Outcome<u64> {
 /// A helper that has one connection.
 pub struct Helper {
     pub stream: UnixStream,
-    child: Child,
-    log: PathBuf,
+    /// What systemd put into the name of its unit.
+    pub name: String,
+    count: u32,
     store: Machine,
     /// Where the store ended before this helper.
     mark: Mark,
@@ -603,16 +623,63 @@ impl Helper {
         Ok(File::from(handles.remove(0)))
     }
 
-    /// Waits for the helper to end: what it said, its status and its records.
-    pub fn finish(mut self) -> Outcome<(String, Option<i32>, Vec<Value>)> {
+    /// Waits until systemd has ended the helper's unit: what the helper said, its status
+    /// and its records.
+    pub fn finish(self) -> Outcome<(String, Option<i32>, Vec<Value>)> {
+        let since = Instant::now();
         drop(self.stream);
-        let status = finish(&mut self.child)?;
-        let log = at("the helper's log", fs::read_to_string(&self.log))?;
+        let group = Path::new(GROUPS).join(format!("{INSTANCE}{}.service", self.name));
+        let ended = Path::new(MEETING).join("ended").join(&self.name);
+        let how = loop {
+            let how = fs::read_to_string(&ended).unwrap_or_default();
+            if how.ends_with('\n') && !group.exists() {
+                break Some(how);
+            }
+            if since.elapsed() > PATIENCE {
+                break None;
+            }
+            sleep(Duration::from_millis(5));
+        };
+        let took = since.elapsed();
+        // Kept in any case, and most of all if it did not end.
+        let log = Path::new(MEETING).join("log").join(&self.name);
+        let log = at("the helper's log", fs::read_to_string(log))?;
+        let kept = format!("helper-{}.txt", self.count);
+        at("the evidence", fs::write(self.store.out.join(kept), &log))?;
+        let how = how.ok_or("the helper's unit did not end")?;
+        let line = format!("{} {} gone after {took:?}\n", self.count, how.trim_end());
+        let ends = self.store.out.join("unit-ends.txt");
+        let ends = OpenOptions::new().create(true).append(true).open(ends);
+        let written = ends.and_then(|mut ends| ends.write_all(line.as_bytes()));
+        at("the evidence", written)?;
+        let status = how.trim_end().strip_prefix("exited ");
+        let status = status.and_then(|status| status.parse().ok());
         // The helper's own, which root's socket makes a supervisor's.
         let mut records = self.store.since(&self.mark)?;
         records.retain(|r| r["producer"]["role"] == "supervisor");
         Ok((log, status, records))
     }
+}
+
+/// The names of this program's helpers so far, as systemd gives them: a number, and then
+/// the process and the user that connected.
+fn logs() -> Outcome<BTreeSet<String>> {
+    let user = rustix::process::getuid().as_raw();
+    let ours = format!("-{}-{user}", std::process::id());
+    let folder = Path::new(MEETING).join("log");
+    let names = at("the helpers' logs", fs::read_dir(folder))?.flatten();
+    let names = names.filter_map(|entry| entry.file_name().into_string().ok());
+    Ok(names.filter(|name| name.ends_with(&ours)).collect())
+}
+
+/// The groups of all launches that systemd has not removed.
+fn units() -> Vec<PathBuf> {
+    let all = fs::read_dir(GROUPS).into_iter().flatten().flatten();
+    let is_one = |path: &PathBuf| {
+        let name = path.file_name().and_then(OsStr::to_str);
+        name.is_some_and(|name| name.starts_with(INSTANCE))
+    };
+    all.map(|entry| entry.path()).filter(is_one).collect()
 }
 
 pub struct Tracing {
@@ -635,21 +702,18 @@ fn finish(child: &mut Child) -> Outcome<Option<i32>> {
     }
 }
 
-/// The control group `part` of the one task that runs.
+/// The control group `part` of the one launch that runs.
 pub fn group(part: &str) -> Outcome<PathBuf> {
-    let tasks: Vec<PathBuf> = at("the control groups", fs::read_dir(GROUPS))?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect();
-    let [only] = &tasks[..] else {
-        return Err(format!("{} tasks", tasks.len()));
+    let units = units();
+    let [only] = &units[..] else {
+        return Err(format!("{} launches", units.len()));
     };
     Ok(only.join(part))
 }
 
-/// What the host shows about the group `part` and the copies.
-pub fn host(part: &str) -> Outcome<Host> {
+/// What the host shows about the group `part`, and the helper's own mounts about the
+/// copies. Nobody else sees those, so `root` reads them.
+pub fn host(root: &Machine, part: &str) -> Outcome<Host> {
     let group = group(part)?;
     let mut host = Host::default();
     for file in ["cpu.max", "memory.max", "memory.swap.max", "pids.max"] {
@@ -665,10 +729,14 @@ pub fn host(part: &str) -> Outcome<Host> {
         let status = fs::read_to_string(format!("/proc/{process}/status"));
         host.processes.push(at("a process", status)?);
     }
-    let mounts = at("the mounts", fs::read_to_string("/proc/self/mountinfo"))?;
+    let list = self::group("helper")?.join("cgroup.procs");
+    let helper = at("the helper", fs::read_to_string(list))?;
+    let helper = helper.lines().next().ok_or("no helper")?;
+    let mounts = root.root(["cat", &format!("/proc/{helper}/mountinfo")])?;
+    let copies = format!(" {WORK}/task/copies ");
     let ours: Vec<&str> = mounts
         .lines()
-        .filter(|l| l.contains("/run/zcage/tasks/") && l.contains(" - tmpfs "))
+        .filter(|l| l.contains(&copies) && l.contains(" - tmpfs "))
         .collect();
     let [mount] = ours[..] else {
         return Err(format!("{} mounts", ours.len()));

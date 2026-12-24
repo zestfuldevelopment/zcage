@@ -68,7 +68,7 @@ fn asked(writer: u32, room: Room) -> String {
 /// Offers `noswap` to a filesystem that is never made or mounted. The kernel
 /// refuses it if it is too old, and anywhere but on the host itself. `mount` gives
 /// one error for every bad option, so this is what tells the reason.
-fn can_do_without_swap() -> Result<(), Reason> {
+pub fn can_do_without_swap() -> Result<(), Reason> {
     let fs = fsopen("tmpfs", FsOpenFlags::FSOPEN_CLOEXEC).map_err(failed)?;
     fsconfig_set_flag(fs.as_fd(), "noswap").map_err(|_| Reason::Noswap)
 }
