@@ -10,9 +10,11 @@
 
 mod common;
 
+use common::filter::{Answer, answer};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
+use zcage_helper::calls::filter;
 use zcage_helper::runsc::{Runsc, Streams};
 use zcage_helper::spec::{Ids, Place, config, expected_limits};
 
@@ -189,7 +191,10 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
         ("/linux/resources", &["cpu", "devices", "memory", "pids"]),
         ("/linux/resources/memory", &["limit", "swap"]),
         ("/linux/resources/pids", &["limit"]),
-        ("/linux/seccomp", &["defaultAction", "syscalls"]),
+        (
+            "/linux/seccomp",
+            &["defaultAction", "defaultErrnoRet", "syscalls"],
+        ),
         (
             "/process/capabilities",
             &[
@@ -209,7 +214,10 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
         ("/mounts", &["destination", "type", "source", "options"][..]),
         ("/process/rlimits", &["type", "soft", "hard"]),
         ("/linux/namespaces", &["type", "path"]),
-        ("/linux/seccomp/syscalls", &["names", "action", "errnoRet"]),
+        (
+            "/linux/seccomp/syscalls",
+            &["names", "action", "errnoRet", "args"],
+        ),
     ];
     for (at, names) in entries {
         let count = c.pointer(at).and_then(Value::as_array).map_or(0, Vec::len);
@@ -295,17 +303,21 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
     need(r["memory"]["limit"] == 536_870_912, "GV5");
     need(r["memory"]["swap"] == 536_870_912, "GV16");
     need(r["pids"]["limit"] == 1024, "GV5");
-    let refused = &l["seccomp"]["syscalls"][0];
-    let named = refused["names"].as_array().is_some_and(|n| {
-        ["mount", "ptrace", "bpf", "mknodat"]
-            .iter()
-            .all(|w| n.contains(&json!(w)))
-    });
-    let rules = l["seccomp"]["syscalls"].as_array().map_or(0, Vec::len);
+    // An allowlist: what it does not name is refused. `calls.rs` tests the list.
+    let asked = |call, first| answer(&l["seccomp"], call, [first, 0, 0, 0, 0, 0]);
+    let refused = ["mount", "ptrace", "bpf", "mknodat"]
+        .iter()
+        .all(|call| asked(call, 0) == Answer::Error(1));
     need(
-        named && refused["action"] == "SCMP_ACT_ERRNO" && rules == 1,
+        l["seccomp"]["defaultAction"] == "SCMP_ACT_ERRNO"
+            && asked("a_later_call", 0) == Answer::Error(38)
+            && asked("read", 0) == Answer::Allowed
+            && asked("clone", 0x1000_0000) == Answer::Error(1)
+            && refused,
         "GV10",
     );
+    // Exactly the list of this launch's profile, and nothing beside it.
+    need(l["seccomp"] == filter("explorer"), "GV10");
 
     let spaces: Vec<&Value> = l["namespaces"].as_array().into_iter().flatten().collect();
     let has_space = |kind: &str| spaces.iter().any(|n| n["type"] == kind);
@@ -550,10 +562,17 @@ fn nothing_else_is_there() {
         spaces.push(json!({ "type": "time" }));
     });
     // An earlier or later rule could allow a call again.
+    for first in [true, false] {
+        takes("GV10", |t| {
+            let rules = &mut t.config["linux"]["seccomp"]["syscalls"];
+            let rules = rules.as_array_mut().unwrap();
+            let at = if first { 0 } else { rules.len() };
+            let allow = json!({ "names": ["bpf"], "action": "SCMP_ACT_ALLOW" });
+            rules.insert(at, allow);
+        });
+    }
     takes("GV10", |t| {
-        let rules = &mut t.config["linux"]["seccomp"]["syscalls"];
-        let allow = json!({ "names": ["bpf"], "action": "SCMP_ACT_ALLOW" });
-        rules.as_array_mut().unwrap().push(allow);
+        t.config["linux"]["seccomp"]["defaultAction"] = json!("SCMP_ACT_ALLOW");
     });
     // A member that nobody asked for, wherever there are names.
     for at in [
@@ -565,18 +584,22 @@ fn nothing_else_is_there() {
         "/linux/resources",
         "/linux/resources/memory",
         "/linux/resources/pids",
-        "/linux/seccomp",
         "/mounts/0",
         "/mounts/1",
         "/mounts/2",
         "/process/rlimits/0",
         "/linux/namespaces/0",
-        "/linux/seccomp/syscalls/0",
     ] {
         takes("other", |t| {
             let members = t.config.pointer_mut(at).unwrap().as_object_mut().unwrap();
             members.insert("devices2".to_owned(), json!([]));
         });
+    }
+    // The filter is compared as a whole too, so there it is both.
+    for at in ["/linux/seccomp", "/linux/seccomp/syscalls/0"] {
+        let mut t = told();
+        t.config.pointer_mut(at).unwrap()["devices2"] = json!([]);
+        assert_eq!(wrong(&t), BTreeSet::from(["GV10", "other"]));
     }
     for (at, member) in [
         ("/linux", "sysctl"),

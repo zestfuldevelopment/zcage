@@ -55,7 +55,7 @@ The older forms that no tool used stay on the list for programs with another C l
 
 | Call | Allowed | Otherwise |
 | --- | --- | --- |
-| `clone` | No flag that makes a namespace (`0x7e020000`) | `EPERM` |
+| `clone` | No flag that makes a namespace (`0x7e020080`) | `EPERM` |
 | `socket` | `AF_UNIX` | `EAFNOSUPPORT` |
 | `ioctl` | `TCGETS`, `TCGETS2`, `TIOCGWINSZ`, `TIOCGPGRP`, `FIONREAD`, `FIONBIO`, `FIOCLEX`, `FIONCLEX` | `ENOTTY` |
 | `prctl` | Name, parent-death signal, and reading the state: `PR_SET_NAME`, `PR_GET_NAME`, `PR_SET_PDEATHSIG`, `PR_GET_PDEATHSIG`, `PR_GET_DUMPABLE`, `PR_GET_SECCOMP`, `PR_CAPBSET_READ`, `PR_GET_NO_NEW_PRIVS`. Also `PR_SET_NO_NEW_PRIVS`, which is on already | `EINVAL` |
@@ -81,7 +81,7 @@ Docker's list allows most of these.
 | `seccomp`, `landlock_*` | A task's own filters. They could only take rights away, but they are code in gVisor that nobody here needs |
 | System V and POSIX shared memory, messages and semaphores, `io_setup` and its family | Old ways to share. No tool here used them |
 | `inotify_*` | The inputs do not change. `tail -f` said so and looked again and again instead |
-| `setuid`, `setgid`, `setgroups` and their family, `capset` | The user is fixed and has no rights to give up |
+| `setuid`, `setgid`, `setgroups` and their family, `capset` | The user is fixed and has no rights to give up. `setfsuid` and `setfsgid` are allowed all the same, because tools here call them. Without rights they can change nothing |
 | `mlock*`, `sched_set*`, `ioprio_*`, `signalfd*`, `timerfd_*`, `splice`, `tee`, `sync`, `syncfs`, `sync_file_range`, `personality` | No tool here needed them. `taskset` fails |
 
 ## The network is shown without the filter
@@ -94,21 +94,35 @@ The filter refuses IPv4 and IPv6 before gVisor looks at them. So a refused conne
 
 The case `run.no-network` then expects `EAFNOSUPPORT` for IPv4 and IPv6, and says that the filter refuses them.
 
+**This is not enough for SEC-NET-001,** and the row stays Pending. It asks for receivers for IPv4, IPv6 and DNS on the machine that see nothing arrive. The run above tried one IPv4 address and had no receiver. The later network part of P11 still has to run them twice:
+
+1. With the real `explorer` sandbox.
+2. With a filter that allows IPv4 and IPv6, in the tests only. So `--network=none` and the network namespace are tested by themselves too.
+
 ## What a refused call gets
 
 - **By default `ENOSYS`,** "this system does not have it". Many programs try a new call first and use the older one only after exactly this error. With `EPERM` they would give up. Podman's list does the same.
-- **`EPERM` for calls that are refused on purpose** and that programs know as forbidden: namespaces and mounts, looking into other processes, kernel modules and settings, keys, users and rights, the clock, restart. They are a second list, by name. If a name is missing there, the call still fails, with `ENOSYS`.
+- **`EPERM` for calls that are refused on purpose** and that programs know as forbidden: namespaces and mounts, looking into other processes, kernel modules and settings, keys, users and rights, the clock, restart. They are a second list, by name, [below](#refused-with-eperm). If a name is missing there, the call still fails, with `ENOSYS`.
 - **The process is not ended.** A harmless attempt would end a good task, and the error already keeps the call out.
 
 zcage does not record a refused call, so an owner does not learn of an attempt.
+
+### Refused with `EPERM`
+
+| On both CPUs | Only on x86-64 |
+| --- | --- |
+| `unshare`, `setns`, `mount`, `umount2`, `move_mount`, `open_tree`, `fsopen`, `fsconfig`, `fsmount`, `fspick`, `mount_setattr`, `pivot_root`, `chroot`, `mknodat`, `ptrace`, `process_vm_readv`, `process_vm_writev`, `process_madvise`, `kcmp`, `pidfd_getfd`, `bpf`, `perf_event_open`, `userfaultfd`, `open_by_handle_at`, `add_key`, `request_key`, `keyctl`, `capset`, `setuid`, `setgid`, `setreuid`, `setregid`, `setresuid`, `setresgid`, `setgroups`, `sethostname`, `setdomainname`, `settimeofday`, `clock_settime`, `clock_adjtime`, `adjtimex`, `syslog`, `acct`, `quotactl`, `swapon`, `swapoff`, `reboot`, `kexec_load`, `kexec_file_load`, `init_module`, `finit_module`, `delete_module`, `vhangup` | `mknod`, `iopl`, `ioperm` |
+
+`mknod` and `mknodat` make pipes and devices with a name. `io_uring_*` is not here on purpose: with `ENOSYS`, programs go on without it.
 
 ## Names that a CPU or `runsc` does not know
 
 `runsc` skips such a name and only writes a warning. **An allowlist does not get looser by that:** the call is refused. But a program could break and nobody would know why. So:
 
 1. The list says for each name which CPUs have it, and the helper sends only the names of its own CPU.
-2. A file with gVisor's names and numbers for the pinned version lies in the tests. A test fails if a name on the list is not in it for that CPU, or does not work there.
-3. A new `runsc` needs a new file, and its difference shows in the review.
+2. A file with gVisor's names and numbers for the pinned version lies in the tests. A test fails if an allowed name is not in it for that CPU, or if gVisor has no support for it there. The names that are refused with `EPERM` have to be in it too. The file names its version, and a test compares that with the pinned `runsc`.
+3. In the sandbox tests, `runsc`'s log may have no line about a name that it ignored.
+4. A new `runsc` needs a new file, and its difference shows in the review.
 
 A call that a later Linux or gVisor adds is not on the list, so it gets `ENOSYS`.
 
@@ -120,7 +134,9 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 
 ## Tests
 
-**Without root:** the finished specification is compared with the list, both ways. Each rule taken out, a default of "allow", a missing list and a swapped order of the rules for one call fail a test.
+**The list is in one place:** [`calls.rs`](../../crates/zcage-helper/src/calls.rs).
+
+**Without root:** for each call that gVisor knows, a test asks the finished specification what the task would get, in the way that `runsc` reads it, and compares that with the list. Each rule and each name taken out, a default of "allow", a missing list and a swapped order of the rules for one call fail it. The tables of this page and the measured calls are compared with the list too.
 
 **In the sandbox, on both CPUs, in the first process and in its child:**
 
