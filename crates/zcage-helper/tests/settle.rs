@@ -4,6 +4,7 @@
 #![cfg(target_os = "linux")]
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
@@ -171,7 +172,8 @@ struct World {
     collector: Cell<Collector>,
     /// What the collector was asked to wait for at most, each time.
     asked: RefCell<Vec<Duration>>,
-    records: RefCell<Vec<Said>>,
+    /// What the collector has of each launch.
+    records: RefCell<BTreeMap<u128, Vec<Said>>>,
 }
 
 impl World {
@@ -193,7 +195,7 @@ impl World {
             slots_fail: Cell::new(false),
             collector: Cell::new(Collector::Keeps),
             asked: RefCell::new(Vec::new()),
-            records: RefCell::new(Vec::new()),
+            records: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -230,7 +232,7 @@ impl World {
                     Entry::Message(m) if m.sequence == *n => Some(m),
                     _ => None,
                 });
-                self.keep(&sent.unwrap().bytes);
+                self.keep(request_id, &sent.unwrap().bytes);
             }
             if *entry == Entry::Settled {
                 self.slots.borrow_mut().retain(|s| s.1 != name(request_id));
@@ -239,9 +241,10 @@ impl World {
     }
 
     /// The same record again is no second one.
-    fn keep(&self, bytes: &[u8]) {
+    fn keep(&self, request_id: u128, bytes: &[u8]) {
         let said = audit::read(&mut &bytes[..]).unwrap();
-        let mut records = self.records.borrow_mut();
+        let mut all = self.records.borrow_mut();
+        let records = all.entry(request_id).or_default();
         match records.iter().find(|r| r.event_id == said.event_id) {
             Some(before) => assert_eq!(*before, said),
             None => records.push(said),
@@ -302,10 +305,15 @@ impl World {
         self.stops.asked(name(request_id)).unwrap()
     }
 
-    /// All outcomes that the collector has, the last word at the end. It also checks what
+    fn records_of(&self, request_id: u128) -> Vec<Said> {
+        let all = self.records.borrow();
+        all.get(&request_id).cloned().unwrap_or_default()
+    }
+
+    /// All outcomes that the collector has of this launch, the last word at the end. It also checks what
     /// is true for every whole session.
-    fn outcomes(&self) -> Vec<Outcome> {
-        let records = self.records.borrow();
+    fn outcomes(&self, request_id: u128) -> Vec<Outcome> {
+        let records = self.records_of(request_id);
         let mut outcomes = Vec::new();
         for (record, sequence) in records.iter().zip(1..) {
             assert_eq!((record.sequence, record.epoch), (sequence, EPOCH));
@@ -409,6 +417,7 @@ impl Host for World {
 
     fn send<D: Disk>(&self, file: &mut LaunchFile<D>, within: Duration) -> Result<(), NotSaid> {
         self.asked.borrow_mut().push(within);
+        let id = file.state().opened.request_id;
         let not_yet = || NotSaid::NotYet(io::ErrorKind::TimedOut.into());
         while let Some(message) = file.state().to_do().send.first().map(|m| (*m).clone()) {
             self.step();
@@ -420,11 +429,11 @@ impl Host for World {
                     return Err(NotSaid::Refused);
                 }
                 Collector::LosesAnswer => {
-                    self.keep(&message.bytes);
+                    self.keep(id, &message.bytes);
                     self.collector.set(Collector::Keeps);
                     return Err(not_yet());
                 }
-                Collector::Keeps | Collector::TakesNoIntent => self.keep(&message.bytes),
+                Collector::Keeps | Collector::TakesNoIntent => self.keep(id, &message.bytes),
             }
             self.step();
             let delivered = Entry::Delivered(message.sequence);
@@ -439,12 +448,12 @@ fn is_unknown(outcome: &Outcome) -> bool {
 }
 
 /// What has to be so once nothing is left to do.
-fn check_over(w: &World, upto: usize, case: &str) {
-    assert_eq!(fs::metadata(w.path(1)).unwrap().len(), 50, "{case}");
-    assert!(w.slots.borrow().is_empty(), "{case}");
-    assert!(!w.has_mark(1), "{case}");
+fn check_over(w: &World, id: u128, upto: usize, case: &str) {
+    assert_eq!(fs::metadata(w.path(id)).unwrap().len(), 50, "{case}");
+    assert!(w.slots.borrow().iter().all(|s| s.1 != name(id)), "{case}");
+    assert!(!w.has_mark(id), "{case}");
     assert!(!w.touched_another.get(), "{case}");
-    let outcomes = w.outcomes();
+    let outcomes = w.outcomes(id);
     let (unresolved, last) = match &outcomes[..] {
         [] => (None, None),
         [last] => (None, Some(last)),
@@ -460,9 +469,9 @@ fn check_over(w: &World, upto: usize, case: &str) {
         assert_eq!(*first, wanted, "{case}");
     }
     // Refused for good, or never written: nothing ran, and there is no intent either.
-    let intent = w.records.borrow().iter().any(|r| r.event_id == INTENT);
+    let intent = w.records_of(id).iter().any(|r| r.event_id == INTENT);
     assert_eq!(last.is_some(), intent, "{case}");
-    let fate = w.fate(1);
+    let fate = w.fate(id);
     match last {
         None => assert!(upto < INTENT_KEPT && fate == Fate::NotStarted, "{case}"),
         Some(Outcome::NotStarted) => {
@@ -522,13 +531,12 @@ fn die_at_each_step(upto: usize, group: Group, collector: Collector) -> usize {
     let first = World::new(&format!("death-{upto}-{group:?}-{collector:?}"));
     first.launch(1, upto);
     let bytes = fs::read(first.path(1)).unwrap();
-    let sent = first.records.borrow().len();
+    let sent = first.records_of(1);
     for steps in 0.. {
         let case = format!("{upto} {group:?} {collector:?} {steps}");
         let w = &first;
         fs::write(w.path(1), &bytes).unwrap();
-        w.records.borrow_mut().truncate(sent);
-        let had = w.records.borrow().clone();
+        w.records.borrow_mut().insert(1, sent.clone());
         w.group.set(group);
         w.collector.set(collector);
         w.ended.set(0);
@@ -541,7 +549,7 @@ fn die_at_each_step(upto: usize, group: Group, collector: Collector) -> usize {
 
         let end = w.settle_until(1, steps);
         // What was there stays there, whatever happened.
-        assert_eq!(w.records.borrow()[..had.len()], had, "{case}");
+        assert_eq!(w.records_of(1)[..sent.len()], sent, "{case}");
         // The next ones. The collector is back at last.
         for _ in 0..2 {
             w.settle_until(1, usize::MAX);
@@ -555,7 +563,7 @@ fn die_at_each_step(upto: usize, group: Group, collector: Collector) -> usize {
             _ => Collector::Keeps,
         });
         assert_eq!(w.settle_until(1, usize::MAX), Some(End::Over), "{case}");
-        check_over(w, upto, &case);
+        check_over(w, 1, upto, &case);
         let is_ours = matches!(group, Group::Ours | Group::Stuck) && !settled;
         assert_eq!(w.ended.get() > 0, is_ours, "{case}");
         if let Some(end) = end {
@@ -575,6 +583,71 @@ fn die_at_each_step(upto: usize, group: Group, collector: Collector) -> usize {
     unreachable!()
 }
 
+/// Its time limit can end it anywhere, also between two launches. The deaths inside a
+/// write are in the test before: a file that `recover` opens writes at once.
+#[test]
+fn a_recover_that_dies_is_finished_by_the_next_one() {
+    // One for each place where the helper can have died, made once and then copied.
+    let whole = life().len();
+    let made = World::new("recover-dies");
+    for upto in 0..=whole {
+        made.launch(upto as u128 + 1, upto);
+    }
+    let files: Vec<_> = (1..=whole as u128 + 1)
+        .map(|id| (id, fs::read(made.path(id)).unwrap()))
+        .collect();
+    let slots = made.slots.take();
+    let records = made.records.take();
+    let copy = |steps: usize| {
+        let w = World::new(&format!("recover-dies-{steps}"));
+        for (id, bytes) in &files {
+            fs::write(w.path(*id), bytes).unwrap();
+            w.stops.ask(name(*id)).unwrap();
+        }
+        *w.slots.borrow_mut() = slots.clone();
+        *w.records.borrow_mut() = records.clone();
+        w
+    };
+    // `true`: it came through without dying.
+    let die_after = |steps: usize| {
+        let w = copy(steps);
+        let later = Instant::now() + Duration::from_secs(60);
+        let recover = || w.settler().recover(None, usize::MAX, later).unwrap();
+        w.steps_left.set(steps);
+        let first = catch_unwind(AssertUnwindSafe(recover));
+        w.steps_left.set(usize::MAX);
+        let second = recover();
+        assert!(second.done.iter().all(|d| d.1 == End::Over), "{steps}");
+        assert!(second.left.is_empty());
+        for upto in 0..=whole {
+            let case = format!("{steps} {upto}");
+            check_over(&w, upto as u128 + 1, upto, &case);
+        }
+        assert!(recover().done.is_empty(), "{steps}");
+        match first {
+            Ok(first) => {
+                assert_eq!(first.done.len(), whole + 1);
+                true
+            }
+            Err(died) => {
+                assert!(died.is::<Died>(), "a fault");
+                false
+            }
+        }
+    };
+    let die_after = &die_after;
+    let deaths: usize = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..16)
+            .map(|from| {
+                let each = (from..).step_by(16);
+                scope.spawn(move || each.take_while(|steps| !die_after(*steps)).count())
+            })
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    assert!(deaths > 50, "{deaths}");
+}
+
 /// A process that stays, or a group that cannot be looked at: said once, and the truth
 /// follows when it is gone.
 #[test]
@@ -592,8 +665,7 @@ fn what_cannot_be_ended_is_unresolved_once_and_settled_later() {
                 assert_eq!(*w.slots.borrow(), [(SLOT, name(1))], "{case}");
                 assert!(w.has_mark(1), "{case}");
                 let unresolved = w
-                    .records
-                    .borrow()
+                    .records_of(1)
                     .iter()
                     .filter(|r| {
                         let Event::Outcome { outcome, .. } = &r.event else {
@@ -606,7 +678,7 @@ fn what_cannot_be_ended_is_unresolved_once_and_settled_later() {
             }
             w.group.set(Group::None);
             assert_eq!(w.settle(1), End::Over, "{case}");
-            check_over(&w, upto, &case);
+            check_over(&w, 1, upto, &case);
         }
     }
 }
@@ -618,7 +690,7 @@ fn a_slot_that_cannot_be_given_back_keeps_the_launch_open() {
     w.slots_fail.set(true);
     assert_eq!(w.settle(1), End::Remains);
     // Its records are sent all the same.
-    assert!(is_unknown(&w.outcomes()[0]));
+    assert!(is_unknown(&w.outcomes(1)[0]));
     w.slots_fail.set(false);
     // Another launch has the slot by now.
     *w.slots.borrow_mut() = vec![(SLOT, name(9))];
@@ -641,7 +713,7 @@ fn an_end_is_never_before_its_start() {
         started: start,
         ended: start,
     };
-    assert_eq!(w.outcomes(), [wanted]);
+    assert_eq!(w.outcomes(1), [wanted]);
 }
 
 #[test]
