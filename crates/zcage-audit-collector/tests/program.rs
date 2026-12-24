@@ -4,7 +4,9 @@
 
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, listen, socket};
 use rustix::process::{Pid, Signal, geteuid, kill_process};
-use std::fs;
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::net::TcpListener;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
@@ -322,4 +324,149 @@ fn init_makes_a_key_only_with_a_new_store() {
     assert_eq!(after.len(), 3);
     assert!(before.iter().all(|name| after.contains(name)));
     fs::remove_dir_all(&path).unwrap();
+}
+
+impl Folder {
+    /// What `count` says of this folder, with a time that it must not take.
+    fn count(&self) -> Output {
+        let child = Command::new(PROGRAM)
+            .arg("count")
+            .args([
+                self.path.join("s"),
+                self.path.join("ev"),
+                self.path.join("keys"),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        Running(Some(child)).ended()
+    }
+
+    /// The names and bytes of the store and the evidence.
+    fn held(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut all = BTreeMap::new();
+        for folder in ["s", "ev"] {
+            for entry in fs::read_dir(self.path.join(folder)).unwrap() {
+                let path = entry.unwrap().path();
+                let bytes = match path.is_dir() {
+                    true => Vec::new(),
+                    false => fs::read(&path).unwrap(),
+                };
+                all.insert(path, bytes);
+            }
+        }
+        all
+    }
+
+    /// `count` gives these numbers, or no number and one line that has `why`, and
+    /// changes nothing either way.
+    fn counts(&self, expected: Result<(u64, u64), &str>) {
+        let before = self.held();
+        let output = self.count();
+        let out = String::from_utf8(output.stdout.clone()).unwrap();
+        let err = String::from_utf8(output.stderr.clone()).unwrap();
+        match expected {
+            Ok((records, pieces)) => {
+                assert_eq!(output.status.code(), Some(0), "{output:?}");
+                assert_eq!(out, format!("{records} {pieces}\n"), "{err}");
+                assert_eq!(err, "");
+            }
+            Err(why) => {
+                assert_eq!(output.status.code(), Some(1), "{output:?}");
+                assert_eq!(out, "");
+                assert!(err.contains(why), "{err}");
+                assert_eq!(err.lines().count(), 1, "{err}");
+            }
+        }
+        assert!(before == self.held(), "count changed what is held");
+    }
+
+    /// Runs the collector for one session, so that the store has records.
+    fn served(&self) {
+        let running = self.run(self.both(), "helper:launcher", "");
+        assert_eq!(session(&self.path.join("l"), 2 << 64), Answer::Kept);
+        assert!(running.stop().status.success());
+    }
+}
+
+/// SEC-AUD-005: what an uninstall is told that it keeps or removes.
+#[test]
+fn count_gives_the_records_and_the_pieces_and_changes_nothing() {
+    let folder = Folder::new();
+    folder.counts(Ok((0, 0)));
+    folder.served();
+    // The collector's own start and end are records too.
+    folder.counts(Ok((3, 0)));
+    let piece = |name: &str| folder.path.join("ev").join(name);
+    let (one, other) = ("0".repeat(32), "f".repeat(32));
+    fs::write(piece(&one), "made up").unwrap();
+    fs::write(piece(&other), "made up").unwrap();
+    // A write that was cut off: no record can name it.
+    fs::write(piece(&format!("{}.new", "a".repeat(32))), "half").unwrap();
+    folder.counts(Ok((3, 2)));
+    // No key is needed.
+    fs::remove_dir_all(folder.path.join("keys")).unwrap();
+    folder.counts(Ok((3, 2)));
+}
+
+/// SEC-AUD-005: a store that ended without a clean stop is read as it is.
+#[test]
+fn count_needs_no_repair_after_a_write_was_cut_off() {
+    let folder = Folder::new();
+    folder.served();
+    let segment = folder.path.join("s/segment-0000000000000001");
+    let mut file = OpenOptions::new().append(true).open(segment).unwrap();
+    // The start of a record's length, and no more.
+    file.write_all(&[0, 0, 1]).unwrap();
+    fs::write(folder.path.join("s/new-file"), "half").unwrap();
+    assert!(!folder.report().interrupted.is_empty());
+    folder.counts(Ok((3, 0)));
+}
+
+#[test]
+fn count_gives_no_number_for_what_it_cannot_read_whole() {
+    let folder = Folder::new();
+    folder.served();
+    let piece = |name: &str| folder.path.join("ev").join(name);
+    for name in ["notes", "A", &"A".repeat(32), &"0".repeat(31), ".new"] {
+        fs::write(piece(name), "x").unwrap();
+        folder.counts(Err("is not a piece of evidence"));
+        fs::remove_file(piece(name)).unwrap();
+    }
+    fs::create_dir(piece(&"0".repeat(32))).unwrap();
+    folder.counts(Err("is not a piece of evidence"));
+    fs::remove_dir(piece(&"0".repeat(32))).unwrap();
+
+    let segment = folder.path.join("s/segment-0000000000000001");
+    let whole = fs::read(&segment).unwrap();
+    let mut damaged = whole.clone();
+    damaged[20] ^= 1;
+    fs::write(&segment, damaged).unwrap();
+    folder.counts(Err("unreadable audit store"));
+    fs::write(&segment, whole).unwrap();
+    folder.counts(Ok((3, 0)));
+
+    fs::rename(folder.path.join("ev"), folder.path.join("gone")).unwrap();
+    let output = folder.count();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(output.stdout, b"");
+    fs::rename(folder.path.join("gone"), folder.path.join("ev")).unwrap();
+    fs::remove_file(folder.path.join("s/format")).unwrap();
+    folder.counts(Err("no such file"));
+}
+
+/// A count while the collector runs neither waits nor disturbs it.
+#[test]
+fn count_refuses_at_once_while_the_collector_runs() {
+    let folder = Folder::new();
+    let running = folder.run(folder.both(), "helper:launcher", "");
+    assert_eq!(session(&folder.path.join("l"), 2 << 64), Answer::Kept);
+    folder.counts(Err("the collector is running"));
+    // It goes on as before.
+    assert_eq!(session(&folder.path.join("l"), 3 << 64), Answer::Kept);
+    let output = running.stop();
+    assert!(output.status.success(), "{output:?}");
+    folder.counts(Ok((4, 0)));
 }

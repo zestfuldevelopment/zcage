@@ -4,11 +4,12 @@
 //! needs no key and reads nothing that is protected.
 
 use crate::Error;
+use crate::format::FORMAT_FILE;
 use crate::scan;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -165,6 +166,43 @@ pub fn check_evidence(store: &Path, evidence: &Path) -> Result<(crate::Report, H
     };
     let scanned = scan::scan_with(store, &mut note)?;
     Ok((crate::check::report(&scanned), compare(evidence, intents)?))
+}
+
+/// How many records a store has, and how many pieces of evidence are in its
+/// folder, while nobody writes to the store. Changes nothing and opens no key or
+/// piece. **A number is given only if both can be read:** an uninstall says with
+/// them what it keeps or removes.
+pub fn count(store: &Path, evidence: &Path) -> Result<(u64, u64), Error> {
+    scan::identity(store)?;
+    // A writer holds this file alone. Shared, and until both are counted.
+    let lock = File::open(store.join(FORMAT_FILE))?;
+    lock.try_lock_shared().map_err(|e| match e {
+        TryLockError::WouldBlock => Error::InUse,
+        TryLockError::Error(e) => e.into(),
+    })?;
+    let records = crate::check(store)?.records;
+    Ok((records, pieces(evidence)?))
+}
+
+/// The files of `folder` whose name is a piece's. Anything that is not evidence
+/// is refused, as in a store.
+fn pieces(folder: &Path) -> Result<u64, Error> {
+    let unreadable = |e| Error::Unreadable(format!("the folder of evidence {folder:?}: {e}"));
+    let is_name = |name: &str| name.len() == 32 && hex(name).is_some();
+    let mut count = 0;
+    for entry in fs::read_dir(folder).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        let name = entry.file_name();
+        let name = name.to_str().unwrap_or_default();
+        // What a write that was cut off left. No record can name it.
+        let half = name.strip_suffix(".new").is_some_and(is_name);
+        if !(is_name(name) || half) || !entry.file_type().map_err(unreadable)?.is_file() {
+            let at = entry.path();
+            return Err(Error::Unknown(format!("{at:?} is not a piece of evidence")));
+        }
+        count += u64::from(!half);
+    }
+    Ok(count)
 }
 
 #[cfg(test)]

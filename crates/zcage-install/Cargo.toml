@@ -1,0 +1,24 @@
+[package]
+name = "zcage-install"
+version = "0.0.0"
+description = "What an installation of zcage puts on a machine, as one list. It also checks and unpacks what an administrator fetched. It installs nothing yet. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+# An administrator will run this as root, so there is nothing else in it.
+[dependencies]
+zcage-artifacts = { path = "../zcage-artifacts" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The same check as before each launch.
+zcage-helper = { path = "../zcage-helper" }
+# Its reader for `tar`.
+zcage-image = { path = "../zcage-image" }
+zcage-protocol = { path = "../zcage-protocol" }
+rustix = { version = "1.1", features = ["fs"] }
+# Only here, and only this version: it was read before it was approved. `std` brings no
+# other package. What is known of it is in docs/design/zb-m1-artifacts.md.
+ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
+sha2 = "0.11"
