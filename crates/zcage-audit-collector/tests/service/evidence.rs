@@ -358,13 +358,15 @@ fn checked(collector: &Collector) -> (Held, u64) {
     }
 }
 
-/// A collector whose check of the evidence rests this long before each file.
-fn resting(folder: &Folder, between_files: Duration) -> Collector {
+/// A collector whose check of the evidence reads no file until the test lets
+/// it.
+fn held_back(folder: &Folder) -> (Collector, &'static AtomicBool) {
+    let waits = Box::leak(Box::new(AtomicBool::new(true)));
     let limits = Limits {
-        between_files,
+        check_waits: Some(waits),
         ..patient()
     };
-    try_start(folder, limits).unwrap()
+    (try_start(folder, limits).unwrap(), waits)
 }
 
 /// Records are taken while the evidence is still being read, a file that a new
@@ -378,7 +380,7 @@ fn connections_are_taken_while_the_evidence_is_checked_and_a_stop_does_not_wait(
     drop(helper);
     collector.stop();
 
-    let collector = resting(&folder, Duration::from_secs(2));
+    let (collector, waits) = held_back(&folder);
     let mut helper = started_helper(&collector);
     let (mut theirs, _) = collector.launcher(OTHER);
     assert_eq!(decide(&mut theirs, OTHER, 2, grant()), KEPT);
@@ -386,14 +388,15 @@ fn connections_are_taken_while_the_evidence_is_checked_and_a_stop_does_not_wait(
     (second.event_id, second.sequence) = (3 << 32, 3);
     assert_eq!(send(&mut helper, &second), KEPT);
     let compared = collector.running.compared.clone().unwrap();
-    assert!(compared.get().is_none(), "checked before the intent came");
+    assert!(compared.get().is_none(), "checked while it was held back");
+    waits.store(false, Ordering::SeqCst);
     let (held, _) = checked(&collector);
     assert_eq!(held.kept, 1, "{held:?}");
     assert!(held.intact() && held.unnamed.is_empty(), "{held:?}");
     drop((helper, theirs));
     collector.stop();
 
-    let collector = resting(&folder, Duration::from_secs(3600));
+    let (collector, _) = held_back(&folder);
     let compared = collector.running.compared.clone().unwrap();
     assert_eq!(collector.launcher(USER).1, KEPT);
     let asked = Instant::now();

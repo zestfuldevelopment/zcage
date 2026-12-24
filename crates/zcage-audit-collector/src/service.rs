@@ -64,9 +64,9 @@ pub struct Limits {
     /// refused as [`Why::Busy`], and nothing of it is kept. The sender waits no
     /// longer either.
     pub turn: Duration,
-    /// A rest before each file of evidence that the start's check reads. Zero
-    /// but in tests.
-    pub between_files: Duration,
+    /// The start's check of the evidence reads no file while this says true,
+    /// so that a test decides when it goes on. `None` but in tests.
+    pub check_waits: Option<&'static AtomicBool>,
 }
 
 impl Default for Limits {
@@ -80,7 +80,7 @@ impl Default for Limits {
             each_user: 8,
             refused: Duration::from_millis(100),
             turn: time::RECORD,
-            between_files: Duration::ZERO,
+            check_waits: None,
         }
     }
 }
@@ -365,9 +365,9 @@ fn compare(
     intents: Vec<(u32, String, Referred)>,
 ) -> Compared {
     let go_on = || {
-        let rest = Instant::now();
         let stopping = || shared.stopping.load(Ordering::SeqCst);
-        while rest.elapsed() < shared.limits.between_files && !stopping() {
+        let waits = shared.limits.check_waits;
+        while waits.is_some_and(|waits| waits.load(Ordering::SeqCst)) && !stopping() {
             thread::sleep(Duration::from_millis(10));
         }
         !stopping()
