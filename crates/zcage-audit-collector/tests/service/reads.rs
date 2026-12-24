@@ -264,6 +264,18 @@ fn what_another_user_says_under_a_request_id_does_not_show() {
 }
 
 #[test]
+fn the_collectors_own_sessions_are_nobodys() {
+    let folder = Folder::new();
+    try_start(&folder, roomy()).unwrap().stop();
+    let collector = try_start(&folder, roomy()).unwrap();
+    // Not even of the user that it runs as, who owns the test's folder. Nobody
+    // else has sent anything here.
+    let own = fs::metadata(&folder.0).unwrap().uid();
+    assert_eq!(collector.checked(own).sessions, 0);
+    collector.stop();
+}
+
+#[test]
 fn check_names_each_session_and_how_whole_it_is() {
     let folder = Folder::new();
     let collector = try_start(&folder, roomy()).unwrap();
@@ -320,10 +332,6 @@ fn check_names_each_session_and_how_whole_it_is() {
         ]
     );
     assert_eq!(collector.checked(OTHER).listed, []);
-    // The collector's own session is nobody's, not even of the user it runs as,
-    // who owns the test's folder.
-    let own = fs::metadata(&folder.0).unwrap().uid();
-    assert!(!collector.checked(own).listed.iter().any(|l| !l.helpers));
     // What fills the gap makes that session whole.
     gap.keep(2, decided());
     assert_eq!(collector.checked(USER).incomplete, 6);
@@ -547,6 +555,12 @@ fn a_store_that_is_not_understood_answers_no_question() {
     assert_eq!(collector.result(USER, REQUEST), Err(Why::StoreUnknown));
     let checked = collector.asker(USER).check().unwrap();
     assert_eq!(checked, Err(Why::StoreUnknown));
+    // A refused check ends its connection too.
+    let mut stream = greeted(&collector.launcher);
+    stream.write_all(&encode_check()).unwrap();
+    let refused = read_checked(&mut stream).unwrap();
+    assert_eq!(refused, Err(Why::StoreUnknown));
+    assert!(closed(&mut stream));
     collector.stop();
     assert_eq!(fs::read(&format).unwrap(), b"another format\n");
     assert_eq!(fs::read_dir(folder.store()).unwrap().count(), 1);
@@ -743,7 +757,8 @@ fn a_flood_of_questions_holds_up_no_write_and_is_slowed() {
         slowest
     });
     let took = begun.elapsed();
-    assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+    // A sync to disk can be slow, and each refused read is one.
+    assert!(slowest < limits.message, "{slowest:?}");
     collector.stop();
     // One record for each of the user's places in each pause, and one more to
     // begin.
