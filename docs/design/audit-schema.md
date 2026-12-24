@@ -66,7 +66,9 @@ Two triggers name a process that is gone. With `launcher_gone` it is zcage's own
 
 **Exit status depends on the backend.** If the host learns the exit code only from a process inside the guest, that code is a workload statement. Record `exit_status` as `not_observable` and put the code in `reported_exit_status`. The `completion-guest-reported-exit` fixture shows this. Whether a backend can observe exit status from outside belongs in the backend decision.
 
-**What a task could use, and what ended it.** `root_image` is the name and version of the image from the reviewed list, and `limits` gives each limit of the task by its name, such as `memory_bytes`. `detail` is the helper's reason in a refusal, and in an outcome why the task did not start or the name of the limit that ended it, as `limits` has it. The names are not closed lists, so a new limit or reason needs no new version. They are zcage's own, from the lists in the code. No text from the caller, the task or the machine goes there: a message holds numbers and codes, and no name. Names in `detail`, `limits` and `unmet` can be added without a new version, so a reader that doesn't know a name relies on `reason`, `cause` and `result` alone. **`detail` is for the audit and is not given to the caller.** What a caller is told about a refusal stays the request ID, one reason and the names of unmet prerequisites. **No writer knows the root image yet,** so `root_image` is `not_observed`. So is `detail` where the reason did not reach the writer.
+**What a task could use, and what ended it.** `root_image` is the name and version of the image from the reviewed list, and `limits` gives each limit of the task by its name, such as `memory_bytes`. `detail` is the helper's reason in a refusal, and in an outcome why the task did not start or the name of the limit that ended it, as `limits` has it. The names are not closed lists, so a new limit or reason needs no new version. They are zcage's own, from the lists in the code. No text from the caller, the task or the machine goes there: a message holds numbers and codes, and no name. Names in `detail`, `limits` and `unmet` can be added without a new version, so a reader that doesn't know a name relies on `reason`, `cause` and `result` alone. **`detail` is for the audit and is not given to the caller.** What a caller is told about a refusal stays the request ID, one reason and the names of unmet prerequisites. **No writer knows the root image yet,** so `root_image` is `not_observed`. So is `detail` where the reason did not reach the writer. A backend without a root image says `not_applicable`.
+
+**Which records have a `detail`.** A refusal has none where no helper was asked: `caller_not_authenticated`, `invalid_request` and `input_not_granted`. After `input_refused` or `order_refused` it is the helper's reason or `not_observed`. An outcome of `workload_exit` has none. After `setup_failed`, `resource_limit_kill` or `host_failure`, and without a cause, it is named or `not_observed`.
 
 ## Event types and mandatory fields
 
@@ -83,7 +85,7 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
 | `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
-| `evidence.expired` | standalone | Evidence, intent event, retention days | |
+| `evidence.expired` | standalone | Evidence, referring event, retention days | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
@@ -120,7 +122,7 @@ A refused launch does not always produce an `authorization.decision`. The policy
 - **Each decision can have a parent of its own**, because a root authority covers one resource. A record of a launch (the intent and what follows it) names a parent, in `who.parent`, only if every decision the launch acts on names that one. If they differ, `who.parent` and `why.delegation_chain` are both absent with `not_applicable`. **Here that does not mean that no authority was needed. It means that the decisions name different ones: see each of them**, through the intent's `authorization_event_ids`. An intent without a parent therefore names two decisions at least. Later events of the launch say what their intent says.
 - A decision does not say that it was replaced. If a grant is the last record of its request, a reader cannot tell a lost record from a launch that never went ahead, and must treat it as a gap.
 
-`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. The last three come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, or that a repository file left out an input that nothing starts without. It names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1. For the inputs of a launch, `prerequisite_unmet` has four: `input_outside_zcage` and `input_without_other_resource` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)), and `inputs_within_limit` and `rules_within_limit` ([their design](zb-m1-inputs.md#one-limit-for-the-rules)).
+`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. A later name needs no new version, and a reader that doesn't know one relies on the type of the event. zcage writes only these. The last three come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, or that a repository file left out an input that nothing starts without. It names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1. For the inputs of a launch, `prerequisite_unmet` has four: `input_outside_zcage` and `input_without_other_resource` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)), and `inputs_within_limit` and `rules_within_limit` ([their design](zb-m1-inputs.md#one-limit-for-the-rules)).
 
 Two limits apply. While the audit store is down, a refusal can be recorded only after recovery, and only if the launcher still holds it. Neither a denial nor a refusal records the command that was asked for.
 
@@ -144,7 +146,7 @@ zcage runs the files, so a rule must cover paths, contents, file types, the exec
 
 `authorization.decision` records what the policy core was given and what it returned. The [decision contract](decision-contract.md) defines those inputs and results, the [denial reasons](decision-contract.md#denial-reasons) and their order. A policy with an unknown right is rejected whole, and the record gives the reason for what the core was given. If the loader rejects the document and the host supplies no accepted policy, the reason is `policy_unavailable`, with no policy revision. If the core receives a policy that holds an unknown right, the reason is `policy_invalid`, with that policy's revision.
 
-Version `zcage.audit/v1` is fixed. A new event type may be added to it. A change to an existing type needs a new version.
+Version `zcage.audit/v1` is fixed. A new event type may be added to it. A change to an existing type needs a new version. **So version 1 forbids only what can't be true,** because a rule can't be loosened later.
 
 | Contract field | In the record |
 | --- | --- |
@@ -159,7 +161,7 @@ Version `zcage.audit/v1` is fixed. A new event type may be added to it. A change
 
 - **A grant** has at least one held right, plus `delegable`, `withheld` and an expiry. It has no reason. A narrowed request is a grant with a non-empty `withheld`.
 - **A denial** has exactly one reason and none of those four fields.
-- **Rights** in a grant must belong to vocabulary 1: `read` and `write`, on a `file_tree`. Requested names are kept exactly as received, including unknown and repeated ones. They are requester text, so they are protected and must be escaped when shown.
+- **Rights** in a grant under vocabulary 1 are `read` and `write`, on a `file_tree`. `rights_vocabulary` says which vocabulary a record used, and a later one has its own rights and kinds, without a new version of the records. Requested names are kept exactly as received, including unknown and repeated ones. They are requester text, so they are protected and must be escaped when shown.
 - **Large integers** are decimal strings, because JSON readers round them. Times stay in the milliseconds the core was given.
 - **Policy rules** come from the host, because the core does not report them. `why.policy_rules` lists every rule that matches the recipient's subject and the resource. It is empty when none does.
 
@@ -181,6 +183,8 @@ Some contradictions are visible in one record, because the contract fixes what a
 
 Only `file_tree` has rights in vocabulary 1, so any right requested on another kind is unknown. A reason hides the ones after it. A record with `grant_id_in_use`, for example, may also hold an unknown right or a past expiry.
 
+**The reasons are not a closed list.** A later name needs no new version and stands only beside `denied`: a reader that doesn't know it relies on `decision`. zcage writes only the names of the decision contract. The rows above hold for those names, and what is said of vocabulary 1 holds for records that name it.
+
 The checker enforces the last four rows and the per-kind part of `right_unknown`, because they compare fields. A schema-only validator does not.
 
 ## Reads of the store
@@ -191,7 +195,7 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 | --- | --- |
 | `requester` | The user the kernel named. Protected |
 | `operation` | `result`, `check` or `read` |
-| `target` | What was asked for: `request_id` for `result` and `read`, and nothing for `check`. It need not exist. A `read` that gave content names the evidence too, in `store` and `object` |
+| `target` | What was asked for: `request_id` for `result` and `read`, and nothing for `check`. It need not exist. A `read` that gave content names the evidence too, in `store` and `object`. One of a single piece may name it when it gave nothing. A read of several pieces makes one record for each. zcage's collector names evidence only with `given` |
 | `decision` | `allowed` or `denied` |
 | `content` | What an allowed `read` gave: `given`, `expired`, `unavailable` or `nothing_recorded`. Otherwise `not_applicable` |
 
@@ -217,7 +221,7 @@ A producer has an `id`, a new random `epoch` each time it starts, and a `sequenc
 
 Loss of the newest records leaves no gap in the sequence. It is detected in three ways:
 
-1. An epoch without `producer.epoch_closed` has an unconfirmed end.
+1. An epoch without `producer.epoch_closed` has an unconfirmed end. The close gives its reason: `shutdown`, `upgrade`, or `new_store`, where an administrator began a new store and the record is the old one's last. Nothing writes `new_store` before ZCAG-84.
 2. The next `producer.epoch_started` states the last sequence the producer had assigned, if it still knows.
 3. An intent without an outcome stays open.
 
@@ -253,7 +257,7 @@ Credentials belong in neither class.
 
 `body.command` of `launch.intent` is present with `store`, `object`, `digest`, `size_bytes` and `omissions`, or absent with `capture_policy` where capture is switched off. The digest and size are of the stored, encrypted file, so a check of them needs no key and the digest confirms no guess about the content. The collector writes the file before the record and takes no intent without it. The helper's own log, which it writes while nothing connects it to the collector, keeps no evidence and says `capture_policy`.
 
-The file's content is the document of `evidence.schema.json`: `schema_version`, `executable` and `arguments`. [The design](zb-m1-evidence.md) says how it is encrypted, bound to its record and expired. `evidence.expired` names the evidence, the intent's event and the retention time.
+The file's content is the document of `evidence.schema.json`: `schema_version`, `executable` and `arguments`, the last two in one convention. [The design](zb-m1-evidence.md) says how it is encrypted, bound to its record and expired. `evidence.expired` names the evidence, the event whose record refers to it and the retention time. For a command that record is the intent.
 
 ## Prompts and tool inputs
 
