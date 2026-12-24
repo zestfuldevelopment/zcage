@@ -757,6 +757,7 @@ fn as_ordered(order: &Launch, stdout: &str) -> Outcome<String> {
 mod tests {
     use super::*;
     use crate::machine::Machine;
+    use zcage_authorize::LaunchOrder;
 
     /// What needs neither root nor a sandbox.
     #[test]
@@ -797,7 +798,10 @@ mod tests {
             handles: 1 pipe\nhandles: 2 pipe\nnet: interfaces lo\nnet: tcp refused: no\n";
         for allowed in [&["source"][..], &["data", "notes", "source"]] {
             let store = owner.store(allowed, &["source"], ENTRIES).unwrap();
-            let (order, _) = Machine::order(&asked(&owner, &store, &["/probe"])).unwrap();
+            let asked = asked(&owner, &store, &["/probe"]);
+            // There is no collector here, so the IDs are made up.
+            let ids = |order: &LaunchOrder| Ok((1..).take(order.decisions().len()).collect());
+            let (order, _) = Machine::order_after(&asked, ids).unwrap();
             let read = whole("here", allowed);
             let read: String = read.iter().map(|l| format!("read: {l}\n")).collect();
             let stdout = read + rest;

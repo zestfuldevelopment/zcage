@@ -32,6 +32,11 @@ required-features = ["test-only"]
 name = "zcage-seal-test"
 required-features = ["test-only"]
 
+# Runs as a test user, on a GitHub-hosted machine only.
+[[bin]]
+name = "zcage-caller-test"
+required-features = ["test-only"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zcage = { path = "../zcage", optional = true }
 # To check a copy of the collector's store.

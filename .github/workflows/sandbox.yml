@@ -9,7 +9,8 @@ name: sandbox
 #
 # It also makes the system account `zcage-audit` and the group `zcage`, installs
 # the units of the audit collector and runs it under that account. The helper's own
-# units are installed as well, and systemd starts a helper for each connection.
+# units are installed as well, and systemd starts a helper for each connection. Two
+# ordinary test users try what they may do.
 #
 # A run on a pull request is a test. Only a run on main counts as evidence.
 on:
@@ -128,7 +129,8 @@ jobs:
           if grep -q INTERP headers.txt; then echo 'the probe needs libraries'; exit 1; fi
           (cd own && sha256sum zcage-copy-writer image/probe) > own.sums
           (cd "$GITHUB_WORKSPACE/target/debug" \
-              && sha256sum zcage-helper zcage-sandbox-tests zcage-seal-test zcage-audit-collector) \
+              && sha256sum zcage-helper zcage-sandbox-tests zcage-seal-test zcage-caller-test \
+                zcage-audit-collector) \
             | cat own.sums - | tee -a "$EVIDENCE/run.txt"
 
       # Real tools for the cases of the list of system calls (SEC-ISO-003). Every
@@ -158,7 +160,8 @@ jobs:
           sudo install -d -m 0755 /opt/zcage
           sudo cp -r --no-preserve=all "$WORK/gvisor" "$WORK/own" /opt/zcage/
           sudo install -m 0644 "$WORK/own.sums" /opt/zcage/own.sums
-          sudo install -m 0755 target/debug/zcage-helper target/debug/zcage-seal-test /opt/zcage/
+          sudo install -m 0755 target/debug/zcage-helper target/debug/zcage-seal-test \
+            target/debug/zcage-caller-test /opt/zcage/
           sudo chmod -R u=rwX,go=rX /opt/zcage
           sudo find /opt/zcage/gvisor /opt/zcage/own -type f -exec chmod 0755 {} +
           # The same for the image with the tools, in the tests' own folder. The
@@ -192,10 +195,18 @@ jobs:
 
       # The real units, with two additions for the tests: what the helper's guard asks
       # for, and files for its messages and its exit status. The recovery is a stand-in.
+      # Two ordinary users come with them: one is a member of the group, one is not.
       - name: Install the helper's units and start its socket
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          for user in zcage-test-in zcage-test-out; do
+            sudo useradd --no-create-home --shell /usr/sbin/nologin "$user"
+          done
+          sudo usermod -aG zcage zcage-test-in
           sudo install -d -m 0755 /run/zcage-tests /run/zcage-tests/log /run/zcage-tests/ended
+          # What is turned on before the first launch.
+          sudo cp /sys/fs/cgroup/cgroup.subtree_control /run/zcage-tests/controllers
+          sudo chmod 0644 /run/zcage-tests/controllers
           sudo install -m 0644 crates/zcage-sandbox-tests/src/in-user-namespace.sh /run/zcage-tests/
           tests=crates/zcage-sandbox-tests/units
           guard="Environment=GITHUB_ACTIONS=$GITHUB_ACTIONS RUNNER_ENVIRONMENT=$RUNNER_ENVIRONMENT"

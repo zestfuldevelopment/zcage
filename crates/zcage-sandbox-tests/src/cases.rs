@@ -85,6 +85,8 @@ pub fn run_all() -> Outcome<bool> {
     all.failures()?;
     all.traces()?;
     all.guards(plain)?;
+    all.users()?;
+    all.units();
     all.records_valid(checker);
     all.left.sort();
     all.left.dedup();

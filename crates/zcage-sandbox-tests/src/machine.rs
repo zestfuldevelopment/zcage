@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_authorize::{Others, Profile, Resource, Store, authorize, authorize_as};
+use zcage_authorize::{LaunchOrder, Others, Profile, Resource, Store, authorize, authorize_as};
 use zcage_helper::connection::SOCKET;
 use zcage_helper::own_view::WORK;
 use zcage_helper::unit_group::INSTANCE;
@@ -38,7 +38,7 @@ const HELPER: &str = zcage_helper::units::PROGRAM;
 /// the units in it.
 pub const MEETING: &str = "/run/zcage-tests";
 /// The slice of all launches. The collector is in it as well.
-const GROUPS: &str = "/sys/fs/cgroup/zcage.slice";
+pub const GROUPS: &str = "/sys/fs/cgroup/zcage.slice";
 /// The trace covers files in memory, so the originals are there as well.
 const MEMORY: &str = "/dev/shm";
 /// The collector's store, which only its own account can open.
@@ -290,12 +290,13 @@ impl Machine {
         self.start_with(&words.join(" "))?;
         // The helper has said nothing yet.
         let mark = self.mark()?;
-        let known = logs()?;
+        let ours = unit_of(std::process::id(), rustix::process::getuid().as_raw());
+        let known = unit_logs(&ours)?;
         let stream = at("the helper's socket", UnixStream::connect(SOCKET))?;
         let deadline = Instant::now() + Duration::from_secs(20);
         // systemd makes its log before it runs it.
         let name = loop {
-            if let Some(name) = logs()?.difference(&known).next() {
+            if let Some(name) = unit_logs(&ours)?.difference(&known).next() {
                 break name.clone();
             }
             want(Instant::now() < deadline, "no helper was started")?;
@@ -314,7 +315,23 @@ impl Machine {
     /// `several` says, changed by `change` afterwards. The core decided everything that
     /// `change` leaves. With it come the folder of each input and the resources that
     /// must not lie in it.
+    ///
+    /// As the launcher does it, the decision is with the collector before the helper is
+    /// asked for anything.
     pub fn order(asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
+        Machine::order_after(asked, |order| {
+            let mut ours = launchers()?;
+            let ids = ours.ordered(order)?;
+            ours.close()?;
+            Ok(ids)
+        })
+    }
+
+    /// As `order`, with another way to record it, which gives the decisions' IDs.
+    pub fn order_after(
+        asked: &Asked,
+        record: impl FnOnce(&LaunchOrder) -> Result<Vec<u128>, NotRecorded>,
+    ) -> Outcome<(Launch, Vec<(File, Others)>)> {
         let order = match asked.several {
             Some((store, wanted)) => authorize_as(store, &wanted).0,
             None => authorize(&store(asked.folder, true, asked.limits)?, &["source"]),
@@ -322,14 +339,7 @@ impl Machine {
         let order = order.map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
         let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
-        // As the launcher does: the decision is with the collector before the
-        // helper is asked for anything.
-        let mut ours = launchers().map_err(|why| format!("the launcher: {why:?}"))?;
-        let recorded = ours.ordered(&order).and_then(|ids| {
-            ours.close()?;
-            Ok(ids)
-        });
-        let ids = recorded.map_err(|why| format!("not recorded: {why:?}"))?;
+        let ids = record(&order).map_err(|why| format!("not recorded: {why:?}"))?;
         let mut asks =
             message(&order, &ids, command).map_err(|why| format!("not asked: {why:?}"))?;
         (asked.change)(&mut asks);
@@ -632,31 +642,23 @@ impl Helper {
     pub fn finish(self) -> Outcome<(String, Option<i32>, Vec<Value>)> {
         let since = Instant::now();
         drop(self.stream);
-        let group = Path::new(GROUPS).join(format!("{INSTANCE}{}.service", self.name));
-        let ended = Path::new(MEETING).join("ended").join(&self.name);
-        let how = loop {
-            let how = fs::read_to_string(&ended).unwrap_or_default();
-            if how.ends_with('\n') && !group.exists() {
-                break Some(how);
-            }
-            if since.elapsed() > PATIENCE {
-                break None;
-            }
-            sleep(Duration::from_millis(5));
-        };
+        let ended = unit_ended(&self.name);
         let took = since.elapsed();
         // Kept in any case, and most of all if it did not end.
-        let log = Path::new(MEETING).join("log").join(&self.name);
-        let log = at("the helper's log", fs::read_to_string(log))?;
-        let kept = format!("helper-{}.txt", self.count);
-        at("the evidence", fs::write(self.store.out.join(kept), &log))?;
-        let how = how.ok_or("the helper's unit did not end")?;
-        let line = format!("{} {} gone after {took:?}\n", self.count, how.trim_end());
+        let kept = self.store.out.join(format!("helper-{}.txt", self.count));
+        at("the evidence", fs::copy(log_of(&self.name), kept))?;
+        let (log, how) = ended?;
+        let line = format!(
+            "{} {} gone after {} ms\n",
+            self.count,
+            how,
+            took.as_millis()
+        );
         let ends = self.store.out.join("unit-ends.txt");
         let ends = OpenOptions::new().create(true).append(true).open(ends);
         let written = ends.and_then(|mut ends| ends.write_all(line.as_bytes()));
         at("the evidence", written)?;
-        let status = how.trim_end().strip_prefix("exited ");
+        let status = how.strip_prefix("exited ");
         let status = status.and_then(|status| status.parse().ok());
         // The helper's own, which root's socket makes a supervisor's.
         let mut records = self.store.since(&self.mark)?;
@@ -665,15 +667,43 @@ impl Helper {
     }
 }
 
-/// The names of this program's helpers so far, as systemd gives them: a number, and then
-/// the process and the user that connected.
-fn logs() -> Outcome<BTreeSet<String>> {
-    let user = rustix::process::getuid().as_raw();
-    let ours = format!("-{}-{user}", std::process::id());
-    let folder = Path::new(MEETING).join("log");
-    let names = at("the helpers' logs", fs::read_dir(folder))?.flatten();
+fn log_of(name: &str) -> PathBuf {
+    Path::new(MEETING).join("log").join(name)
+}
+
+/// How systemd ends the name of a unit for this process and user.
+fn unit_of(process: u32, user: u32) -> String {
+    format!("-{process}-{user}")
+}
+
+/// The helpers so far whose name ends with `whose`, as systemd names them: a number, and
+/// then the process and the user that connected.
+pub fn unit_logs(whose: &str) -> Outcome<BTreeSet<String>> {
+    let names = at("the helpers' logs", fs::read_dir(log_of("")))?.flatten();
     let names = names.filter_map(|entry| entry.file_name().into_string().ok());
-    Ok(names.filter(|name| name.ends_with(&ours)).collect())
+    Ok(names.filter(|name| name.ends_with(whose)).collect())
+}
+
+/// Waits until systemd has ended the helper `name` and removed its groups: what it said,
+/// and how it ended.
+pub fn unit_ended(name: &str) -> Outcome<(String, String)> {
+    let group = Path::new(GROUPS).join(format!("{INSTANCE}{name}.service"));
+    let ended = Path::new(MEETING).join("ended").join(name);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let how = fs::read_to_string(&ended).unwrap_or_default();
+        if how.ends_with('\n') && !group.exists() {
+            let log = at("the helper's log", fs::read_to_string(log_of(name)))?;
+            return Ok((log, how.trim_end().to_owned()));
+        }
+        want(Instant::now() < deadline, "the helper's unit did not end")?;
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// Where the collector listens for launchers.
+pub fn launchers_socket() -> &'static str {
+    zcage_launcher::records::SOCKET
 }
 
 /// The groups of all launches that systemd has not removed.

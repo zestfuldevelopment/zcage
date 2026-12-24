@@ -26,6 +26,8 @@ mod statuses;
 mod stores;
 #[cfg(target_os = "linux")]
 mod tools;
+#[cfg(target_os = "linux")]
+mod users;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

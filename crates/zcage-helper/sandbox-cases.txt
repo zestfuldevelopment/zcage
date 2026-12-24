@@ -135,6 +135,20 @@ trace.time-limit            the same, when the time limit ends the task
 trace.several-inputs        the same, for three inputs. The files of all of them count
 trace.tool                  the same, for Python with its libraries, from the image with the tools
 
+# Other users at the helper's socket, and at the owner's files (SEC-AUTH-002,
+# SEC-CFG-002). One of the two test users is a member of the group.
+user.sockets-shown          both sockets belong to root with mode 0660. The access list of the helper's names exactly the members, and its mask is rw
+user.member-before-new-login  a member whose session does not have the group yet connects, and the helper greets
+user.stranger-refused       the kernel refuses a user outside the group, the Sentries' user and two reserved ones at both sockets. No helper starts
+user.removed-member-refused  the access list still lets them in, and the helper ends without a word
+user.root-refused           the same for root
+user.stores-of-another      neither test user can write, replace or remove one of the owner's four files, or add one. No byte changes
+
+# The unit of each launch (SEC-ISO-005, SEC-RES-002)
+unit.own-mounts             the machine's mounts are the same before, during and after a launch, and no process has the helper's afterwards. Above the unit, only cpu, io, memory and pids are turned on besides what was on before
+unit.recovery-ran-once      a stand-in for the recovery ran when the socket was started, and at no launch
+unit.gone-in-time           after every clean end of a helper, systemd removes the unit and its groups within 10 seconds
+
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc
 
