@@ -6,6 +6,7 @@
 //! reads or writes what is inside a store. This one looks at nothing but its ID.
 
 use super::*;
+use crate::answers::{self, Made};
 use crate::record::hex;
 use crate::system::{Asked, Unsettled};
 use std::ffi::OsStr;
@@ -51,13 +52,6 @@ pub struct NewStore {
 /// What the new store needs, and whether the old one has to give its space back for it.
 struct Space {
     give_back: bool,
-}
-
-/// The new store's ID and what `next` found out.
-struct Made {
-    id: String,
-    read: bool,
-    allowances_kept: bool,
 }
 
 fn old_place(record: &Record) -> String {
@@ -469,14 +463,7 @@ impl<S: System> Installer<'_, S> {
             Ok(line) => line,
             Err(code) => return Err(format!("the collector can't tell the space: {code}")),
         };
-        let numbers: Vec<u64> = line.split(' ').map_while(|n| n.parse().ok()).collect();
-        let whole = numbers.iter().map(u64::to_string).collect::<Vec<_>>();
-        let [free, back, needed] = numbers[..] else {
-            return Err(odd_answer(&line));
-        };
-        if whole.join(" ") != line {
-            return Err(odd_answer(&line));
-        }
+        let [free, back, needed] = answers::space(&line).ok_or(odd_answer(&line))?;
         let all = free.saturating_add(back);
         match needed.checked_sub(all) {
             Some(missing) if missing > 0 => Err(format!(
@@ -527,14 +514,7 @@ impl<S: System> Installer<'_, S> {
             });
         }
         let line = one_line(&line)?;
-        let made = match line.split(' ').collect::<Vec<_>>()[..] {
-            [id, read @ ("read" | "unread"), kept @ ("kept" | "empty")] if hex(id, 32) => Made {
-                id: id.to_owned(),
-                read: read == "read",
-                allowances_kept: kept == "kept",
-            },
-            _ => return Err(odd_answer(&line)),
-        };
+        let made = answers::next(&line).ok_or(odd_answer(&line))?;
         if !made.read && !broken {
             return Err(odd_answer(&line));
         }

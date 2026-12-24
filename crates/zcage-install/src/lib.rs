@@ -7,6 +7,8 @@
 //! administrator fetched. The design is in `docs/design/zb-m1-artifacts.md`.
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+pub mod answers;
 pub mod entries;
 #[cfg(target_os = "linux")]
 pub mod record;
