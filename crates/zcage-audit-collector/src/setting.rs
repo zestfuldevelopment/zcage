@@ -90,7 +90,7 @@ mod tests {
         // There, and not to be read: no default takes its place.
         let good = r#"{"format": 1, "evidence_days": 30}"#;
         fs::write(&path, good).unwrap();
-        fs::set_permissions(&path, Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o0)).unwrap();
         assert_eq!(evidence_days(&path), None);
         fs::remove_file(&path).unwrap();
         symlink(folder.join("nowhere"), &path).unwrap();

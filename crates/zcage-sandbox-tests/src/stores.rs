@@ -47,6 +47,15 @@ const DEVICES: [&str; 9] = [
     "full", "fuse", "net/tun", "null", "pts/ptmx", "random", "tty", "urandom", "zero",
 ];
 
+/// What `zcage` is given where it asks no collector.
+fn no_collector() -> zcage::Around<'static> {
+    zcage::Around {
+        connect: &|| Err(std::io::ErrorKind::Unsupported.into()),
+        columns: 80,
+        style: zcage::Style::Plain,
+    }
+}
+
 const REPOSITORY: &str = ".zcage.json";
 const EVERY: Wanted = Wanted {
     inputs: &ALL,
@@ -378,7 +387,7 @@ impl Owner {
         let unmet = unsupported(&store);
         want(unmet == ["explorer_profile"], format!("{unmet:?}"))?;
         let words = ["settings", "--messages", "json", "--input", "source"];
-        let said = zcage::run(&words.map(OsString::from), &|| self.load());
+        let said = zcage::run(&words.map(OsString::from), &|| self.load(), &no_collector());
         let report: Value = at("the report", serde_json::from_str(&said.out))?;
         let same = report["unsupported"] == json!(unmet);
         want(said.code == 1 && same, format!("{said:?}"))?;
@@ -545,7 +554,7 @@ impl Owner {
         }
         let words = words.join(" ");
         let words: Vec<OsString> = words.split(' ').map(OsString::from).collect();
-        let said = zcage::run(&words, &|| self.load());
+        let said = zcage::run(&words, &|| self.load(), &no_collector());
         want(said.code == 0, format!("{said:?}"))?;
         let said: Value = at("the report", serde_json::from_str(&said.out))?;
         let mut reported = [0; 7];

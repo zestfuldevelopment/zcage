@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::num::NonZeroU64;
 use std::time::Duration;
-use zcage_audit_collector::records::{Own, Received, Socket, evidence, record, reference};
+use zcage_audit_collector::records::{Own, Received, Shown, Socket, evidence, record, reference};
 use zcage_protocol::message::audit::{
     Answer, Correlation, Decision, Denial, Event, Launched, Outcome, Redacted, Refusal, Refused,
     Said, Verdict, Why, encode, encode_answer, read, read_answer,
@@ -523,6 +523,25 @@ fn others() -> Vec<(&'static str, Value)> {
         (
             "collector-read-refused",
             run(0x123, 3, 42, 52).read_refused(1001, REQUEST),
+        ),
+        (
+            "collector-command-given",
+            run(0x124, 4, 43, 53).read(
+                1001,
+                REQUEST,
+                Shown::Given {
+                    store: 0x701,
+                    object: 0x702,
+                },
+            ),
+        ),
+        (
+            "collector-command-expired",
+            run(0x125, 5, 44, 54).read(1001, REQUEST, Shown::Expired),
+        ),
+        (
+            "collector-command-denied",
+            run(0x126, 6, 45, 55).read(1001, REQUEST, Shown::Denied),
         ),
         (
             "launcher-epoch-started",
