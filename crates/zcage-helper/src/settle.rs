@@ -18,7 +18,7 @@ use rustix::rand::{GetRandomFlags, getrandom};
 use std::io;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_protocol::message::audit::{Event, Outcome, Said, encode};
-use zcage_protocol::time::{DELIVERY, EMPTY, left};
+use zcage_protocol::time::{EMPTY, RECORD, left};
 
 /// How many launches of others the next launch settles before its own.
 pub const BEFORE_A_LAUNCH: usize = 4;
@@ -81,7 +81,7 @@ pub struct Settler<'a, H> {
 
 impl<H: Host> Settler<'_, H> {
     pub fn settle(&self, name: Name, log: &mut Log) -> End {
-        self.take(name, &mut DELIVERY.clone(), log)
+        self.take(name, &mut RECORD.clone(), log)
     }
 
     /// The launch of a unit, for that unit's own stop command, which knows no request ID.
@@ -126,7 +126,7 @@ impl<H: Host> Settler<'_, H> {
         let first = names.partition_point(|name| Some(*name) <= from);
         names.rotate_left(first);
         // One that does not answer would cost each launch the whole time.
-        let mut within = DELIVERY;
+        let mut within = RECORD;
         let mut names = names.into_iter();
         while all.done.len() < most && Instant::now() < until {
             let Some(name) = names.next() else { break };

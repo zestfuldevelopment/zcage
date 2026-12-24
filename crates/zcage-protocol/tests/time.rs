@@ -23,9 +23,9 @@ fn each_limit_is_longer_than_everything_inside_it() {
         ("WATCHDOG", WATCHDOG, &[REPORT, MESSAGE, ANSWER]),
         ("TO_ANSWER", TO_ANSWER, &[MESSAGE, ANSWER]),
         // `settle` ends the groups and hands over the last record.
-        ("STOP", STOP, &[EMPTY, DELIVERY, OTHER]),
+        ("STOP", STOP, &[EMPTY, RECORD, OTHER]),
         // The last launch that `recover` begins has all of that too.
-        ("RECOVERED", RECOVERED, &[RECOVER, EMPTY, DELIVERY, OTHER]),
+        ("RECOVERED", RECOVERED, &[RECOVER, EMPTY, RECORD, OTHER]),
         (
             "RUN",
             RUN,

@@ -20,7 +20,7 @@ use zcage_helper::stops::Stops;
 use zcage_protocol::message::audit::{self, Event, Launched, Outcome, Said};
 use zcage_protocol::message::own::Fate;
 use zcage_protocol::message::{Command, Ending, Label};
-use zcage_protocol::time::DELIVERY;
+use zcage_protocol::time::RECORD;
 
 const USER: u32 = 1000;
 const SLOT: u16 = 7;
@@ -280,7 +280,7 @@ impl World {
         };
         let file = LaunchFile::new(disk, *state, next);
         self.steps_left.set(steps);
-        let mut within = DELIVERY;
+        let mut within = RECORD;
         let end = catch_unwind(AssertUnwindSafe(|| {
             let mut log = Vec::new();
             self.settler().finish(file, &mut within, &mut log)
@@ -631,7 +631,7 @@ fn a_slot_that_cannot_be_given_back_keeps_the_launch_open() {
 fn an_end_is_never_before_its_start() {
     let w = World::new("clock");
     w.launch(1, INTENT_KEPT);
-    let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + DELIVERY * 100;
+    let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap() + RECORD * 100;
     match w.launches.take(name(1)) {
         Taken::Open(mut file) => file.add(&Entry::Starting(start)).unwrap(),
         other => panic!("{other:?}"),
@@ -756,7 +756,7 @@ fn a_collector_that_does_not_answer_is_asked_once_by_recover() {
     let recovered = w.settler().recover(None, usize::MAX, later()).unwrap();
     assert!(recovered.done.iter().all(|d| d.1 == End::Records));
     let asked = w.asked.take();
-    assert!(asked.len() == 1 && asked[0] <= DELIVERY && asked[0] > DELIVERY / 2);
+    assert!(asked.len() == 1 && asked[0] <= RECORD && asked[0] > RECORD / 2);
     // All else is done, for each of them.
     assert!(w.slots.borrow().is_empty());
     // Also if a process stays, which is another end.
