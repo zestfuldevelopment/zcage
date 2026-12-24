@@ -97,12 +97,18 @@ fn it_has_exactly_the_accepted_files_of_others() {
     }
     let mut found = BTreeSet::new();
     let mut from = None;
-    let mut names = Vec::new();
+    let (mut names, mut mirrored) = (Vec::new(), 0);
     for (kind, table) in tables(&file()) {
         match kind.as_str() {
             "download" => {
                 let name = table["name"].clone();
                 assert!(table["url"].ends_with(&format!("/{name}")));
+                // Only Ubuntu's packages have a second address, and it names the same file.
+                let ubuntu = table["url"].starts_with("https://snapshot.ubuntu.com/");
+                let files = "https://launchpad.net/ubuntu/+archive/primary/+files";
+                let mirrors = ubuntu.then(|| format!("{files}/{name}"));
+                assert_eq!(table.get("mirrors"), mirrors.as_ref());
+                mirrored += usize::from(ubuntu);
                 names.push(name);
                 from = Some(["targets", "url", "sha256"].map(|key| table[key].clone()));
             }
@@ -116,6 +122,7 @@ fn it_has_exactly_the_accepted_files_of_others() {
     }
     assert_eq!(found, wanted);
     assert!(found.len() > 100);
+    assert_eq!((names.len(), mirrored), (52, 50));
     assert_eq!(
         set(&names).len(),
         names.len(),
@@ -454,8 +461,8 @@ fn a_list_that_breaks_a_rule_is_found_out() {
 /// One for each download of this CPU, and only over https, also after a redirect.
 #[test]
 fn what_has_to_be_fetched_is_what_the_list_names() {
-    for cpu in CPUS {
-        let text = downloads(&LIST, cpu).unwrap();
+    for (cpu, mirrors) in CPUS.into_iter().flat_map(|cpu| [(cpu, false), (cpu, true)]) {
+        let text = downloads(&LIST, cpu, mirrors).unwrap();
         let (head, rest) = text.split_once("\n\n").unwrap();
         let options = [
             "fail",
@@ -469,10 +476,15 @@ fn what_has_to_be_fetched_is_what_the_list_names() {
             for a in LIST.accepted(name, cpu).unwrap().archives {
                 let file = a.from.rsplit('/').next().unwrap();
                 let about = format!("# {} {}, SHA-256 {}", a.name, a.version, a.sha256);
-                wanted.insert(format!(
-                    "{about}\nurl = \"{}\"\noutput = \"{file}\"",
-                    a.from
-                ));
+                let second = format!("https://launchpad.net/ubuntu/+archive/primary/+files/{file}");
+                let (also, from) = match (mirrors, *name == "image") {
+                    (false, true) => (format!("\n# Also at {second}"), a.from),
+                    (false, false) => (String::new(), a.from),
+                    (true, true) => (String::new(), &*second),
+                    (true, false) => continue,
+                };
+                let output = format!("output = \"{file}\"");
+                wanted.insert(format!("{about}{also}\nurl = \"{from}\"\n{output}"));
             }
         }
         assert_eq!(
@@ -485,5 +497,5 @@ fn what_has_to_be_fetched_is_what_the_list_names() {
         minimum: &[],
         artifacts: &[],
     };
-    assert!(downloads(&empty, Cpu::HERE).is_err() && toml(&empty).is_err());
+    assert!(downloads(&empty, Cpu::HERE, false).is_err() && toml(&empty).is_err());
 }
