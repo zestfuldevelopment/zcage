@@ -18,6 +18,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
+use zcage_protocol::text;
 use zcage_protocol::time::{ANSWER, RECOVER, WATCHDOG};
 
 /// Where the collector listens for launchers.
@@ -69,8 +70,8 @@ fn run(
         ["recover"] => return recover(),
         _ => {}
     }
-    let users = fs::read_to_string("/etc/passwd")?;
-    let groups = fs::read_to_string("/etc/group")?;
+    let users = text::read(Path::new("/etc/passwd"))?;
+    let groups = text::read(Path::new("/etc/group"))?;
     let mut reserved = caller::numbers_of(COLLECTOR, &users);
     reserved.push(caller::TASKS);
     let accounts = Accounts {
