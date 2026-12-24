@@ -4,6 +4,7 @@
 use super::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::AtomicBool;
+use zcage_protocol::message::Unread;
 use zcage_protocol::message::audit::{
     Checked, Connection, Found, LISTED_MAX, Listed, Refusal, Refused, Standing, State,
     encode_check, encode_question, read_checked,
@@ -688,12 +689,18 @@ fn a_question_that_waits_when_the_collector_stops_is_not_answered() {
     thread::sleep(Duration::from_millis(500));
     let mut answered = 0;
     let refused = loop {
-        match read_checked(&mut stream).unwrap() {
-            Ok(_) => answered += 1,
-            Err(why) => break why,
+        match read_checked(&mut stream) {
+            Ok(Ok(_)) => answered += 1,
+            Ok(Err(why)) => break Some(why),
+            Err(Unread::Closed) => break None,
+            Err(other) => panic!("{other:?}"),
         }
     };
-    assert_eq!(refused, Why::Stopping);
+    // The stop ends the reading side. Linux still hands over the questions that
+    // wait there, and each is refused; macOS drops them, so none is left to
+    // refuse.
+    let dropped = cfg!(target_os = "macos") && refused.is_none();
+    assert!(dropped || refused == Some(Why::Stopping), "{refused:?}");
     assert!(answered < ASKED, "{answered}");
     stop.join().unwrap();
     sender.join().unwrap();
