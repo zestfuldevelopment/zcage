@@ -1670,7 +1670,7 @@
           "properties": {
             "reason": {
               "$ref": "#/$defs/host_fact",
-              "properties": { "value": { "enum": ["shutdown", "upgrade"] }, "reason": { "enum": ["unknown"] } },
+              "properties": { "value": { "enum": ["shutdown", "upgrade", "new_store"] }, "reason": { "enum": ["unknown"] } },
               "x-sensitivity": "routine"
             }
           },

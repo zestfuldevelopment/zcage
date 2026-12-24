@@ -219,7 +219,7 @@ A producer has an `id`, a new random `epoch` each time it starts, and a `sequenc
 
 Loss of the newest records leaves no gap in the sequence. It is detected in three ways:
 
-1. An epoch without `producer.epoch_closed` has an unconfirmed end.
+1. An epoch without `producer.epoch_closed` has an unconfirmed end. The close gives its reason: `shutdown`, `upgrade`, or `new_store`, where an administrator began a new store and the record is the old one's last. Nothing writes `new_store` before ZCAG-84.
 2. The next `producer.epoch_started` states the last sequence the producer had assigned, if it still knows.
 3. An intent without an outcome stays open.
 
