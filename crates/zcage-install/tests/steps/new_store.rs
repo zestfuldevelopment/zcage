@@ -883,7 +883,13 @@ fn a_folder_with_the_name_of_ours_stays() {
 fn the_record_of_the_installation_is_needed_to_go_on() {
     let fetched = fetched("new-record");
     for swapped in [false, true] {
-        for what in ["missing", "only data", "a new store", "nothing in it"] {
+        for what in [
+            "missing",
+            "only data",
+            "a new store",
+            "another installation",
+            "nothing in it",
+        ] {
             let (machine, ..) = stopped("new-record", &fetched, swapped);
             let good = fs::read_to_string(machine.at(INSTALLED)).unwrap();
             match what {
@@ -892,6 +898,9 @@ fn the_record_of_the_installation_is_needed_to_go_on() {
                     let mut record = Record::parse(good.as_bytes()).unwrap();
                     record.doing = Doing::Uninstall;
                     fs::write(machine.at(INSTALLED), record.text()).unwrap();
+                }
+                "another installation" => {
+                    fs::write(machine.at(INSTALLED), another_record(&good)).unwrap();
                 }
                 "a new store" => {
                     let _ = fs::copy(machine.at(BEGUN), machine.at(INSTALLED)).unwrap();
@@ -908,9 +917,12 @@ fn the_record_of_the_installation_is_needed_to_go_on() {
                 let Err(Stop::Refused(why)) = seen else {
                     panic!("{what}: {seen:?}");
                 };
-                let then = "Put the record of the installation back, and then run new-store or";
+                let then = [
+                    "needs the one that was there. Put the record back",
+                    "Once it is back, run new-store or uninstall",
+                ];
                 assert!(
-                    why[0].starts_with(INSTALLED) && why[0].contains(then),
+                    why[0].starts_with(INSTALLED) && then.iter().all(|t| why[0].contains(t)),
                     "{why:?}"
                 );
             }
@@ -1594,9 +1606,10 @@ fn it_holds_the_lock_of_all_commands() {
 #[test]
 fn its_record_has_only_the_id_of_the_new_store() {
     let first = format!(
-        "zcage-install 1 new-store {NUMBER} {} {}",
+        "zcage-install 2 new-store {NUMBER} {} {} {}",
         "0".repeat(32),
-        "1".repeat(64)
+        "1".repeat(64),
+        "2".repeat(64)
     );
     let new = format!("new {}", "b".repeat(32));
     for good in [format!("{first}\n"), format!("{first}\n{new}\n")] {
@@ -1616,6 +1629,16 @@ fn its_record_has_only_the_id_of_the_new_store() {
         format!("{first}\nkept path /etc/zcage\n"),
         format!("{install}\n{new}\n"),
         format!("{}\n", first.replacen("new-store", "newer-store", 1)),
+        // It begins only beside the record of an installation.
+        format!("{}\n", first.replacen(&"2".repeat(64), "none", 1)),
+        format!(
+            "{}\n",
+            first.replacen(&format!(" {}", "2".repeat(64)), "", 1)
+        ),
+        format!(
+            "{}\n",
+            first.replacen("zcage-install 2", "zcage-install 1", 1)
+        ),
     ] {
         assert!(Record::parse(bad.as_bytes()).is_err(), "{bad}");
     }

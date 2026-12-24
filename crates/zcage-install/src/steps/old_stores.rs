@@ -175,9 +175,9 @@ impl<S: System> Installer<'_, S> {
             old: Some(name.to_owned()),
             ..self.new_record(Doing::RemoveStore, &installed)?
         };
-        match self.begin(&record) {
+        match self.begin(&record, None) {
             Ok(()) => self.take_store(&record, &old),
-            Err(why) => Err(self.store_stays(&old, why)),
+            Err(why) => Err(self.store_stays(&record, &old, why)),
         }
     }
 
@@ -190,14 +190,14 @@ impl<S: System> Installer<'_, S> {
             if let Err(why) = moved {
                 // With a half-made name there too, only the record says whose that is.
                 return Err(match (self.facts(old), self.facts(&half_of(record))) {
-                    (Ok(Some(_)), Ok(None)) => self.store_stays(old, why),
+                    (Ok(Some(_)), Ok(None)) => self.store_stays(record, old, why),
                     _ => self.half_gone(old, &why),
                 });
             }
         }
         let done = self.no_removed_store(record).and_then(|()| {
             self.system.before();
-            self.take_record(BEGUN)
+            self.take_begun(record)
         });
         self.system.before();
         match done {
@@ -230,9 +230,9 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// Nothing of the store was touched, so the command is taken back.
-    fn store_stays(&self, old: &str, why: String) -> Stop {
+    fn store_stays(&self, record: &Record, old: &str, why: String) -> Stop {
         let mut left = Left::default();
-        let back = self.take_record(BEGUN);
+        let back = self.take_begun(record);
         let back = back.and_then(|()| self.take_next(&mut left));
         match (back, left.other.first()) {
             (Ok(()), None) => Stop::Failed(format!("{why}. {old} is still there"), Left::default()),

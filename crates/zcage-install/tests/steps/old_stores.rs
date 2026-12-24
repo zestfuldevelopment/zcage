@@ -784,9 +784,10 @@ fn a_store_that_is_there_again_stays() {
 #[test]
 fn the_record_of_a_removal_has_only_the_name() {
     let first = format!(
-        "zcage-install 1 remove-store {NUMBER} {} {}",
+        "zcage-install 2 remove-store {NUMBER} {} {} {}",
         "0".repeat(32),
-        "1".repeat(64)
+        "1".repeat(64),
+        "2".repeat(64)
     );
     let old = format!("old {}", earlier());
     let good = format!("{first}\n{old}\n");
@@ -806,6 +807,7 @@ fn the_record_of_a_removal_has_only_the_name() {
             first.replacen("remove-store", "new-store", 1)
         ),
         format!("{}\n{old}\n", first.replacen("remove-store", "remove", 1)),
+        format!("{}\n{old}\n", first.replacen(&"2".repeat(64), "none", 1)),
     ] {
         assert!(Record::parse(bad.as_bytes()).is_err(), "{bad}");
     }
