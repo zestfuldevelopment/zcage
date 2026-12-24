@@ -54,9 +54,13 @@ So the two fit together in either order. Whoever comes second changes these five
 
 **One stream for all inputs,** one folder after the other. The format of the stream doesn't change. The launcher sends them in the order of the message.
 
-**New: the writer knows the names.** Today it takes whatever folder comes first. It gets the names as arguments and refuses anything at the top that is not the next name, is no folder or is missing at the end. So `/in` always holds exactly the inputs that the records name. What is in each folder is still only the launcher's word.
+**New: the writer knows the names.** Today it takes whatever folder comes first. It gets the list of names and refuses anything at the top that is not the next name, is no folder or is missing at the end. So `/in` always holds exactly the inputs that the records name. What is in each folder is still only the launcher's word.
 
-**If one input fails, nothing starts.** That also counts for an optional one: it was granted, so the task would find less than the records say. The launcher stops at once and names the input and the entry. Today its error has only the path below the input, so it gets the input's name as well. The helper refuses with `input_refused` and removes all copies. `launch.refused` names the decision about that input.
+**The names come through the pipe that the writer has already,** before the stream: their number (1), then each as its length (2) and its bytes. The helper writes them once the writer is in its group, and only then gives the sending end to the launcher. So they always come first, and the launcher can't change them. They take at most 2,081 bytes, which fit into an empty pipe, so root waits for nobody here. As arguments, every user of the machine could read them while the writer runs. The owner's own `zcage` command still shows the names it is given.
+
+**If one input fails, nothing starts.** If several would, the first in the order asked for is named, because the launcher stops there. That also counts for an optional one: it was granted, so the task would find less than the records say. The launcher stops at once and names the input and the entry. Today its error has only the path below the input, so it gets the input's name as well. The helper refuses with `input_refused` and removes all copies. `launch.refused` names the decision about that input.
+
+**The message to the owner says what they can do:** fix that entry, or start again without the input if it is optional. For an optional one it also says why nothing started: "optional" is about what the policy allows, and this input was allowed.
 
 An input that **the policy** denies is something else, and stays as it is: a required one refuses the launch, and an optional one is left out before anything is copied.
 
@@ -85,7 +89,7 @@ If the launcher meets another resource only while it copies, it stops with `inpu
 
 A policy may have 1,024 rules, but a message names at most 64 for one decision, and a record of the launch at most 64 for all of it. Today `zcage settings --input` knows nothing of that, so it could promise a launch that then fails.
 
-**The limit moves to `zcage-authorize`,** which both use: the rules that match the inputs asked for may be 64 together. More refuse the launch before the core is asked, because such a decision couldn't be recorded. `launch.refused` says `prerequisite_unmet` with `rules_within_limit`, and the report names the number. More than 16 inputs are refused at the same place, with `inputs_within_limit`. This settles the note for P8.
+**The limit moves to `zcage-authorize`,** which both use: the rules that match the inputs asked for may be 64 together. More refuse the launch before the core is asked, because such a decision couldn't be recorded. `launch.refused` says `prerequisite_unmet` with `rules_within_limit`, and the report names the number. More than 16 inputs are refused at the same place, with `inputs_within_limit`. Both names are in the [audit schema](audit-schema.md#launch-requests). This settles the note for P8.
 
 ## The audit records
 
@@ -104,6 +108,9 @@ A policy may have 1,024 rules, but a message names at most 64 for one decision, 
 - The writer: a name too much, one missing, another order, a file at the top.
 - Limits on bytes and entries that only two inputs together exceed.
 - One of three inputs fails at each place in the order: nothing starts, and the refusal names it.
+- The names before the stream: none, 17, one cut short, one that is no name.
+- An optional input that fails gets the message with both ways out, and a required one only the first.
+- The order doesn't matter for the answer: the same inputs in every order get the same decisions, and the same refusal when one thing is wrong.
 - 64 and 65 rules, for one input and spread over two: report and launch say the same.
 - The records of a launch with three inputs pass the collector and the audit check.
 
