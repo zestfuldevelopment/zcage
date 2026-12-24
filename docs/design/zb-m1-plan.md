@@ -74,13 +74,15 @@ Root never creates, opens or lists a task file, as SEC-ISO-005 and the condition
 | Mount point inside the tree | Refused, [bind mounts too](https://man7.org/linux/man-pages/man2/openat2.2.html) (`RESOLVE_NO_XDEV`) |
 | Unreadable to the caller | Refused |
 | Too large | Refused before the helper is asked, and again by the helper. The preview's cap is set by the profile and limited by the helper's configuration |
-| Changes while copied | The launcher compares size, times and inode before and after each file, and refuses on a difference |
+| Changes while copied | The launcher compares size, times and inode before and after each file, and refuses on a difference. If an entry has only just changed, it first waits until the next change must get a later time |
 
 A copy is not a snapshot of one instant. A change that leaves every file's own facts alone, such as a rename between two reads, can give a mix. Records say `not_observed` for the snapshot until ZB-M2 defines a digest rule.
 
 **Hard links, for users.** One file can have several names, in different folders. If a file in the chosen folder also has a name somewhere else, zcage refuses the whole folder and names that file, because it may be one that nobody chose. The system tells only how many names a file has, not where they are, so zcage refuses harmless ones too. Some package managers, build caches and local Git clones make such files. A plain copy of the folder, made with `cp -r`, has none and is accepted.
 
 **Published limit:** this relies on the file system's own count of names. If a file system reports fewer names than there are, as some network file systems and those run by an ordinary program may, zcage can't see the name outside and copies the file.
+
+**Published limit:** a change is seen by the time that the kernel gives it. Up to Linux 6.12 that time comes from a clock with ticks of 1 to 10 milliseconds, so two changes in one tick can get the same time. zcage therefore looks again at what has only just changed, for up to three seconds in the whole copy, and then refuses with `Changed`. A file whose time lies further in the future is refused too, until it is changed again. This rests on the kernel's source: we ran it on Linux 7.0 only, which gives finer times. **It doesn't help** if the computer's clock is set back during the copy, if a network file system takes its times from another computer's clock, or if a file system rounds its times to something between a tick and a second. Then a file that somebody renames at the right moment can still count twice and hide its name outside.
 
 ### 2. The helper
 
