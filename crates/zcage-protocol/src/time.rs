@@ -52,7 +52,7 @@ pub const STOP: Duration = Duration::from_secs(60);
 /// How long a `recover` at the start of the machine goes on to the next launch.
 pub const RECOVER: Duration = Duration::from_secs(120);
 /// How long systemd lets it run. It can have begun one more right before its time.
-pub const RECOVERED: Duration = Duration::from_secs(180);
+pub const RECOVERED: Duration = Duration::from_secs(200);
 /// How long one helper may live at all. This stands behind the watchdog.
 pub const RUN: Duration = Duration::from_secs(1200);
 
@@ -65,8 +65,9 @@ pub const TO_ANSWER: Duration = Duration::from_secs(20);
 
 /// How long the launcher waits for the helper's greeting.
 pub const TO_GREETING: Duration = Duration::from_secs(15);
-/// From the order to the request for the input, or to a refusal.
-pub const TO_INPUT: Duration = Duration::from_secs(120);
+/// From the order to the request for the input, or to a refusal. The room for
+/// the launch is asked for in it, and the session's start recorded.
+pub const TO_INPUT: Duration = Duration::from_secs(150);
 /// From there until everything is ready, or to a refusal. The input is sent in it.
 pub const TO_READY: Duration = Duration::from_secs(300);
 /// From the end of the task's own time to the answer.

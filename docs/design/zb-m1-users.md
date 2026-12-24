@@ -120,7 +120,14 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 - The launcher can ask whether there is room, with a message of its own that records nothing and sets nothing aside. It asks for what `Room` needs. A yes promises nothing: `Room` decides.
 - The audit quota refuses a record of a launch with room that would take its records past 96 KiB, but never the time limit, an outcome or the end of the session.
 
-**Not built:** the helper doesn't ask for room or say `Recovered` yet, so **until it does, lost rooms add up.** Until it asks for room, the start and end of its session are also charged to nobody, and wait their turn in one line for all members. Its intent gets its room with it, if the part has 108 KiB. Nothing calls the launcher's question yet. And **the collector's program has no allowances yet** ([below](#restarts-and-the-clock)), so it grants every room and sets nothing aside.
+**Built in the helper:**
+
+- It asks for room before it makes anything, and records the start of the session on the same connection, before the copies. If the collector restarted in between, it asks again, and a no ends the launch.
+- A start that waits in a launch's file is sent with room too. **Published limit:** if no room is given then, it is sent all the same, with the end of the session, and nobody pays for the two records. The start may have arrived, and the file doesn't tell whether it did.
+- **A workload's start that is refused over the audit quota** ends the launch, and its outcome is `terminated`, `resource_limit_kill`, `audit_quota`. The helper gives the refused record up and gives what follows it the free number. Such a record was never stored, and what follows it was never sent. **Published limit:** if the refusal comes only after the launch has ended by itself, the outcome says how it ended, and the workload's start is missing.
+- After a start of the computer, `recover` says `Recovered` when it has looked at every launch and each one from before that start is over. **Published limit:** otherwise the old rooms stay taken until a later `recover` says it. A damaged file doesn't hold this up, because no end of it can be written.
+
+**Not built:** the programs that start the helper don't call `recover` yet, so **until they do, lost rooms add up.** Nothing but the sandbox tests asks the launcher's question yet. And **the collector's program has no allowances yet** ([below](#restarts-and-the-clock)), so it grants every room and sets nothing aside.
 
 ### Room that is really there
 
@@ -134,7 +141,7 @@ A number in the program is no space on a disk that somebody else fills. So the s
 - **When a segment is left, the space behind its end is given back.** Cutting it to the length that it has does that and changes no byte (tried on ext4: 64 MiB became 3). At the start, the collector does it again for older segments.
 - **Published limit:** some filesystems can't allocate in advance. zcage works there without this promise, and `check` says so.
 
-**Built:** the [store](../../crates/zcage-audit-store/README.md#space) does the segments, which the collector's program writes with already, so it takes up to 128 MiB of disk. A segment gets its name with its first record in it. It keeps the room of the launches free, once the program has allowances. If no next segment can be had, `Room`, the launcher's question and anything that begins something new are refused as not kept. The 256 KiB of the launch's file and what `check` says are not built.
+**Built:** the [store](../../crates/zcage-audit-store/README.md#space) does the segments, which the collector's program writes with already, so it takes up to 128 MiB of disk. A segment gets its name with its first record in it. It keeps the room of the launches free, once the program has allowances. If no next segment can be had, `Room`, the launcher's question and anything that begins something new are refused as not kept. What `check` says is not built. The helper takes the 256 KiB of a launch's file before the file has a name, so a disk without them starts nothing.
 
 ## 4. The allowance
 

@@ -208,7 +208,7 @@ fn an_intent_that_is_refused_for_good_is_dropped_and_frees_its_number() {
     let mut file = ground.file();
     say(&to, &mut file, 1, Event::SessionStarted).unwrap();
     let said = say(&to, &mut file, INTENT, intent());
-    assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
+    assert!(matches!(said, Err(NotSaid::Refused(_))), "{said:?}");
     assert_eq!(file.state().next_sequence(), 2);
     assert_eq!(file.state().to_do().outcome, None);
     say(&to, &mut file, 3, Event::SessionClosed).unwrap();
@@ -221,7 +221,12 @@ fn an_intent_that_is_refused_for_good_is_dropped_and_frees_its_number() {
 /// evidence its user's allowance has no room for.
 #[test]
 fn an_intent_refused_for_evidence_or_allowance_is_dropped_too() {
-    for why in [Why::EvidenceUnavailable, Why::OverLimit(70)] {
+    for why in [
+        Why::EvidenceUnavailable,
+        Why::OverLimit(70),
+        Why::StorePartFull,
+        Why::AuditQuota,
+    ] {
         let ground = Ground::new();
         let asked = AtomicUsize::new(0);
         let _messages = made_up(&ground, move |stream| {
@@ -239,7 +244,7 @@ fn an_intent_refused_for_evidence_or_allowance_is_dropped_too() {
         let mut file = ground.file();
         say(&to, &mut file, 1, Event::SessionStarted).unwrap();
         let said = say(&to, &mut file, INTENT, intent());
-        assert!(matches!(said, Err(NotSaid::Refused)), "{why:?} {said:?}");
+        assert!(matches!(said, Err(NotSaid::Refused(_))), "{why:?} {said:?}");
         assert_eq!(file.state().next_sequence(), 2, "{why:?}");
         assert_eq!(waiting(&file), 0, "{why:?}");
     }

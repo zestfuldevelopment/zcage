@@ -8,7 +8,7 @@
 
 use crate::audit::{self, Audit, LAUNCHES, fresh_id, now};
 use crate::channel::Channel;
-use crate::delivery::{Collector, NotSaid};
+use crate::delivery::{Collector, NotSaid, Room};
 use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
@@ -125,7 +125,7 @@ struct Task {
 /// A record that the launch cannot do without.
 fn unrecorded(why: NotSaid) -> Reason {
     note("the records", format!("{why:?}"));
-    Reason::AuditUnavailable
+    why.reason()
 }
 
 /// Serves one launcher and removes everything. `Err` means that something may be
@@ -171,6 +171,26 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     if !may_go_on(found.answer()) {
         return channel.reply(Reply::NotReady(found), &[]);
     }
+    // The collector's answer counts, so only root may be able to put a socket
+    // there.
+    let socket = Path::new(audit::SOCKET);
+    if let Err(reason) = audit::only_roots(socket) {
+        note("refused", "the collector's socket is not there to use");
+        return refuse(&channel, reason);
+    }
+    let collector = Collector {
+        socket,
+        within: RECORD,
+    };
+    // Before anything is made: room for the launch in what its user may have
+    // recorded (SEC-RES-004).
+    let room = match collector.room(caller) {
+        Ok(room) => room,
+        Err(why) => {
+            note("no room", format!("{why:?}"));
+            return refuse(&channel, why.reason());
+        }
+    };
     let mut task = match Task::prepare() {
         Ok(task) => task,
         Err(reason) => return refuse(&channel, reason),
@@ -179,7 +199,7 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     task.trial = trial;
 
     let mut audit = None;
-    let result = task.run(&mut channel, &launch, caller, &mut audit);
+    let result = task.run(&mut channel, &launch, (caller, collector, room), &mut audit);
     let mut left = task.clean();
     let gone = !task.sandbox.exists();
     let result = match result {
@@ -233,6 +253,7 @@ fn reply_for(outcome: Outcome, left: Left) -> Reply {
         Outcome::TimeLimit { .. } => Ending::TimeLimit,
         Outcome::Unknown { .. } => Ending::Unknown,
         Outcome::Unresolved { .. } => Ending::Unresolved,
+        Outcome::AuditQuota { .. } => Ending::AuditQuota,
     };
     Reply::Ended(ending, left)
 }
@@ -243,7 +264,8 @@ fn unresolved(outcome: Outcome) -> Outcome {
         Outcome::NotStarted(_) => return outcome,
         Outcome::Exited { started, .. }
         | Outcome::Signalled { started, .. }
-        | Outcome::Unknown { started, .. } => (started, None),
+        | Outcome::Unknown { started, .. }
+        | Outcome::AuditQuota { started, .. } => (started, None),
         Outcome::TimeLimit {
             started,
             cancellation,
@@ -360,23 +382,15 @@ impl Task {
         &mut self,
         channel: &mut Channel,
         launch: &'a Launch,
-        caller: u32,
+        (caller, collector, room): (u32, Collector<'a>, Room),
         audit: &mut Option<Audit<'a>>,
     ) -> Result<Outcome, Reason> {
-        // The collector's answer counts, so only root may be able to put a socket
-        // there. Looked at first, so that nothing is copied for a collector that
-        // is not there.
-        let socket = Path::new(audit::SOCKET);
-        audit::only_roots(socket)
-            .inspect_err(|_| note("refused", "the collector's socket is not there to use"))?;
         self.make_groups()?;
         let file = self.open_launch(launch, caller)?;
-        let collector = Collector {
-            socket,
-            within: RECORD,
-        };
         let opened = Audit::new(collector, file, launch, caller, GVISOR);
         let audit = audit.insert(opened.map_err(host("the records"))?);
+        // Before the copies, so that the room is not held over them.
+        audit.begin(room).map_err(unrecorded)?;
         self.copy(channel, launch)?;
 
         audit.intend().map_err(unrecorded)?;
@@ -661,6 +675,15 @@ impl Task {
         let spare = deadline.saturating_duration_since(Instant::now()) / 2;
         if done && let Err(why) = audit.started(started, NOTE.min(spare)) {
             note("the start is not with the collector", format!("{why:?}"));
+            // It would run without a record that it did.
+            if matches!(why, NotSaid::OverQuota) {
+                drop(question.take());
+                if let Err(e) = self.sandbox.end_all() {
+                    note("the sandbox was not ended", e);
+                }
+                let ended = started + begin.elapsed();
+                return Ok(Outcome::AuditQuota { started, ended });
+            }
         }
         sleep(self.trial.late);
         let answer = match &mut question {

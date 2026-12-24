@@ -4,13 +4,14 @@
 
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
-use std::fs;
-use std::io;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::time::Duration;
 use zcage_helper::launch_file::{
-    Content, Disk, Fault, Folder, LaunchFile, Name, NotBegun, Place, Stopped, Taken, VERSION, read,
+    Content, Disk, Fault, Folder, LaunchFile, Name, NotBegun, Place, RESERVE, Stopped, Taken,
+    VERSION, read,
 };
 use zcage_helper::launch_state::{Entry, Kind, Message, Opened, State, UnitGroup};
 use zcage_protocol::message::own::Fate;
@@ -578,4 +579,57 @@ fn nothing_is_announced_after_a_lost_write() {
     let calls = disk.log.borrow().len();
     assert!(file.add(&all[1]).is_err());
     assert_eq!(disk.log.borrow().len(), calls, "it tried");
+}
+
+/// What the disk holds for the file, whatever its length is.
+fn held(at: &std::path::Path) -> u64 {
+    fs::metadata(at.join(NAME.text())).unwrap().blocks() * 512
+}
+
+/// SEC-RES-004: a launch gets the disk that its file may need before anything
+/// runs, and keeps it until it is over, so that a disk that fills up meanwhile
+/// does not keep its end from being written.
+#[test]
+fn a_launch_keeps_the_disk_that_its_file_may_need_until_it_is_over() {
+    let (at, launches) = folder("reserve");
+    let mut file = launches.begin(opened(NAME.request_id)).unwrap();
+    assert!(held(&at) >= RESERVE);
+    file.add(&says(1, Kind::SessionStarted)).unwrap();
+    assert!(held(&at) >= RESERVE);
+    drop(file);
+
+    // The next holder writes without giving any of it back.
+    let mut file = open(launches.take(NAME));
+    file.add(&Entry::Delivered(1)).unwrap();
+    assert!(held(&at) >= RESERVE);
+    drop(file);
+
+    // Also when it first has to remove an entry that was cut off.
+    let whole = fs::metadata(at.join(NAME.text())).unwrap().len();
+    let mut torn = OpenOptions::new()
+        .append(true)
+        .open(at.join(NAME.text()))
+        .unwrap();
+    torn.write_all(&[0]).unwrap();
+    drop(torn);
+    let mut file = open(launches.take(NAME));
+    file.add(&Entry::Settled).unwrap();
+    assert!(held(&at) >= RESERVE);
+    assert!(fs::metadata(at.join(NAME.text())).unwrap().len() > whole);
+
+    file.add(&says(2, Kind::SessionClosed)).unwrap();
+    file.add(&Entry::Delivered(2)).unwrap();
+    file.cut_down().unwrap();
+    assert!(held(&at) < RESERVE / 4, "{}", held(&at));
+}
+
+/// A disk that has not so much free starts nothing. It is stood in for by asking
+/// for more than any disk has.
+#[test]
+fn a_launch_whose_disk_cannot_be_set_aside_has_no_file() {
+    let (at, launches) = folder("full");
+    let launches = launches.reserving(1 << 60);
+    let begun = launches.begin(opened(NAME.request_id));
+    assert!(matches!(begun, Err(NotBegun::Failed(_))), "{begun:?}");
+    assert!(!at.join(NAME.text()).exists());
 }

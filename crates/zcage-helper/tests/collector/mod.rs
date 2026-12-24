@@ -4,20 +4,22 @@
 
 use serde_json::Value;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::evidence::{Evidence, Files, Keys};
-use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
+use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start_limited};
+use zcage_audit_collector::usage::{Allowances, init};
 use zcage_audit_store::{Report, Store, check};
 use zcage_helper::launch_file::{Folder, LaunchFile};
 use zcage_helper::launch_state::{Opened, UnitGroup};
 use zcage_protocol::message::audit::{
-    Answer, Connection, Correlation, Decision, Event, Said, Verdict,
+    Answer, Connection, Correlation, Decision, Event, Said, Sent, Verdict, encode_answer, read_sent,
 };
 use zcage_protocol::message::{Holder, Label, Rights, read_greeting, write_greeting};
 
@@ -65,7 +67,29 @@ impl Ground {
         self.0.join("h")
     }
 
+    /// One member's part of the store, with an allowance of 100 KiB a day for
+    /// launches. `clock` is the allowances', in seconds.
+    pub fn limited(&self, clock: Arc<AtomicU64>) -> Running {
+        let folder = self.0.join("usage");
+        if !folder.exists() {
+            fs::create_dir(&folder).unwrap();
+            init(&folder).unwrap();
+        }
+        self.started(Some(Allowances {
+            folder,
+            audit_bytes: (64 << 20) + (800 << 10),
+            members: 1,
+            boot: 1,
+            clock: Box::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
+            every: Duration::from_secs(3600),
+        }))
+    }
+
     pub fn collector(&self) -> Running {
+        self.started(None)
+    }
+
+    fn started(&self, allowances: Option<Allowances>) -> Running {
         let bound = |name| {
             let path = self.0.join(name);
             let _ = fs::remove_file(&path);
@@ -88,7 +112,8 @@ impl Ground {
             &self.0.join("audit.json"),
         );
         let store = self.0.join("s");
-        start(&store, evidence, sockets, host, user_of, Limits::default()).unwrap()
+        let limits = Limits::default();
+        start_limited(&store, evidence, sockets, host, user_of, limits, allowances).unwrap()
     }
 
     /// The launcher's record of the grant that the intent names.
@@ -180,28 +205,71 @@ pub fn now() -> Duration {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap()
 }
 
-/// A collector that greets, takes one message from each connection and does with
-/// it what `answer` says. It gives what it took.
+/// A collector that answers as `answer` says, on the helper's socket. It gives
+/// every room itself, and hands on every other message.
 pub fn made_up(
     ground: &Ground,
     answer: impl Fn(&mut UnixStream) -> io::Result<()> + Send + 'static,
 ) -> Receiver<Vec<u8>> {
-    let path = ground.helper();
-    let _ = fs::remove_file(&path);
-    let listener = UnixListener::bind(path).unwrap();
+    let listener = bound(ground);
     let (taken, messages) = mpsc::channel();
     thread::spawn(move || {
         for stream in listener.incoming() {
             let mut stream = stream.unwrap();
             read_greeting(&mut stream).unwrap();
             write_greeting(&mut stream).unwrap();
-            let mut length = [0; 4];
-            stream.read_exact(&mut length).unwrap();
-            let mut body = vec![0; u32::from_be_bytes(length) as usize];
-            stream.read_exact(&mut body).unwrap();
-            let _ = taken.send([length.to_vec(), body].concat());
-            let _ = answer(&mut stream);
+            while let Some(message) = message_on(&mut stream) {
+                if matches!(read_sent(&mut &message[..]), Ok(Sent::Room { .. })) {
+                    let _ = stream.write_all(&encode_answer(Answer::Granted));
+                    continue;
+                }
+                let _ = taken.send(message);
+                if answer(&mut stream).is_err() {
+                    break;
+                }
+            }
         }
     });
     messages
+}
+
+/// As [`made_up`], but `answer` is asked for everything, the room too. It also
+/// hears the number of the connection, from 0.
+pub fn made_up_of_all(
+    ground: &Ground,
+    answer: impl Fn(usize, &Sent) -> Option<Answer> + Send + 'static,
+) -> Receiver<(usize, Vec<u8>)> {
+    let listener = bound(ground);
+    let (taken, messages) = mpsc::channel();
+    thread::spawn(move || {
+        for (number, stream) in listener.incoming().enumerate() {
+            let mut stream = stream.unwrap();
+            read_greeting(&mut stream).unwrap();
+            write_greeting(&mut stream).unwrap();
+            while let Some(message) = message_on(&mut stream) {
+                let sent = read_sent(&mut &message[..]).unwrap();
+                let _ = taken.send((number, message));
+                match answer(number, &sent) {
+                    Some(answer) => stream.write_all(&encode_answer(answer)).unwrap(),
+                    None => break,
+                }
+            }
+        }
+    });
+    messages
+}
+
+fn bound(ground: &Ground) -> UnixListener {
+    let path = ground.helper();
+    let _ = fs::remove_file(&path);
+    UnixListener::bind(path).unwrap()
+}
+
+/// The next message with its length, or `None` if there is no more.
+fn message_on(stream: &mut UnixStream) -> Option<Vec<u8>> {
+    let mut length = [0; 4];
+    stream.read_exact(&mut length).ok()?;
+    let mut body = vec![0; u32::from_be_bytes(length) as usize];
+    stream.read_exact(&mut body).ok()?;
+    Some([length.to_vec(), body].concat())
 }

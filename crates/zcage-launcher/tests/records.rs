@@ -796,6 +796,32 @@ fn whether_there_is_room_is_asked_without_a_record() {
     assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
 }
 
+/// SEC-RES-004: others in the way are not a no. The question is asked again,
+/// within the call's deadline.
+#[test]
+fn a_busy_collector_is_asked_again_about_room() {
+    let ground = Ground::new();
+    let asked = AtomicUsize::new(0);
+    let messages = made_up(&ground, move |_| {
+        Some(match asked.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => Answer::Refused(Why::Busy),
+            _ => Answer::Granted,
+        })
+    });
+    ground.records().room().unwrap();
+    assert_eq!(messages.try_iter().count(), 3);
+
+    let ground = Ground::new();
+    let _messages = made_up(&ground, |_| Some(Answer::Refused(Why::Busy)));
+    let short = Duration::from_millis(400);
+    let records = Records::new(ground.launcher(), short).unwrap();
+    let since = Instant::now();
+    let said = records.room();
+    assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
+    let took = since.elapsed();
+    assert!(took >= short && took < short * 3, "{took:?}");
+}
+
 #[test]
 fn a_call_ends_at_its_deadline() {
     let ground = Ground::new();

@@ -343,6 +343,12 @@ fn all() -> Vec<(&'static str, Said)> {
         all.push((name, said(0x104, sequence, 24, event)));
     }
     all.push(("epoch-closed", said(0x111, 15, 25, Event::SessionClosed)));
+    let over_quota = Event::Outcome {
+        launch: launch(),
+        intent: INTENT,
+        outcome: Outcome::AuditQuota { started, ended },
+    };
+    all.push(("over-quota", said(0x104, 16, 24, over_quota)));
     all
 }
 

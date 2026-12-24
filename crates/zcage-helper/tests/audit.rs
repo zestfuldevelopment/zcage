@@ -5,14 +5,15 @@
 mod collector;
 mod common;
 
-use collector::{Ground, PATIENT, USER, made_up, now};
+use collector::{Ground, PATIENT, USER, made_up, made_up_of_all, now};
 use common::{label, order};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zcage_audit_collector::evidence::{Bound, Evidence};
@@ -20,7 +21,9 @@ use zcage_helper::audit::{Audit, SOCKET, only_roots};
 use zcage_helper::delivery::{Collector, NotSaid};
 use zcage_helper::launch_file::{Folder, Look, Name};
 use zcage_helper::launch_state::State;
-use zcage_protocol::message::audit::{Answer, Outcome, Why, encode_answer};
+use zcage_protocol::message::audit::{
+    Answer, Event, Outcome, Said, Sent, Why, encode_answer, read_sent,
+};
 use zcage_protocol::message::{Launch, Reason};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
@@ -58,6 +61,19 @@ impl Launching {
         };
         let file = self.ground.file();
         Audit::new(collector, file, &self.order, USER, "release-20261222.0").unwrap()
+    }
+
+    fn collector(&self) -> Collector<'_> {
+        Collector {
+            socket: &self.socket,
+            within: PATIENT,
+        }
+    }
+
+    /// As the helper does: the room, the start of the session, the intent.
+    fn intend(&self, audit: &mut Audit<'_>) -> Result<(), NotSaid> {
+        audit.begin(self.collector().room(USER)?)?;
+        audit.intend()
     }
 
     /// What the launch's file says now.
@@ -105,7 +121,7 @@ fn a_launch_that_ran_is_kept_and_its_file_cut_down() {
     let running = launch.ground.collector();
     launch.ground.decide();
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     let started = now();
     audit.starting(started).unwrap();
     audit.started(started, PATIENT).unwrap();
@@ -156,9 +172,9 @@ fn an_intent_for_several_inputs_needs_every_decision() {
                 .decide_as(3, 0x106, "notes", notes, "rule-notes");
         }
         let mut audit = launch.audit(PATIENT);
-        let said = audit.intend();
+        let said = launch.intend(&mut audit);
         if !all {
-            assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
+            assert!(matches!(said, Err(NotSaid::Refused(_))), "{said:?}");
             assert!(audit.starting(now()).is_err());
             assert!(end(audit, Outcome::NotStarted(None)));
             running.stop().unwrap();
@@ -189,7 +205,7 @@ fn the_intent_says_what_the_order_says() {
     let running = launch.ground.collector();
     launch.ground.decide();
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     running.stop().unwrap();
 
     let records = launch.ground.stored();
@@ -221,7 +237,7 @@ fn an_argument_that_looks_like_a_credential_never_reaches_the_collector() {
     let running = launch.ground.collector();
     launch.ground.decide();
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     running.stop().unwrap();
 
     let intent = launch.ground.stored()[1].clone();
@@ -257,9 +273,23 @@ fn an_argument_that_looks_like_a_credential_never_reaches_the_collector() {
 fn without_a_collector_no_start_can_be_noted() {
     let launch = Launching::new();
     let mut audit = launch.audit(PATIENT);
-    let said = audit.intend();
+    let said = launch.intend(&mut audit);
     assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
     assert!(audit.starting(now()).is_err());
+    // Nothing was said, so nothing waits.
+    assert!(end(audit, Outcome::NotStarted(None)));
+    assert!(launch.cut_down());
+}
+
+#[test]
+fn a_collector_lost_after_the_room_leaves_the_start_and_the_end_waiting() {
+    let launch = Launching::new();
+    let running = launch.ground.collector();
+    let mut audit = launch.audit(PATIENT);
+    let room = launch.collector().room(USER).unwrap();
+    running.stop().unwrap();
+    let said = audit.begin(room);
+    assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
     // The end of the session waits in the file behind its start.
     assert!(!end(audit, Outcome::NotStarted(None)));
     let state = launch.state();
@@ -275,8 +305,8 @@ fn a_launch_with_no_decision_kept_has_no_intent() {
     let launch = Launching::new();
     let running = launch.ground.collector();
     let mut audit = launch.audit(PATIENT);
-    let said = audit.intend();
-    assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
+    let said = launch.intend(&mut audit);
+    assert!(matches!(said, Err(NotSaid::Refused(_))), "{said:?}");
     assert!(audit.starting(now()).is_err());
     assert!(end(audit, Outcome::NotStarted(None)));
     running.stop().unwrap();
@@ -293,7 +323,7 @@ fn a_time_limit_is_written_at_once_and_sent_with_the_outcome() {
     let running = launch.ground.collector();
     launch.ground.decide();
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     let started = now();
     audit.starting(started).unwrap();
     let cancellation = audit.time_limit().unwrap();
@@ -321,7 +351,7 @@ fn an_unresolved_launch_keeps_its_session_and_is_not_settled() {
     let running = launch.ground.collector();
     launch.ground.decide();
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     let started = now();
     audit.starting(started).unwrap();
     let unresolved = Outcome::Unresolved {
@@ -350,7 +380,7 @@ fn the_launch_is_noted_as_settled_before_its_last_words_are_sent() {
         stream.write_all(&encode_answer(Answer::Kept))
     });
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     audit.starting(now()).unwrap();
 
     assert!(end(audit, exited()));
@@ -366,7 +396,7 @@ fn a_collector_lost_while_the_task_runs_leaves_the_outcome_in_the_file() {
     let running = launch.ground.collector();
     launch.ground.decide();
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     let started = now();
     audit.starting(started).unwrap();
     running.stop().unwrap();
@@ -387,7 +417,7 @@ fn the_word_of_the_start_waits_no_longer_than_it_is_given() {
     let running = launch.ground.collector();
     launch.ground.decide();
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     let started = now();
     audit.starting(started).unwrap();
     running.stop().unwrap();
@@ -409,7 +439,7 @@ fn a_collector_stopped_and_started_again_leaves_no_gap_and_one_open_intent() {
     let running = launch.ground.collector();
     launch.ground.decide();
     let mut audit = launch.audit(PATIENT);
-    audit.intend().unwrap();
+    launch.intend(&mut audit).unwrap();
     audit.starting(now()).unwrap();
     running.stop().unwrap();
     assert!(!end(audit, exited()));
@@ -440,7 +470,7 @@ fn an_intent_that_arrives_on_a_resend_starts_nothing() {
         stream.write_all(&encode_answer(Answer::Kept))
     });
     let mut audit = launch.audit(PATIENT);
-    let said = audit.intend();
+    let said = launch.intend(&mut audit);
     assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
     assert!(audit.starting(now()).is_err());
     assert!(audit.started(now(), PATIENT).is_err());
@@ -470,7 +500,7 @@ fn an_intent_that_is_refused_when_it_is_sent_again_leaves_a_closed_session() {
         stream.write_all(&encode_answer(answer))
     });
     let mut audit = launch.audit(PATIENT);
-    assert!(audit.intend().is_err());
+    assert!(launch.intend(&mut audit).is_err());
 
     assert!(end(audit, Outcome::NotStarted(None)));
 
@@ -502,4 +532,142 @@ fn the_socket_is_the_one_that_the_unit_makes() {
     let unit = fs::read_to_string(unit).unwrap();
     let listens = format!("ListenStream={SOCKET}");
     assert!(unit.lines().any(|line| line == listens), "{unit}");
+}
+
+/// SEC-RES-004: the start of a session goes out on the connection that holds the
+/// launch's room. A collector that restarted has forgotten the room, so it is
+/// asked for the same session again, and a no then ends the launch.
+#[test]
+fn a_room_forgotten_is_asked_for_again_before_the_start_is_sent_again() {
+    for (second, given) in [
+        (Answer::Granted, true),
+        (Answer::Refused(Why::OverLimit(70)), false),
+    ] {
+        let launch = Launching::new();
+        let messages = made_up_of_all(&launch.ground, move |connection, sent| {
+            match (connection, sent) {
+                // It hangs up on the first start, as one that stops does.
+                (0, Sent::Record(_)) => None,
+                (1, Sent::Room { .. }) => Some(second),
+                (_, Sent::Room { .. }) => Some(Answer::Granted),
+                _ => Some(Answer::Kept),
+            }
+        });
+        let mut audit = launch.audit(PATIENT);
+        let room = launch.collector().room(USER).unwrap();
+        let said = audit.begin(room);
+        let sent: Vec<_> = messages.try_iter().collect();
+        let on: Vec<usize> = sent.iter().map(|(n, _)| *n).collect();
+        if given {
+            said.unwrap();
+            assert_eq!(on, [0, 0, 1, 1]);
+            assert_eq!(sent[1].1, sent[3].1);
+            assert_eq!(audit.file().state().to_do().send.len(), 0);
+        } else {
+            let why = said.unwrap_err();
+            assert_eq!(why.reason(), Reason::OverLimit, "{why:?}");
+            assert_eq!(on, [0, 0, 1]);
+        }
+        // The same session both times, for the same user.
+        assert_eq!(sent[0].1, sent[2].1);
+    }
+}
+
+/// A start that did not arrive is sent with room for its launch. Without room it
+/// is sent all the same: it may have arrived.
+#[test]
+fn a_start_that_waits_is_sent_with_room_and_without_if_none_is_given() {
+    for (room, on) in [
+        (Answer::Granted, vec![2, 2, 3]),
+        (Answer::Refused(Why::StorePartFull), vec![2, 3, 4]),
+    ] {
+        let launch = Launching::new();
+        let lost = Arc::new(AtomicBool::new(true));
+        let away = lost.clone();
+        let messages = made_up_of_all(&launch.ground, move |connection, sent| {
+            let away = away.load(Ordering::SeqCst);
+            match sent {
+                // The launch's own room.
+                Sent::Room { .. } if connection == 0 => Some(Answer::Granted),
+                _ if away => None,
+                Sent::Room { .. } => Some(room),
+                _ => Some(Answer::Kept),
+            }
+        });
+        let mut audit = launch.audit(PATIENT);
+        let held = launch.collector().room(USER).unwrap();
+        assert!(audit.begin(held).is_err());
+        assert_eq!(messages.try_iter().count(), 3);
+        lost.store(false, Ordering::SeqCst);
+        assert!(end(audit, Outcome::NotStarted(None)));
+        // The room, then the start and the end of the session.
+        let sent: Vec<usize> = messages.try_iter().map(|(n, _)| n).collect();
+        assert_eq!(sent, on);
+    }
+}
+
+/// SEC-RES-004: a workload's start that is refused over the audit quota of one
+/// launch is given up. What follows takes its number, and the outcome says why
+/// the launch ended. It holds up nothing, also if the refusal comes late.
+#[test]
+fn a_start_over_the_audit_quota_is_given_up_and_the_outcome_says_why() {
+    for late in [false, true] {
+        let launch = Launching::new();
+        let tried = AtomicBool::new(false);
+        let messages = made_up_of_all(&launch.ground, move |_, sent| {
+            let starts = |said: &Said| matches!(said.event, Event::WorkloadStarted { .. });
+            match sent {
+                // Late: the first try gets no answer.
+                Sent::Record(said) if starts(said) => {
+                    let lost = late && !tried.swap(true, Ordering::SeqCst);
+                    (!lost).then_some(Answer::Refused(Why::AuditQuota))
+                }
+                Sent::Record(_) => Some(Answer::Kept),
+                _ => Some(Answer::Granted),
+            }
+        });
+        let mut audit = launch.audit(PATIENT);
+        launch.intend(&mut audit).unwrap();
+        let started = now();
+        audit.starting(started).unwrap();
+        let said = audit.started(started, PATIENT);
+        let outcome = if late {
+            assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
+            audit.time_limit().unwrap();
+            exited()
+        } else {
+            assert!(matches!(said, Err(NotSaid::OverQuota)), "{said:?}");
+            Outcome::AuditQuota {
+                started,
+                ended: now(),
+            }
+        };
+        assert!(end(audit, outcome), "late: {late}");
+        assert!(launch.cut_down());
+
+        let records: Vec<Said> = messages
+            .try_iter()
+            .filter_map(|(_, m)| match read_sent(&mut &m[..]).unwrap() {
+                Sent::Record(said) => Some(*said),
+                _ => None,
+            })
+            .collect();
+        // Nothing is left out after the two that were kept first.
+        let numbers: Vec<u64> = records.iter().map(|said| said.sequence).collect();
+        let wanted = match late {
+            false => vec![1, 2, 3, 3, 4],
+            true => vec![1, 2, 3, 3, 3, 4, 5],
+        };
+        assert_eq!(numbers, wanted, "late: {late}");
+        let said_why = records.iter().any(|said| {
+            matches!(
+                said.event,
+                Event::Outcome {
+                    outcome: Outcome::AuditQuota { .. },
+                    ..
+                }
+            )
+        });
+        assert_eq!(said_why, !late);
+    }
 }

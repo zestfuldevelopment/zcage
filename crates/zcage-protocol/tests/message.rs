@@ -91,7 +91,13 @@ fn every_reply_arrives_as_it_was_sent() {
     let mut replies = vec![Reply::SendInput, Reply::Ready];
     replies.extend((0..=255).map(|c| Reply::Ended(Ending::Exited(c), Left::NOTHING)));
     replies.extend((1..=64).map(|s| Reply::Ended(Ending::Signalled(s), Left::NOTHING)));
-    for how in [Ending::TimeLimit, Ending::Unknown, Ending::Unresolved] {
+    let others = [
+        Ending::TimeLimit,
+        Ending::Unknown,
+        Ending::Unresolved,
+        Ending::AuditQuota,
+    ];
+    for how in others {
         replies.push(Reply::Ended(how, Left::NOTHING));
     }
     let refused = |&reason| Reply::Refused(reason, Left::NOTHING);
