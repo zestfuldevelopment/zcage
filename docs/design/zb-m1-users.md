@@ -280,7 +280,7 @@ All users are made up, and the clock is handed in. **"No root" means that it run
 | Where | Change |
 | --- | --- |
 | Messages | `Room` with its answer, `OverLimit` with the seconds, counts from the helper. New reasons. So a new version of the messages |
-| Audit format | The new type `requests.counted`. **`zcage.audit/v1` stays as it is** |
+| Audit format | The new type `requests.counted`. A launch without a place or memory is refused as `prerequisite_unmet` with that name in `unmet`. Neither changes an existing type |
 | Collector | Turns, allowances, the file of usage, allocation in advance, and one more folder that it may write in |
 | Helper | Asks for room before the file, records the start of the session before the copies, the lock and the sums, no line for what can be repeated |
 | Units of ZCAG-70 | One socket for each member in place of the access list on `helper.sock` |
