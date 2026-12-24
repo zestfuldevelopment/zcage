@@ -87,6 +87,7 @@ pub fn build(list: &List, cpu: Cpu, downloads: &Path, to: &Path) -> Result<(), W
     new.mode(0o755)
         .create(to)
         .map_err(|e| Wrong::Write(to.to_owned(), e))?;
+    // The check is a second net: what `write` made should always pass it.
     let made = write(image, &files, to).and_then(|()| check(list, cpu, to));
     if made.is_err() {
         // This function made it.

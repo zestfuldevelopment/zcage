@@ -80,10 +80,9 @@ pub fn take(from: &mut impl Read, wanted: &[&str]) -> Result<BTreeMap<String, Ta
         // What follows a header is as long as whole blocks.
         let padded = entry.size.next_multiple_of(BLOCK as u64);
         if !listed {
+            // If it ends in here, there is no next header either.
             let skipped = io::copy(&mut from.by_ref().take(padded), &mut io::sink());
-            if skipped.map_err(|e| Refused::Unread(e.kind()))? != padded {
-                return Err(Refused::CutShort);
-            }
+            skipped.map_err(|e| Refused::Unread(e.kind()))?;
             continue;
         }
         if entry.mode & 0o7000 != 0 {

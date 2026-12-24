@@ -288,6 +288,28 @@ fn a_download_that_is_no_package_is_refused() {
     assert!(!to.exists());
 }
 
+/// The list is sound here, but no file can have this name.
+#[test]
+fn nothing_is_left_when_writing_fails() {
+    let w = World::good("too-long");
+    let image = w.list.artifacts[0];
+    let mut archives = image.archives.to_vec();
+    let (_, digest, inside) = archives[0].files[0];
+    let long = String::from("usr/bin/") + &"x".repeat(300);
+    let long: &str = long.leak();
+    archives[0].files = vec![(long, digest, inside)].leak();
+    let archives = archives.leak();
+    let list = List {
+        artifacts: vec![Artifact { archives, ..image }, w.list.artifacts[1]].leak(),
+        ..w.list
+    };
+    assert_eq!(list.contradiction(), None);
+    let to = w.base.join("refused");
+    let why = build(&list, CPU, &w.base.join("downloads"), &to).unwrap_err();
+    assert!(matches!(why, Wrong::Write(..)), "{why}");
+    assert!(!to.exists());
+}
+
 #[test]
 fn a_folder_that_is_there_is_left_alone() {
     let w = World::good("there");

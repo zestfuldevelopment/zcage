@@ -1,6 +1,6 @@
 # Preflight, checked files, the root image and the installation
 
-**Status:** design of P6 (ZCAG-76). **Built so far:** P6-1, which is the [list of files](#3-the-list-of-files) and the comparison of two builds, and the [first half of P6-2](#what-of-this-is-built) (ZCAG-78). Nothing else is. It touches SEC-PLAT-002, SEC-PLAT-003, SEC-ISO-001 and SEC-GOV-005, which stay Pending until P13. It adds to [the installer in the helper's design](zb-m1-helper.md#the-installer), and says where it differs.
+**Status:** design of P6 (ZCAG-76). **Built so far:** P6-1, which is the [list of files](#3-the-list-of-files) and the comparison of two builds, the [first half of P6-2](#what-of-this-is-built) (ZCAG-78), and the [image's files with their builder](#how-the-image-is-made) (ZCAG-79). Nothing else is. It touches SEC-PLAT-002, SEC-PLAT-003, SEC-ISO-001 and SEC-GOV-005, which stay Pending until P13. It adds to [the installer in the helper's design](zb-m1-helper.md#the-installer), and says where it differs.
 
 "Read" marks what was found in the source of gVisor `release-20261222.0`. "Measured" marks what was counted on this image's files without running them. Nothing here was tried as root.
 
@@ -89,21 +89,23 @@ There is one backend, `gvisor`, and it is compiled in. So there is nothing to fa
 
 ## 3. The list of files
 
-**[`list.rs`](../../crates/zcage-artifacts/src/list.rs) is the reviewed list.** It is a proof file: every change needs the proof owner's approval (SEC-GOV-004). It holds data only, without a function, macro or condition, so whoever approves a change sees nothing but names, versions, digests and states. The helper compiles it in, and the installer will too. So the installation and each launch use one list, and nobody can change it on the machine.
+**[`list.rs`](../../crates/zcage-artifacts/src/list.rs) is the reviewed list,** with the files of the image in [`image.rs`](../../crates/zcage-artifacts/src/image.rs). Both are proof files: every change needs the proof owner's approval (SEC-GOV-004). They hold data only, without a function, macro or condition, so whoever approves a change sees nothing but names, versions, digests and states. The helper compiles it in, and the installer will too. So the installation and each launch use one list, and nobody can change it on the machine.
 
 | Part | What it holds |
 | --- | --- |
 | `publishers` | A name, and the address where the reviewer got the files |
 | `minimum` | For each name, the oldest version that may run |
-| `artifacts` | Name, version, CPU, publisher, state (listed, or withdrawn with the reason), the address and SHA-256 of the download, and each file with its path and SHA-256 |
+| `artifacts` | Name, version, CPU, publisher, state (listed, or withdrawn with the reason), the downloads, and the empty folders. Each download has a name, a version, its address and SHA-256, and the files that are taken out of it: the path here, the SHA-256, and the path in the download |
 
 **For each name and CPU, exactly one entry can be accepted:** the listed one that is not below the minimum. An older entry is too old, whatever its state says. So raising the minimum needs no other change.
 
-**A list that contradicts itself does not compile.** [The rules](../../crates/zcage-artifacts/src/lib.rs) refuse, among others: a publisher that is not named, a download from another place than its publisher's, no accepted version or two, another version for x86-64 than for ARM64, the same path twice, and an entry without files or digests. For each rule there is [an example that must not compile](../../crates/zcage-artifacts/src/contradictions.rs).
+**A list that contradicts itself does not compile.** [The rules](../../crates/zcage-artifacts/src/lib.rs) refuse, among others: a publisher that is not named, a download from another place than its publisher's, no accepted version or two, another version for x86-64 than for ARM64, the same path twice, a file where another path needs a folder, a path that leads out of the folder or the download, and an entry without files or digests. For each rule there is [an example that must not compile](../../crates/zcage-artifacts/src/contradictions.rs).
 
 **A withdrawn entry keeps its digests, and always wins.** Otherwise the refusal could not say `release_withdrawn`. An accepted entry with a digest that is withdrawn anywhere is a contradiction. So if a new release has a file that is the same as in a withdrawn one, that file is left out of the withdrawn entry.
 
-Two parts come later, with what uses them: Ubuntu's packages and the image (P6-4), and the number of the list (P5-6).
+**Versions of packages are only shown and never compared.** Debian's versions have parts such as `1:` and `~`, and the comparison with the minimum would read them wrongly. The image's own version is the one that counts.
+
+The number of the list comes later, with the installer (P5-6).
 
 *Left out:* the same as JSON. The program that runs as root would then need a strict reader, only for a text that is compiled into it. A contradiction would show in a test or at the start, not in the build.
 
@@ -132,7 +134,7 @@ A file that is not on the list, a link where a file belongs, or anything that ot
 Today a file is read, checked and later opened again by its path. A replacement by root in between is not noticed. The [matrix](../verification-matrix.md) wants it never to run, so this changes:
 
 - **Programs** (gVisor's and the copy writer). The helper opens each file once, makes a mount from this handle and puts it into its own mount namespace, read-only. Then it reads the digest through the same handle. `runsc` is started there. It looks for its companions beside the path of its own program (read). **P6-3 has to show in the trace that it finds those of the mount** and not those in `/opt/zcage`. A new file under the old name in `/opt/zcage` is another file, so it isn't used.
-- **The root image.** The helper copies each file once into a filesystem in memory and takes the digest of the bytes that it writes. Then it makes the filesystem read-only. The sandbox gets the copy. The image has 23 MB, and every launch reads all of it today already.
+- **The root image.** The helper copies each file once into a filesystem in memory and takes the digest of the bytes that it writes. Then it makes the filesystem read-only. The sandbox gets the copy. The image has 24 MB, and every launch reads all of it today already.
 - **Writing into a program in place** keeps the same file. The kernel refuses it while the program runs. Before each start of `runsc` and before the workload starts, the helper compares size and times of the open handle with those at the check. If they differ, nothing starts.
 
 **Published limits.** Root can set clocks, write to memory and replace the helper itself. This closes mistakes and races, such as an update at the wrong moment, and not an attack by root. Each launch needs about 25 MB more memory outside the task's limit. It is counted in the group of the helper's own unit, not in the task's. The unit has no limit on memory today. If it gets one, it must leave room for this, or a launch would fail. P10 adds it for each slot.
@@ -163,7 +165,9 @@ What isn't there can't be started. This is from reading, so the first run with f
 
 ## 5. The root image
 
-**The image is `preview-1`:** 88 files with 23 MB on each CPU (measured). They come from 25 packages of the Ubuntu snapshot of 15 December 2026, which the [tests' image](zb-m1-calls.md#the-image-with-the-tools) already uses. The list of calls was measured with these tools. Two of the files are second copies, of the shell and the loader, under the fixed paths that programs expect. The exact list comes with the pull request.
+**The image is `preview-1`:** 95 files with 24 MB on each CPU (measured), in [`image.rs`](../../crates/zcage-artifacts/src/image.rs). They come from 25 packages of Ubuntu 24.04, which the [tests' image](zb-m1-calls.md#the-image-with-the-tools) already uses. The list of calls was measured with these tools. Where a package has a link, such as `sh`, `awk`, the loader and most names of libraries, the image has a copy.
+
+**The packages are those of Ubuntu's release in April 2024, without later updates.** The snapshot of 15 December 2026 only fixes the address. On that day, 15 of the 25 packages had a newer version in Ubuntu's security updates (looked up for ARM64), among them `libc6`, `jq`, `tar`, `patch` and `libssl3t64`. What each of them fixes was not looked at. **This is open,** see [below](#what-is-still-open).
 
 | Part | Size | In `preview-1` |
 | --- | --- | --- |
@@ -179,6 +183,21 @@ What isn't there can't be started. This is from reading, so the first run with f
 - Empty folders for the mounts: `/proc`, `/dev`, `/sys`, `/tmp` and `/in`.
 - The order names the image. Only an installed name on the list is accepted.
 - **zcage doesn't hand these files out.** The administrator gets the packages from Ubuntu's snapshot, with their licences. If we ever ship an image ourselves, the licences ask us for the sources too. That is a decision of its own.
+
+### How the image is made
+
+[`zcage-image`](../../crates/zcage-image/src/build.rs) makes the folder of the image from the listed downloads. It is for us and the tests. **It is no installer:** it writes to a new folder that it is given, and refuses to run as root. Whether the installer uses the same code is decided with P5-6.
+
+1. `zcage-image downloads arm64` prints the addresses, for `curl --config`. The program itself opens no connection.
+2. It reads each download once, and checks the SHA-256 of these bytes before anything opens them.
+3. `dpkg-deb` turns the same bytes into a `tar` stream. It writes no file, and no script of a package runs.
+4. [Our own reader](../../crates/zcage-image/src/tar.rs) takes the listed files out of the stream. **One path that leads outside, or one kind of entry that it doesn't know, refuses the whole package,** also if nobody asked for that entry. A listed file that is a link, is there twice, or would run with its owner's rights is refused too.
+5. Only when every file has its listed digest, it writes them: 0755 for programs and folders, 0644 for the rest. Then the finished folder has to pass the check of a launch. If anything fails, the folder is removed.
+
+- **Tested with made-up packages** for each refusal. The real packages were unpacked for both CPUs, twice each in different folders, with the same result. A separate script with another `tar` reader found the same files and modes.
+- **No file of the image was run,** and nothing of this ran as root.
+- *Limit:* `dpkg-deb` and its decompression come from the computer that builds. They only see bytes with a listed digest, and what they return is checked again.
+- *Left out:* a package for `tar` or `.deb`. The reader is small, refuses what it doesn't know, and brings no outside code into the build.
 
 **No `/dev/shm`.** Only Python's process pools were found to need it, and Python isn't in the image. It would be a second place that a task can write to. If it comes with Python, it is a filesystem of its own with `noexec,nosuid,nodev` and a size. The size is taken from the task's scratch limit, so both together stay within it, and P10 tests that.
 
@@ -289,6 +308,7 @@ All with made-up files or changed copies. The names are for `sandbox-cases.txt`.
 | `files.withdrawn`, `files.too-old`, `files.wrong-cpu`, for both | The same, with made-up lists. **Built without root** | Without root, and in the sandbox with the tests' own helper |
 | An unlisted publisher | The list does not compile. **Built** | Without root |
 | `files.replaced` | The test replaces each file between check and use, by renaming and by writing in place. The new one never runs | Sandbox |
+| `image.build` | Every listed file and nothing else. A changed or missing download, a link and a path that leads outside refuse. **Built** | Without root |
 | `image.tools` | Each tool prints its normal output, and what is not in the image is not found | Sandbox |
 | `gvisor.four-files` | The whole list of cases with only four files | Sandbox |
 | A wrong digest, and two builds | The build fails. The bytes are the same. **Built** | Without root |
@@ -316,12 +336,13 @@ The [helper's design](zb-m1-helper.md) changes with the part that each of these 
 | P6-1 | The list of files, the names of the refusals, the minimum and withdrawn entries. Two builds compared. **Built** | Nothing |
 | P6-2 | Preflight: the conditions, the list in a refusal, the profile's `backend`. **Built** (ZCAG-78). The facts of the real machine and `check` follow | The mount and the group that `check` tries. The helper does both today for a launch |
 | P6-3 | Programs from their handles, the image in memory, four files of gVisor | Mounts in the helper's own mount namespace. The new word of the tests' helper |
-| P6-4 | `preview-1` and its cases | A second image in `/opt/zcage` |
+| P6-4 | `preview-1` and its cases. **Built** (ZCAG-79): its files as data, and the builder. The installed image and its cases follow | A second image in `/opt/zcage` |
 | P5-6 | The installer, with the tables of part 6 | All of it, as the helper's design says |
 
-P6-1 and the first half of P6-2 need only `main`. The others wait for the helper in its unit (P5-2b and P5-3b).
+P6-1 and the first halves of P6-2 and P6-4 need only `main`. The others wait for the helper in its unit (P5-2b and P5-3b).
 
 ## What is still open
 
 1. **`ruzstd`.** Approved in principle, for the installer only. The final approval comes with P5-6, after its code was read and its `unsafe` parts were counted.
-2. **For the project owner to know:** zcage refuses every system that wasn't tested, and the first image has no `git`, Python or Node. Both hold unless the project owner decides otherwise.
+2. **Security updates for the image.** Newer packages mean new digests, a new tests' image and a new look at the calls that its programs make. This has to be decided before a launch uses the image.
+3. **For the project owner to know:** zcage refuses every system that wasn't tested, and the first image has no `git`, Python or Node. Both hold unless the project owner decides otherwise.
