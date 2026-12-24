@@ -1,8 +1,12 @@
 #!/bin/sh
 # Fetches the tools for the tests of the call list, checks every digest and only then
 # unpacks them into one folder (SEC-ISO-003). It runs as an ordinary user and
-# installs nothing. No script of a package runs. If a source does not answer or a
-# digest is wrong, it fails. It never takes another source.
+# installs nothing. No script of a package runs.
+#
+# A package comes from its address in packages.txt. What Ubuntu's snapshot server
+# does not give comes from Launchpad, under the same file name. There are these two
+# fixed sources and no other, and the digest decides. If a file comes from neither,
+# or a digest is wrong, it fails.
 #
 # fetch.sh <amd64|arm64> <folder for the downloads> <new folder for the image>
 set -eu
@@ -15,13 +19,51 @@ fail() { echo "fetch.sh: $1" >&2; exit 1; }
 mkdir -p "$from"
 grep "^$cpu " "$here/packages.txt" > "$from/list" || fail "no tools for $cpu"
 
-# Four at a time, three tries for each.
+snapshot=https://snapshot.ubuntu.com/
+launchpad=https://launchpad.net/ubuntu/+archive/primary/+files
+
+# Fetches what a curl config file names, four at a time, and stops at the first failure.
+fetch() {
+    config=$1
+    shift
+    curl --config "$config" --fail --silent --show-error --location \
+        --proto '=https' --proto-redir '=https' --parallel --parallel-max 4 \
+        --connect-timeout 20 --max-time 300 --fail-early "$@"
+}
+wanted() { printf 'url = "%s"\noutput = "%s/%s"\n' "$1" "$from" "$2"; }
+
+: > "$from/first"
+: > "$from/others"
 while read -r _ name _ _ _ _ address; do
-    printf 'url = "%s"\noutput = "%s/%s"\n' "$address" "$from" "$name"
-done < "$from/list" > "$from/addresses"
-curl --config "$from/addresses" --fail --silent --show-error --location \
-    --proto '=https' --proto-redir '=https' --parallel --parallel-max 4 \
-    --retry 2 --connect-timeout 20 --max-time 300 --fail-early \
+    case $address in
+    "$snapshot"*) wanted "$address" "$name" >> "$from/first" ;;
+    *) wanted "$address" "$name" >> "$from/others" ;;
+    esac
+done < "$from/list"
+[ ! -s "$from/others" ] || fetch "$from/others" --retry 2 \
+    || fail 'a download failed, see the address above'
+# One try, and a server that hardly answers is left at once.
+[ ! -s "$from/first" ] || fetch "$from/first" --connect-timeout 10 --speed-limit 1000 --speed-time 15 \
+    || echo 'fetch.sh: the snapshot server failed, the rest comes from Launchpad' >&2
+
+# A file is taken only whole. What does not have its digest, such as one that was
+# cut short, goes and comes from the second source.
+: > "$from/second"
+first=0 second=0
+while read -r _ name _ digest _ _ address; do
+    case $address in
+    "$snapshot"*) ;;
+    *) continue ;;
+    esac
+    if [ -f "$from/$name" ] && echo "$digest  $from/$name" | sha256sum --check --status; then
+        first=$((first + 1))
+    else
+        rm -f "$from/$name"
+        wanted "$launchpad/${address##*/}" "$name" >> "$from/second"
+        second=$((second + 1))
+    fi
+done < "$from/list"
+[ ! -s "$from/second" ] || fetch "$from/second" --retry 2 \
     || fail 'a download failed, see the address above'
 
 while read -r _ name _ digest _; do
@@ -29,6 +71,8 @@ while read -r _ name _ digest _; do
 done < "$from/list" > "$from/sums"
 sha256sum --check --strict --quiet "$from/sums" || fail 'a digest is wrong'
 echo "checked: $(wc -l < "$from/sums") downloads"
+others=$(($(wc -l < "$from/sums") - first - second))
+echo "sources: $first from snapshot.ubuntu.com, $second from launchpad.net, $others from nodejs.org"
 
 mkdir -p "$image/usr/bin" "$image/usr/lib"
 # The packages expect these links. Ubuntu makes them when it is installed.

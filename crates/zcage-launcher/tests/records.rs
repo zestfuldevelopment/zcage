@@ -75,7 +75,11 @@ impl Ground {
             Ok(if root { 0 } else { USER })
         });
         let host = Label::new("host-fixture").unwrap();
-        let evidence = Evidence::at(&self.0.join("ev"), &self.0.join("keys"));
+        let evidence = Evidence::at(
+            &self.0.join("ev"),
+            &self.0.join("keys"),
+            &self.0.join("audit.json"),
+        );
         let store = self.0.join("s");
         start(&store, evidence, sockets, host, user_of, Limits::default()).unwrap()
     }

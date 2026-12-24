@@ -81,7 +81,13 @@ impl World {
         let arguments: Vec<_> = words.split_whitespace().map(OsString::from).collect();
         let user = getuid().as_raw();
         let passwd = format!("ada:x:{user}:{user}::/home/ada:/bin/sh\n");
-        let said = zcage::run(&arguments, &|| Store::load_in(&self.0, user, &passwd));
+        let around = zcage::Around {
+            connect: &|| panic!("the settings take no collector"),
+            columns: 80,
+            style: zcage::Style::Plain,
+        };
+        let load = || Store::load_in(&self.0, user, &passwd);
+        let said = zcage::run(&arguments, &load, &around);
         assert!(!format!("{said:?}").contains(MARKER), "{said:?}");
         said
     }

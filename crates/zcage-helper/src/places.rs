@@ -13,6 +13,7 @@
 //!
 //! **Not used yet.** The running helper still takes a number of its own.
 
+use crate::facts::memory;
 use crate::launch_file::Name;
 use crate::mount::{room, writer_memory};
 use crate::order::CAPS;
@@ -20,13 +21,14 @@ use crate::unit_group::number;
 use rustix::fs::{AtFlags, CWD, Dir, FlockOperation, Mode, OFlags};
 use rustix::fs::{flock, openat, readlinkat, symlinkat, unlinkat};
 use rustix::io::Errno;
+use rustix::param::page_size;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_protocol::message::{self, Reason};
-use zcage_protocol::setting::Limits;
+use zcage_protocol::setting::{self, Limits};
 
 /// How many slots there are. Each has three user IDs and three group IDs.
 pub const SLOTS: u16 = Limits::MOST_LAUNCHES as u16;
@@ -67,6 +69,23 @@ impl Shares {
             memory: limits.memory_bytes.unwrap_or(machine / 2).min(machine),
             largest: needs(&CAPS, page),
         }
+    }
+
+    /// The same from the machine itself: the settings at `settings`, which have to belong to
+    /// `owner`, and the memory that the kernel shows in `proc`. The helper gives
+    /// [`Limits::PATH`], 0 and `/proc`, and a launch and a question about the machine both
+    /// use this.
+    ///
+    /// **An error says why nothing new may start.** Nothing takes the place of a setting that
+    /// is missing or cannot be used. It is for the log, because only an administrator can
+    /// change that. A stop does not come here.
+    pub fn read(settings: &Path, owner: u32, proc: &Path, members: u32) -> Result<Shares, String> {
+        let why = |what: String| format!("{}: {what}", settings.display());
+        let text = setting::read(settings, owner).map_err(|e| why(e.to_string()))?;
+        let text = text.ok_or_else(|| why("not there".to_owned()))?;
+        let limits = Limits::parse(&text).ok_or_else(|| why("not understood".to_owned()))?;
+        let machine = memory(proc).ok_or("the machine's memory cannot be read")?;
+        Ok(Shares::of(&limits, members, machine, page_size() as u64))
     }
 
     /// The launches of one member. Never less than one.

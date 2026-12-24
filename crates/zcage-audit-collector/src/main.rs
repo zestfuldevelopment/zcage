@@ -5,6 +5,7 @@
 //!                       <helper's socket> <launcher's socket>
 //! zcage-audit-collector init <store folder> <evidence folder> <key folder>
 //! zcage-audit-collector new-key <key folder>
+//! zcage-audit-collector count <store folder> <evidence folder> <key folder>
 //! ```
 //!
 //! It runs until SIGTERM or SIGINT, or until the store takes nothing more. A
@@ -21,6 +22,7 @@ mod program {
     use crate::handles;
     use signal_hook::consts::{SIGINT, SIGTERM};
     use std::ffi::OsString;
+    use std::io::{self, Write};
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +30,7 @@ mod program {
     use std::time::Duration;
     use zcage_audit_collector::evidence::{Evidence, Files, Keys, unused};
     use zcage_audit_collector::service::{Limits, start, user_of};
+    use zcage_audit_collector::setting;
     use zcage_audit_store::Store;
     use zcage_protocol::message::Label;
 
@@ -40,19 +43,23 @@ mod program {
             [word, store, evidence, keys] if word == "init" => {
                 init(store.as_ref(), evidence.as_ref(), keys.as_ref())
             }
+            [word, store, evidence, _keys] if word == "count" => {
+                count(store.as_ref(), evidence.as_ref())
+            }
             [word, keys] if word == "new-key" => {
                 let made = Keys::at(Path::new(keys)).new_key();
                 made.map(drop).map_err(|e| format!("the keys: {e}"))
             }
             [store, evidence, keys, helper, launcher] => serve(
                 store.as_ref(),
-                Evidence::at(evidence.as_ref(), keys.as_ref()),
+                Evidence::at(evidence.as_ref(), keys.as_ref(), Path::new(setting::PATH)),
                 helper.as_ref(),
                 launcher.as_ref(),
             ),
             _ => Err(
                 "arguments: <store> <evidence> <keys> <helper's socket> <launcher's socket>, \
-                      or: init <store> <evidence> <keys>, or: new-key <keys>"
+                      or: init <store> <evidence> <keys>, or: new-key <keys>, \
+                      or: count <store> <evidence> <keys>"
                     .into(),
             ),
         }
@@ -71,6 +78,16 @@ mod program {
         Files::init(evidence).map_err(|e| format!("the evidence: {e}"))?;
         Keys::init(keys).map_err(|e| format!("the keys: {e}"))?;
         Ok(())
+    }
+
+    /// Prints how many records and pieces of evidence there are, for an
+    /// uninstall. Nothing is changed.
+    fn count(store: &Path, evidence: &Path) -> Result<(), String> {
+        let (records, pieces) = zcage_audit_store::count(store, evidence).map_err(|e| match e {
+            zcage_audit_store::Error::InUse => "the collector is running".to_owned(),
+            e => e.to_string(),
+        })?;
+        writeln!(io::stdout(), "{records} {pieces}").map_err(|e| format!("the numbers: {e}"))
     }
 
     fn serve(

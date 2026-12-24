@@ -287,6 +287,11 @@ impl Files {
 pub struct Evidence {
     pub files: Files,
     pub keys: Keys,
+    /// The file that says how long evidence is kept.
+    pub setting: PathBuf,
+    /// Who that file and its folder belong to: root, and in a test the test's
+    /// own user.
+    pub owner: u32,
 }
 
 /// What a record says of a file that was written.
@@ -299,10 +304,12 @@ pub struct Written {
 }
 
 impl Evidence {
-    pub fn at(files: &Path, keys: &Path) -> Evidence {
+    pub fn at(files: &Path, keys: &Path, setting: &Path) -> Evidence {
         Evidence {
             files: Files::at(files),
             keys: Keys::at(keys),
+            setting: setting.to_owned(),
+            owner: 0,
         }
     }
 
@@ -335,6 +342,20 @@ impl Evidence {
     /// The content that was bound to `bound`.
     pub fn read(&self, bound: &Bound) -> Result<Vec<u8>, Error> {
         self.keys.open(bound, &self.files.read(bound.evidence)?)
+    }
+
+    /// As [`read`](Self::read), of the file that has `digest`, written as a
+    /// record has it.
+    pub fn read_named(&self, bound: &Bound, digest: &str) -> Result<Vec<u8>, Error> {
+        let file = self.files.read(bound.evidence)?;
+        let held: String = Sha256::digest(&file)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if digest.strip_prefix("sha256:") != Some(&held) {
+            return Err(Error::Unusable("the file is not the one that was written"));
+        }
+        self.keys.open(bound, &file)
     }
 }
 

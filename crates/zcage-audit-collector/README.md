@@ -14,6 +14,7 @@ zcage-audit-collector <store folder> <evidence folder> <key folder>
                       <helper's socket> <launcher's socket>
 zcage-audit-collector init <store folder> <evidence folder> <key folder>
 zcage-audit-collector new-key <key folder>
+zcage-audit-collector count <store folder> <evidence folder> <key folder>
 ```
 
 It runs on Linux, as the user that owns the store, and refuses to run as root.
@@ -29,6 +30,25 @@ A later limit on the program's system calls has to allow `pidfd_open` and
 installation does that, so a deleted store does not come back empty. It refuses
 if any of the three holds something, so it makes no key over a store that is
 there. `new-key` writes a new key for later evidence and keeps the old ones.
+
+**`count` prints two numbers for an uninstall**, which says with them what it
+keeps or removes, so that root need not read the store. `12 3` is 12 records and
+3 pieces of evidence.
+
+- **Records** are every whole record in the store, the collector's own too: its
+  starts and ends, and its records of reads and refusals. So an installation on
+  which nothing was launched need not show `0`.
+- **Pieces** are the files whose name is a piece's ID, also one that no record
+  names. A half-written `<ID>.new` is not counted.
+- **It only reads.** It opens no key and no piece, and after a kill it needs no
+  repair first. A record that was cut off at the end is not counted.
+- **No number** if the store is not understood, if either folder cannot be
+  read, or if something else lies in the evidence folder. One line on standard
+  error says why, without content of a record. A store that reads but has lost
+  records gives the number of those that are there: `check` is what reports loss.
+- **No number while the collector runs.** `count` shares the lock that a
+  collector holds alone, and does not wait for it. A collector that starts while
+  `count` runs cannot open its store, so an uninstall closes the sockets first.
 
 ## Evidence
 
@@ -93,13 +113,14 @@ is given up at its first error.
 
 ## What a user may ask
 
-On the launcher's socket a user can ask two things, and only about that user's
+On the launcher's socket a user can ask three things, and only about that user's
 own records. The user is the kernel's word. No question names one.
 
 | Question | What it holds | What is answered |
 | --- | --- | --- |
 | `result` | A request ID, nothing else | How far the request got, and how whole the sessions that hold its records are |
 | `check` | Nothing | Which of the user's sessions are complete |
+| `read` | A request ID, nothing else | The command that was recorded for it, with withheld arguments marked |
 
 A user's records are those that the user's launcher sent, and those of the
 helper that say the user ordered them. What another user sends never shows,
@@ -117,6 +138,26 @@ or with something missing, is told with that state. A session is:
 | `Complete` | None of these |
 
 A request whose records are in more than 8 sessions is told as `Damaged`.
+
+**A `read` gives the command, or says why it does not**
+([the design](../../docs/design/zb-m1-evidence.md#5-reads)). `zcage audit read`
+shows it. The answer is `Expired` once an expiry of its evidence is recorded, or
+if the collector got the intent longer ago than the setting allows. It is
+`Unavailable` if the evidence or its key is lost or damaged, the file is not the
+one that the record names, the request has two intents, or the age cannot be
+judged, as when `/etc/zcage/audit.json` cannot be read or understood. Without
+that file it is 30 days. **Nothing writes an expiry yet, and nothing deletes
+evidence.** The setting counts only if it and its folder belong to root and
+nobody else can write to either, as for
+[every setting of the computer](../../docs/design/zb-m1-users.md).
+
+**Every `read` is recorded as `audit.read`, before anything is given.** If it
+cannot be recorded, the answer is `NotKept` and nothing else. The record names the
+evidence only when its content was given. An ID that is another user's takes the
+same steps as one that nobody has used, and is answered and recorded like it.
+Each read ends its connection, after the same 100 ms as a refused `result`. The
+collector wipes some of the memory that held a command and not all of it
+([which](../../docs/design/zb-m1-evidence.md#5-reads)).
 
 **A refused `result` is recorded as `audit.read`.** An ID that is another
 user's is answered as one that nobody has used: `NoResult`, with the same
@@ -136,7 +177,7 @@ newest first, and counts all of them.
 **A refused question ends its connection.** After a refused `result` the
 connection is first held open for 100 ms, so it keeps its place, also if the
 asker has closed it. So one user, with 8 places, can have at most about 80
-refusals recorded a second. A record of one takes about 830 bytes, so that is
+refusals and reads recorded a second. A record of one takes about 830 bytes, so that is
 up to about 6 GB a day for each user who does it. All users together have 64
 places, and so up to about eight times that.
 **That is no limit on how much.** Anyone who may open the socket can ask for IDs
