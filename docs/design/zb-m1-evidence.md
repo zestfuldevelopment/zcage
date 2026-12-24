@@ -179,7 +179,7 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 
 **A wrong clock.** A clock that jumped forward would make everything old at once. So before each later round the collector compares how far its own clock has moved since the last round with the clock that nobody sets and that runs during sleep (`CLOCK_BOOTTIME`, as for grants). If its clock has gained more than an hour on that one, it expires nothing until its next start, and writes a line in the log. So a computer that only slept is not mistaken for one whose clock jumped. **Published limit:** at its start the collector has nothing to compare with, so a clock that is far ahead then deletes evidence that is not old. A step of an hour or less between two rounds is not noticed.
 
-**Expired or lost.** The collector checks this at its start, and `zcage audit check` does it for a copy when it is given the evidence folder.
+**Expired or lost.** The collector checks this after its start, while it takes connections, and `zcage audit check` does it for a copy when it is given the evidence folder.
 
 | File | Expiry record | Verdict |
 | --- | --- | --- |

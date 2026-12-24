@@ -85,11 +85,12 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `producer.epoch_started` | standalone | Sequence 1 | Previous epoch and its last sequence |
 | `producer.epoch_closed` | standalone | | Reason |
 | `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
+| `requests.counted` | standalone | Requester, since, counts | |
 | `evidence.expired` | standalone | Evidence, referring event, retention days | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
-See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last four types are not workload events.
+See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last five types are not workload events.
 
 The contract's dimensions map to the record as follows.
 
@@ -122,7 +123,7 @@ A refused launch does not always produce an `authorization.decision`. The policy
 - **Each decision can have a parent of its own**, because a root authority covers one resource. A record of a launch (the intent and what follows it) names a parent, in `who.parent`, only if every decision the launch acts on names that one. If they differ, `who.parent` and `why.delegation_chain` are both absent with `not_applicable`. **Here that does not mean that no authority was needed. It means that the decisions name different ones: see each of them**, through the intent's `authorization_event_ids`. An intent without a parent therefore names two decisions at least. Later events of the launch say what their intent says.
 - A decision does not say that it was replaced. If a grant is the last record of its request, a reader cannot tell a lost record from a launch that never went ahead, and must treat it as a gap.
 
-`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. A later name needs no new version, and a reader that doesn't know one relies on the type of the event. zcage writes only these. The last three come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, or that a repository file left out an input that nothing starts without. It names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1. For the inputs of a launch, `prerequisite_unmet` has four: `input_outside_zcage` and `input_without_other_resource` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)), and `inputs_within_limit` and `rules_within_limit` ([their design](zb-m1-inputs.md#one-limit-for-the-rules)).
+`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. A later name needs no new version, and a reader that doesn't know one relies on the type of the event. zcage writes only these. With ZCAG-72, which isn't built yet, it also writes `cancelled`, for a launch that was stopped before the start. `input_not_granted`, `input_refused` and `order_refused` come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, or that a repository file left out an input that nothing starts without. It names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1. For the inputs of a launch, `prerequisite_unmet` has four: `input_outside_zcage` and `input_without_other_resource` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)), and `inputs_within_limit` and `rules_within_limit` ([their design](zb-m1-inputs.md#one-limit-for-the-rules)).
 
 Two limits apply. While the audit store is down, a refusal can be recorded only after recovery, and only if the launcher still holds it. Neither a denial nor a refusal records the command that was asked for.
 
@@ -186,6 +187,10 @@ Only `file_tree` has rights in vocabulary 1, so any right requested on another k
 **The reasons are not a closed list.** A later name needs no new version and stands only beside `denied`: a reader that doesn't know it relies on `decision`. zcage writes only the names of the decision contract. The rows above hold for those names, and what is said of vocabulary 1 holds for records that name it.
 
 The checker enforces the last four rows and the per-kind part of `right_unknown`, because they compare fields. A schema-only validator does not.
+
+## Counted requests
+
+A request that is refused because its user's [allowance](zb-m1-users.md#4-the-allowance) has no room gets no record of its own. The collector counts it, and once a day writes `requests.counted` for each user with a count. `requester` is the user, protected. `since` is when the first of them was refused. `counts` has `launches`, `results` and `reads`, each of which means at least that many: a crash can lose the counts of its last seconds.
 
 ## Reads of the store
 

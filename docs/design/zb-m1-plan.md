@@ -47,7 +47,7 @@ One launch goes like this.
 
 **What this computer can run.** `zcage capabilities --json` prints one JSON document and starts no work. It holds its own format version, then the product, version and target, then the versions zcage accepts of its launch request and its audit schema. Each profile has a state (`available`, `unavailable` or `unknown`), what is unmet and what was not checked.
 
-**Messages other programs read.** P8 publishes made-up sample files for `capabilities` and for the launch messages on the report channel, each with the reading expected of it. It also publishes a written promise: a new field never changes what the rest means, so a reader may ignore a field it does not know. An unknown message type or value stays unknown. It never counts as a success, a refusal or `available`. Policy, request and audit formats stay as strict as they are.
+**Messages other programs read.** P8 publishes made-up sample files for `capabilities` and for the launch messages on the report channel, each with the reading expected of it. It also publishes a written promise: a new field never changes what the rest means, so a reader may ignore a field it does not know. An unknown message type or value stays unknown. It never counts as a success, a refusal or `available`. Policy, request and audit formats stay as strict as they are. [What zcage tells other programs](zb-m1-formats.md) has the formats.
 
 ## Hard design questions
 

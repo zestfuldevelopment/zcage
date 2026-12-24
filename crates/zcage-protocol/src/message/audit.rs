@@ -406,10 +406,14 @@ pub enum Why {
     /// intent was written, as after [`Why::NotDecided`]. It is never said of an
     /// intent that is stored.
     EvidenceUnavailable,
+    /// The member's allowance has no room for this now (SEC-RES-004). It has
+    /// room again after at least this many seconds. Nothing of the message was
+    /// written, as after [`Why::NotDecided`].
+    OverLimit(u32),
 }
 
 /// In the order of their codes, from 1.
-const WHY: [Why; 11] = [
+const WHY: [Why; 12] = [
     Why::NotRoot,
     Why::Root,
     Why::WrongSocket,
@@ -421,6 +425,7 @@ const WHY: [Why; 11] = [
     Why::NotDecided,
     Why::NoResult,
     Why::EvidenceUnavailable,
+    Why::OverLimit(0),
 ];
 
 /// How far the store shows one of the asker's own launches to have got. It says
@@ -693,7 +698,16 @@ pub fn encode_checked(reply: Result<&Checked, Why>) -> Vec<u8> {
 }
 
 fn why(f: &mut Fields) -> Option<Why> {
-    WHY.get(usize::from(f.byte()?).checked_sub(1)?).copied()
+    let why = WHY.get(usize::from(f.byte()?).checked_sub(1)?).copied()?;
+    Some(match why {
+        Why::OverLimit(_) => Why::OverLimit(u32::from_be_bytes([
+            f.byte()?,
+            f.byte()?,
+            f.byte()?,
+            f.byte()?,
+        ])),
+        why => why,
+    })
 }
 
 fn flag(f: &mut Fields) -> Option<bool> {
@@ -750,15 +764,20 @@ pub fn read_checked(from: &mut impl Read) -> Result<Result<Checked, Why>, Unread
 
 /// The whole answer, its length included.
 pub fn encode_answer(answer: Answer) -> Vec<u8> {
-    let body: &[u8] = match answer {
-        Answer::Kept => &[KEPT],
-        Answer::Conflicting => &[CONFLICTING],
+    let body = match answer {
+        Answer::Kept => vec![KEPT],
+        Answer::Conflicting => vec![CONFLICTING],
         Answer::Refused(why) => {
-            let at = WHY.iter().position(|w| *w == why);
-            &[REFUSED, at.map_or(0, |at| at as u8 + 1)]
+            let same = |w: &Why| std::mem::discriminant(w) == std::mem::discriminant(&why);
+            let at = WHY.iter().position(same);
+            let mut body = vec![REFUSED, at.map_or(0, |at| at as u8 + 1)];
+            if let Why::OverLimit(seconds) = why {
+                body.extend(seconds.to_be_bytes());
+            }
+            body
         }
     };
-    // At most two bytes.
+    // At most six bytes.
     let mut message = vec![0, 0, 0, body.len() as u8];
     message.extend(body);
     message
@@ -769,10 +788,7 @@ pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
     decode(&body, |kind, f| match kind {
         KEPT => Some(Answer::Kept),
         CONFLICTING => Some(Answer::Conflicting),
-        REFUSED => {
-            let at = usize::from(f.byte()?).checked_sub(1)?;
-            WHY.get(at).copied().map(Answer::Refused)
-        }
+        REFUSED => why(f).map(Answer::Refused),
         _ => None,
     })
 }

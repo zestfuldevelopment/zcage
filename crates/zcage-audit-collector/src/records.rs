@@ -418,6 +418,29 @@ impl Own {
         self.envelope().around("audit.read", "standalone", body)
     }
 
+    /// How many requests of `user`'s were refused since `since` because an
+    /// allowance had no room, and have no records of their own (SEC-RES-004).
+    pub fn counted(
+        &self,
+        user: u32,
+        since: Duration,
+        launches: u64,
+        results: u64,
+        reads: u64,
+    ) -> Value {
+        let body = json!({
+            "requester": seen(json!({ "kind": "service", "id": format!("uid-{user}") })),
+            "since": seen(utc(since)),
+            "counts": seen(json!({
+                "launches": launches,
+                "results": results,
+                "reads": reads,
+            })),
+        });
+        self.envelope()
+            .around("requests.counted", "standalone", body)
+    }
+
     pub fn closed(&self) -> Value {
         let (kind, phase, body) = closed();
         self.envelope().around(kind, phase, body)
