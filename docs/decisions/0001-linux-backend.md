@@ -355,7 +355,7 @@ The limits of the verdict, as of `b975950`:
 - The users, groups, capabilities, namespaces and filters of the processes were read at two moments, not from the helper's first action to the end of teardown.
 - The stores for policies and resources were made up in memory, and the helper took a short task's exit status from `runsc wait`.
 
-GitHub keeps the artifacts of both runs until 24 March 2027.
+GitHub keeps the artifacts of both runs until 24 March 2027. The run records, case tables and traces are [kept in this repository](../evidence/zb-m1/README.md).
 
 ## Rejected alternatives
 
