@@ -13,6 +13,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
+use zcage_authorize::Others;
 use zcage_launcher::helper::{End, Output, WAITS, Waits, launch};
 use zcage_launcher::inputs::Why;
 use zcage_protocol::message::{
@@ -34,11 +35,11 @@ fn order() -> Launch {
         request_id: 1,
         profile: Label::new("explorer").unwrap(),
         policy_revision: [1; 32],
-        granted: Granted {
+        requester: holder,
+        recipient: holder,
+        granted: vec![Granted {
             event_id: 2,
             input: Label::new("source").unwrap(),
-            requester: holder,
-            recipient: holder,
             parent: 3,
             grant_id: 4,
             resource: 5,
@@ -51,7 +52,7 @@ fn order() -> Launch {
             requested_expires_at_ms: 3,
             expires_at_ms: 3,
             rules: Vec::new(),
-        },
+        }],
         command: Command::new(vec!["/probe".to_owned()]).unwrap(),
         limits: Limits {
             cpu_thousandths: 500,
@@ -148,14 +149,21 @@ fn waiting(
             stdout: &mut stdout,
             stderr: &mut stderr,
         };
-        launch(ours, waits, order(), input.as_fd(), output, || {
-            announced = true;
-            if announce {
-                Ok(())
-            } else {
-                Err(io::ErrorKind::BrokenPipe.into())
-            }
-        })
+        launch(
+            ours,
+            waits,
+            order(),
+            &[(input.as_fd(), &Others::none())],
+            output,
+            || {
+                announced = true;
+                if announce {
+                    Ok(())
+                } else {
+                    Err(io::ErrorKind::BrokenPipe.into())
+                }
+            },
+        )
     });
     Seen {
         end: told.end,
@@ -192,6 +200,26 @@ fn a_launch_goes_through_in_order() {
 }
 
 #[test]
+fn an_order_without_a_folder_for_each_input_is_not_sent() {
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let input = File::open(folder("count")).unwrap();
+    let one = Others::none();
+    for folders in [&[][..], &[(input.as_fd(), &one); 2]] {
+        let output = Output {
+            stdout: io::sink(),
+            stderr: io::sink(),
+        };
+        let ours = ours.try_clone().unwrap();
+        let told = launch(ours, WAITS, order(), folders, output, || Ok(()));
+        assert!(matches!(told.end, End::Lost { started: false }));
+    }
+    drop(ours);
+    let mut said = Vec::new();
+    theirs.read_to_end(&mut said).unwrap();
+    assert_eq!(said, b"");
+}
+
+#[test]
 fn a_refusal_is_passed_on_and_nothing_is_announced() {
     let early = with(&folder("early"), true, |mut h| {
         h.ask().unwrap();
@@ -218,6 +246,7 @@ fn an_input_that_cannot_be_sent_is_named_and_left_unfinished() {
     let End::InputNotSent(unsent) = seen.end else {
         panic!("{:?}", seen.end);
     };
+    assert_eq!(unsent.input, "source");
     assert_eq!((unsent.entry, unsent.why), (b"s".to_vec(), Why::Special));
     // Even a helper that would go on gets no leave to start.
     let seen = with(&at, true, |mut h| {
@@ -550,7 +579,14 @@ fn output_that_nobody_takes_is_said_to_be_missing() {
             stdout: Closed,
             stderr: io::sink(),
         };
-        launch(ours, WAITS, order(), input.as_fd(), output, || Ok(()))
+        launch(
+            ours,
+            WAITS,
+            order(),
+            &[(input.as_fd(), &Others::none())],
+            output,
+            || Ok(()),
+        )
     });
     assert!(matches!(told.end, End::Ended(Ending::Exited(0))));
     assert!(!told.output_whole);
@@ -590,7 +626,14 @@ fn a_slow_taker_loses_nothing() {
             after_task: IN_TIME,
             ..SHORT
         };
-        launch(ours, waits, order(), input.as_fd(), output, || Ok(()))
+        launch(
+            ours,
+            waits,
+            order(),
+            &[(input.as_fd(), &Others::none())],
+            output,
+            || Ok(()),
+        )
     });
     assert!(matches!(told.end, End::Ended(Ending::Exited(0))));
     assert!(told.output_whole);

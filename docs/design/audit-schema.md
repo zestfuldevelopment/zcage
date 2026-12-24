@@ -112,7 +112,7 @@ A refused launch does not always produce an `authorization.decision`. The policy
 - **Each decision can have a parent of its own**, because a root authority covers one resource. A record of a launch (the intent and what follows it) names a parent, in `who.parent`, only if every decision the launch acts on names that one. If they differ, `who.parent` and `why.delegation_chain` are both absent with `not_applicable`. **Here that does not mean that no authority was needed. It means that the decisions name different ones: see each of them**, through the intent's `authorization_event_ids`. An intent without a parent therefore names two decisions at least. Later events of the launch say what their intent says.
 - A decision does not say that it was replaced. If a grant is the last record of its request, a reader cannot tell a lost record from a launch that never went ahead, and must treat it as a gap.
 
-`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. The last three come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, and names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1.
+`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. The last three come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, or that a repository file left out an input that nothing starts without. It names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1. For the inputs of a launch, `prerequisite_unmet` has four: `input_outside_zcage` and `input_without_other_resource` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)), and `inputs_within_limit` and `rules_within_limit` ([their design](zb-m1-inputs.md#one-limit-for-the-rules)).
 
 Two limits apply. While the audit store is down, a refusal can be recorded only after recovery, and only if the launcher still holds it. Neither a denial nor a refusal records the command that was asked for.
 
@@ -155,6 +155,8 @@ These records are still `zcage.audit/v1alpha1`, a draft version. It changes in p
 - **Large integers** are decimal strings, because JSON readers round them. Times stay in the milliseconds the core was given.
 - **Policy rules** come from the host, because the core does not report them. `why.policy_rules` lists every rule that matches the recipient's subject and the resource. It is empty when none does.
 
+**`resource_unresolved` says that the host gave the core no resource.** It could not identify the folder: for example, it is missing, or another one is in its place. Then no rule matches, and `why.policy_rules` is empty. A folder that must not be an input at all is no such case. It refuses the launch before any decision, with `prerequisite_unmet` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)).
+
 Some contradictions are visible in one record, because the contract fixes what a grant contains and the order of the reasons. They are refused:
 
 | Record says | Must also hold |
@@ -175,7 +177,7 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 
 ## Reads of the store
 
-`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. No writer makes one yet.
+`audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. So far the collector writes one for each `result` that it refuses. A user's own result and a `check` of the user's own sessions are not protected evidence, and are not recorded.
 
 | Field | What it holds |
 | --- | --- |

@@ -6,7 +6,7 @@ mod collector;
 mod common;
 
 use collector::{Ground, PATIENT, USER, made_up, now};
-use common::order;
+use common::{label, order};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Write};
@@ -125,6 +125,60 @@ fn a_launch_that_ran_is_kept_and_its_file_cut_down() {
     let report = launch.ground.report();
     assert!(report.open_intents.is_empty(), "{report:?}");
     assert!(report.missing.is_empty(), "{report:?}");
+}
+
+/// An order for two inputs, whose grants come from two authorities.
+fn two_inputs() -> Launch {
+    let mut order = order();
+    let mut second = order.granted[0].clone();
+    second.event_id = 0x106;
+    second.input = label("notes");
+    (second.parent, second.grant_id, second.resource) = (0x303, 0x304, 0x402);
+    second.rules = vec![label("rule-notes")];
+    order.granted.push(second);
+    order
+}
+
+/// SEC-AUD-002: the intent names a decision for each input, and the collector
+/// takes it only if it has every one.
+#[test]
+fn an_intent_for_several_inputs_needs_every_decision() {
+    for all in [false, true] {
+        let mut launch = Launching::new();
+        launch.order = two_inputs();
+        let running = launch.ground.collector();
+        launch.ground.decide();
+        if all {
+            let notes = [0x303, 0x304, 0x402];
+            launch
+                .ground
+                .decide_as(3, 0x106, "notes", notes, "rule-notes");
+        }
+        let mut audit = launch.audit(PATIENT);
+        let said = audit.intend();
+        if !all {
+            assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
+            assert!(audit.starting(now()).is_err());
+            assert!(end(audit, Outcome::NotStarted));
+            running.stop().unwrap();
+            continue;
+        }
+        said.unwrap();
+        running.stop().unwrap();
+
+        let intent = launch.ground.stored().remove(1);
+        let named = &intent["body"]["authorization_event_ids"]["value"];
+        let first = "00000000-0000-0000-0000-000000000101";
+        let second = "00000000-0000-0000-0000-000000000106";
+        assert_eq!(*named, json!([first, second]));
+        assert_eq!(intent["caused_by"]["value"], first);
+        let rules = &intent["why"]["policy_rules"]["value"];
+        assert_eq!(*rules, json!(["rule-read", "rule-notes"]));
+        // Two authorities are behind it, so it names none.
+        let none = json!({ "status": "absent", "reason": "not_applicable" });
+        assert_eq!(intent["who"]["parent"], none);
+        assert_eq!(intent["why"]["delegation_chain"], none);
+    }
 }
 
 /// The order gives the record what the fixture of the helper's intent has.

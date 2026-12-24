@@ -15,6 +15,7 @@ compile_error!("the unfinished helper must not be in a release build");
 pub mod answers;
 pub mod audit;
 pub mod caller;
+pub mod calls;
 #[cfg(feature = "test-only")]
 pub mod channel;
 pub mod connection;

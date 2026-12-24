@@ -14,11 +14,14 @@ fixtures = []
 [dependencies]
 zcage-policy = { path = "../zcage-policy" }
 zcage-policy-loader = { path = "../zcage-policy-loader" }
+zcage-protocol = { path = "../zcage-protocol" }
+sha2 = "0.11"
 
-# Safe bindings for two Linux calls that the standard library lacks: openat2,
-# to open a resource without following any link, and getrandom, for IDs.
+# Safe bindings for Linux calls that the standard library lacks: openat2, to open a
+# resource or a store without following any link, statx for the time a folder was made,
+# getrandom for IDs, and the user of this program.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1.1", features = ["fs", "rand"] }
+rustix = { version = "1.1", features = ["fs", "process", "rand"] }
 
 # Never shipped. The crate names itself to turn `fixtures` on for its own tests.
 # The seal tests need the real trait to show that a launch order does not
@@ -26,4 +29,3 @@ rustix = { version = "1.1", features = ["fs", "rand"] }
 [dev-dependencies]
 zcage-authorize = { path = ".", features = ["fixtures"] }
 serde = "1"
-sha2 = "0.11"

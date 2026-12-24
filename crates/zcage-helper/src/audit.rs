@@ -42,15 +42,21 @@ pub(crate) fn fresh_id() -> io::Result<u128> {
     }
 }
 
-/// The first of `ids` that is not `theirs`. A record that names itself as its
+/// The first of `ids` that is none of `theirs`. A record that names itself as its
 /// cause is not valid.
-fn other_than(theirs: u128, mut ids: impl FnMut() -> io::Result<u128>) -> io::Result<u128> {
+fn other_than(theirs: &[u128], mut ids: impl FnMut() -> io::Result<u128>) -> io::Result<u128> {
     loop {
         let id = ids()?;
-        if id != theirs {
+        if !theirs.contains(&id) {
             return Ok(id);
         }
     }
+}
+
+/// The launcher's event IDs, one for each input in order. No record that is made
+/// here may have one of them.
+fn decisions(order: &Launch) -> Vec<u128> {
+    order.granted.iter().map(|g| g.event_id).collect()
 }
 
 /// The time since 1970.
@@ -83,16 +89,18 @@ impl<'a, D: Disk> Audit<'a, D> {
         gvisor: &str,
     ) -> io::Result<Audit<'a, D>> {
         let granted = &order.granted;
+        // An authority is named only if it is behind all of the inputs.
+        let parent = granted.first().map(|g| g.parent);
+        let parent = parent.filter(|&one| granted.iter().all(|g| g.parent == one));
         let launch = Launched {
             request_id: order.request_id,
             caller,
-            // One input is one decision, so there is one authority behind it.
-            parent: Some(granted.parent),
-            workload: granted.recipient.subject,
-            sandbox: granted.recipient.sandbox,
+            parent,
+            workload: order.recipient.subject,
+            sandbox: order.recipient.sandbox,
             gvisor: Label::new(gvisor).ok_or(io::ErrorKind::InvalidInput)?,
             policy_revision: order.policy_revision,
-            rules: granted.rules.clone(),
+            rules: granted.iter().flat_map(|g| g.rules.clone()).collect(),
         };
         Ok(Audit {
             collector,
@@ -100,7 +108,7 @@ impl<'a, D: Disk> Audit<'a, D> {
             epoch: fresh_id()?,
             order,
             launch,
-            intent: other_than(granted.event_id, fresh_id)?,
+            intent: other_than(&decisions(order), fresh_id)?,
         })
     }
 
@@ -117,7 +125,7 @@ impl<'a, D: Disk> Audit<'a, D> {
         let event = Event::Intent {
             launch: self.launch.clone(),
             profile: self.order.profile.clone(),
-            decisions: vec![self.order.granted.event_id],
+            decisions: decisions(self.order),
             command: self.order.command.clone(),
         };
         let at = now().map_err(NotSaid::File)?;
@@ -192,7 +200,7 @@ impl<'a, D: Disk> Audit<'a, D> {
 
     /// An ID and the time for one record.
     fn stamp(&self) -> Result<(u128, Duration), NotSaid> {
-        let id = other_than(self.order.granted.event_id, fresh_id).map_err(NotSaid::File)?;
+        let id = other_than(&decisions(self.order), fresh_id).map_err(NotSaid::File)?;
         Ok((id, now().map_err(NotSaid::File)?))
     }
 }
@@ -203,10 +211,10 @@ mod tests {
 
     #[test]
     fn no_event_gets_the_launchers_id() {
-        let mut ids = [7, 7, 8].into_iter();
+        let mut ids = [7, 9, 7, 8].into_iter();
         let next = || ids.next().ok_or_else(|| io::ErrorKind::Other.into());
-        assert_eq!(other_than(7, next).unwrap(), 8);
+        assert_eq!(other_than(&[7, 9], next).unwrap(), 8);
         let none = || Err(io::ErrorKind::Other.into());
-        assert!(other_than(7, none).is_err());
+        assert!(other_than(&[7], none).is_err());
     }
 }

@@ -1,5 +1,6 @@
-//! `zcage-copy-writer ENTRIES BYTES`: writes the input stream from its standard
-//! input into its working folder, and says how that went by its exit status only.
+//! `zcage-copy-writer ENTRIES BYTES`: reads the names of the inputs and then the input
+//! stream from its standard input, writes them into its working folder, and says how
+//! that went by its exit status only.
 //!
 //! The helper starts it as a user of this task alone. It refuses to run as root
 //! or with root's group.
@@ -21,7 +22,7 @@ mod linux {
     use rustix::fs::{Mode, OFlags};
     use std::io::ErrorKind;
     use std::process::ExitCode;
-    use zcage_helper::copies;
+    use zcage_helper::copies::{self, NotCopied};
     use zcage_protocol::stream::Refused;
 
     /// The copies are whole.
@@ -30,6 +31,8 @@ mod linux {
     const REFUSED: u8 = 1;
     /// The copies could not be made, or this was started wrongly.
     const FAILED: u8 = 2;
+    /// The helper's names of the inputs did not come first.
+    const NO_NAMES: u8 = 3;
 
     pub fn main() -> ExitCode {
         ExitCode::from(run().unwrap_or(FAILED))
@@ -62,11 +65,16 @@ mod linux {
             .then_some(())?;
         match copies::write(&mut std::io::stdin().lock(), into, entries, bytes) {
             Ok(()) => Some(DONE),
+            // They come from the helper, so this is not the launcher's fault.
+            Err(NotCopied::Names) => Some(NO_NAMES),
+            Err(NotCopied::NotAsNamed) => Some(REFUSED),
             // The folder was empty and nobody else writes to it. So the stream
             // itself brought the name twice, or went on through a link.
-            Err(Refused::Sink(e)) if e.kind() == ErrorKind::AlreadyExists => Some(REFUSED),
-            Err(Refused::Sink(_)) => Some(FAILED),
-            Err(_) => Some(REFUSED),
+            Err(NotCopied::Stream(Refused::Sink(e))) if e.kind() == ErrorKind::AlreadyExists => {
+                Some(REFUSED)
+            }
+            Err(NotCopied::Stream(Refused::Sink(_))) => Some(FAILED),
+            Err(NotCopied::Stream(_)) => Some(REFUSED),
         }
     }
 }

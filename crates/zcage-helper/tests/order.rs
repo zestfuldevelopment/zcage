@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use zcage_helper::guard::only_on_a_disposable_machine;
 use zcage_helper::order::{CAPS, check};
-use zcage_protocol::message::{Granted, Launch, Limits, Reason, Rights};
+use zcage_protocol::message::{Granted, INPUTS_MAX, Launch, Limits, RULES_MAX, Reason, Rights};
 
 const NOW: u64 = 1_767_225_600_500;
 
@@ -21,8 +21,25 @@ fn limits(change: impl FnOnce(&mut Limits)) -> Result<(), Reason> {
 
 fn granted(change: impl FnOnce(&mut Granted)) -> Result<(), Reason> {
     let mut order = order();
-    change(&mut order.granted);
+    change(&mut order.granted[0]);
     check(&order, NOW)
+}
+
+/// The usual order with `count` inputs that have nothing in common.
+fn several(count: usize) -> Launch {
+    let mut order = order();
+    let one = order.granted[0].clone();
+    let other = |n: usize| Granted {
+        event_id: 0x1000 + n as u128,
+        input: label(&format!("input-{n}")),
+        parent: 0x2000 + n as u128,
+        grant_id: 0x3000 + n as u128,
+        resource: 0x4000 + n as u128,
+        rules: vec![label(&format!("rule-{n}"))],
+        ..one.clone()
+    };
+    order.granted = (0..count).map(other).collect();
+    order
 }
 
 #[test]
@@ -32,8 +49,8 @@ fn a_good_order_passes_up_to_every_cap() {
     most.limits = CAPS;
     let end = NOW + u64::from(CAPS.wall_ms);
     (
-        most.granted.expires_at_ms,
-        most.granted.requested_expires_at_ms,
+        most.granted[0].expires_at_ms,
+        most.granted[0].requested_expires_at_ms,
     ) = (end, end);
     assert_eq!(check(&most, NOW), Ok(()));
 }
@@ -74,7 +91,7 @@ fn no_limit_may_be_zero_or_over_its_cap() {
 
 #[test]
 fn an_expired_grant_is_refused() {
-    let end = order().granted.expires_at_ms;
+    let end = order().granted[0].expires_at_ms;
     let at = |now| check(&order(), now);
     assert_eq!(at(end - 1), Err(Reason::OutlastsGrant));
     assert_eq!(at(end), Err(Reason::Expired));
@@ -84,7 +101,7 @@ fn an_expired_grant_is_refused() {
 #[test]
 fn a_task_that_could_outlast_its_grant_is_refused() {
     // SEC-AUTH-004: nothing would end its access when the grant expires.
-    let last = order().granted.expires_at_ms - u64::from(order().limits.wall_ms);
+    let last = order().granted[0].expires_at_ms - u64::from(order().limits.wall_ms);
     assert_eq!(check(&order(), last), Ok(()));
     assert_eq!(check(&order(), last + 1), Err(Reason::OutlastsGrant));
 }
@@ -93,6 +110,16 @@ fn a_task_that_could_outlast_its_grant_is_refused() {
 fn only_reading_can_be_enforced() {
     for held in [Rights::default(), WRITE, BOTH] {
         assert_eq!(granted(|g| g.held = held), Err(Reason::RightNotEnforced));
+    }
+}
+
+/// SEC-ISO-003: the system calls of a task come from its profile's list.
+#[test]
+fn a_profile_without_a_list_of_calls_is_refused() {
+    for name in ["builder", "Explorer", "explorer2"] {
+        let mut order = order();
+        order.profile = label(name);
+        assert_eq!(check(&order, NOW), Err(Reason::RightNotEnforced), "{name}");
     }
 }
 
@@ -123,6 +150,81 @@ fn what_the_core_could_have_granted_passes() {
         g.rules = vec![label("a"), label("b")];
     };
     assert_eq!(granted(change), Ok(()));
+}
+
+#[test]
+fn a_launch_takes_one_input_to_the_most() {
+    for count in [1, 2, INPUTS_MAX] {
+        assert_eq!(check(&several(count), NOW), Ok(()), "{count}");
+    }
+    for count in [0, INPUTS_MAX + 1] {
+        let refused = check(&several(count), NOW);
+        assert_eq!(refused, Err(Reason::InvalidOrder), "{count}");
+    }
+}
+
+#[test]
+fn inputs_that_contradict_each_other_are_refused() {
+    type Change = fn(&mut [Granted]);
+    let changes: [(&str, Change); 7] = [
+        ("name", |g| g[2].input = g[0].input.clone()),
+        ("resource", |g| g[2].resource = g[0].resource),
+        ("grant", |g| g[2].grant_id = g[0].grant_id),
+        ("decision", |g| g[2].event_id = g[0].event_id),
+        ("rule", |g| g[2].rules = g[0].rules.clone()),
+        ("a later one's grant as parent", |g| {
+            g[0].parent = g[2].grant_id
+        }),
+        ("an earlier one's grant as parent", |g| {
+            g[2].parent = g[0].grant_id
+        }),
+    ];
+    for (what, change) in changes {
+        let mut order = several(3);
+        change(&mut order.granted);
+        assert_eq!(check(&order, NOW), Err(Reason::InvalidOrder), "{what}");
+    }
+    // One authority may be behind several.
+    let mut order = several(3);
+    order.granted[2].parent = order.granted[0].parent;
+    assert_eq!(check(&order, NOW), Ok(()));
+}
+
+/// SEC-AUD-002: one record names the rules of all inputs.
+#[test]
+fn the_rules_of_all_inputs_count_together() {
+    let with = |counts: [usize; 2]| {
+        let mut order = several(2);
+        for (n, count) in counts.into_iter().enumerate() {
+            let rules = (0..count).map(|rule| label(&format!("r{n}-{rule}")));
+            order.granted[n].rules = rules.collect();
+        }
+        check(&order, NOW)
+    };
+    assert_eq!(with([RULES_MAX - 1, 1]), Ok(()));
+    for counts in [[RULES_MAX, 1], [40, 40]] {
+        assert_eq!(with(counts), Err(Reason::InvalidOrder), "{counts:?}");
+    }
+}
+
+#[test]
+fn every_input_is_checked_and_the_first_expiry_counts() {
+    for n in 0..3 {
+        let changed = |change: fn(&mut Granted), now| {
+            let mut order = several(3);
+            change(&mut order.granted[n]);
+            check(&order, now)
+        };
+        let bad = changed(|g| g.delegable = READ, NOW);
+        assert_eq!(bad, Err(Reason::InvalidOrder), "{n}");
+        let unread = changed(|g| g.held = Rights::default(), NOW);
+        assert_eq!(unread, Err(Reason::RightNotEnforced), "{n}");
+        let sooner: fn(&mut Granted) = |g| g.expires_at_ms = NOW + 30_000;
+        let last = NOW + 30_000 - u64::from(order().limits.wall_ms);
+        assert_eq!(changed(sooner, last), Ok(()), "{n}");
+        assert_eq!(changed(sooner, last + 1), Err(Reason::OutlastsGrant), "{n}");
+        assert_eq!(changed(sooner, NOW + 30_000), Err(Reason::Expired), "{n}");
+    }
 }
 
 #[test]

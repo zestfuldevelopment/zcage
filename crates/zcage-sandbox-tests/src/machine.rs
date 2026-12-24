@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_authorize::{Profile, Resource, Store, authorize};
+use zcage_authorize::{Others, Profile, Resource, Store, authorize};
 use zcage_launcher::helper::{End, Output, Told, WAITS, greet, launch, receive};
 use zcage_launcher::order::message;
 use zcage_launcher::records::{NotRecorded, Records};
@@ -287,11 +287,16 @@ impl Machine {
         }
     }
 
-    /// An order for `folder` from a policy that allows reading it, changed by
-    /// `change` afterwards. The core decided everything that `change` leaves.
-    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, File)> {
-        let order = authorize(&store(asked.folder, true)?, &["source"])
-            .map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
+    /// An order for `folder` from a policy that allows reading it, or for what
+    /// `several` says, changed by `change` afterwards. The core decided everything that
+    /// `change` leaves. With it come the folder of each input and the resources that
+    /// must not lie in it.
+    pub fn order(&self, asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
+        let order = match asked.several {
+            Some((store, inputs)) => authorize(store, inputs),
+            None => authorize(&store(asked.folder, true, asked.limits)?, &["source"]),
+        };
+        let order = order.map_err(|refusal| format!("not authorized: {:?}", refusal.why()))?;
         let command = asked.command.iter().map(|a| (*a).to_owned()).collect();
         let command = zcage_protocol::message::Command::new(command).ok_or("the command")?;
         // As the launcher does: the decision is with the collector before the
@@ -302,17 +307,16 @@ impl Machine {
             Ok(ids)
         });
         let ids = recorded.map_err(|why| format!("not recorded: {why:?}"))?;
-        let decided = *ids.first().ok_or("no decision")?;
-        let mut asks = message(&order, decided, command, asked.limits)
-            .map_err(|why| format!("not asked: {why:?}"))?;
+        let mut asks =
+            message(&order, &ids, command).map_err(|why| format!("not asked: {why:?}"))?;
         (asked.change)(&mut asks);
         (asked.meanwhile)()?;
-        // The handle that was checked, and never the path again.
-        let [input] = order.inputs() else {
-            return Err("not one input".to_owned());
-        };
-        let folder = at("the folder", input.directory().try_clone_to_owned())?;
-        Ok((asks, folder.into()))
+        // The handles that were checked, and never the paths again.
+        let folders = order.inputs().iter().map(|input| {
+            let folder = at("the folder", input.directory().try_clone_to_owned())?;
+            Ok((folder.into(), input.others().clone()))
+        });
+        Ok((asks, folders.collect::<Outcome<_>>()?))
     }
 
     /// One whole launch. `look` is called while the sandbox exists and nothing in
@@ -330,7 +334,8 @@ impl Machine {
         running: impl FnOnce() + Send,
     ) -> Outcome<Ran> {
         // First, because the helper waits only a short time for a greeting.
-        let (order, folder) = self.order(asked)?;
+        let (order, folders) = self.order(asked)?;
+        let folders: Vec<_> = folders.iter().map(|(f, o)| (f.as_fd(), o)).collect();
         let helper = self.helper(asked.before)?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         let output = Output {
@@ -345,7 +350,7 @@ impl Machine {
             end,
             left,
             output_whole,
-        } = launch(stream, WAITS, order, folder.as_fd(), output, || {
+        } = launch(stream, WAITS, order, &folders, output, || {
             look();
             Ok(())
         });
@@ -492,6 +497,8 @@ pub struct Asked<'a> {
     pub before: &'a [&'a str],
     /// What the launcher is to be told is left.
     pub left: Left,
+    /// Asks this store for these inputs, and not for `folder`.
+    pub several: Option<(&'a Store, &'a [&'a str])>,
     pub change: fn(&mut Launch),
     /// Done after the folder was authorized and before anything in it is read.
     pub meanwhile: &'a dyn Fn() -> Outcome<()>,
@@ -505,6 +512,7 @@ impl<'a> Asked<'a> {
             limits: LIMITS,
             before: &[],
             left: Left::NOTHING,
+            several: None,
             change: |_| (),
             meanwhile: &|| Ok(()),
         }
@@ -513,7 +521,7 @@ impl<'a> Asked<'a> {
 
 /// A store with the one resource `source`. Without `allowed` its policy has a rule
 /// for another resource only.
-pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
+pub fn store(folder: &Path, allowed: bool, limits: Limits) -> Outcome<Store> {
     let facts = at("the folder", fs::metadata(folder))?;
     let mut resources = vec![Resource {
         name: "source".to_owned(),
@@ -521,6 +529,7 @@ pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
         path: folder.to_owned(),
         device: facts.dev(),
         inode: facts.ino(),
+        created: made(&facts)?,
     }];
     let named = if allowed { "source" } else { "other" };
     if !allowed {
@@ -532,6 +541,7 @@ pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
             path: parent.to_owned(),
             device: facts.dev(),
             inode: facts.ino(),
+            created: made(&facts)?,
         });
     }
     let policy = format!(
@@ -543,8 +553,18 @@ pub fn store(folder: &Path, allowed: bool) -> Outcome<Store> {
         lifetime: Duration::from_secs(300),
         rights: RightSet::none().with(Right::Read),
         required: vec!["source".to_owned()],
+        limits,
     };
     Ok(Store::fixture(policy.into_bytes(), profile, resources))
+}
+
+/// When a folder was made, in seconds, or 0 if its filesystem does not say.
+pub fn made(facts: &fs::Metadata) -> Outcome<u64> {
+    let Ok(made) = facts.created() else {
+        return Ok(0);
+    };
+    let since = at("a time", made.duration_since(std::time::UNIX_EPOCH))?;
+    Ok(since.as_secs())
 }
 
 /// A helper that has one connection.
@@ -714,6 +734,7 @@ fn process(id: &str) -> io::Result<Process> {
         threads,
         uid_map: fs::read_to_string(folder.join("uid_map"))?,
         gid_map: fs::read_to_string(folder.join("gid_map"))?,
+        network: fs::read_to_string(folder.join("net/dev"))?,
     })
 }
 

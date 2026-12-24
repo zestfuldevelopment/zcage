@@ -7,6 +7,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 use zcage_helper::answers::{Answered, Desk, READS_MAX};
@@ -572,7 +573,9 @@ fn a_launch_that_ends_meanwhile_is_never_unknown_and_never_goes_back() {
         let mut file = w.begin(ANN, id);
         let over = AtomicBool::new(false);
         thread::scope(|scope| {
-            let asks = scope.spawn(|| {
+            let (asked, first) = mpsc::channel();
+            let (w, step, over) = (&w, &step, &over);
+            let asks = scope.spawn(move || {
                 let mut last = 0;
                 let mut seen = 0;
                 loop {
@@ -582,11 +585,17 @@ fn a_launch_that_ends_meanwhile_is_never_unknown_and_never_goes_back() {
                     assert!(now >= last, "from {last} to {now}");
                     last = now;
                     seen += 1;
+                    if seen == 1 {
+                        asked.send(()).unwrap();
+                    }
                     if was_over {
                         return (last, seen);
                     }
                 }
             });
+            // The launch goes on once there is an answer from before its end.
+            // If the asking thread fails first, this does not wait for it.
+            let _ = first.recv();
             for entry in &entries {
                 file.add(entry).unwrap();
             }
@@ -661,15 +670,23 @@ fn asking_takes_no_lock_and_needs_none() {
     let w = World::new("lock");
     drop(w.launch(ANN, 1, RUNNING));
     let done = AtomicBool::new(false);
+    let rounds = AtomicU32::new(0);
     thread::scope(|scope| {
         scope.spawn(|| {
             while !done.load(Ordering::SeqCst) {
                 for question in [Question::List, Question::Ended(1), Question::Stop(1)] {
                     w.told(ANN, question);
                 }
+                rounds.fetch_add(1, Ordering::SeqCst);
             }
         });
-        for _ in 0..500 {
+        // Not before somebody asks, and not without questions in between.
+        while rounds.load(Ordering::SeqCst) == 0 {
+            thread::yield_now();
+        }
+        let mut taken = 0;
+        while taken < 500 || rounds.load(Ordering::SeqCst) < 50 {
+            taken += 1;
             let taken = w.launches.take(name(ANN, 1));
             if !matches!(taken, Taken::Open(_)) {
                 done.store(true, Ordering::SeqCst);

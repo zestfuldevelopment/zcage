@@ -1,0 +1,14 @@
+event: push
+commit: 1c55ae11ba710b0d2fbc19552ef936303836a459
+head of the pull request: none
+workflow sha256: d14d4275935d833215a8eb5066c8244a4e581881820ff4add438cb50ff25c348
+image: ubuntu24-arm64 20261213.212.1
+kernel: Linux 7.0.0-1020-azure aarch64
+cpu: Neoverse-N2, 4 processors
+runsc sha256: ad08517b5b4e2f02ea1a2f9edfbaed9bd35606349606385bc539199f14bfa765
+8fdfd204ded910d7dd9f2b369125f4fed6aa80d0c67fdb59964dcf51a53c33d0  zcage-copy-writer
+2ff3900863cda45e13c09e1541b81378d69adc693e92c12196d516360294cd5d  image/probe
+7563c2decdd3f916101acb791e845398f923fcb68b8f4b58a6cccc746cea48de  zcage-helper
+676d586481121bffe51101c6887db669b2911580f95ca50d7f0a39149902da57  zcage-sandbox-tests
+8e54525385e0bb664cad86c3fd04bd0b2ae6cf889933c6023122cfb508487ec7  zcage-seal-test
+bpftrace: bpftrace v0.20.2

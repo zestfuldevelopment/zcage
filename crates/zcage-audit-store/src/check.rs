@@ -104,6 +104,24 @@ impl Report {
         self.sessions.iter().any(|s| s.role == "collector")
     }
 
+    /// Something that was in the store may be gone. Unlike
+    /// [`complete`](Report::complete), this does not count what a producer has
+    /// yet to say, such as the end of a session.
+    pub fn may_have_lost(&self) -> bool {
+        let collector_open = self
+            .sessions
+            .iter()
+            .any(|s| s.role == "collector" && !s.closed);
+        collector_open
+            || !(self.missing.is_empty()
+                && self.misplaced.is_empty()
+                && self.interrupted.is_empty()
+                && self.missing_segments.is_empty()
+                && self.short_segments.is_empty()
+                && self.empty_segments.is_empty()
+                && self.uncovered.is_empty())
+    }
+
     /// The collector's latest session, if it has no end. Either the store is
     /// still being written, or its end is lost.
     pub fn collector_without_end(&self) -> Option<&Session> {

@@ -306,6 +306,18 @@ impl Own {
             .around("producer.epoch_started", "standalone", body)
     }
 
+    /// `user` asked for the result of a request and was told that there is
+    /// none. It says the same of a request that is another user's.
+    pub fn read_refused(&self, user: u32, request: u128) -> Value {
+        let body = json!({
+            "requester": seen(json!({ "kind": "service", "id": format!("uid-{user}") })),
+            "operation": seen("result"),
+            "target": seen(json!({ "request_id": uuid(request) })),
+            "decision": seen("denied"),
+        });
+        self.envelope().around("audit.read", "standalone", body)
+    }
+
     pub fn closed(&self) -> Value {
         let (kind, phase, body) = closed();
         self.envelope().around(kind, phase, body)

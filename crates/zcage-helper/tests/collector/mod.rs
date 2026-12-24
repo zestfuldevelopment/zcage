@@ -84,6 +84,19 @@ impl Ground {
 
     /// The launcher's record of the grant that the intent names.
     pub fn decide(&self) {
+        self.decide_as(2, DECISION, "source", [0x301, 0x302, 0x401], "rule-read");
+    }
+
+    /// As `decide`, for the grant of one input. `sequence` is the record's place
+    /// in the launcher's session.
+    pub fn decide_as(
+        &self,
+        sequence: u64,
+        event_id: u128,
+        input: &str,
+        [parent, grant_id, resource]: [u128; 3],
+        rule: &str,
+    ) {
         let stream = UnixStream::connect(self.0.join("l")).unwrap();
         let mut launcher = Connection::open(stream).unwrap();
         let holder = |subject| Holder {
@@ -96,19 +109,19 @@ impl Ground {
         };
         let decision = Decision {
             request_id: REQUEST,
-            input: Label::new("source").unwrap(),
+            input: Label::new(input).unwrap(),
             requester: holder(0x201),
             recipient: holder(0x203),
-            parent: 0x301,
-            grant_id: 0x302,
-            resource: Some(0x401),
+            parent,
+            grant_id,
+            resource: Some(resource),
             requested: read,
             requested_delegable: Rights::default(),
             requested_expires_at_ms: u64::MAX,
             decided_at_ms: Some(1),
             generation: 1,
             policy_revision: Some([0xa1; 32]),
-            rules: vec![Label::new("rule-read").unwrap()],
+            rules: vec![Label::new(rule).unwrap()],
             correlation: Correlation::NotSupplied,
             verdict: Verdict::Granted {
                 held: read,
@@ -117,9 +130,9 @@ impl Ground {
             },
         };
         let said = Said {
-            event_id: DECISION,
+            event_id,
             epoch: 0x700,
-            sequence: 2,
+            sequence,
             at: now(),
             event: Event::Decision(Box::new(decision)),
         };

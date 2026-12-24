@@ -1,4 +1,4 @@
-//! Reads one input folder with the caller's own rights and sends it (SEC-ISO-005,
+//! Reads the input folders with the caller's own rights and sends them (SEC-ISO-005,
 //! SEC-PLAT-004, SEC-AUTH-001).
 //!
 //! Everything is opened from the folder that was authorized, one name at a time.
@@ -23,9 +23,11 @@ use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use zcage_authorize::Others;
+use zcage_protocol::message::Label;
 use zcage_protocol::stream::{Caps, Name, NotSent, Sender, Target};
 
-/// How long one whole copy waits for files that have only just changed. More than two
+/// How long the copies of all inputs together wait for files that have only just changed. More than two
 /// seconds, for file systems that show no less.
 const PATIENCE: Duration = Duration::from_secs(3);
 /// Between two looks. The kernel's ticks last 1 to 10 milliseconds.
@@ -34,9 +36,43 @@ const PAUSE: Duration = Duration::from_millis(1);
 /// Why an input was not sent. The stream is unfinished, so the writer refuses it.
 #[derive(Debug)]
 pub struct Unsent {
+    /// The input's name in the policy.
+    pub input: String,
     /// The entry, by its path below the input. Empty for the input itself.
     pub entry: Vec<u8>,
     pub why: Why,
+}
+
+impl Unsent {
+    /// What the owner reads. Names of entries are untrusted bytes, so they are escaped.
+    pub fn text(&self, required: bool) -> String {
+        let (input, entry) = (&self.input, self.entry.escape_ascii());
+        let at = match self.entry.is_empty() {
+            true => "its folder".to_owned(),
+            false => format!("\"{entry}\""),
+        };
+        let what = match &self.why {
+            Why::Unreadable => "you may not read it".to_owned(),
+            Why::Special => "it is a socket, a pipe or a device".to_owned(),
+            Why::MountPoint => "something else is mounted there".to_owned(),
+            Why::NamedOutside => format!("it also has a name outside input {input:?}"),
+            Why::Another(name) => format!("it is your resource {name:?}"),
+            Why::Changed => "it changed while it was read".to_owned(),
+            Why::TooManyEntries => "the inputs have more entries than the limit".to_owned(),
+            Why::TooDeep => "its folders are too deep".to_owned(),
+            Why::TooLarge => "the inputs are larger than the limit".to_owned(),
+            Why::NotTaken(_) => "the copy could not be written".to_owned(),
+            Why::Failed(kind) => format!("it could not be read: {kind}"),
+        };
+        let ways = match required {
+            true => "Correct that and start again.",
+            false => {
+                "It is optional, but the policy allows it, so the task would miss something \
+                 it was granted. Correct that, or start again without this input."
+            }
+        };
+        format!("nothing was started. Input {input:?}, {at}: {what}. {ways}")
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,8 +83,11 @@ pub enum Why {
     Special,
     /// Another filesystem is mounted there.
     MountPoint,
-    /// It also has a name outside the input, so it may not have been granted.
+    /// It also has a name outside this input, and be it in another one, so it may not have been granted.
     NamedOutside,
+    /// It is this other resource of the owner's, which nobody may read through this
+    /// input.
+    Another(String),
     /// It changed while it was read.
     Changed,
     TooManyEntries,
@@ -60,44 +99,84 @@ pub enum Why {
     Failed(io::ErrorKind),
 }
 
-/// Sends `folder` as one folder called `name`. `left` is what the whole stream
-/// may still hold, and this lowers it.
-pub fn send(
-    folder: BorrowedFd,
-    name: Name,
+/// One input, as it is sent.
+#[derive(Clone, Copy)]
+pub struct Source<'a> {
+    /// The copy's folder gets this name.
+    pub name: &'a Label,
+    pub folder: BorrowedFd<'a>,
+    /// If one of these lies in it, the copy stops.
+    pub others: &'a Others,
+}
+
+/// Sends the inputs one after the other, and stops at the first that cannot be sent
+/// whole. `left` is what the whole stream may still hold, and this lowers it.
+pub fn send(inputs: &[Source], left: &mut Caps, to: &mut Sender<impl Write>) -> Result<(), Unsent> {
+    send_by(&ticks, Patience(PATIENCE), inputs, left, to)
+}
+
+/// [`send`], with the clock that it reads and how long it may wait.
+fn send_by(
+    clock: &dyn Fn() -> Timespec,
+    mut patience: Patience,
+    inputs: &[Source],
     left: &mut Caps,
     to: &mut Sender<impl Write>,
 ) -> Result<(), Unsent> {
+    inputs
+        .iter()
+        .try_for_each(|input| send_one(*input, left, clock, &mut patience, to))
+}
+
+fn send_one(
+    input: Source,
+    left: &mut Caps,
+    clock: &dyn Fn() -> Timespec,
+    patience: &mut Patience,
+    to: &mut Sender<impl Write>,
+) -> Result<(), Unsent> {
+    let Source {
+        name,
+        folder,
+        others,
+    } = input;
     // Listed through a handle of its own, so that no other reader moves it.
     let mut walk = Walk {
+        others,
         left,
         to,
         path: Vec::new(),
         named: HashMap::new(),
-        patience: Patience(PATIENCE),
+        clock,
+        patience,
     };
     let look = || {
         let own = open(folder, c".", OFlags::RDONLY | OFlags::DIRECTORY).map_err(why)?;
         let facts = fstat(&own).map_err(why)?;
         Ok((own, facts))
     };
-    let own = walk.patience.first_look(ticks, look);
-    own.and_then(|(own, facts)| walk.folder(own, &facts, name))
+    let own = walk.patience.first_look(clock, look);
+    // A policy's name is never a path, so it is always one name here.
+    let one = Name::new(name.as_str().as_bytes()).ok_or(Why::Failed(io::ErrorKind::InvalidInput));
+    own.and_then(|(own, facts)| walk.folder(own, &facts, one?))
         .and_then(|()| walk.all_names_seen())
         .map_err(|why| Unsent {
+            input: name.as_str().to_owned(),
             entry: walk.path.join(&b'/'),
             why,
         })
 }
 
 struct Walk<'a, W> {
+    others: &'a Others,
     left: &'a mut Caps,
     to: &'a mut Sender<W>,
     /// Where it is, below the input. After an error it names the entry at fault.
     path: Vec<Vec<u8>>,
     /// Every file with several names, by its device and inode.
     named: HashMap<(u64, u64), Named>,
-    patience: Patience,
+    clock: &'a dyn Fn() -> Timespec,
+    patience: &'a mut Patience,
 }
 
 /// How much longer the whole copy may wait.
@@ -143,6 +222,12 @@ impl<W: Write> Walk<'_, W> {
     /// `before` is the first look at it.
     fn folder(&mut self, folder: OwnedFd, before: &Stat, name: Name) -> Result<(), Why> {
         self.count()?;
+        let another = self
+            .others
+            .is_one(folder.as_fd(), before.st_dev, before.st_ino);
+        if let Some(another) = another {
+            return Err(Why::Another(another.to_owned()));
+        }
         self.left.depth = self.left.depth.checked_sub(1).ok_or(Why::TooDeep)?;
         self.to.enter(name).map_err(not_taken)?;
         for name in list(folder.as_fd(), self.left.entries)? {
@@ -159,7 +244,7 @@ impl<W: Write> Walk<'_, W> {
     }
 
     fn entry(&mut self, folder: BorrowedFd, name: &CStr) -> Result<(), Why> {
-        let (found, facts) = self.patience.first_look(ticks, || {
+        let (found, facts) = self.patience.first_look(self.clock, || {
             // This opens nothing for reading, so a pipe or a device does nothing.
             let found = open(folder, name, OFlags::PATH).map_err(why)?;
             let facts = fstat(&found).map_err(why)?;
@@ -361,11 +446,13 @@ mod tests {
             bytes: 1,
         };
         let walk = Walk {
+            others: &Others::none(),
             left: &mut caps,
             to: &mut Sender::new(Vec::new()),
             path: Vec::new(),
             named: HashMap::new(),
-            patience: Patience(PATIENCE),
+            clock: &ticks,
+            patience: &mut Patience(PATIENCE),
         };
         let above = File::open("/proc/self").unwrap();
         let facts = |name| fstat(open(above.as_fd(), name, OFlags::PATH).unwrap()).unwrap();
@@ -448,6 +535,46 @@ mod tests {
         assert!(at(4).is_ok());
     }
 
+    /// Each input alone could wait long enough. Together they can't.
+    #[test]
+    fn all_inputs_wait_out_of_one_time() {
+        // It stands still for a while at each look, and then all is old enough.
+        let since = std::cell::Cell::new(None::<Instant>);
+        let clock = || {
+            let began = since.get().unwrap_or_else(Instant::now);
+            let over = began.elapsed() >= Duration::from_millis(600);
+            since.set((!over).then_some(began));
+            Timespec {
+                tv_sec: if over { i64::MAX } else { 0 },
+                tv_nsec: 0,
+            }
+        };
+        let at = std::env::temp_dir().join(format!("zcage-together-{}", std::process::id()));
+        std::fs::create_dir(&at).unwrap();
+        let folder = File::open(&at).unwrap();
+        std::fs::remove_dir(&at).unwrap();
+        let names = ["first", "second"].map(|name| Label::new(name).unwrap());
+        let others = Others::none();
+        let inputs = names.each_ref().map(|name| Source {
+            name,
+            folder: folder.as_fd(),
+            others: &others,
+        });
+        let sent = |inputs| {
+            let mut caps = Caps {
+                entries: 2,
+                depth: 1,
+                bytes: 0,
+            };
+            let patience = Patience(Duration::from_secs(1));
+            let to = &mut Sender::new(Vec::new());
+            send_by(&clock, patience, inputs, &mut caps, to).map_err(|e| (e.input, e.why))
+        };
+        assert_eq!(sent(&inputs[..1]), Ok(()));
+        since.set(None);
+        assert_eq!(sent(&inputs), Err(("second".into(), Why::Changed)));
+    }
+
     /// All of them are old enough after one tick, so this waits about once and not once
     /// for each file.
     #[test]
@@ -464,11 +591,13 @@ mod tests {
             bytes: 1,
         };
         let mut walk = Walk {
+            others: &Others::none(),
             left: &mut caps,
             to: &mut Sender::new(Vec::new()),
             path: Vec::new(),
             named: HashMap::new(),
-            patience: Patience(PATIENCE),
+            clock: &ticks,
+            patience: &mut Patience(PATIENCE),
         };
         let folder = OwnedFd::from(File::open(&at).unwrap());
         let look = || {

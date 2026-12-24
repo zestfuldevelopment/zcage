@@ -1,0 +1,130 @@
+pass run.reads-copies
+  expected: every input file arrives with its content, and nothing else is in /in
+  observed: list /in ok, /in/source folder 755, /in/source/link link to sub/tool, /in/source/only-work.txt file 444 4 work, /in/source/sub folder 755, /in/source/sub/tool file 555 7 #!tool\\n
+pass run.copy-write-refused
+  expected: no copy can be changed, opened up, renamed or removed, and none added
+  observed: open /in/source/only-work.txt refused: Permission denied (os error 13), mode /in/source/only-work.txt refused: Operation not permitted (os error 1), rename /in/source/only-work.txt refused: Read-only file system (os error 30), remove /in/source/only-work.txt refused: Permission denied (os error 13), open /in/source/sub/tool refused: Permission denied (os error 13), mode /in/source/sub/tool refused: Operation not permitted (os error 1), rename /in/source/sub/tool refused: Read-only file system (os error 30), remove /in/source/sub/tool refused: Permission denied (os error 13)
+pass run.root-write-refused
+  expected: nothing can be made in /
+  observed: file in / refused: Permission denied (os error 13), folder in / refused: Read-only file system (os error 30)
+pass run.no-network
+  expected: loopback is the only interface, and TCP and UDP to the outside are refused
+  observed: tcp refused: Network is unreachable (os error 101), udp refused: Network is unreachable (os error 101)
+pass run.fork-limit
+  expected: processes are refused at the limit
+  observed: 31 started, refused: Resource temporarily unavailable (os error 11)
+pass run.environment-exact
+  expected: PATH and HOME are the whole environment, and the arguments are the order's
+  observed: PATH and HOME, and the order\'s arguments
+pass run.tmp-size
+  expected: a write to /tmp is refused at its size
+  observed: /tmp 1048576 bytes refused: No space left on device (os error 28)
+pass run.system-call-refused
+  expected: a named pipe in /tmp is refused, so the call filter is in force
+  observed: /tmp refused: Operation not permitted (os error 1)
+pass run.exit-status
+  expected: the probe's own status is reported
+  observed: exited with 7
+pass run.original-unchanged
+  expected: the user's folder is as before: names, content, modes and times
+  observed: 5 entries unchanged
+pass host.streams-apart
+  expected: no message of runsc is in the workload's output
+  observed: every line of the output is the probe\'s, and its error stream is empty
+pass host.limits-read-back
+  expected: CPU, memory, swap and process limits are in force before the start
+  observed: {\"cpu.max\": \"100000 100000\", \"memory.max\": \"268435456\", \"memory.swap.max\": \"0\", \"pids.max\": \"1024\"}
+pass host.identities
+  expected: each process has the user and rights that were planned
+  observed: exe uid 906448 906448 906448 906448 rights 000000000004001f, exe uid 65534 65534 65534 65534 rights 0000000000000000, 4 uid 65534 65534 65534 65534 rights 00000000002c0100
+pass host.groups-empty
+  expected: no process of the launch has a supplementary group
+  observed: 3 processes without a group
+pass host.while-running
+  expected: while the task runs, only planned processes are there, each with its user, rights, user namespace and call filter
+  observed: 1 file server, 1 Sentry, 3 stubs
+pass host.copies-bounded
+  expected: the most links with the longest targets fit the mount, and the writer keeps its memory cap
+  observed: 10000 entries, tmpfs tmpfs ro,size=41024k,nr_inodes=10001,mode=755,uid=922776,gid=922776,inode64,noswap
+pass host.writer-limits
+  expected: the writer is in its control group with its limits before it gets input
+  observed: {\"cpu.max\": \"100000 100000\", \"memory.max\": \"35426304\", \"memory.swap.max\": \"0\", \"pids.max\": \"1\"}, uid 921309 921309 921309 921309
+pass deny.policy
+  expected: a policy without the right gives no order
+  observed: no order: Denied(\"source\")
+pass deny.expired-order
+  expected: expired
+  observed: expired
+pass deny.over-cap
+  expected: over_cap
+  observed: over_cap
+pass deny.outlasts-grant
+  expected: outlasts_grant, when the time limit would end after the grant does
+  observed: outlasts_grant
+pass deny.group0-file
+  expected: the launcher cannot read a file that only group 0 may read
+  observed: Unreadable: root-group.txt
+pass deny.noswap
+  expected: noswap, where the kernel refuses that option
+  observed: noswap
+pass deny.writer-group0
+  expected: the copy writer refuses root's group, as its own and as an extra one
+  observed: its own group: 2, an extra group: 2, no group 0: 1
+pass deny.runsc-changed
+  expected: release_changed, for one byte of runsc
+  observed: release_changed: /opt/zcage/gvisor/runsc
+pass deny.companion-changed
+  expected: release_changed, for one byte of a program that runsc runs
+  observed: release_changed: /opt/zcage/gvisor/gvisor-bin/gvisor_sentry
+pass deny.image-changed
+  expected: release_changed, for one byte of the root image
+  observed: release_changed: /opt/zcage/own/image/probe
+pass deny.runsc-missing
+  expected: release_missing
+  observed: release_missing: /opt/zcage/gvisor/runsc
+pass deny.stream-parent-name
+  expected: input_refused, for a name `..`
+  observed: input_refused
+pass deny.stream-cut-short
+  expected: input_refused
+  observed: input_refused
+pass deny.launcher-gone
+  expected: launcher_gone, before the start
+  observed: launcher_gone
+pass fail.after-copies
+  expected: a program that does not exist ends as `unknown`, never as a success, and all is removed
+  observed: unknown
+pass fail.time-limit
+  expected: the workload is ended, and the record says why
+  observed: cancelled after 15010037 us
+pass trace.control
+  expected: an open by root on purpose is seen, in every trace
+  observed: both opens by root were seen in 3 of 3 traces
+pass trace.success
+  expected: no open by root or with group 0, by name or by device and inode
+  observed: 25 opens by the users [1001, 919032, 919033], none by root
+pass trace.refused
+  expected: the same, for a refused launch
+  observed: 6 opens by the users [1001, 907473], none by root
+pass trace.fail-after-copies
+  expected: the same, for a launch that failed after the copies
+  observed: 13 opens by the users [1001, 924099, 924100], none by root
+pass trace.incomplete-fails
+  expected: a trace that was cut short is not accepted
+  observed: the tracer did not end by itself
+pass guard.not-github
+  expected: not_disposable
+  observed: not_disposable, status 2
+pass guard.self-hosted
+  expected: not_disposable
+  observed: not_disposable, status 2
+pass guard.no-feature
+  expected: a normal build has no such mode
+  observed: a normal build has no zcage-helper
+pass host.records-valid
+  expected: the audit check accepts every record, in order, for each ending
+  observed: 46 records accepted: not_started by setup_failed, terminated by cancelled, terminated by unknown, terminated by workload_exit
+pass teardown.nothing-left
+  expected: no mount, control group, process or file is left, of zcage or of runsc
+  observed: nothing was left after any launch
+43 listed, 43 ran, 0 faults

@@ -16,11 +16,11 @@ use crate::launch_state::{Opened, UnitGroup};
 use crate::question::{Answer, Question, Status};
 use crate::runsc::{Runsc, Streams};
 use crate::spec::{self, Ids, Place};
-use crate::{mount, order, release};
+use crate::{copies, mount, order, release};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use serde_json::Value;
 use std::fs::{self, DirBuilder, Permissions};
-use std::io::{self, PipeReader, PipeWriter, Read};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
@@ -464,7 +464,11 @@ impl Task {
         std::env::set_current_dir("/").map_err(host("a folder"))?;
         let writer = spawned.map_err(host("the writer"))?;
 
-        let status = attend(&self.writer, &limits, writer, to_writer, |to_writer| {
+        // Before the launcher has the sending end, so the names are the helper's.
+        let names = copies::names(launch.granted.iter().map(|g| &g.input));
+        let names = names.map_err(host("the names"))?;
+        let status = attend(&self.writer, &limits, writer, to_writer, |mut to_writer| {
+            to_writer.write_all(&names)?;
             channel.reply(Reply::SendInput, &[to_writer.as_fd()])
         })?;
         match status.and_then(|status| status.code()) {
