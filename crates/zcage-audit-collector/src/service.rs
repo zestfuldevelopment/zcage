@@ -479,7 +479,7 @@ fn round(shared: &Shared, now: Duration) {
     };
     let mut book = InUse { shared, now, days };
     let (done, ended) = expiry::round(&evidence.files, now, commands::kept(days), &mut book);
-    if done != expiry::Round::default() {
+    if done.deleted() > 0 {
         eprintln!(
             "deleted from the evidence: {} older than {days} days, {} that had expired \
              before, and {} older ones that no record names",
@@ -490,7 +490,11 @@ fn round(shared: &Shared, now: Duration) {
     if let Err(e) = ended
         && !shared.stopping.load(Ordering::SeqCst)
     {
-        eprintln!("a round of expiry did not end: {e}");
+        eprintln!(
+            "a round of expiry did not end, and {} files older than {days} days are still \
+             there: {e}",
+            done.waiting
+        );
     }
 }
 
@@ -1926,6 +1930,7 @@ mod tests {
         // As after a failed sync.
         shared.stopped.store(true, Ordering::SeqCst);
         let (done, ended) = expiry::round(&files, now, commands::kept(30), &mut book);
+        // Nobody could say what is due.
         assert_eq!((done, ended.is_err()), (expiry::Round::default(), true));
         shared.stopped.store(false, Ordering::SeqCst);
         assert_eq!(left(), 5);
@@ -1953,6 +1958,7 @@ mod tests {
         assert_eq!(member.join().unwrap(), [0, 1, 2]);
         let (done, ended) = round.join().unwrap();
         assert_eq!((done.expired, ended.is_err()), (2, true));
+        assert_eq!(done.waiting, 3);
         assert_eq!(left(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -89,6 +89,14 @@ pub(crate) struct Round {
     /// Files whose expiry an earlier round recorded.
     pub finished: u64,
     pub unnamed: u64,
+    /// Old files that records name and that the round did not get to.
+    pub waiting: u64,
+}
+
+impl Round {
+    pub fn deleted(&self) -> u64 {
+        self.expired + self.finished + self.unnamed
+    }
 }
 
 /// Deletes what is due in `files` at `now`, with a file that no record names once
@@ -103,7 +111,7 @@ pub(crate) fn round(
 ) -> (Round, Result<(), String>) {
     let mut done = Round::default();
     let ended = delete(files, now, kept, book, &mut done);
-    if done == Round::default() {
+    if done.deleted() == 0 {
         return (done, ended);
     }
     // Once for all: a file that comes back after a power cut has its record, or
@@ -127,6 +135,7 @@ fn delete(
     // that this is asked.
     let there = files.there().map_err(|e| of_folder(&e))?;
     let due = book.due(&there.pieces)?;
+    done.waiting = (due.recorded.len() + due.expired.len()) as u64;
     let remove = |name: &str| {
         let removed = files.remove(name);
         removed
@@ -138,6 +147,7 @@ fn delete(
             return Ok(());
         }
         done.finished += remove(&name_of(object))?;
+        done.waiting -= 1;
     }
     for piece in due.expired {
         if !book.go_on() {
@@ -145,11 +155,11 @@ fn delete(
         }
         let name = name_of(piece.object);
         // Nobody saw a file expire that somebody else took away meanwhile.
-        if files.modified(&name).is_none() {
-            continue;
+        if files.modified(&name).is_some() {
+            book.expire(piece)?;
+            done.expired += remove(&name)?;
         }
-        book.expire(piece)?;
-        done.expired += remove(&name)?;
+        done.waiting -= 1;
     }
     let unnamed = due.unnamed.into_iter().map(name_of).chain(there.halves);
     for name in unnamed {
@@ -315,7 +325,7 @@ mod tests {
         let wanted = Round {
             expired: 1,
             finished: 1,
-            unnamed: 0,
+            ..Round::default()
         };
         assert_eq!(done, wanted);
         assert_eq!(book.recorded, [piece(1)]);
@@ -371,7 +381,7 @@ mod tests {
         let mut book = Made::of(&files, due);
         book.room = 1;
         let (done, ended) = round(&files, NOW, KEPT, &mut book);
-        assert_eq!(done.expired, 1);
+        assert_eq!((done.expired, done.waiting), (1, 2));
         assert_eq!(ended, Err("there is no room".into()));
         assert_eq!(folder.names(), named(&[2, 3, 4]));
     }
@@ -393,7 +403,8 @@ mod tests {
         };
         let mut book = Made::of(&files, due);
         let (done, ended) = round(&files, NOW, KEPT, &mut book);
-        assert_eq!((done, ended.is_err()), (Round::default(), true));
+        assert_eq!((done.deleted(), done.waiting), (0, 2));
+        assert!(ended.is_err());
         assert_eq!(book.recorded, [piece(1)]);
         assert_eq!(folder.names(), named(&[1, 2]));
     }
