@@ -23,7 +23,9 @@ CapabilityBoundingSet=
 ProtectSystem=strict
 ReadWritePaths=/var/lib/zcage/audit /var/lib/zcage/evidence
 ProtectHome=yes
-PrivateTmp=yes
+# Not PrivateTmp: it makes folders with random names in /tmp and /var/tmp, which
+# no list of an installation can name. The collector needs neither folder.
+InaccessiblePaths=/tmp /var/tmp
 PrivateNetwork=yes
 
 [Install]

@@ -405,7 +405,7 @@ mod tests {
         let base = fs::canonicalize(std::env::temp_dir()).unwrap();
         let base = base.join(format!("zcage-other-calls-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
-        let (order, _) = Machine::order(&Asked::new(&base, &["/probe"])).unwrap();
+        let (order, _) = Machine::order_unrecorded(&Asked::new(&base, &["/probe"])).unwrap();
         fs::remove_dir(&base).unwrap();
         let place = Place {
             image: Path::new("/opt/zcage/own/image"),
