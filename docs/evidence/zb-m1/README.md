@@ -5,7 +5,7 @@ These are files that the `sandbox` workflow wrote in two runs on `main`. They ar
 | Run | Commit | Cases, on each CPU | Judged by |
 | --- | --- | --- | --- |
 | [sandbox 51487144024](https://github.com/zestfuldevelopment/zcage/actions/runs/51487144024) | `b9759505366e04f6174d30de54b53688df069b1e` | 43 of 43 passed | cage-review, on its own ([verdict](https://github.com/zestfuldevelopment/zcage/pull/40#issuecomment-8017315311)) |
-| [sandbox 51487379898](https://github.com/zestfuldevelopment/zcage/actions/runs/51487379898) | `1c55ae11ba710b0d2fbc19552ef936303836a459` | 69 of 69 passed | Not covered by that verdict. See the review of [pull request 60](https://github.com/zestfuldevelopment/zcage/pull/60) |
+| [sandbox 51487379898](https://github.com/zestfuldevelopment/zcage/actions/runs/51487379898) | `1c55ae11ba710b0d2fbc19552ef936303836a459` | 69 of 69 passed | cage-review ([verdict](https://github.com/zestfuldevelopment/zcage/pull/60#issuecomment-8018213589)) |
 
 ## What is here
 
