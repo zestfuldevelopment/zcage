@@ -146,6 +146,12 @@ impl Store {
         Ok((store, report))
     }
 
+    /// Whether a sync has failed. The store takes nothing more until it is
+    /// opened again.
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+
     /// The log position that the next new record must carry.
     pub fn next_position(&self) -> u64 {
         self.next_position
@@ -428,6 +434,7 @@ mod tests {
         store.fault = Some(Fault::NoSync);
         assert!(matches!(keep(&mut store, 2), Err(Error::Io(_))));
         store.fault = None;
+        assert!(store.stopped());
         let size = || {
             fs::metadata(dir.0.join("segment-0000000000000001"))
                 .unwrap()

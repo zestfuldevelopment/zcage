@@ -2,8 +2,43 @@
 
 Builds zcage's audit records from what producers say (SEC-AUD-002).
 
-**Unfinished.** There is a service in the library but no program, and nothing
-runs it. The record of a read has no message yet.
+**Unfinished.** There is a program and its systemd units, and nothing installs
+them. No producer sends to it yet, and the record of a read has no message.
+
+## The program
+
+```text
+zcage-audit-collector <store folder> <helper's socket> <launcher's socket>
+zcage-audit-collector init <store folder>
+```
+
+It runs on Linux, as the user that owns the store, and refuses to run as root.
+systemd makes the two sockets. The program takes them by the names that systemd
+passes along, `helper` and `launcher`, never by their numbers. It starts only if
+each is a listening Unix stream socket at the path it was given. SIGTERM ends it
+after the record that is being written, and it ends its session.
+
+A later limit on the program's system calls has to allow `pidfd_open` and
+`pidfd_getfd`. It takes its sockets with them, and does not start without.
+
+`init` makes an empty store. Only an installation does that, so a deleted store
+does not come back empty.
+
+## Who starts it
+
+**Once the collector has ended, for whatever reason, only the boot or an
+administrator starts it again.** After a failed sync, a later one can succeed
+without the data being there, so the next member to connect must not bring it
+back. The units in [`packaging/units`](../../packaging/units) do that:
+
+| Unit | What matters |
+| --- | --- |
+| `zcage-audit.service` | `Restart=no`. It requires both sockets, so it does not run with one. It alone is started at boot |
+| `zcage-audit-helper.socket` | `/run/zcage/audit/helper.sock`, root's, mode 0600. It stops with the service |
+| `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. It stops with the service |
+
+**Starting a socket starts the collector,** so no other unit may pull one in.
+`tests/units.rs` holds the files to this, without running systemd.
 
 ## Who says what
 
@@ -94,10 +129,10 @@ Not done here:
   an outcome names an intent that the store holds.
 - **Statements.** A caller's reason and claimed identity are recorded as not
   supplied. No message holds them yet.
-- **The sockets.** The caller makes them, so their folder, owners and modes are
-  the installer's work. Only root may be able to change their folder.
-- **A program,** and stopping it on a signal. After a failed sync the store takes
-  nothing more, and the program should then end.
+- **Installing.** Nothing creates the user, the group, the store or the units.
+  Only root may be able to change the folder that holds the sockets.
+- **A test with the system's systemd.** The units were tried only as a user's
+  own, without the users, groups and limits on the service that need root.
 - **A limit on how much one user writes.** That is the plan's P10.
 - **The user of a peer on systems other than Linux.**
 

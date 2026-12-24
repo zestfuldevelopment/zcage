@@ -81,6 +81,9 @@ pub struct Running {
 struct Shared {
     writer: Mutex<Option<Writer>>,
     stopping: AtomicBool,
+    /// The store takes nothing more. Read without waiting for the writer, which
+    /// a sender that never pauses can keep busy.
+    stopped: AtomicBool,
     host: Label,
     limits: Limits,
 }
@@ -133,6 +136,7 @@ pub fn start(
     let shared = Arc::new(Shared {
         writer: Mutex::new(writer),
         stopping: AtomicBool::new(false),
+        stopped: AtomicBool::new(false),
         host,
         limits,
     });
@@ -148,6 +152,12 @@ pub fn start(
 }
 
 impl Running {
+    /// Whether it can do no more: the store failed to sync, or the thread that
+    /// takes connections has ended.
+    pub fn failed(&self) -> bool {
+        self.shared.stopped.load(Ordering::SeqCst) || self.accepting.is_finished()
+    }
+
     /// Takes no more messages, lets a record that is being written finish and
     /// its sender be told, and then ends the collector's session. That is the
     /// last record.
@@ -374,7 +384,10 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         }
         Ok(Appended::Conflicting(_)) => Answer::Conflicting,
         Ok(Appended::Refused) => Answer::Refused(Why::NotDecided),
-        Err(_) => Answer::Refused(Why::NotKept),
+        Err(_) => {
+            shared.stopped.store(store.stopped(), Ordering::SeqCst);
+            Answer::Refused(Why::NotKept)
+        }
     }
 }
 
