@@ -115,6 +115,16 @@
         "reason": "not_applicable"
       }
     },
+    "input": {
+      "status": "present",
+      "value": "workspace",
+      "source": "host_observed"
+    },
+    "committed": {
+      "status": "present",
+      "value": false,
+      "source": "host_observed"
+    },
     "operation": {
       "status": "present",
       "value": "launch",

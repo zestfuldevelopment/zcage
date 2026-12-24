@@ -122,6 +122,9 @@ impl<'a> Records<'a> {
                 "prompt": absent("not_applicable"),
                 "tool_input": absent("not_applicable"),
             },
+            "input": seen(g.input.as_str()),
+            // An order is made only from committed grants.
+            "committed": seen(true),
             "operation": seen("launch"),
             "decision": seen("granted"),
             "reason": absent("not_applicable"),
@@ -161,7 +164,7 @@ impl<'a> Records<'a> {
         let vector: Vec<Value> = arguments.iter().map(|a| utf8(a)).collect();
         let native = |text| seen(json!({ "convention": "posix", "string": utf8(text) }));
         let body = json!({
-            "authorization_event_id": seen(uuid(decision)),
+            "authorization_event_ids": seen(json!([uuid(decision)])),
             "profile": seen(self.order.profile.as_str()),
             "executable": native(&arguments[0]),
             "arguments": seen(json!({ "convention": "posix", "vector": vector })),

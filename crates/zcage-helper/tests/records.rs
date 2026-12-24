@@ -141,7 +141,7 @@ fn the_records_name_each_other() {
     let id = |n: usize| all[n].1["event_id"].clone();
     let (decision, intent, limit) = (id(1), id(2), id(3));
     assert_eq!(
-        all[2].1["body"]["authorization_event_id"]["value"],
+        all[2].1["body"]["authorization_event_ids"]["value"][0],
         decision
     );
     for (name, record) in &all[3..all.len() - 1] {

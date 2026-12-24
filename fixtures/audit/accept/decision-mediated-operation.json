@@ -144,6 +144,15 @@
         "reason": "capture_policy"
       }
     },
+    "input": {
+      "status": "absent",
+      "reason": "not_applicable"
+    },
+    "committed": {
+      "status": "present",
+      "value": false,
+      "source": "host_observed"
+    },
     "operation": {
       "status": "present",
       "value": "provider_call",

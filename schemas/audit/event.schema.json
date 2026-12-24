@@ -16,7 +16,8 @@
         "cancellation.request",
         "execution.outcome",
         "producer.epoch_started",
-        "producer.epoch_closed"
+        "producer.epoch_closed",
+        "audit.read"
       ]
     },
     "phase": true,
@@ -66,6 +67,10 @@
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "producer.epoch_closed" } } },
       "then": { "$ref": "#/$defs/producer_epoch_closed" }
+    },
+    {
+      "if": { "required": ["event_type"], "properties": { "event_type": { "const": "audit.read" } } },
+      "then": { "$ref": "#/$defs/audit_read" }
     }
   ],
   "$defs": {
@@ -439,6 +444,15 @@
         "where": { "properties": { "sandbox": { "properties": { "status": { "const": "present" } } } } }
       }
     },
+    "identity": {
+      "type": "object",
+      "required": ["kind", "id"],
+      "properties": {
+        "kind": { "enum": ["human", "service", "agent"] },
+        "id": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+      },
+      "additionalProperties": false
+    },
     "who": {
       "type": "object",
       "required": ["caller", "agent", "parent", "workload", "model", "provider"],
@@ -446,15 +460,7 @@
         "caller": {
           "$ref": "#/$defs/host_fact",
           "properties": {
-            "value": {
-              "type": "object",
-              "required": ["kind", "id"],
-              "properties": {
-                "kind": { "enum": ["human", "service", "agent"] },
-                "id": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
-              },
-              "additionalProperties": false
-            },
+            "value": { "$ref": "#/$defs/identity" },
             "reason": { "enum": ["unknown"] }
           },
           "x-sensitivity": "protected"
@@ -740,7 +746,9 @@
         "generation",
         "decided_at_unix_ms",
         "requested_expires_at_unix_ms",
-        "expires_at_unix_ms"
+        "expires_at_unix_ms",
+        "input",
+        "committed"
       ],
       "properties": {
         "requested_at": {
@@ -752,6 +760,21 @@
           "x-sensitivity": "routine"
         },
         "payloads": { "$ref": "#/$defs/operation_payloads" },
+        "input": {
+          "description": "The name of the launch's input that this decision is about. A later decision replaces an earlier one of the same request only for the same input.",
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+            "reason": { "enum": ["not_applicable"] }
+          },
+          "x-sensitivity": "routine"
+        },
+        "committed": {
+          "description": "Whether the host added the granted authority to its state. A grant that was not committed gave no access.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "type": "boolean" } },
+          "x-sensitivity": "routine"
+        },
         "operation": {
           "$ref": "#/$defs/fact",
           "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/token" } },
@@ -913,7 +936,8 @@
               "held": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
               "delegable": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
               "withheld": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
-              "expires_at_unix_ms": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } }
+              "expires_at_unix_ms": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
+              "committed": { "properties": { "value": { "const": false } } }
             }
           }
         },
@@ -1027,7 +1051,7 @@
     "launch_body": {
       "type": "object",
       "required": [
-        "authorization_event_id",
+        "authorization_event_ids",
         "profile",
         "executable",
         "arguments",
@@ -1035,11 +1059,17 @@
         "guest_visibility"
       ],
       "properties": {
-        "authorization_event_id": {
+        "authorization_event_ids": {
+          "description": "The decision that the launch acts on for each of its inputs.",
           "$ref": "#/$defs/host_fact",
           "properties": {
             "status": { "const": "present" },
-            "value": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" }
+            "value": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" }
+            }
           },
           "x-sensitivity": "routine"
         },
@@ -1117,7 +1147,8 @@
                 "revocation",
                 "parent_terminated",
                 "audit_failure",
-                "audit_quota"
+                "audit_quota",
+                "launcher_gone"
               ]
             },
             "reason": { "enum": ["unknown"] }
@@ -1448,6 +1479,7 @@
           },
           "then": {
             "properties": {
+              "body": { "properties": { "input": { "properties": { "status": { "const": "present" } } } } },
               "caller_statements": {
                 "properties": {
                   "correlation_id": { "properties": { "reason": { "enum": ["not_supplied", "redacted", "unknown"] } } },
@@ -1473,6 +1505,7 @@
           },
           "else": {
             "properties": {
+              "body": { "properties": { "input": { "properties": { "status": { "const": "absent" } } } } },
               "caller_statements": {
                 "properties": {
                   "correlation_id": {
@@ -1662,6 +1695,102 @@
         "caller_statements": false
       }
     },
+    "audit_read": {
+      "properties": {
+        "phase": { "const": "standalone" },
+        "producer": { "properties": { "role": { "const": "collector" } } },
+        "request_id": false,
+        "caused_by": false,
+        "who": false,
+        "where": false,
+        "why": false,
+        "workload_statements": false,
+        "body": { "$ref": "#/$defs/read_body" },
+        "caller_statements": false
+      }
+    },
+    "read_body": {
+      "type": "object",
+      "required": ["requester", "operation", "target", "decision"],
+      "properties": {
+        "requester": {
+          "description": "Who asked, as the kernel told the collector.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "#/$defs/identity" } },
+          "x-sensitivity": "protected"
+        },
+        "operation": {
+          "description": "result: the result of a request. check: which sessions are complete. read: protected evidence.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "enum": ["result", "check", "read"] } },
+          "x-sensitivity": "routine"
+        },
+        "target": {
+          "description": "What was asked for. It need not exist.",
+          "$ref": "#/$defs/host_fact",
+          "properties": {
+            "value": {
+              "type": "object",
+              "properties": {
+                "request_id": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/uuid" },
+                "store": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" },
+                "object": { "$ref": "urn:zcage:schema:audit:envelope:v1alpha1#/$defs/id" }
+              },
+              "additionalProperties": false
+            },
+            "reason": { "enum": ["not_applicable"] }
+          },
+          "x-sensitivity": "routine"
+        },
+        "decision": {
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "enum": ["allowed", "denied"] } },
+          "x-sensitivity": "routine"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "required": ["operation"],
+            "properties": { "operation": { "required": ["value"], "properties": { "value": { "const": "result" } } } }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "status": { "const": "present" },
+                  "value": { "required": ["request_id"], "properties": { "store": false, "object": false } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["operation"],
+            "properties": { "operation": { "required": ["value"], "properties": { "value": { "const": "read" } } } }
+          },
+          "then": {
+            "properties": {
+              "target": {
+                "properties": {
+                  "status": { "const": "present" },
+                  "value": { "required": ["store", "object"], "properties": { "request_id": false } }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["operation"],
+            "properties": { "operation": { "required": ["value"], "properties": { "value": { "const": "check" } } } }
+          },
+          "then": { "properties": { "target": { "properties": { "status": { "const": "absent" } } } } }
+        }
+      ]
+    },
     "refused_body": {
       "type": "object",
       "required": ["requested_at", "reason", "unmet", "profile", "authorization_event_id"],
@@ -1685,7 +1814,10 @@
                 "platform_unsupported",
                 "profile_unsupported",
                 "prerequisite_unmet",
-                "audit_unavailable"
+                "audit_unavailable",
+                "input_not_granted",
+                "input_refused",
+                "order_refused"
               ]
             }
           },
@@ -1720,7 +1852,7 @@
             "reason": { "enum": ["not_applicable"] }
           },
           "x-sensitivity": "routine",
-          "description": "Present when a grant came first."
+          "description": "The decision that came before the refusal, if one did."
         }
       },
       "additionalProperties": false,
@@ -1755,6 +1887,20 @@
           },
           "then": {
             "properties": { "authorization_event_id": { "properties": { "status": { "const": "absent" } } } }
+          }
+        },
+        {
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": { "value": { "enum": ["input_not_granted", "input_refused", "order_refused"] } }
+              }
+            }
+          },
+          "then": {
+            "properties": { "authorization_event_id": { "properties": { "status": { "const": "present" } } } }
           }
         }
       ]
