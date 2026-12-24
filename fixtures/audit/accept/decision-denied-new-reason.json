@@ -182,7 +182,7 @@
     },
     "requested": {
       "status": "present",
-      "value": ["connect"],
+      "value": ["Connect to it"],
       "source": "host_observed"
     },
     "requested_delegable": {

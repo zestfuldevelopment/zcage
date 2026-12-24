@@ -725,7 +725,7 @@
               "type": "object",
               "required": ["kind", "key"],
               "properties": {
-                "kind": { "enum": ["file_tree", "network_destination", "credential", "artifact"] },
+                "kind": { "$ref": "#/$defs/token" },
                 "key": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/id" }
               },
               "additionalProperties": false
@@ -799,6 +799,8 @@
             "properties": {
               "reason": { "properties": { "status": { "const": "absent" }, "reason": { "enum": ["not_applicable"] } } },
               "resource": { "properties": { "status": { "const": "present" } } },
+              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/token" } } } },
+              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/token" } } } },
               "held": { "properties": { "status": { "const": "present" }, "value": { "minItems": 1 } } },
               "delegable": { "properties": { "status": { "const": "present" } } },
               "withheld": { "properties": { "status": { "const": "present" } } },
@@ -833,7 +835,12 @@
             "properties": {
               "held": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
               "delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
-              "withheld": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } }
+              "withheld": { "properties": { "value": { "items": { "$ref": "#/$defs/right" } } } },
+              "resource": {
+                "properties": {
+                  "value": { "properties": { "kind": { "enum": ["file_tree", "network_destination", "credential", "artifact"] } } }
+                }
+              }
             }
           }
         },
@@ -926,6 +933,38 @@
             }
           },
           "then": { "properties": { "resource": { "properties": { "status": { "const": "present" } } } } }
+        },
+        {
+          "$comment": "No right was unknown, so what was asked for are names. Earlier reasons leave any text.",
+          "if": {
+            "required": ["reason"],
+            "properties": {
+              "reason": {
+                "required": ["value"],
+                "properties": {
+                  "value": {
+                    "enum": [
+                      "parent_unknown",
+                      "parent_not_held",
+                      "parent_resource_mismatch",
+                      "parent_invalid",
+                      "parent_terminated",
+                      "parent_revoked",
+                      "parent_expired",
+                      "request_expired",
+                      "no_common_rights"
+                    ]
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "requested": { "properties": { "value": { "items": { "$ref": "#/$defs/token" } } } },
+              "requested_delegable": { "properties": { "value": { "items": { "$ref": "#/$defs/token" } } } }
+            }
+          }
         },
         {
           "if": {

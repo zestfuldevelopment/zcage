@@ -172,7 +172,7 @@
     "resource": {
       "status": "present",
       "value": {
-        "kind": "network_destination",
+        "kind": "model_endpoint",
         "key": "resource-fixture"
       },
       "source": "host_observed"

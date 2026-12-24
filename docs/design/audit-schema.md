@@ -161,7 +161,7 @@ Version `zcage.audit/v1` is fixed. [Versions and unknown types](#versions-and-un
 
 - **A grant** has at least one held right, plus `delegable`, `withheld` and an expiry. It has no reason. A narrowed request is a grant with a non-empty `withheld`.
 - **A denial** has exactly one reason and none of those four fields.
-- **Rights** in a grant under vocabulary 1 are `read` and `write`, on a `file_tree`. `rights_vocabulary` says which vocabulary a record used, and a later one has its own rights and kinds, without a new version of the records. Requested names are kept exactly as received, including unknown and repeated ones. They are requester text, so they are protected and must be escaped when shown.
+- **Rights** in a grant under vocabulary 1 are `read` and `write`, on a `file_tree`. `rights_vocabulary` says which vocabulary a record used, and a later one has its own rights and kinds, without a new version of the records. Requested names are kept exactly as received, including unknown and repeated ones. A grant, and a denial for a reason after `right_unknown`, asked only for rights of its vocabulary, so there each is a name. They are requester text, so they are protected and must be escaped when shown.
 - **Large integers** are decimal strings, because JSON readers round them. Times stay in the milliseconds the core was given.
 - **Policy rules** come from the host, because the core does not report them. `why.policy_rules` lists every rule that matches the recipient's subject and the resource. It is empty when none does.
 
@@ -175,7 +175,7 @@ Some contradictions are visible in one record, because the contract fixes what a
 | `policy_unavailable` | No policy revision. Every other decision has one |
 | `time_unavailable` | No decision time. Every later reason, and every grant, has one |
 | `resource_unresolved` | No resource. Every later reason, and every grant, has one |
-| `right_unknown` | A requested right that vocabulary 1 does not define for that kind of resource. Every later reason, and every grant, has none |
+| `right_unknown` | A requested right that vocabulary 1 does not define for that kind of resource. Every later reason, and every grant, has none. Under any vocabulary at least one right was asked for |
 | `request_expired` | A decision time at or after the requested expiry. For `no_common_rights` and every grant, it is before |
 | A grant | `held` is within `requested`, `withheld` is the rest of `requested`, and `delegable` is what `requested_delegable` and `held` share |
 | A grant, or a reason after `parent_unknown` | `grant_id` differs from `who.parent`. The parent exists, so its ID is in use |
@@ -278,7 +278,7 @@ A reader refuses a record whose `schema_version` it does not know, reports it, a
 
 A writer refuses as well. It adds nothing to a store whose format it does not know, and leaves its bytes unchanged. It never starts a new store or uses an older copy instead ([SEC-CFG-002](../requirements.md#sec-cfg-002)). Without a usable store no workload starts, and preflight names the store as the unmet prerequisite ([SEC-PLAT-002](../requirements.md#sec-plat-002)). Running work can still be cancelled and stopped ([SEC-AUD-005](../requirements.md#sec-aud-005)). No writer exists before ZB-M1.
 
-**What may be added to a version without a new one:** event types, reasons of a refusal or of a denial, names in `detail`, `limits` and `unmet`, and rights vocabularies. Everything else needs a new version: any other change to the envelope or to an existing type, and any other new enum value. A new type must not change the meaning of an existing record.
+**What may be added to a version without a new one:** event types, reasons of a refusal or of a denial, names in `detail`, `limits` and `unmet`, and rights vocabularies, with their rights and resource kinds. Everything else needs a new version: any other change to the envelope or to an existing type, and any other new enum value. A new type must not change the meaning of an existing record.
 
 A reader that doesn't know a reason relies on `decision` for a denial, and on the type of the event for a refusal. **A reader that doesn't know a record's vocabulary shows its rights as unknown and relies only on `decision` and `committed`.** It never reads them as no access, or as the rights of vocabulary 1.
 
