@@ -2,7 +2,7 @@
 
 Design for part P7 of the [ZB-M1 plan](zb-m1-plan.md): where the owner's policy, resources, profiles and settings lie, how they are read, and which value of a setting applies (SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-POL-001).
 
-**Nothing here is built.** Today only a test can make a [`Store`](../../crates/zcage-authorize/src/lib.rs). "Seen" marks what was tried on one Linux computer with ext4.
+**Nothing here is built.** Today only a test can make a [`Store`](../../crates/zcage-authorize/src/lib.rs). "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
 
 ## Where they lie
 
@@ -24,7 +24,7 @@ One folder for each user: `.config/zcage` in the home folder that `/etc/passwd` 
 
 ## What is checked before a store is used
 
-1. **Each folder** from `/` down to `.config/zcage` is opened from the one before it, and no link is followed. It must belong to root or the user, and nobody else may write to it.
+1. **Each folder** from `/` down to `.config/zcage` is opened from the one before it, and no link is followed. It must belong to root or the user, and nobody else may write to it. **A link at any of them is refused, also at `.config` or `.config/zcage`,** and the message names the link. Many people link these folders, so they will meet this.
 2. **Each file** is opened from that folder without following a link and without waiting. It must be a regular file with one name that belongs to the user, and nobody else may write to it.
 3. **The checks are made on the open file,** and the bytes come from the same one. If the name is swapped in between, the new file is never read.
 4. It reads at most one byte more than the limit: 256 KiB for the policy and the resources, 64 KiB for the other two.
@@ -35,7 +35,7 @@ Any failure refuses the launch and names the store, the rule and, if it helps, t
 
 - **Access lists are covered.** If a list lets another user write, the group's write bit shows in the file's mode (seen).
 - **Many systems create files that the user's own group can write** (seen: umask 002). Such a file is refused, because zcage cannot know who is in the group. The message says `chmod go-w`.
-- **Published limits.** A home folder that is reached through a link is refused. On a network home folder, the server's word is taken for owner and mode. Two changes within one tick of the kernel's clock can look like one, so the owner should replace a file by renaming a finished one.
+- **Published limits.** Whoever has a link on the way, or reaches the home folder through one, has to use a real folder there. On a network home folder, the server's word is taken for owner and mode. Two changes within one tick of the kernel's clock can look like one, so the owner should replace a file by renaming a finished one.
 
 ## Formats
 
@@ -59,7 +59,7 @@ All are strict JSON like the policy: every member is required unless it says oth
 { "format": "zcage.settings/v1alpha1", "messages": "text", "limits": { "wall_ms": 300000 } }
 ```
 
-- **`created` is new: device and inode are not enough.** On ext4, a folder that was deleted and made again had the same two numbers in 20 of 20 tries (seen). So today's check takes the new folder for the old one. `created` is the folder's creation time in whole seconds, and `stat -c '%d %i %W' <folder>` prints all three. It is 0 if the filesystem does not know it, and then this gap stays.
+- **`created` is new: device and inode are not enough.** On ext4, a folder that was deleted and made again had the same two numbers in 20 of 20 tries (seen). So today's check takes the new folder for the old one. `created` is the folder's creation time in whole seconds, and `stat -c '%d %i %W' <folder>` prints all three. It is 0 if the filesystem does not know it, and then this gap stays. **One more stays open:** a folder that is deleted and made again within the second in which it was first made has the same three numbers (seen). The owner would have to note them in that same second. Two entries with the same device and inode are refused as one folder, whatever their `created` says.
 - **A device number can change with a restart** on some disks and filesystems. zcage then refuses and shows the new numbers. It never corrects the file.
 - **IDs are not in the files.** The key of a resource is a SHA-256 over its device, inode and creation time, cut to 128 bits. A profile's is one over the user ID and its name. So records of different launches can be compared, and nobody has to invent a number. Two equal keys are refused, as today.
 - `profiles.json` can hold several profiles, so a policy can have rules for each. `use` is the owner's choice. A launch also needs a profile that this version of zcage can enforce, and so far that is `explorer`.
@@ -85,7 +85,18 @@ For limits, tighter always means smaller, and 0 is refused. If two sources give 
   "limits": { "wall_ms": 60000 }, "leave_out": ["notes"] }
 ```
 
-Everything except `format` may be left out. It has no `messages`, because that neither narrows anything nor belongs to a repository. **It is opened only after the core granted `read` on that input and the grant was committed,** from the same open folder and without following a link. It can then only lower a limit or drop an input, so no new decision is needed. While `read` is the only right that an input can have, leaving it out is also the only way to ask for fewer rights. If several inputs have one, all of them apply. One that cannot be read or has another version refuses the launch, because nobody knows what it wanted to narrow.
+Everything except `format` may be left out. It has no `messages`, because that neither narrows anything nor belongs to a repository.
+
+**Its writer is not trusted, so it is read with the same care as a store:**
+
+- It is opened only after the core granted `read` on that input and the grant was committed.
+- It is opened from the same open folder, without following a link, leaving the folder or crossing a mount point, and without waiting. So a pipe there does not hold up the launch. It must be a regular file. Its owner and mode do not matter, because it can only narrow.
+- It may have 16 KiB and 64 names in `leave_out`. If it changes while it is read, the launch is refused.
+- One that breaks a rule here, or has another version, refuses the launch, because nobody knows what it wanted to narrow.
+
+**What it can do** is lower a limit or drop an input, so no new decision is needed. While `read` is the only right that an input can have, leaving it out is also the only way to ask for fewer rights. If several inputs have such a file, all of them apply. **One input's file can leave out another input.** That only takes something away, but it can change what a task finds. So the report always says which file left out which input. A name in `leave_out` that is no input of the launch has no effect. The report gives its place in the file and not the name.
+
+**What the records say.** The decision about an input that was left out stays a committed grant. That alone never means that the task had the input: `launch.intent` names in `authorization_event_ids` the decisions that the launch acted on, and **the one about a left-out input is not among them.** The records do not say why it is missing. Only the report does. If a required input is left out, or its file is refused, nothing starts, and `launch.refused` says `input_refused` and names the decision about that input. The [audit schema](audit-schema.md#launch-requests) says this today for refused files of an input. It gets one sentence for the left-out one.
 
 **The report** (`zcage settings`, as text or JSON) names the four stores with their versions, the policy's digest, the profile, each value with its source, and each value that had no effect. With `--input`, it asks the core as a launch does, and starts nothing. Messages about a store or a repository file give the file, the kind of fault and its place, but no text from the file. The policy's rejections still quote up to 64 characters of the owner's own policy. **A file outside the grant is never opened,** so nothing from it can show.
 
@@ -97,17 +108,26 @@ The check uses open folders, not the text of paths. It goes up from the resource
 
 So a home folder cannot be a resource. **Published limit:** a filesystem that shows the same files under other numbers, such as an overlay, FUSE or a second network mount, is not recognized. In ZB-M1 a workload could at most read the owner's files that way, because it only gets copies.
 
+## Where else device and inode are trusted
+
+| Place | Finding |
+| --- | --- |
+| The owner's resource, `host::open` in `zcage-authorize` | **Not enough.** Its comment says that another folder at the same path is refused, and that is wrong for one that was made again. `created` closes it |
+| The unit's control group, in the launch's file | **Enough, together with the boot ID that is stored beside it.** The number has 64 bits: a counter, and above it a second one that goes up whenever the first starts again. So no two groups get the same one until the machine restarts (read, Linux 5.15, 6.8, 6.12 and 6.18, `__kernfs_new_node`). Twelve units started one after the other under one name had twelve rising numbers (seen, Linux 7.0) |
+| Files of an input while they are read, `inputs.rs` in `zcage-launcher` | **Enough.** It also compares size, mode, count of names and both times, and it waits until a later change would show in the change time. That time cannot be set back by the file's owner |
+| The open folder of an input, from the decision to the last copy | **Enough.** The folder stays open, and while it is open its number is not given to another one |
+
 ## Order of work
 
 | Pull request | What |
 | --- | --- |
-| 1 | Reading the four stores, `created`, and the check for zcage's folders. `Store::load` takes no place. `Store::fixture` stays for tests |
+| 1 | Reading the four stores, `created` with the corrected comment and a test that deletes a folder and makes it again, and the check for zcage's folders. `Store::load` takes no place. `Store::fixture` stays for tests |
 | 2 | The settings with their sources and the repository file, as a function that returns the report |
-| 3 | The program `zcage` with this one command, `settings`. The other commands come with their own parts |
+| 3 | The program `zcage` with this one command, `settings`. The other commands come with their own parts. The program is in no release and not in `standalone.toml` yet |
 
 **Later:**
 
-- **P5-2b and P7 (b):** another user and a workload try to write the stores, and the cases with a running workload.
+- **P5-2b and P7 (b):** another user and a workload try to write the stores, and the cases with a running workload. Two inputs in one launch, because the message to the helper takes exactly one today.
 - **P6:** the installed places in `/opt` and `/etc`, and an example of the four files.
 - **P8:** preflight that names a refused store, and the record of such a refusal.
 - **ZB-M3:** refusal of an older policy.
@@ -115,4 +135,4 @@ So a home folder cannot be a resource. **Published limit:** a filesystem that sh
 
 Listing and stopping launches reads none of these files, so a refused store never prevents them.
 
-**Proof files that change** (SEC-GOV-004): `crates/zcage-authorize/tests/authorize.rs` for `created`, the compile tests in `crates/zcage-authorize/src/seal.rs`, `Cargo.lock`, and the tests that build a `Resource` in `zcage-launcher` and `zcage-sandbox-tests`. The policy's format, its fixtures, the core and its contract stay as they are. New tests get files of their own.
+**Proof files that change** (SEC-GOV-004): `crates/zcage-authorize/tests/authorize.rs` for `created`, the compile tests in `crates/zcage-authorize/src/seal.rs`, `Cargo.lock`, the text of the audit schema, and the tests that build a `Resource` in `zcage-launcher` and `zcage-sandbox-tests`. The policy's format, its fixtures, the core and its contract stay as they are. New tests get files of their own.
