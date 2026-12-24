@@ -457,6 +457,13 @@ fn everything_that_is_missing_has_a_word_of_its_own() {
             "cpu_controller",
         ),
         (Condition::Noswap, Reason::Noswap, "noswap"),
+        (
+            Condition::Slot,
+            Reason::TooManyLaunches,
+            "too_many_launches",
+        ),
+        (Condition::Slot, Reason::NoMemoryLeft, "no_memory_left"),
+        (Condition::Slot, Reason::Busy, "busy"),
     ] {
         assert_eq!(condition.lacks(why), word);
     }

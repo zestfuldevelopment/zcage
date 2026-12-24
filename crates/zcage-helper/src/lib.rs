@@ -31,6 +31,7 @@ pub mod launch_file;
 pub mod launch_state;
 pub mod mount;
 pub mod order;
+pub mod places;
 pub mod preflight;
 pub mod question;
 pub mod records;

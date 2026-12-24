@@ -38,7 +38,7 @@ fn good() -> Facts {
         page_size: Some(4096),
         gvisor_version: Some("release-1".into()),
         profile: Some("explorer".into()),
-        free_slots: Some(1),
+        slot: Some(Ok(())),
         user_ids: Some(vec![IDS]),
         group_ids: Some(vec![IDS]),
         collector: Some(true),
@@ -90,7 +90,16 @@ const LACKS: &[(C, Reason, Change)] = &[
     (C::TestedSystem, Reason::NotEvaluated, |f| {
         f.profile = Some("builder".into())
     }),
-    (C::Slot, Reason::NoIdentity, |f| f.free_slots = Some(0)),
+    (C::Slot, Reason::NoIdentity, |f| {
+        f.slot = Some(Err(Reason::NoIdentity))
+    }),
+    (C::Slot, Reason::TooManyLaunches, |f| {
+        f.slot = Some(Err(Reason::TooManyLaunches))
+    }),
+    (C::Slot, Reason::NoMemoryLeft, |f| {
+        f.slot = Some(Err(Reason::NoMemoryLeft))
+    }),
+    (C::Slot, Reason::Busy, |f| f.slot = Some(Err(Reason::Busy))),
     (C::UserIds, Reason::NoIdentity, |f| {
         f.user_ids = Some(vec![])
     }),
@@ -136,7 +145,9 @@ const OPEN: &[(&[C], Change)] = &[
     (&[C::TestedSystem], |f| f.page_size = None),
     (&[C::TestedSystem], |f| f.gvisor_version = None),
     (&[C::TestedSystem], |f| f.profile = None),
-    (&[C::Slot], |f| f.free_slots = None),
+    (&[C::Slot], |f| f.slot = None),
+    // The folder with the slots could not be read.
+    (&[C::Slot], |f| f.slot = Some(Err(Reason::HostFailure))),
     (&[C::UserIds], |f| f.user_ids = None),
     (&[C::GroupIds], |f| f.group_ids = None),
     (&[C::Collector], |f| f.collector = None),

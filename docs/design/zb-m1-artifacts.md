@@ -51,7 +51,7 @@ If one of the last two fails, it is named and everything in the next table is "n
 | gVisor, zcage's own files and the image | [Below](#3-the-list-of-files) | See there |
 | A tested system | The kernel series, CPU and page size are on the list below | `not_evaluated` |
 | The collector | It accepts a connection. No record is written | `audit_unavailable` |
-| A free slot | It counts them and takes none | `no_identity` |
+| A free slot, and room in the [user's part](zb-m1-users.md#6-places-and-memory) | It counts and takes none | `no_identity`, `too_many_launches`, `no_memory_left` or `busy` |
 
 - **`check` starts no program, not even `runsc`,** and asks for no input. The mount and the group end with its unit. So it can't say that gVisor will start. The result says "not started", and the first launch shows it.
 - The order in which a launch refuses does not change. Only the refusal gets a list. That changes the message, so its version goes up.

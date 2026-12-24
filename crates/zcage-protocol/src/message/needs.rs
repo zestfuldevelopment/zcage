@@ -33,8 +33,8 @@ conditions! {
     OwnFiles "own_files" [ReleaseMissing ReleaseChanged],
     /// The kernel series, CPU, page size, gVisor and profile were tested together.
     TestedSystem "tested_system" [NotEvaluated],
-    /// User IDs that no other task has.
-    Slot "slot" [NoIdentity],
+    /// User IDs that no other task has, and room for one more launch.
+    Slot "slot" [NoIdentity TooManyLaunches NoMemoryLeft Busy],
     UserIds "user_ids" [NoIdentity],
     GroupIds "group_ids" [NoIdentity],
     Collector "collector" [AuditUnavailable],
