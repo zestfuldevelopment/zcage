@@ -451,6 +451,47 @@ fn nanos(seconds: u64) -> u64 {
     seconds * 1_000_000_000
 }
 
+/// SEC-RES-004: also for somebody who has not asked since the file was lost.
+#[test]
+fn time_on_adds_up_over_restarts_after_the_file_was_lost() {
+    let folder = installed();
+    fs::remove_file(usage(&folder).join("usage")).unwrap();
+    let mut start = Start::new(2);
+    for boot in 1..=3 {
+        start.boot = boot;
+        start.clock.store(5, Ordering::SeqCst);
+        let collector = start.on(&folder);
+        if boot == 3 {
+            // Twenty hours are not a day.
+            let had = flood(&collector, OTHER, 1).0;
+            assert!(0 < had && had < DECISIONS, "{had}");
+        }
+        start.pass(10 * 3600);
+        if boot == 3 {
+            assert_eq!(flood(&collector, USER, 2).0, DECISIONS);
+        }
+        collector.stop();
+    }
+}
+
+/// Nobody is known, and the time still has to reach the file.
+#[test]
+fn time_since_the_loss_is_written_now_and_then() {
+    let folder = installed();
+    let file = usage(&folder).join("usage");
+    fs::remove_file(&file).unwrap();
+    let start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    until(|| file.exists());
+    start.pass(u64::from(LAUNCH_AGAIN));
+    let now = nanos(start.clock.load(Ordering::SeqCst));
+    until(|| on_file(&folder)["at_ns"].as_u64().unwrap() >= now);
+    collector.stop();
+}
+
 #[test]
 fn time_that_the_computer_was_on_counts_after_its_next_start() {
     let folder = installed();

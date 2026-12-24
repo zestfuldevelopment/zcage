@@ -53,7 +53,7 @@ fn text(
     store: u128,
     at: Duration,
     through: u64,
-    emptied: Option<Duration>,
+    unknown: Option<[i64; 2]>,
     members: Vec<Value>,
 ) -> Vec<u8> {
     let file = json!({
@@ -62,7 +62,9 @@ fn text(
         "store": format!("{store:032x}"),
         "at_ns": nanos(at),
         "through": through,
-        "emptied_ns": emptied.map(nanos),
+        "unknown": unknown.map(|[launches, questions]| {
+            json!({ "launches": launches, "questions": questions })
+        }),
         "members": members,
     });
     file.to_string().into_bytes()
@@ -92,7 +94,7 @@ struct Stored {
     store: u128,
     at: Duration,
     through: u64,
-    emptied: Option<Duration>,
+    unknown: Option<[Balance; 2]>,
     members: Vec<(u32, Member)>,
 }
 
@@ -138,9 +140,12 @@ fn parse(file: &Value) -> Option<Stored> {
         store: id(&file["store"])?,
         at,
         through: file["through"].as_u64()?,
-        emptied: match &file["emptied_ns"] {
+        unknown: match &file["unknown"] {
             Value::Null => None,
-            emptied => Some(time(emptied)?),
+            unknown => Some([
+                Balance::of(unknown["launches"].as_i64()?, at),
+                Balance::of(unknown["questions"].as_i64()?, at),
+            ]),
         },
         members: file["members"]
             .as_array()?
@@ -177,23 +182,28 @@ impl Account {
         let through = match read(&allowances.folder) {
             Ok(stored) => {
                 let same_boot = stored.boot == allowances.boot;
-                // The time that the computer was off does not count.
-                ledger.emptied = stored
-                    .emptied
-                    .map(|then| if same_boot { then } else { now });
+                // The time that the computer was off does not count. Filled up
+                // to now before later records are taken off, so that what a
+                // full allowance could not take in is lost here as it was then.
+                let filled = |mut balance: Balance, size| {
+                    if !same_boot {
+                        balance = Balance::of(balance.left(size, stored.at), now);
+                    }
+                    balance.left(size, now);
+                    balance
+                };
+                ledger.unknown = stored.unknown.map(|[launches, questions]| {
+                    [
+                        filled(launches, sizes.launches),
+                        filled(questions, sizes.questions),
+                    ]
+                });
                 for (user, mut member) in stored.members {
                     if !same_boot {
-                        let left = member.launches.left(sizes.launches, stored.at);
-                        member.launches = Balance::of(left, now);
-                        let left = member.questions.left(sizes.questions, stored.at);
-                        member.questions = Balance::of(left, now);
                         member.since.0 = now;
                     }
-                    // Filled up to now before later records are taken off, so
-                    // that what a full allowance could not take in is lost here
-                    // as it was then.
-                    member.launches.left(sizes.launches, now);
-                    member.questions.left(sizes.questions, now);
+                    member.launches = filled(member.launches, sizes.launches);
+                    member.questions = filled(member.questions, sizes.questions);
                     ledger.members.insert(user, member);
                 }
                 // Another store's positions say nothing about this one.
@@ -204,7 +214,7 @@ impl Account {
             }
             Err(why) => {
                 eprintln!("the file of usage: {why}: every allowance starts empty");
-                ledger.emptied = Some(now);
+                ledger.unknown = Some([Balance::of(0, now); 2]);
                 u64::MAX
             }
         };
@@ -273,9 +283,20 @@ impl Account {
             return None;
         }
         self.written = now;
-        // After a day everybody who is new has all of both again.
-        let recent = |then: &Duration| now.saturating_sub(*then) < DAY;
-        self.ledger.emptied = self.ledger.emptied.filter(recent);
+        // Once both are full, everybody who is new has all of both again.
+        let full = |size: u64| size.cast_signed();
+        let unknown = self.ledger.unknown.as_mut().map(|[launches, questions]| {
+            [
+                launches.left(sizes.launches, now),
+                questions.left(sizes.questions, now),
+            ]
+        });
+        let unknown = unknown.filter(|&[launches, questions]| {
+            launches < full(sizes.launches) || questions < full(sizes.questions)
+        });
+        if unknown.is_none() {
+            self.ledger.unknown = None;
+        }
         let member = |(user, member): (&u32, &mut Member)| {
             let counted = member.counted;
             json!({
@@ -298,7 +319,7 @@ impl Account {
             self.store,
             now,
             through,
-            self.ledger.emptied,
+            unknown,
             members,
         ))
     }
@@ -316,9 +337,9 @@ impl Account {
     /// or a count waits.
     fn time_counts(&mut self, now: Duration) -> bool {
         let sizes = self.ledger.sizes;
-        let recent = |then: Duration| now.saturating_sub(then) < DAY;
         let mut members = self.ledger.members.values_mut();
-        self.ledger.emptied.is_some_and(recent)
+        // It is `None` once it is full.
+        self.ledger.unknown.is_some()
             || members.any(|member| {
                 member.launches.left(sizes.launches, now) < sizes.launches.cast_signed()
                     || member.questions.left(sizes.questions, now) < sizes.questions.cast_signed()
