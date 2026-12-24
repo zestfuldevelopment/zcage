@@ -300,3 +300,24 @@ fn ending(body: &Value) -> Standing {
         _ => Standing::EndUnknown,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_check_looks_at_no_more_sessions_than_it_lists() {
+        let mut answers = Answers::default();
+        for n in 0..LISTED_MAX + 5 {
+            let id = format!("{n:x}");
+            let record = json!({
+                "event_type": "producer.epoch_started",
+                "event_id": id,
+                "producer": { "id": "p", "role": "launcher", "epoch": id, "sequence": 1 },
+            });
+            answers.note(1001, &record);
+        }
+        assert_eq!(answers.check(1001).listed.len(), LISTED_MAX);
+    }
+}

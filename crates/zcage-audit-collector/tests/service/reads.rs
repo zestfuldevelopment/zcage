@@ -2,7 +2,7 @@
 //! user's own records, and what a question can do to those who write.
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::AtomicBool;
 use zcage_protocol::message::audit::{
     Checked, Connection, Found, LISTED_MAX, Listed, Refusal, Refused, Standing, State,
@@ -296,6 +296,10 @@ fn check_names_each_session_and_how_whole_it_is() {
         ]
     );
     assert_eq!(collector.checked(OTHER).listed, []);
+    // The collector's own session is nobody's, not even of the user it runs as,
+    // who owns the test's folder.
+    let own = fs::metadata(&folder.0).unwrap().uid();
+    assert!(!collector.checked(own).listed.iter().any(|l| !l.helpers));
     // What fills the gap makes that session whole.
     gap.keep(2, decided());
     assert_eq!(collector.checked(USER).incomplete, 6);
@@ -594,6 +598,23 @@ fn a_read_that_cannot_be_recorded_is_not_answered() {
     let stored = fs::read(folder.store().join("segment-0000000000000001")).unwrap();
     let text = String::from_utf8_lossy(&stored);
     assert_eq!(text.matches("\"audit.read\"").count(), recorded);
+}
+
+#[test]
+fn a_stop_is_not_put_off_by_questions_that_wait_to_be_read() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    collector.user.store(USER, Ordering::SeqCst);
+    let mut stream = greeted(&collector.launcher);
+    let questions = encode_question(UNUSED).repeat(100);
+    stream.write_all(&questions).unwrap();
+    // The first is answered, so the others are on their way.
+    read_answer(&mut stream).unwrap();
+    let begun = Instant::now();
+    collector.stop();
+    // Each refused one would take its pause.
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
 /// How long the slowest of some records takes to be kept.
