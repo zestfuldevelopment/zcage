@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use std::time::Duration;
 use zcage_protocol::message::Label;
-use zcage_protocol::message::audit::{Event, Launched, Outcome, Said, Why};
+use zcage_protocol::message::audit::{
+    Correlation, Decision, Event, Launched, Outcome, Refusal, Said, Verdict, Why,
+};
+use zcage_protocol::message::{Command, Holder, Rights};
 
 /// The largest number that the audit format takes.
 const MAX_COUNT: u64 = (1 << 53) - 1;
@@ -55,9 +58,11 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
     let helper = from.socket == Socket::Helper;
     let the_helpers = match said.event {
         Event::SessionStarted | Event::SessionClosed => None,
-        Event::WorkloadStarted { .. } | Event::TimeLimit { .. } | Event::Outcome { .. } => {
-            Some(true)
-        }
+        Event::Decision(_) | Event::Refusal(_) => Some(false),
+        Event::Intent { .. }
+        | Event::WorkloadStarted { .. }
+        | Event::TimeLimit { .. }
+        | Event::Outcome { .. } => Some(true),
     };
     if the_helpers.is_some_and(|theirs| theirs != helper) {
         return Err(Why::WrongSocket);
@@ -69,6 +74,18 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
             json!({ "previous_epoch": absent("unknown") }),
         ),
         Event::SessionClosed => closed(),
+        Event::Decision(decision) => ("authorization.decision", "standalone", answered(decision)),
+        Event::Refusal(refusal) => ("launch.refused", "standalone", refused(refusal)),
+        Event::Intent {
+            profile,
+            decisions,
+            command,
+            ..
+        } => (
+            "launch.intent",
+            "intent",
+            intent(profile, decisions, command),
+        ),
         Event::WorkloadStarted { started, .. } => (
             "execution.started",
             "progress",
@@ -101,6 +118,11 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
     .around(kind, phase, body);
     match &said.event {
         Event::SessionStarted | Event::SessionClosed => {}
+        Event::Decision(decision) => about_decision(&mut record, decision, from),
+        Event::Refusal(refusal) => about_refusal(&mut record, refusal, from),
+        Event::Intent {
+            launch, decisions, ..
+        } => about(&mut record, launch, decisions[0], from),
         Event::WorkloadStarted { launch, intent, .. } => {
             about(&mut record, launch, *intent, from);
             record["intent_event_id"] = uuid(*intent).into();
@@ -124,6 +146,140 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
         }
     }
     Ok(record)
+}
+
+fn intent(profile: &Label, decisions: &[u128], command: &Command) -> Value {
+    let arguments = command.arguments();
+    let vector: Vec<Value> = arguments.iter().map(|a| utf8(a)).collect();
+    let native = |text| seen(json!({ "convention": "posix", "string": utf8(text) }));
+    let decisions: Vec<String> = decisions.iter().map(|&d| uuid(d)).collect();
+    json!({
+        "authorization_event_ids": seen(json!(decisions)),
+        "profile": seen(profile.as_str()),
+        "executable": native(&arguments[0]),
+        "arguments": seen(json!({ "convention": "posix", "vector": vector })),
+        // The helper starts every task here.
+        "working_directory": native("/"),
+        "guest_visibility": seen("entry_command_only"),
+    })
+}
+
+/// The body of a decision.
+fn answered(d: &Decision) -> Value {
+    let unused = || absent("not_applicable");
+    let holder = |h: Holder| seen(json!({ "subject": id(h.subject), "sandbox": id(h.sandbox) }));
+    let number = |n: u64| seen(n.to_string());
+    let (decision, reason, committed, held, delegable, withheld, expires) = match d.verdict {
+        Verdict::Granted {
+            held,
+            expires_at_ms,
+            committed,
+        } => {
+            let (asked, pass_on) = (d.requested, d.requested_delegable);
+            let delegable = Rights {
+                read: pass_on.read && held.read,
+                write: pass_on.write && held.write,
+            };
+            let withheld = Rights {
+                read: asked.read && !held.read,
+                write: asked.write && !held.write,
+            };
+            (
+                "granted",
+                unused(),
+                committed,
+                seen(names(held)),
+                seen(names(delegable)),
+                seen(names(withheld)),
+                number(expires_at_ms),
+            )
+        }
+        Verdict::Denied(why) => (
+            "denied",
+            seen(why.name()),
+            false,
+            unused(),
+            unused(),
+            unused(),
+            unused(),
+        ),
+    };
+    let resource = d.resource.map_or_else(
+        || absent("unknown"),
+        |key| seen(json!({ "kind": "file_tree", "key": id(key) })),
+    );
+    json!({
+        "requested_at": absent("not_observed"),
+        "payloads": { "prompt": unused(), "tool_input": unused() },
+        "operation": seen("launch"),
+        "input": seen(d.input.as_str()),
+        "committed": seen(committed),
+        "decision": seen(decision),
+        "reason": reason,
+        "grant_id": seen(id(d.grant_id)),
+        "requester": holder(d.requester),
+        "recipient": holder(d.recipient),
+        "resource": resource,
+        "rights_vocabulary": seen(1),
+        "requested": seen(names(d.requested)),
+        "requested_delegable": seen(names(d.requested_delegable)),
+        "held": held,
+        "delegable": delegable,
+        "withheld": withheld,
+        "generation": number(d.generation),
+        "decided_at_unix_ms": d.decided_at_ms.map_or_else(|| absent("not_observed"), number),
+        "requested_expires_at_unix_ms": number(d.requested_expires_at_ms),
+        "expires_at_unix_ms": expires,
+    })
+}
+
+/// The body of a refusal.
+fn refused(r: &Refusal) -> Value {
+    let unused = || absent("not_applicable");
+    json!({
+        "requested_at": absent("not_observed"),
+        "reason": seen(r.reason.name()),
+        "unmet": r.reason.unmet().map_or_else(unused, |unmet| seen(json!(unmet))),
+        "profile": r.profile.as_ref().map_or_else(|| absent("not_observed"), |p| seen(p.as_str())),
+        "authorization_event_id": r.reason.after().map_or_else(unused, |d| seen(uuid(d))),
+    })
+}
+
+fn about_decision(record: &mut Value, d: &Decision, from: &Received) {
+    let none = absent("not_applicable");
+    record["request_id"] = uuid(d.request_id).into();
+    record["caused_by"] = none.clone();
+    record["who"] = who(from.sender, Some(d.parent), Some(d.recipient.subject));
+    record["where"] = place(from, absent("not_yet_known"), Some(d.recipient.sandbox));
+    record["why"] = why(d.request_id, Some(d.parent), d.policy_revision, &d.rules);
+    record["caller_statements"] = caller_statements(d.correlation);
+    record["workload_statements"] = json!({ "rationale": none, "claimed_identity": none });
+}
+
+fn about_refusal(record: &mut Value, r: &Refusal, from: &Received) {
+    let after = r.reason.after();
+    record["request_id"] = uuid(r.request_id).into();
+    record["caused_by"] = after.map_or_else(|| absent("not_applicable"), |d| seen(uuid(d)));
+    record["who"] = who(from.sender, r.parent, r.workload);
+    record["where"] = place(from, absent("not_yet_known"), r.sandbox);
+    record["why"] = why(r.request_id, r.parent, r.policy_revision, &r.rules);
+    record["caller_statements"] = caller_statements(r.correlation);
+}
+
+/// Only the caller's own ID has a place in a message yet.
+fn caller_statements(correlation: Correlation) -> Value {
+    let correlation = match correlation {
+        Correlation::NotSupplied => absent("not_supplied"),
+        Correlation::Redacted => absent("redacted"),
+        Correlation::Given(c) => {
+            json!({ "status": "present", "value": uuid(c), "source": "caller_statement" })
+        }
+    };
+    json!({
+        "correlation_id": correlation,
+        "rationale": absent("not_supplied"),
+        "claimed_identity": absent("not_supplied"),
+    })
 }
 
 /// One event of the collector's own session. No message makes these, so no
@@ -210,41 +366,71 @@ impl Envelope {
     }
 }
 
-/// Who, where and why.
+/// Who, where and why of an event of the helper's.
 fn about(record: &mut Value, launch: &Launched, caused_by: u128, from: &Received) {
-    let rules: Vec<&str> = launch.rules.iter().map(Label::as_str).collect();
     record["request_id"] = uuid(launch.request_id).into();
     record["caused_by"] = seen(uuid(caused_by));
-    record["who"] = json!({
-        "caller": seen(json!({ "kind": "service", "id": format!("uid-{}", launch.caller) })),
-        "agent": absent("not_applicable"),
-        "parent": seen(id(launch.parent)),
-        "workload": seen(id(launch.workload)),
-        "model": absent("not_applicable"),
-        "provider": absent("not_applicable"),
-    });
-    record["where"] = json!({
+    record["who"] = who(launch.caller, launch.parent, Some(launch.workload));
+    let backend = seen(json!({
+        "name": "gvisor",
+        "version": launch.gvisor.as_str(),
+        "guest_os": "linux",
+        "guest_arch": from.arch,
+    }));
+    record["where"] = place(from, backend, Some(launch.sandbox));
+    // Nobody computes a digest of the copies yet.
+    record["where"]["snapshot"] = absent("not_observed");
+    record["why"] = why(
+        launch.request_id,
+        launch.parent,
+        Some(launch.policy_revision),
+        &launch.rules,
+    );
+    // A chain is one line of delegation. Two roots in it would read as one that
+    // delegated to the other.
+    if launch.parent.is_none() {
+        record["why"]["delegation_chain"] = absent("not_applicable");
+    }
+}
+
+fn who(caller: u32, parent: Option<u128>, workload: Option<u128>) -> Value {
+    let unused = || absent("not_applicable");
+    json!({
+        "caller": seen(json!({ "kind": "service", "id": format!("uid-{caller}") })),
+        "agent": unused(),
+        "parent": parent.map_or_else(unused, |p| seen(id(p))),
+        "workload": workload.map_or_else(|| absent("not_yet_known"), |w| seen(id(w))),
+        "model": unused(),
+        "provider": unused(),
+    })
+}
+
+/// Where, before the copies are made.
+fn place(from: &Received, backend: Value, sandbox: Option<u128>) -> Value {
+    json!({
         "host": seen(from.host.as_str()),
-        "backend": seen(json!({
-            "name": "gvisor",
-            "version": launch.gvisor.as_str(),
-            "guest_os": "linux",
-            "guest_arch": from.arch,
-        })),
-        "sandbox": seen(id(launch.sandbox)),
-        // Nobody computes a digest of the copies yet.
-        "snapshot": absent("not_observed"),
+        "backend": backend,
+        "sandbox": sandbox.map_or_else(|| absent("not_yet_known"), |s| seen(id(s))),
+        "snapshot": absent("not_yet_known"),
         "destination": absent("not_applicable"),
-    });
-    record["why"] = json!({
+    })
+}
+
+fn why(request: u128, parent: Option<u128>, revision: Option<[u8; 32]>, rules: &[Label]) -> Value {
+    let rules: Vec<&str> = rules.iter().map(Label::as_str).collect();
+    let (policy_revision, policy_rules) = match revision {
+        Some(revision) => (seen(digest(&revision)), seen(rules)),
+        None => (absent("not_observed"), absent("not_applicable")),
+    };
+    json!({
         // One request is one task for now.
-        "task": seen(id(launch.request_id)),
+        "task": seen(id(request)),
         // The launcher asks with a root authority, so the chain has one part.
-        "delegation_chain": seen(json!([id(launch.parent)])),
-        "policy_revision": seen(digest(&launch.policy_revision)),
-        "policy_rules": seen(rules),
+        "delegation_chain": parent.map_or_else(|| absent("unknown"), |p| seen(json!([id(p)]))),
+        "policy_revision": policy_revision,
+        "policy_rules": policy_rules,
         "approval": absent("not_applicable"),
-    });
+    })
 }
 
 fn cancellation(outcome: Outcome) -> Option<u128> {
@@ -337,11 +523,20 @@ fn absent(reason: &str) -> Value {
     json!({ "status": "absent", "reason": reason })
 }
 
+fn names(rights: Rights) -> Vec<&'static str> {
+    let named = [(rights.read, "read"), (rights.write, "write")];
+    named.iter().filter(|r| r.0).map(|r| r.1).collect()
+}
+
+fn utf8(text: &str) -> Value {
+    json!({ "encoding": "utf8", "data": text })
+}
+
 fn id(raw: u128) -> String {
     format!("{raw:032x}")
 }
 
-fn uuid(raw: u128) -> String {
+pub(crate) fn uuid(raw: u128) -> String {
     let hex = id(raw);
     let part = |from: usize, to: usize| &hex[from..to];
     [

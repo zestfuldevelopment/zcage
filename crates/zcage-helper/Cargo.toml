@@ -33,3 +33,8 @@ required-features = ["test-only"]
 [[test]]
 name = "connection"
 required-features = ["test-only"]
+
+# A real collector to send to. Nothing of it is in the helper.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zcage-audit-collector = { path = "../zcage-audit-collector" }
+zcage-audit-store = { path = "../zcage-audit-store" }

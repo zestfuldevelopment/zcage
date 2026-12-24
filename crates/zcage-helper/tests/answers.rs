@@ -146,7 +146,7 @@ fn outcome(sequence: u64, outcome: Outcome) -> Entry {
             launch: Launched {
                 request_id: 7,
                 caller: ANN,
-                parent: 1,
+                parent: Some(1),
                 workload: 2,
                 sandbox: 3,
                 gvisor: Label::new("release-1").unwrap(),

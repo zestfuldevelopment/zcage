@@ -1,0 +1,16 @@
+# The helper's socket of the audit collector. Only root may connect.
+# It stops with the collector, so a connection never starts one that has ended.
+# Starting a socket starts the collector: no other unit may pull this one in.
+[Unit]
+Description=zcage audit collector, the helper's socket
+BindsTo=zcage-audit.service
+
+[Socket]
+ListenStream=/run/zcage/audit/helper.sock
+Service=zcage-audit.service
+# The collector tells its sockets apart by this name.
+FileDescriptorName=helper
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+RemoveOnStop=yes

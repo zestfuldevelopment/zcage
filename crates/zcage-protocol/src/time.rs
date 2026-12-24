@@ -31,6 +31,9 @@ pub const DELETE: Duration = Duration::from_secs(30);
 /// For what has no limit of its own on a busy machine: reading digests, writing
 /// records to disk, mounts and folders.
 pub const OTHER: Duration = Duration::from_secs(30);
+/// From connecting to the audit collector to its answer, for all that one record
+/// of the helper's waits for. No limit of the launcher's counts them yet.
+pub const RECORD: Duration = Duration::from_secs(10);
 /// The end of a launch: its sandbox and its writer are ended, the sandbox is
 /// deleted and everything else is removed.
 pub const CLEAN: Duration = Duration::from_secs(60);
