@@ -122,6 +122,8 @@ A number in the program is no space on a disk that somebody else fills. So the s
 - **When a segment is left, the space behind its end is given back.** Cutting it to the length that it has does that and changes no byte (tried on ext4: 64 MiB became 3). At the start, the collector does it again for older segments.
 - **Published limit:** some filesystems can't allocate in advance. zcage works there without this promise, and `check` says so.
 
+**Built:** the [store](../../crates/zcage-audit-store/README.md#space) does the segments, which the collector's program writes with already, so it takes up to 128 MiB of disk. A segment gets its name with its first record in it. **Nothing is set aside yet:** that comes with `Room`. The 256 KiB of the launch's file and what `check` says are not built.
+
 ## 4. The allowance
 
 A member's allowance is what they may use now. It fills up steadily and never above its size. The size is also what comes back in 24 hours.

@@ -17,6 +17,8 @@ mod format;
 mod record;
 mod scan;
 #[cfg(unix)]
+mod space;
+#[cfg(unix)]
 mod store;
 
 pub use check::{Conflict, Intent, Report, Session, check};

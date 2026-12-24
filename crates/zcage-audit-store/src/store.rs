@@ -2,16 +2,22 @@
 //!
 //! It writes one record at a time and syncs it before the next, so only the last
 //! record of a store can be unfinished. It never cuts or rewrites a segment.
+//!
+//! **Space is taken before it is written to** (SEC-RES-004): the segment that is
+//! written to and the next one are allocated whole, and the next one waits under
+//! the name of a file being made. So what was [set aside](Store::set_aside) has
+//! its place on a disk that others fill.
 
 use crate::format::{self, FORMAT_FILE, HEADER, Header, MAX_NUMBER, MAX_RECORD, NEW_FILE};
 use crate::record::{self, Bad};
 use crate::scan::{self, Scanned};
+use crate::space::{self, Space};
 use crate::{Error, Report, check};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// What became of a record. Each but [`Appended::Refused`] gives its log
@@ -43,6 +49,12 @@ pub struct Store {
     /// A sync failed.
     stopped: bool,
     limit: u64,
+    /// The next segment, allocated and empty.
+    ready: Option<File>,
+    /// Bytes that only [`append_end`](Store::append_end) writes into.
+    aside: u64,
+    /// The filesystem cannot allocate, so there is no promise to keep.
+    cannot: bool,
     #[cfg(test)]
     fault: Option<tests::Fault>,
 }
@@ -54,6 +66,8 @@ struct Segment {
     length: u64,
     /// It may have bytes past `length`, so nothing more may be written to it.
     cut: bool,
+    /// All of it is allocated.
+    whole: bool,
 }
 
 /// Which half of making a change durable failed.
@@ -127,11 +141,13 @@ impl Store {
                 // What was just read may not be on disk yet, and a record that is
                 // sent again is acknowledged from it.
                 file.sync_all()?;
+                let taken = file.metadata()?.blocks() * 512;
                 Some(Segment {
                     number: last.number,
                     file,
                     length: last.end,
                     cut: last.cut,
+                    whole: taken >= format::SEGMENT_LIMIT,
                 })
             }
         };
@@ -141,7 +157,7 @@ impl Store {
             let same_id = held.entry((sender, record.event_id)).or_default();
             same_id.push((record.content, record.position));
         }
-        let store = Store {
+        let mut store = Store {
             dir: dir.to_owned(),
             _lock: lock,
             id,
@@ -150,9 +166,18 @@ impl Store {
             held,
             stopped: false,
             limit: format::SEGMENT_LIMIT,
+            ready: None,
+            aside: 0,
+            cannot: false,
             #[cfg(test)]
             fault: None,
         };
+        // Those that were left, in case a crash came before this.
+        let last = store.segment.as_ref().map_or(0, |s| s.number);
+        for number in 1..last {
+            store.give_back(number);
+        }
+        store.prepare();
         Ok((store, report))
     }
 
@@ -170,6 +195,20 @@ impl Store {
     /// The log position that the next new record must carry.
     pub fn next_position(&self) -> u64 {
         self.next_position
+    }
+
+    /// Keeps `bytes` of a segment for [`append_end`](Store::append_end): another
+    /// record goes into a segment only while they still fit behind it.
+    pub fn set_aside(&mut self, bytes: u64) {
+        self.aside = bytes;
+    }
+
+    /// Whether what is set aside has its place: the next segment is there,
+    /// allocated. A filesystem that cannot allocate gives no such promise, and
+    /// the answer is yes. A full disk or a quota says no.
+    pub fn room(&mut self) -> bool {
+        self.prepare();
+        self.cannot || self.ready.is_some()
     }
 
     /// Whether the store has two records of `sender` under this event ID, so
@@ -214,6 +253,22 @@ impl Store {
         record: &Value,
         allowed: impl FnOnce(&Store) -> bool,
     ) -> Result<Appended, Error> {
+        self.keep(sender, record, self.aside, allowed)
+    }
+
+    /// As [`append`](Store::append), for a record that what was
+    /// [set aside](Store::set_aside) is for.
+    pub fn append_end(&mut self, sender: u32, record: &Value) -> Result<Appended, Error> {
+        self.keep(sender, record, 0, |_| true)
+    }
+
+    fn keep(
+        &mut self,
+        sender: u32,
+        record: &Value,
+        aside: u64,
+        allowed: impl FnOnce(&Store) -> bool,
+    ) -> Result<Appended, Error> {
         if self.stopped {
             return Err(Error::Stopped);
         }
@@ -242,7 +297,7 @@ impl Store {
         if !allowed(self) {
             return Ok(Appended::Refused);
         }
-        self.write(&format::frame(sender, &bytes))?;
+        self.write(&format::frame(sender, &bytes), aside)?;
         self.next_position += 1;
         let same_id = self.held.entry(key).or_default();
         same_id.push((facts.content, position));
@@ -252,21 +307,34 @@ impl Store {
         })
     }
 
-    /// Writes one frame and syncs it.
-    fn write(&mut self, frame: &[u8]) -> Result<(), Error> {
+    /// Writes one frame and syncs it, and leaves `aside` bytes of the segment
+    /// behind it.
+    fn write(&mut self, frame: &[u8], aside: u64) -> Result<(), Error> {
         let takes = |s: &Segment| {
-            let fits = s.length + frame.len() as u64 <= self.limit;
+            let fits = s.length + frame.len() as u64 + aside <= self.limit;
+            // One that is not allocated is left for one that is.
+            let fits = fits && (s.whole || self.ready.is_none());
             !s.cut && (fits || s.length == HEADER as u64)
         };
         let mut segment = match self.segment.take() {
             Some(segment) if takes(&segment) => segment,
-            before => match self.start_segment(before.as_ref()) {
-                Ok(segment) => segment,
-                Err(e) => {
-                    self.segment = before;
-                    return Err(e);
-                }
-            },
+            before => {
+                return match self.start_segment(before.as_ref(), frame, aside) {
+                    Ok(segment) => {
+                        let left = before.map(|before| before.number);
+                        self.segment = Some(segment);
+                        if let Some(left) = left {
+                            self.give_back(left);
+                        }
+                        self.prepare();
+                        Ok(())
+                    }
+                    Err(e) => {
+                        self.segment = before;
+                        Err(e)
+                    }
+                };
+            }
         };
         let result = match self.put(&mut segment.file, frame) {
             // Part of the frame may be there. The next one goes elsewhere.
@@ -286,15 +354,30 @@ impl Store {
             },
         };
         self.segment = Some(segment);
+        self.prepare();
         result
     }
 
     /// Makes the segment after `before`, whose header says where the good data of
-    /// `before` ends and how long it is.
-    fn start_segment(&mut self, before: Option<&Segment>) -> Result<Segment, Error> {
+    /// `before` ends and how long it is, with `frame` as its first record. It
+    /// gets its name only with both in it, so a crash leaves none without a
+    /// record.
+    fn start_segment(
+        &mut self,
+        before: Option<&Segment>,
+        frame: &[u8],
+        aside: u64,
+    ) -> Result<Segment, Error> {
         let number = before.map_or(1, |s| s.number + 1);
         if number > MAX_NUMBER {
             return Err(Error::Record("no segment number is left".into()));
+        }
+        self.prepare();
+        // What is set aside stays behind the records of a segment that is
+        // allocated, and no other record moves on to one that is not.
+        let reserved = aside > 0 && before.is_some_and(|before| !before.cut);
+        if self.ready.is_none() && !self.cannot && reserved {
+            return Err(Error::Io(io::ErrorKind::StorageFull.into()));
         }
         let previous_length = match before {
             None => 0,
@@ -309,25 +392,88 @@ impl Store {
                 before.file.metadata()?.len()
             }
         };
-        let header = format::header(&Header {
+        let mut content = format::header(&Header {
             store: self.id,
             number,
             first: self.next_position,
             previous_end: before.map_or(0, |s| s.length),
             previous_length,
-        });
-        match create(&self.dir, &format::segment_name(number), &header) {
-            Ok(file) => Ok(Segment {
+        })
+        .to_vec();
+        content.extend_from_slice(frame);
+        let whole = self.ready.is_some();
+        let mut file = match self.ready.take() {
+            Some(file) => file,
+            None => new_file(&self.dir).map_err(Error::Io)?,
+        };
+        if let Err(e) = self.put(&mut file, &content) {
+            // Its space is given back with it.
+            let _ = fs::remove_file(self.dir.join(NEW_FILE));
+            return Err(e.into());
+        }
+        if let Err(e) = self.sync(&file) {
+            self.stopped = true;
+            return Err(e.into());
+        }
+        match name(&self.dir, &format::segment_name(number)) {
+            Ok(()) => Ok(Segment {
                 number,
                 file,
-                length: HEADER as u64,
+                length: content.len() as u64,
                 cut: false,
+                whole,
             }),
             Err(Failed::Write(e)) => Err(e.into()),
             Err(Failed::Sync(e)) => {
                 self.stopped = true;
                 Err(e.into())
             }
+        }
+    }
+
+    /// Makes the next segment ready, if it is not and the disk allows.
+    fn prepare(&mut self) {
+        if self.ready.is_some() || self.cannot || self.stopped {
+            return;
+        }
+        let Ok(file) = new_file(&self.dir) else {
+            return;
+        };
+        match self.take(&file) {
+            Space::Taken => {
+                match file.sync_all().and_then(|()| sync_folder(&self.dir)) {
+                    Ok(()) => self.ready = Some(file),
+                    Err(_) => self.stopped = true,
+                }
+                return;
+            }
+            Space::Cannot => self.cannot = true,
+            Space::Full => {}
+        }
+        // Part of the space may be taken, and goes with the file.
+        let _ = fs::remove_file(self.dir.join(NEW_FILE));
+    }
+
+    fn take(&mut self, file: &File) -> Space {
+        #[cfg(test)]
+        match self.fault {
+            Some(tests::Fault::NoSpace) => {
+                // As one that fails halfway.
+                space::take(file, self.limit / 2);
+                return Space::Full;
+            }
+            Some(tests::Fault::CannotAllocate) => return Space::Cannot,
+            _ => {}
+        }
+        space::take(file, self.limit)
+    }
+
+    /// Gives back what was taken behind the end of segment `number`, which is
+    /// not written to again. If that fails, the space stays taken.
+    fn give_back(&self, number: u64) {
+        let path = self.dir.join(format::segment_name(number));
+        if let Ok(file) = OpenOptions::new().write(true).open(path) {
+            let _ = space::give_back(&file);
         }
     }
 
@@ -350,20 +496,29 @@ impl Store {
 }
 
 /// Makes a file that appears under `name` whole or not at all.
-fn create(dir: &Path, name: &str, content: &[u8]) -> Result<File, Failed> {
+fn create(dir: &Path, to: &str, content: &[u8]) -> Result<(), Failed> {
+    let mut file = new_file(dir).map_err(Failed::Write)?;
+    file.write_all(content).map_err(Failed::Write)?;
+    file.sync_all().map_err(Failed::Sync)?;
+    name(dir, to)
+}
+
+/// An empty file being made, in place of one that a crash left.
+fn new_file(dir: &Path) -> io::Result<File> {
     let making = dir.join(NEW_FILE);
     match fs::remove_file(&making) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(Failed::Write(e)),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true).mode(0o600);
-    let mut file = options.open(&making).map_err(Failed::Write)?;
-    file.write_all(content).map_err(Failed::Write)?;
-    file.sync_all().map_err(Failed::Sync)?;
-    fs::rename(&making, dir.join(name)).map_err(Failed::Write)?;
-    sync_folder(dir).map_err(Failed::Sync)?;
-    Ok(file)
+    options.open(&making)
+}
+
+/// Gives the file being made, which is on disk, its name.
+fn name(dir: &Path, to: &str) -> Result<(), Failed> {
+    fs::rename(dir.join(NEW_FILE), dir.join(to)).map_err(Failed::Write)?;
+    sync_folder(dir).map_err(Failed::Sync)
 }
 
 fn sync_folder(dir: &Path) -> io::Result<()> {
@@ -381,6 +536,9 @@ mod tests {
     pub(super) enum Fault {
         HalfWritten,
         NoSync,
+        /// The disk is full when space is to be taken.
+        NoSpace,
+        CannotAllocate,
     }
 
     struct Folder(PathBuf);
@@ -521,10 +679,14 @@ mod tests {
             for (role, sequence, kind) in steps {
                 let record = of_run(run, role, sequence, kind, store.next_position());
                 if interrupt && run == 2 && kind == "authorization.decision" {
-                    written.junk = Some(at(store));
+                    let before = at(store);
                     store.fault = Some(Fault::HalfWritten);
                     assert!(store.append(1, &record).is_err());
                     store.fault = None;
+                    // Half of it stays in the segment that is there, and none of
+                    // it if the write was to start the next.
+                    let cut = store.segment.as_ref().is_some_and(|s| s.cut);
+                    written.junk = cut.then_some(before);
                 }
                 store.append(1, &record).unwrap();
                 written.records.push(at(store));
@@ -550,6 +712,7 @@ mod tests {
             let files: BTreeMap<String, Vec<u8>> = fs::read_dir(&dir.0)
                 .unwrap()
                 .map(|e| e.unwrap())
+                .filter(|e| e.file_name() != NEW_FILE)
                 .map(|e| {
                     let name = e.file_name().into_string().unwrap();
                     (name, fs::read(e.path()).unwrap())
@@ -578,7 +741,8 @@ mod tests {
                 }
                 crate::check(&copy.0).is_ok_and(|report| report.complete())
             };
-            assert_eq!(complete(&files), !interrupt);
+            assert_eq!(written.junk.is_some(), interrupt && limit == 700);
+            assert_eq!(complete(&files), written.junk.is_none());
 
             let mut without_format = files.clone();
             without_format.remove(FORMAT_FILE);
@@ -607,7 +771,8 @@ mod tests {
             }
             // The first run's end is one such place, and the store's own end is
             // another if nothing was interrupted.
-            assert!(seen_as_complete >= if interrupt { 1 } else { 2 });
+            let junk = written.junk.is_some();
+            assert!(seen_as_complete >= if junk { 1 } else { 2 });
         }
     }
 
@@ -668,6 +833,260 @@ mod tests {
         assert!(matches!(keep(&mut store, 2), Err(Error::Io(_))));
         store.fault = None;
         assert!(matches!(keep(&mut store, 2), Err(Error::Stopped)));
-        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+        assert!(!dir.0.join(format::segment_name(2)).exists());
+    }
+
+    /// What space is taken before it is written to (SEC-RES-004).
+    #[cfg(target_os = "linux")]
+    mod space_taken {
+        use super::*;
+
+        const WHOLE: u64 = format::SEGMENT_LIMIT;
+        /// More than any of these tests writes, and far less than a segment.
+        const LITTLE: u64 = 1 << 20;
+
+        fn taken(dir: &Folder, name: &str) -> u64 {
+            fs::metadata(dir.0.join(name)).unwrap().blocks() * 512
+        }
+
+        fn segment(dir: &Folder, number: u64) -> String {
+            assert!(dir.0.join(format::segment_name(number)).exists());
+            format::segment_name(number)
+        }
+
+        fn current(store: &Store) -> (u64, u64) {
+            let segment = store.segment.as_ref().unwrap();
+            (segment.number, segment.length)
+        }
+
+        /// The segment holds one record, and has room for one more and a little:
+        /// not for both that and what is set aside.
+        fn nearly_full(store: &mut Store) {
+            let (_, length) = current(store);
+            store.limit = length + (length - HEADER as u64) + 50;
+            store.set_aside(100);
+        }
+
+        fn nothing_wrong(dir: &Folder, records: u64) {
+            let report = crate::check(&dir.0).unwrap();
+            assert_eq!(report.records, records, "{report:?}");
+            assert!(
+                report.missing.is_empty()
+                    && report.interrupted.is_empty()
+                    && report.missing_segments.is_empty()
+                    && report.short_segments.is_empty()
+                    && report.empty_segments.is_empty(),
+                "{report:?}"
+            );
+        }
+
+        fn no_space(result: Result<Appended, Error>) {
+            match result {
+                Err(Error::Io(e)) => assert_eq!(e.kind(), io::ErrorKind::StorageFull),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_segment_and_the_next_are_taken_whole_and_a_left_one_is_given_back() {
+            let (dir, mut store) = made();
+            // The first one waits before there is a record.
+            assert!(taken(&dir, NEW_FILE) >= WHOLE);
+            keep(&mut store, 1).unwrap();
+            let first = segment(&dir, 1);
+            assert!(taken(&dir, &first) >= WHOLE && taken(&dir, NEW_FILE) >= WHOLE);
+            // What is taken is not part of what a file holds.
+            let held = fs::read(dir.0.join(&first)).unwrap();
+            assert_eq!(held.len() as u64, current(&store).1);
+            assert_eq!(fs::metadata(dir.0.join(NEW_FILE)).unwrap().len(), 0);
+            store.limit = 1;
+            keep(&mut store, 2).unwrap();
+            assert!(taken(&dir, &segment(&dir, 2)) >= WHOLE);
+            assert!(taken(&dir, &first) < LITTLE);
+            assert_eq!(fs::read(dir.0.join(&first)).unwrap(), held);
+            nothing_wrong(&dir, 2);
+        }
+
+        /// What a kill can leave at each step of making the next segment and
+        /// giving back the last.
+        #[test]
+        fn a_kill_at_any_step_leaves_a_store_that_opens_with_every_record() {
+            let (dir, mut store) = made();
+            keep(&mut store, 1).unwrap();
+            store.limit = 1;
+            keep(&mut store, 2).unwrap();
+            drop(store);
+            let second = fs::read(dir.0.join(segment(&dir, 2))).unwrap();
+            let making = dir.0.join(NEW_FILE);
+            let allocated = |path: &Path| {
+                let file = OpenOptions::new().write(true).open(path).unwrap();
+                assert_eq!(space::take(&file, WHOLE), Space::Taken);
+            };
+            let opened = |records: u64| {
+                let (mut store, report) = Store::open(&dir.0).unwrap();
+                assert_eq!(report.records, records);
+                assert_eq!(fs::metadata(&making).unwrap().len(), 0);
+                assert!(taken(&dir, NEW_FILE) >= WHOLE);
+                nothing_wrong(&dir, records);
+                keep(&mut store, 9).unwrap();
+                nothing_wrong(&dir, records + 1);
+            };
+            // The old one is not yet given back.
+            let kept = fs::read_dir(&dir.0).unwrap();
+            let kept: Vec<_> = kept.map(|e| e.unwrap().path()).collect();
+            let kept: Vec<_> = kept.iter().map(|p| (p, fs::read(p).unwrap())).collect();
+            let as_before = || {
+                fs::remove_dir_all(&dir.0).unwrap();
+                fs::create_dir(&dir.0).unwrap();
+                for (path, content) in &kept {
+                    fs::write(path, content).unwrap();
+                }
+            };
+            allocated(&dir.0.join(segment(&dir, 1)));
+            opened(2);
+            assert!(taken(&dir, &segment(&dir, 1)) < LITTLE);
+            // The file that is made is there, empty, and not yet allocated, and
+            // then allocated.
+            for take in [false, true] {
+                as_before();
+                fs::write(&making, "").unwrap();
+                if take {
+                    allocated(&making);
+                }
+                opened(2);
+            }
+            // The next segment holds its header and record and has no name yet.
+            // That record was not acknowledged.
+            as_before();
+            fs::rename(dir.0.join(segment(&dir, 2)), &making).unwrap();
+            assert_eq!(fs::read(&making).unwrap(), second);
+            opened(1);
+        }
+
+        /// One from before, or one that a full disk left without its space.
+        #[test]
+        fn a_segment_that_is_not_taken_is_left_for_one_that_is() {
+            let (dir, mut store) = made();
+            keep(&mut store, 1).unwrap();
+            drop(store);
+            let first = dir.0.join(segment(&dir, 1));
+            let file = OpenOptions::new().write(true).open(&first).unwrap();
+            space::give_back(&file).unwrap();
+            fs::remove_file(dir.0.join(NEW_FILE)).unwrap();
+            let (mut store, _) = Store::open(&dir.0).unwrap();
+            // Opening takes nothing for it.
+            assert!(taken(&dir, &segment(&dir, 1)) < LITTLE);
+            keep(&mut store, 2).unwrap();
+            assert!(taken(&dir, &segment(&dir, 2)) >= WHOLE);
+            nothing_wrong(&dir, 2);
+        }
+
+        #[test]
+        fn what_is_set_aside_stays_behind_every_record_but_an_end() {
+            for end in [false, true] {
+                let (_dir, mut store) = made();
+                keep(&mut store, 1).unwrap();
+                nearly_full(&mut store);
+                let record = record(2, store.next_position());
+                match end {
+                    true => store.append_end(1, &record).unwrap(),
+                    false => store.append(1, &record).unwrap(),
+                };
+                assert_eq!(current(&store).0, if end { 1 } else { 2 });
+            }
+        }
+
+        #[test]
+        fn on_a_full_disk_there_is_no_room_and_the_ends_have_their_place() {
+            let (dir, mut store) = made();
+            keep(&mut store, 1).unwrap();
+            store.fault = Some(Fault::NoSpace);
+            // The next one was taken before the disk was full.
+            assert!(store.room());
+            nearly_full(&mut store);
+            keep(&mut store, 2).unwrap();
+            assert_eq!(current(&store).0, 2);
+            // There is no next one now, and nothing of one is left.
+            assert!(!store.room() && !dir.0.join(NEW_FILE).exists());
+            nearly_full(&mut store);
+            let next = store.next_position();
+            no_space(keep(&mut store, 3));
+            assert_eq!((store.next_position(), current(&store).0), (next, 2));
+            assert!(!dir.0.join(format::segment_name(3)).exists());
+            let end = record(3, next);
+            store.append_end(1, &end).unwrap();
+            assert_eq!(current(&store).0, 2);
+            // With no place left an end still goes into a new one, if the disk
+            // takes it.
+            store.limit = current(&store).1;
+            store
+                .append_end(1, &record(4, store.next_position()))
+                .unwrap();
+            assert_eq!(current(&store).0, 3);
+            nothing_wrong(&dir, 4);
+            // With room again, the one that is not taken is left.
+            store.fault = None;
+            store.limit = WHOLE;
+            assert!(store.room());
+            keep(&mut store, 5).unwrap();
+            assert_eq!(current(&store).0, 4);
+            assert!(taken(&dir, &segment(&dir, 4)) >= WHOLE);
+            nothing_wrong(&dir, 5);
+        }
+
+        /// With nothing set aside, a full disk stops no more than it did.
+        #[test]
+        fn a_full_disk_alone_refuses_no_record() {
+            let (dir, mut store) = made();
+            store.ready = None;
+            store.fault = Some(Fault::NoSpace);
+            for event in 1..=3 {
+                store.limit = 1;
+                keep(&mut store, event).unwrap();
+            }
+            assert_eq!(current(&store).0, 3);
+            nothing_wrong(&dir, 3);
+            // Any write takes the next one again once the disk allows.
+            store.fault = None;
+            store.limit = WHOLE;
+            keep(&mut store, 4).unwrap();
+            assert_eq!(current(&store).0, 3);
+            assert!(taken(&dir, NEW_FILE) >= WHOLE);
+        }
+
+        #[test]
+        fn a_filesystem_that_cannot_allocate_works_without_the_promise() {
+            let (dir, mut store) = made();
+            store.ready = None;
+            store.fault = Some(Fault::CannotAllocate);
+            assert!(store.room() && !dir.0.join(NEW_FILE).exists());
+            keep(&mut store, 1).unwrap();
+            nearly_full(&mut store);
+            keep(&mut store, 2).unwrap();
+            assert_eq!(current(&store).0, 2);
+            nothing_wrong(&dir, 2);
+        }
+
+        #[test]
+        fn after_a_write_that_failed_the_next_record_has_its_place() {
+            let (dir, mut store) = made();
+            keep(&mut store, 1).unwrap();
+            // In the segment that is there, and then in the one being made.
+            store.fault = Some(Fault::HalfWritten);
+            assert!(keep(&mut store, 2).is_err());
+            store.fault = None;
+            keep(&mut store, 2).unwrap();
+            assert!(taken(&dir, &segment(&dir, 2)) >= WHOLE);
+            assert!(taken(&dir, &segment(&dir, 1)) < LITTLE);
+            store.limit = current(&store).1;
+            store.fault = Some(Fault::HalfWritten);
+            assert!(keep(&mut store, 3).is_err());
+            store.fault = None;
+            assert!(!dir.0.join(format::segment_name(3)).exists());
+            assert!(!dir.0.join(NEW_FILE).exists());
+            keep(&mut store, 3).unwrap();
+            assert_eq!(current(&store).0, 3);
+            assert_eq!(crate::check(&dir.0).unwrap().records, 3);
+        }
     }
 }

@@ -10,7 +10,7 @@ A store is a folder with mode 0700. Its files have mode 0600.
 
 - `format` is exactly three lines: `zcage audit store 1`, `records zcage.audit/v1` and `store <32 hex digits>`, each ending with a newline. The digits are random.
 - `segment-0000000000000001` and on. No segment grows past 64 MiB.
-- `new-file` is a file being made. It is given its own name once it is whole, so it never holds anything that was acknowledged.
+- `new-file` is a file being made. It is given its own name once it is whole, so it never holds anything that was acknowledged. While the store is open it is mostly the next segment, [allocated](#space) and empty.
 - Anything else in the folder makes the store unknown.
 
 All numbers are big-endian. A segment starts with a header of 92 bytes.
@@ -47,10 +47,22 @@ One record is written and synced before the next. So only the last record of a s
 - **A cut.** Bytes at the end of the last segment are an interrupted write if they are shorter than the two length words, or their frame reaches past the end, or they are all zeros, or they are one whole frame with a wrong sum. They are kept. The next record starts a new segment, whose header says where the old one is good and how long it is, after the old one is synced. Each of these four can also be an acknowledged record that was cut or damaged later, so the check always names both.
 - **A segment that holds no record** is one whose write was interrupted before a byte of it arrived, or one whose records were cut away. The check names it, and the writer leaves it and starts the next.
 - **Anything else that cannot be read** makes the store unreadable. It is not read or written, and its bytes stay. A power cut could in rare cases leave such bytes. Then an administrator has to set the store aside.
-- **A failed write**, such as on a full disk, is not acknowledged. The next record starts a new segment.
+- **A failed write**, such as on a full disk, is not acknowledged. The next record starts a new segment. If the write was to start one, nothing of it is left.
+- **A new segment is named with its header and first record in it**, so a crash leaves none without a record.
 - **A failed sync** stops the writer for good, because a later sync can falsely succeed. The service that runs it must not restart it by itself.
 - **Opening** reads and checks the whole store first, then syncs the last segment, because a record there is acknowledged again when it is sent again.
 - **A record sent again** by the same user, differing in `ingestion` only, is not written again. Another record under the same event ID is written, and both stay.
+
+## Space
+
+The writer takes space on the disk before it writes into it (SEC-RES-004). This is on Linux. A file's length stays what was written into it, so the format is as above and a copy needs nothing.
+
+- **The segment that is written to and the next one are allocated whole**, 64 MiB each. So an open store takes up to 128 MiB, also while it holds little. A store that is closed keeps what it took.
+- **When a segment is left, what was taken behind its end is given back**, and no byte changes. Opening does it again for every segment but the last.
+- **A caller can set bytes aside** (`set_aside`). Then `append` writes into a segment only while they still fit behind the record. `append_end` may use them.
+- **On a full disk or a quota** there is no next segment, and `room` says so. With bytes set aside, `append` then refuses a record that would use them, and `append_end` still has its place. Any other failure to allocate counts as a full disk. Part of an allocation that failed is given back with its file.
+- **A segment that isn't allocated**, such as one from before or one made while the disk was full, is left as soon as there is one that is.
+- **Published limit:** some filesystems can't allocate in advance. The store works there without this promise, and `room` says yes. Nothing tells the user yet.
 
 ## Checking
 
