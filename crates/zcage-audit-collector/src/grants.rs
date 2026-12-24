@@ -295,6 +295,12 @@ mod tests {
         assert!(allows_at(&grants, 7, 1, Some(100), after(899)));
         // Its time has passed, though the clock does not show it.
         assert!(!allows_at(&grants, 7, 1, Some(100), after(900)));
+        // Sending it again gives it no new time.
+        grants.kept(7, &said(1, 1000), Some(100), after(500));
+        assert!(!allows_at(&grants, 7, 1, Some(100), after(900)));
+        // Set back to before the decision, it has only the time that is left.
+        assert!(allows_at(&grants, 7, 1, Some(0), after(899)));
+        assert!(!allows_at(&grants, 7, 1, Some(0), after(900)));
         assert!(!allows_at(&grants, 7, 1, Some(1000), after(0)));
         assert!(!allows_at(&grants, 7, 1, None, after(0)));
 
