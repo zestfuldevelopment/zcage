@@ -1,0 +1,10 @@
+[package]
+name = "zcage-display"
+version = "0.0.0"
+description = "Shows a task's output without letting it act on the terminal. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]

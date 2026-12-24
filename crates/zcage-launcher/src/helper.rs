@@ -60,7 +60,7 @@ pub struct Told {
     /// What the helper said is left on the machine. `None` if it said nothing about
     /// that, and then something may be.
     pub left: Option<Left>,
-    /// Whether the workload's output was read to its end. If not, some is missing.
+    /// Whether all of the workload's output was read and taken. If not, some is missing.
     pub output_whole: bool,
 }
 
@@ -271,8 +271,8 @@ fn wait(file: &File, what: PollFlags, within: Duration) -> io::Result<bool> {
     }
 }
 
-/// Copies the workload's bytes until it has closed its end, and says whether it saw
-/// that. When `more` has passed since `answered`, it takes only what is there already.
+/// Copies the workload's bytes until it has closed its end, and says whether all were
+/// taken. When `more` has passed since `answered`, it takes only what is there already.
 fn pass_on(
     mut from: File,
     mut to: impl Write,
@@ -291,7 +291,7 @@ fn pass_on(
             Err(_) => return false,
         }
         let got = match from.read(&mut bytes) {
-            Ok(0) => return true,
+            Ok(0) => return taken,
             Ok(got) => got,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => return false,

@@ -27,7 +27,7 @@ mod linux {
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, ExitCode, Stdio};
+    use std::process::{Child, Command, ExitCode, Stdio};
     use zcage_helper::guard::{IMAGE_DATA, only_on_a_disposable_machine};
     use zcage_helper::mount::{self, Room};
     use zcage_protocol::message::Reason;
@@ -94,6 +94,20 @@ mod linux {
         }
     }
 
+    /// Ends the child, however this ends. Otherwise its open file could keep the
+    /// mount there.
+    struct Holder(Child);
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            // After a `wait` that worked, both do nothing.
+            let ended = self.0.kill().and_then(|()| self.0.wait());
+            if let Err(e) = ended {
+                eprintln!("the child stays: {e}");
+            }
+        }
+    }
+
     fn seal(at: &Path) -> Result<(), String> {
         let said = |e: io::Error| e.to_string();
         fs::create_dir(at).map_err(said)?;
@@ -112,10 +126,11 @@ mod linux {
             .gid(HOLDER)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .spawn();
+            .spawn()
+            .map(Holder);
         std::env::set_current_dir("/").map_err(said)?;
         let mut child = child.map_err(said)?;
-        let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(mut to), Some(from)) = (child.0.stdin.take(), child.0.stdout.take()) else {
             return Err("the child has no pipes".to_owned());
         };
         let mut from = BufReader::new(from).lines();
@@ -143,7 +158,7 @@ mod linux {
         writeln!(to, "try").map_err(said)?;
         hears("write Some(30), new Some(30)")?;
         println!("afterwards: no write and no new file, both with error 30");
-        let status = child.wait().map_err(said)?;
+        let status = child.0.wait().map_err(said)?;
         status.success().then_some(()).ok_or(status.to_string())
     }
 
