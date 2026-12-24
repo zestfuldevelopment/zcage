@@ -11,6 +11,7 @@ use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_store::{Report, check};
@@ -126,14 +127,21 @@ fn session(socket: &Path, event_id: u128) -> Answer {
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
-    let said = Said {
+    Connection::open(stream)
+        .unwrap()
+        .tell(&started(event_id))
+        .unwrap()
+}
+
+/// The first message of a session of its own.
+fn started(event_id: u128) -> Said {
+    Said {
         event_id,
         epoch: event_id + 1,
         sequence: 1,
         at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap(),
         event: Event::SessionStarted,
-    };
-    Connection::open(stream).unwrap().tell(&said).unwrap()
+    }
 }
 
 #[test]
@@ -164,6 +172,44 @@ fn it_serves_the_sockets_by_their_names_and_ends_its_session_when_stopped() {
             "{report:?}"
         );
         assert_eq!(report.records, 3);
+    }
+}
+
+/// SEC-AUD-004 and SEC-AUD-005: of a message that SIGTERM meets, the record is
+/// either whole and answered `Kept`, or it is not there.
+#[test]
+fn a_stop_among_writes_leaves_what_was_answered_and_no_more() {
+    // At a different moment each time, among writes that each take a sync.
+    for round in 0..10u64 {
+        let folder = Folder::new();
+        let running = folder.run(folder.both(), "helper:launcher", "");
+        let stream = UnixStream::connect(folder.path.join("l")).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut connection = Connection::open(stream).unwrap();
+        let (first, stop_now) = mpsc::channel();
+        let sender = thread::spawn(move || {
+            let mut kept = 0;
+            for n in 1.. {
+                match connection.tell(&started(n << 64)) {
+                    Ok(Answer::Kept) => kept += 1,
+                    Ok(Answer::Refused(Why::Stopping)) | Err(_) => break,
+                    Ok(other) => panic!("{other:?}"),
+                }
+                let _ = first.send(());
+            }
+            kept
+        });
+        stop_now.recv().unwrap();
+        thread::sleep(Duration::from_micros(round * 700));
+        let output = running.stop();
+        assert!(output.status.success(), "{output:?}");
+        let kept: u64 = sender.join().unwrap();
+        let report = folder.report();
+        assert!(report.interrupted.is_empty(), "{report:?}");
+        // And the start and the end of the collector's session.
+        assert_eq!(report.records, kept + 2, "{report:?}");
     }
 }
 
