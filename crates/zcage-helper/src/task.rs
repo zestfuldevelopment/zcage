@@ -170,6 +170,10 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     if let Some(audit) = audit {
         // Of the machine, whatever becomes of the records.
         let gone = left == Left::NOTHING;
+        // This helper does not open [`Stops`](crate::stops), so nobody can ask to
+        // stop its launch and there is no mark to clear. Once it does, the mark
+        // has to be cleared right after `Settled`, as `settle` does, or it stays
+        // for good.
         let mut log = Vec::new();
         let ended = audit.end(result.unwrap_or(Outcome::NotStarted), gone, &mut log);
         for line in log {
