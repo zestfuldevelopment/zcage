@@ -737,12 +737,20 @@ fn a_reader_that_stops_reading_holds_up_no_write() {
     collector.stop();
 }
 
-/// SEC-AUD-004: answered questions bring no pause. On one connection the next is
-/// asked as soon as a reply is taken, and a writer is still served.
+/// SEC-AUD-004: one connection asks again as soon as it has a reply, and a
+/// writer is served meanwhile. This notices a collector that does not let a
+/// writer in between two questions, or that pauses after an answered one. Its
+/// bounds are wide, so it shows no more than that.
 #[test]
 fn answered_questions_on_one_connection_hold_up_no_write() {
+    const ENOUGH: usize = 20;
+    const WITHIN: Duration = Duration::from_secs(20);
     let folder = Folder::new();
-    let limits = patient();
+    // A pause this long after each answer leaves no time for enough of them.
+    let limits = Limits {
+        refused: Duration::from_secs(2),
+        ..roomy()
+    };
     let collector = try_start(&folder, limits).unwrap();
     let mut helper = Producer::start(&collector, ROOT, 1);
     for run in 0..LISTED_MAX as u64 {
@@ -750,23 +758,43 @@ fn answered_questions_on_one_connection_hold_up_no_write() {
     }
     let mut asker = collector.asker(USER);
     let done = AtomicBool::new(false);
-    let (slowest, answered) = thread::scope(|scope| {
-        let done = &done;
-        let asking = scope.spawn(move || {
-            let mut answered = 0;
-            while !done.load(Ordering::SeqCst) {
+    let answered = std::sync::atomic::AtomicUsize::new(0);
+    let begun = Instant::now();
+    let (slowest, written) = thread::scope(|scope| {
+        let (done, answered) = (&done, &answered);
+        let (asked, first) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            while !done.load(Ordering::SeqCst) && begun.elapsed() < WITHIN {
                 asker.check().unwrap().unwrap();
-                answered += 1;
+                if answered.fetch_add(1, Ordering::SeqCst) == 0 {
+                    asked.send(()).unwrap();
+                }
             }
-            answered
         });
-        let slowest = slowest_write(&mut helper);
+        // The writer begins when the questions have.
+        first
+            .recv_timeout(WITHIN)
+            .expect("no question was answered");
+        let (mut slowest, mut written) = (Duration::ZERO, 0);
+        // Until both sides have done their part.
+        while (written < ENOUGH || answered.load(Ordering::SeqCst) <= ENOUGH)
+            && begun.elapsed() < WITHIN
+        {
+            written += 1;
+            let at = Instant::now();
+            helper.keep(written as u64 + 1, exited(USER, 0x55, 0));
+            slowest = slowest.max(at.elapsed());
+            thread::sleep(Duration::from_millis(20));
+        }
         done.store(true, Ordering::SeqCst);
-        (slowest, asking.join().unwrap())
+        (slowest, written)
     });
+    let answered = answered.into_inner();
+    assert!(
+        written >= ENOUGH && answered > ENOUGH,
+        "only {written} records and {answered} answers within {WITHIN:?}"
+    );
     assert!(slowest < limits.message, "{slowest:?}");
-    // More than the writer's records, so the two did compete.
-    assert!(answered > 20, "{answered}");
     collector.stop();
     // An answered question writes nothing. Only a refused read is recorded.
     assert!(reads(&folder).is_empty());
