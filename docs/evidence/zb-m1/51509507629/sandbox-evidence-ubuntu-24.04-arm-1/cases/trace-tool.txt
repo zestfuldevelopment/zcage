@@ -1,0 +1,41 @@
+# first control: 1
+TRY at=1488272400858 tid=11011 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10096 comm=cat name=control-tool-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=1488272418081 tid=11011 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 15
+TRY at=1488773696234 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10094 comm=zcage-sandbox-t name=tool|
+RET at=1488773715057 tid=6838 ret=0|
+TRY at=1489181727410 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10094 comm=zcage-sandbox-t name=tool|
+RET at=1489181742378 tid=6838 ret=0|
+TRY at=1489181765688 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10094 comm=zcage-sandbox-t name=tool|
+RET at=1489181766432 tid=6838 ret=0|
+TRY at=1489181809446 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10095 comm=zcage-sandbox-t name=only-tool.txt|
+RET at=1489181810342 tid=6838 ret=0|
+TRY at=1489181816301 tid=6838 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10095 comm=zcage-sandbox-t name=only-tool.txt|
+RET at=1489181817277 tid=6838 ret=0|
+TRY at=1489181862755 tid=11014 uid=905334 gid=905334 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=1489181864755 tid=11014 ret=0|
+TRY at=1489181870842 tid=11014 uid=905334 gid=905334 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=1489181871530 tid=11014 ret=0|
+TRY at=1489181928055 tid=11014 uid=905334 gid=905334 group0=0 caps=0 userns=4026531837 dev=0:51 ino=2 comm=zcage-copy-writ name=source|
+RET at=1489181947870 tid=11014 ret=0|
+TRY at=1489181955854 tid=11014 uid=905334 gid=905334 group0=0 caps=0 userns=4026531837 dev=0:51 ino=3 comm=zcage-copy-writ name=only-tool.txt|
+RET at=1489181956758 tid=11014 ret=0|
+TRY at=1489209627043 tid=11022 uid=905335 gid=905335 group0=0 caps=1ffffffffff userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=1489209636722 tid=11022 ret=0|
+TRY at=1489229662638 tid=11022 uid=905335 gid=905335 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=1489229677749 tid=11022 ret=0|
+TRY at=1489230248934 tid=11049 uid=905335 gid=905335 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=1489230259901 tid=11049 ret=0|
+TRY at=1489267539950 tid=11054 uid=905335 gid=905335 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=2 comm=exe name=source|
+RET at=1489267559333 tid=11054 ret=0|
+TRY at=1489267696774 tid=11054 uid=905335 gid=905335 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=3 comm=exe name=only-tool.txt|
+RET at=1489267702965 tid=11054 ret=0|
+TRY at=1489267755931 tid=11054 uid=905335 gid=905335 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=3 comm=exe name=only-tool.txt|
+RET at=1489267760554 tid=11054 ret=0|
+# last control: 1
+TRY at=1489328510801 tid=11066 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10097 comm=cat name=control-tool-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=1489328530088 tid=11066 ret=0|
+# other opens, left out: 89
+# lines printed late: 1, within one thread: 0
+# opens after the last control without a result: 0
