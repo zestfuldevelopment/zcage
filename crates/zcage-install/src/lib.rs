@@ -19,8 +19,8 @@ pub mod tree;
 #[cfg(target_os = "linux")]
 pub mod unpack;
 
-use entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, IDS, MEMBERS, THERE_BEFORE};
-use std::collections::BTreeMap;
+use entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, IDS, IMAGE, MEMBERS, THERE_BEFORE};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use zcage_artifacts::{Archive, Artifact, Cpu, List};
 
@@ -247,8 +247,12 @@ pub fn toml(list: &List) -> Result<String, String> {
             }
         }
     }
+    let mut images = BTreeSet::new();
     for cpu in CPUS {
-        for (top, artifact) in from_others(list, cpu)? {
+        for (&(name, ..), (top, artifact)) in FROM_OTHERS.iter().zip(from_others(list, cpu)?) {
+            if name == IMAGE {
+                images.insert(top.clone());
+            }
             let below = artifact.all_folders();
             let below = below.iter().map(|folder| format!("{top}/{folder}"));
             for folder in below.chain([top.clone()]) {
@@ -279,6 +283,9 @@ pub fn toml(list: &List) -> Result<String, String> {
         // One that every CPU has says nothing about it.
         if let [target] = targets[..] {
             keys.push(("targets", format!("[{}]", text(target))));
+        }
+        if images.contains(path.as_str()) {
+            keys.push(("image", true.to_string()));
         }
         table("folder", &keys)
     });
@@ -319,6 +326,9 @@ const HEAD: &str = "\
 #
 # A path with the comment `# data` behind it is data. An uninstall leaves it there
 # unless it is told to remove the data, so never remove it by hand.
+#
+# `image = true` is on the folder of the unpacked image. A file that is listed there
+# has to have the listed bytes, and whoever reads this refuses one that differs.
 #
 # Besides what is listed here, the installer makes these:
 #   /var/lib/zcage/begun and .begun, while a command works

@@ -6,6 +6,9 @@
 # A path with the comment `# data` behind it is data. An uninstall leaves it there
 # unless it is told to remove the data, so never remove it by hand.
 #
+# `image = true` is on the folder of the unpacked image. A file that is listed there
+# has to have the listed bytes, and whoever reads this refuses one that differs.
+#
 # Besides what is listed here, the installer makes these:
 #   /var/lib/zcage/begun and .begun, while a command works
 #   .zcage-<random> beside a path, while that path is half made
@@ -108,6 +111,7 @@ path = "/opt/zcage/image"
 
 [[folder]]
 path = "/opt/zcage/image/preview-1"
+image = true
 
 [[folder]]
 path = "/opt/zcage/image/preview-1/bin"

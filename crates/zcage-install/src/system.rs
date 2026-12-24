@@ -31,8 +31,9 @@ pub trait System {
     fn stop(&self, units: &[&str]) -> io::Result<()>;
     /// The launches that run now.
     fn launches(&self) -> io::Result<Vec<String>>;
-    /// Processes that still have one of the tasks' IDs.
-    fn survivors(&self) -> io::Result<Vec<String>>;
+    /// Processes that still have one of the tasks' IDs. `first` is the first of them, if a
+    /// record says it: then it can be found even when the tasks' account is gone.
+    fn survivors(&self, first: Option<u32>) -> io::Result<Vec<String>>;
 
     /// Called before each change. A test ends the process here.
     fn before(&self) {}

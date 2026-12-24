@@ -51,6 +51,9 @@ const DOING: [(Doing, &str); 3] = [
     (Doing::Remove, "remove"),
 ];
 
+/// The line of [`Record::never_ran`], right after the first.
+const NEVER_RAN: &str = "never-run";
+
 /// There was no `installed`.
 const NONE: &str = "none";
 
@@ -82,6 +85,10 @@ pub struct Record {
     /// The SHA-256 of the `installed` that the command found, if there was one. **It says
     /// so only while the file is `begun`.** In `installed` nobody reads it.
     pub over: Option<String>,
+    /// **No installation here has made a link for the boot or started a unit,** so
+    /// nothing can have run on the data. It is read in a record of kept data: a later
+    /// installation may begin such data anew. Without the line, something can have run.
+    pub never_ran: bool,
     /// What was there before, from an earlier installation.
     pub kept: Vec<Thing>,
     pub made: Vec<Thing>,
@@ -109,6 +116,10 @@ impl Record {
         let (list, random, sums) = (self.list, &self.random, &self.sums);
         let over = self.over.as_deref().unwrap_or(NONE);
         let mut text = format!("zcage-install 2 {doing} {list} {random} {sums} {over}\n");
+        if self.never_ran {
+            text += NEVER_RAN;
+            text += "\n";
+        }
         for thing in &self.kept {
             let _ = write!(text, "kept {}", line(thing));
         }
@@ -143,9 +154,12 @@ impl Record {
             random: random.to_owned(),
             sums: sums.to_owned(),
             over: over.map(str::to_owned),
+            never_ran: false,
             kept: Vec::new(),
             made: Vec::new(),
         };
+        let mut lines = lines.peekable();
+        record.never_ran = lines.next_if_eq(&NEVER_RAN).is_some();
         for line in lines {
             let (how, what) = line.split_once(' ').ok_or(odd(line))?;
             let thing = thing(what).ok_or(odd(line))?;
