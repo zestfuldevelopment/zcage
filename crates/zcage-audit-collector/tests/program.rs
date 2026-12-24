@@ -176,6 +176,11 @@ fn it_serves_the_sockets_by_their_names_and_ends_its_session_when_stopped() {
             "{report:?}"
         );
         assert_eq!(report.records, 3);
+        // The check of the evidence says that it began and what came of it.
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(log.contains("evidence is being checked"), "{log}");
+        let done = "the evidence was checked: 0 there and right, 0 lost";
+        assert!(log.contains(done), "{log}");
     }
 }
 

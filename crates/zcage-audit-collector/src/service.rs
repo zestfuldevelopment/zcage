@@ -26,11 +26,11 @@ use std::net::Shutdown;
 use std::num::NonZeroU64;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zcage_audit_store::{Appended, Error, Held, Report, Store};
+use zcage_audit_store::{Appended, Error, Held, Referred, Report, Store};
 use zcage_protocol::message::audit::{
     Answer, Argument, Checked, Content, Event, Found, Said, Sent, Why, encode_answer,
     encode_checked, encode_reply, encode_shown, read_sent,
@@ -64,6 +64,9 @@ pub struct Limits {
     /// refused as [`Why::Busy`], and nothing of it is kept. The sender waits no
     /// longer either.
     pub turn: Duration,
+    /// A rest before each file of evidence that the start's check reads. Zero
+    /// but in tests.
+    pub between_files: Duration,
 }
 
 impl Default for Limits {
@@ -77,6 +80,7 @@ impl Default for Limits {
             each_user: 8,
             refused: Duration::from_millis(100),
             turn: time::RECORD,
+            between_files: Duration::ZERO,
         }
     }
 }
@@ -99,14 +103,31 @@ pub fn user_of(peer: &UnixStream) -> io::Result<u32> {
 pub struct Running {
     shared: Arc<Shared>,
     accepting: JoinHandle<()>,
+    /// Compares the evidence with the records.
+    comparing: Option<JoinHandle<()>>,
     /// Writes the file of usage and the daily counts, if there are allowances.
     keeping: Option<JoinHandle<()>>,
     /// What the store held at the start. `None` if it could not be understood,
     /// and then nothing is written and every message is refused.
     pub found: Option<Report>,
-    /// What the folder of evidence held at the start, against the store. `None`
-    /// if the store could not be understood.
-    pub held: Option<io::Result<Held>>,
+    /// What the folder of evidence held at the start, against the store. It is
+    /// filled in while connections are taken, at the latest by
+    /// [`stop`](Running::stop). `None` if the store could not be understood.
+    pub compared: Option<Arc<OnceLock<Compared>>>,
+}
+
+/// What the check of the evidence at the start came to.
+#[derive(Debug)]
+pub enum Compared {
+    /// Each file that an intent of the start names was looked at.
+    Done {
+        held: Held,
+        /// Files that are gone, and whose expiry is recorded.
+        expired: u64,
+    },
+    /// The collector was stopped first.
+    Stopped,
+    Failed(io::Error),
 }
 
 struct Shared {
@@ -189,11 +210,13 @@ pub fn start_limited(
             }
         }
     };
-    let mut held = None;
+    let mut to_compare = None;
     let (writer, found) = match Store::open_with(store, note) {
         Ok((store, found)) => {
             answers.lost = found.may_have_lost();
-            held = Some(zcage_audit_store::compare(evidence.files.folder(), intents));
+            // Before any connection is taken, so that no file of a new intent
+            // is among them.
+            to_compare = Some((zcage_audit_store::names(evidence.files.folder()), intents));
             let mut writer = Writer {
                 store,
                 epoch: random()?,
@@ -235,6 +258,18 @@ pub fn start_limited(
                 .spawn(move || keep_usage(&shared, &folder, every))
         })
         .transpose()?;
+    let compared = to_compare.as_ref().map(|_| Arc::default());
+    let comparing = to_compare
+        .zip(compared.clone())
+        .map(|((listed, intents), compared): (_, Arc<OnceLock<_>>)| {
+            let shared = shared.clone();
+            thread::Builder::new()
+                .name("evidence".into())
+                .spawn(move || {
+                    let _ = compared.set(compare(&shared, listed, intents));
+                })
+        })
+        .transpose()?;
     let accepting = thread::Builder::new().name("accept".into()).spawn({
         let shared = shared.clone();
         move || accept(&shared, &sockets, &user_of)
@@ -242,9 +277,10 @@ pub fn start_limited(
     Ok(Running {
         shared,
         accepting,
+        comparing,
         keeping,
         found,
-        held,
+        compared,
     })
 }
 
@@ -269,6 +305,11 @@ impl Running {
             if keeping.join().is_err() {
                 return Err(io::Error::other("a thread of the collector failed").into());
             }
+        }
+        if let Some(comparing) = self.comparing
+            && comparing.join().is_err()
+        {
+            return Err(io::Error::other("a thread of the collector failed").into());
         }
         // Every connection has ended, so nobody waits.
         let mut writer = self.shared.writer.take(Who::End);
@@ -313,6 +354,42 @@ impl Writer {
         }
         Ok(())
     }
+}
+
+/// Compares the files that were listed at the start with the intents that were
+/// stored then. **It holds no turn while it reads files,** and a stop waits for
+/// one file at most.
+fn compare(
+    shared: &Shared,
+    listed: io::Result<Vec<String>>,
+    intents: Vec<(u32, String, Referred)>,
+) -> Compared {
+    let go_on = || {
+        let rest = Instant::now();
+        let stopping = || shared.stopping.load(Ordering::SeqCst);
+        while rest.elapsed() < shared.limits.between_files && !stopping() {
+            thread::sleep(Duration::from_millis(10));
+        }
+        !stopping()
+    };
+    let folder = shared.evidence.files.folder();
+    let found =
+        listed.and_then(|listed| zcage_audit_store::compare_listed(folder, listed, intents, go_on));
+    let mut held = match found {
+        Ok(Some(held)) => held,
+        Ok(None) => return Compared::Stopped,
+        Err(e) => return Compared::Failed(e),
+    };
+    // Asked only now, so that an expiry that was recorded meanwhile counts.
+    let gone = held.lost.len();
+    if gone > 0
+        && let Some(writer) = shared.writer.take(Who::Member(None)).as_ref()
+    {
+        held.lost
+            .retain(|lost| !writer.commands.expired(&lost.object));
+    }
+    let expired = (gone - held.lost.len()) as u64;
+    Compared::Done { held, expired }
 }
 
 /// Now and then, until the stop: one record for each count that is a day old,

@@ -74,6 +74,11 @@ impl Commands {
         self.by_request.entry((user, request)).or_default().push(at);
     }
 
+    /// Whether the expiry of the evidence `object` is recorded.
+    pub(crate) fn expired(&self, object: &str) -> bool {
+        number(object).is_some_and(|object| self.expired.contains(&object))
+    }
+
     /// Those stored under this sender and event ID.
     pub(crate) fn of_intent(&self, sender: u32, event_id: u128) -> Vec<&Intent> {
         let at = self.by_intent.get(&(sender, event_id));

@@ -93,12 +93,34 @@ impl Held {
     }
 }
 
+/// The names in the folder of evidence.
+pub fn names(folder: &Path) -> io::Result<Vec<String>> {
+    fs::read_dir(folder)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
+}
+
 /// Reads the folder of evidence and changes nothing in it. `intents` are each
 /// intent's sender and event ID, with what it names.
 pub fn compare(
     folder: &Path,
     intents: impl IntoIterator<Item = (u32, String, Referred)>,
 ) -> io::Result<Held> {
+    let listed = names(folder)?;
+    let held = compare_listed(folder, listed, intents, || true)?;
+    Ok(held.expect("nothing stops it"))
+}
+
+/// Like [`compare`], for a folder that is written to meanwhile: only the files
+/// in `listed` can be unnamed, so list them before anybody can add one, and
+/// after `intents` are all read. Asks `go_on` before each file that it reads,
+/// and gives `None` if that says no.
+pub fn compare_listed(
+    folder: &Path,
+    listed: Vec<String>,
+    intents: impl IntoIterator<Item = (u32, String, Referred)>,
+    mut go_on: impl FnMut() -> bool,
+) -> io::Result<Option<Held>> {
     let mut named: BTreeMap<String, Vec<(u32, String, Referred)>> = BTreeMap::new();
     for intent in intents {
         named
@@ -106,15 +128,19 @@ pub fn compare(
             .or_default()
             .push(intent);
     }
-    let mut held = Held::default();
-    for entry in fs::read_dir(folder)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if !named.contains_key(&name) {
-            held.unnamed.push(name);
-        }
-    }
+    let unnamed = listed
+        .into_iter()
+        .filter(|name| !named.contains_key(name))
+        .collect();
+    let mut held = Held {
+        unnamed,
+        ..Held::default()
+    };
     held.unnamed.sort();
     for (object, intents) in named {
+        if !go_on() {
+            return Ok(None);
+        }
         let found = digest(&folder.join(&object))?;
         for (sender, event_id, says) in intents {
             let of = Named {
@@ -129,7 +155,7 @@ pub fn compare(
             }
         }
     }
-    Ok(held)
+    Ok(Some(held))
 }
 
 /// The digest and length of a file, or `None` if nothing is there. The inner
@@ -241,6 +267,36 @@ mod tests {
         let mut other = good;
         other["event_type"] = json!("execution.outcome");
         assert_eq!(referred(&other), None);
+    }
+
+    /// What was not there when the folder was listed is not called unnamed, and
+    /// a no before any file ends it.
+    #[test]
+    fn only_what_was_listed_can_be_unnamed_and_a_no_ends_it() {
+        let folder = std::env::temp_dir().join(format!("zc-l-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("before"), "abc").unwrap();
+        let listed = names(&folder).unwrap();
+        fs::write(folder.join("after"), "abc").unwrap();
+        let named = |object: &str| {
+            let says = Referred {
+                object: object.to_owned(),
+                digest: Sha256::digest(b"abc").into(),
+                size: 3,
+            };
+            (0, object.to_owned(), says)
+        };
+        let all = [named("a"), named("b")];
+        let held = compare_listed(&folder, listed.clone(), all.clone(), || true);
+        assert_eq!(held.unwrap().unwrap().unnamed, ["before"]);
+        let mut asked = 0;
+        let held = compare_listed(&folder, listed, all, || {
+            asked += 1;
+            asked < 2
+        });
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!((held.unwrap(), asked), (None, 2));
     }
 
     #[test]
