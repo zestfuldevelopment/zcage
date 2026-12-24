@@ -18,6 +18,9 @@ passes along, `helper` and `launcher`, never by their numbers. It starts only if
 each is a listening Unix stream socket at the path it was given. SIGTERM ends it
 after the record that is being written, and it ends its session.
 
+A later limit on the program's system calls has to allow `pidfd_open` and
+`pidfd_getfd`. It takes its sockets with them, and does not start without.
+
 `init` makes an empty store. Only an installation does that, so a deleted store
 does not come back empty.
 
@@ -26,7 +29,7 @@ does not come back empty.
 **Once the collector has ended, for whatever reason, only the boot or an
 administrator starts it again.** After a failed sync, a later one can succeed
 without the data being there, so the next member to connect must not bring it
-back. The [units](units) do that:
+back. The units in [`packaging/units`](../../packaging/units) do that:
 
 | Unit | What matters |
 | --- | --- |
