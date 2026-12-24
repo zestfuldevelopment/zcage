@@ -118,6 +118,20 @@ fn flood(collector: &Collector, user: u32, run: u64) -> (usize, Answer) {
     panic!("no limit");
 }
 
+/// `user`'s launch is refused at its first record.
+fn used_up(collector: &Collector, user: u32, run: u64) {
+    let refused = Answer::Refused(Why::OverLimit(LAUNCH_AGAIN));
+    assert_eq!(flood(collector, user, run), (0, refused), "{user}");
+}
+
+/// A session of `user` with so many decisions.
+fn send(collector: &Collector, user: u32, run: u64, decisions: u64) {
+    let mut launcher = Producer::start(collector, user, run);
+    for sequence in 0..decisions {
+        launcher.keep(2 + sequence, decided());
+    }
+}
+
 fn of_type(folder: &Folder, kind: &str) -> Vec<Value> {
     let mut records = folder.records();
     records.retain(|r| r["event_type"] == kind);
@@ -143,7 +157,7 @@ fn the_allowance_ends_a_flood_and_another_members_launch_gets_all_its_records() 
     let (kept, refused) = flood(&collector, USER, 1);
     assert_eq!((kept, over(refused)), (DECISIONS, LAUNCH_AGAIN));
     // Its next launch is refused at its first record.
-    assert_eq!(over(flood(&collector, USER, 2).1), LAUNCH_AGAIN);
+    used_up(&collector, USER, 2);
     for _ in 0..QUESTIONS {
         assert_eq!(collector.result(USER, UNUSED), Err(Why::NoResult));
     }
@@ -247,17 +261,11 @@ fn neither_a_restart_nor_a_kill_while_the_file_is_replaced_gives_anything_back()
     let start = Start::new(2);
     let file = usage(&folder).join("usage");
     let new = usage(&folder).join("usage.new");
-    let send = |collector: &Collector, run, decisions: u64| {
-        let mut launcher = Producer::start(collector, USER, run);
-        for sequence in 0..decisions {
-            launcher.keep(2 + sequence, decided());
-        }
-    };
     let collector = start.on(&folder);
-    send(&collector, 1, 5);
+    send(&collector, USER, 1, 5);
     collector.stop();
     let collector = start.on(&folder);
-    send(&collector, 2, 3);
+    send(&collector, USER, 2, 3);
     // Not written since the first stop, so the last records are only in the
     // store.
     let old = fs::read(&file).unwrap();
@@ -299,13 +307,35 @@ fn neither_a_restart_nor_a_kill_while_the_file_is_replaced_gives_anything_back()
     ] {
         restore(current, next);
         let collector = start.on(&folder);
-        assert_eq!(over(flood(&collector, USER, 3).1), LAUNCH_AGAIN);
+        used_up(&collector, USER, 3);
         collector.stop();
         // Also after another restart, and for one who has not asked yet.
         let collector = start.on(&folder);
-        assert_eq!(over(flood(&collector, OTHER, 4).1), LAUNCH_AGAIN);
+        used_up(&collector, OTHER, 4);
         collector.stop();
     }
+}
+
+#[test]
+fn what_a_full_allowance_could_not_take_in_is_not_given_after_a_kill() {
+    let folder = installed();
+    let start = Start::new(2);
+    let file = usage(&folder).join("usage");
+    let collector = start.on(&folder);
+    send(&collector, USER, 1, 5);
+    collector.stop();
+    let old = fs::read(&file).unwrap();
+    // A day later all of it is there again, and then some of it is used.
+    start.pass(DAY);
+    let collector = start.on(&folder);
+    send(&collector, USER, 2, 3);
+    collector.stop();
+    // As after a kill before the file was written.
+    fs::write(&file, old).unwrap();
+    let collector = start.on(&folder);
+    // 20 of 100 KiB are used, and a new session takes 8.
+    assert_eq!(flood(&collector, USER, 3).0, 18);
+    collector.stop();
 }
 
 #[test]
@@ -320,7 +350,7 @@ fn a_new_start_of_the_computer_counts_none_of_the_time_it_was_off() {
         start.boot = boot;
         start.clock.store(at, Ordering::SeqCst);
         let collector = start.on(&folder);
-        assert_eq!(over(flood(&collector, USER, 2).1), LAUNCH_AGAIN, "{boot}");
+        used_up(&collector, USER, 1 + boot as u64);
         collector.stop();
     }
     // Time that passes while only the collector is stopped does count.
