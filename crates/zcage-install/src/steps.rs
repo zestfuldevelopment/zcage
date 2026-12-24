@@ -11,13 +11,15 @@ use crate::record::{
 };
 use crate::system::System;
 use crate::{Kept, Kind, Line, What, all, tree, unpack};
-use rustix::fs::{CWD, FlockOperation, RenameFlags, flock, renameat_with};
+use rustix::fs::{
+    AtFlags, Dir, FlockOperation, OFlags, RenameFlags, flock, renameat, renameat_with, unlinkat,
+};
+use rustix::io::Errno;
 use rustix::rand::{GetRandomFlags, getrandom};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{
     DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink,
 };
@@ -85,6 +87,15 @@ fn line_of(path: &str) -> Option<&'static Line> {
 
 fn above(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(above, _)| above)
+}
+
+fn name(path: &str) -> &str {
+    &path[above(path).len() + 1..]
+}
+
+/// The kernel met a link, or something else that is no folder.
+fn no_folder(e: &io::Error) -> bool {
+    matches!(Errno::from_io_error(e), Some(Errno::LOOP | Errno::NOTDIR))
 }
 
 fn below(path: &str, folder: &str) -> bool {
@@ -343,10 +354,50 @@ impl<S: System> Installer<'_, S> {
         }
     }
 
+    /// **The one way to a folder that something is read in or removed from.** The kernel
+    /// follows no link at any part of `path` and takes nothing but a folder.
+    fn folder(&self, path: &str) -> io::Result<File> {
+        tree::open(self.root, path, OFlags::DIRECTORY)
+    }
+
+    /// A plain file, in the same way. Nothing waits for a pipe.
+    fn file(&self, path: &str) -> io::Result<File> {
+        let file = tree::open(self.root, path, OFlags::NONBLOCK)?;
+        match file.metadata()?.is_file() {
+            true => Ok(file),
+            false => Err(io::Error::other("it is no plain file")),
+        }
+    }
+
+    fn text(&self, path: &str) -> io::Result<Vec<u8>> {
+        let mut text = Vec::new();
+        self.file(path)?.read_to_end(&mut text)?;
+        Ok(text)
+    }
+
+    /// Whether a folder has anything in it but `known`.
+    fn has_more(&self, path: &str, known: &[&str]) -> io::Result<bool> {
+        for entry in Dir::read_from(self.folder(path)?)? {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if ![&b"."[..], b".."].contains(&name) && !known.iter().any(|k| k.as_bytes() == name) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Removes one file, link or empty folder.
+    fn unlink(&self, path: &str, flags: AtFlags) -> io::Result<()> {
+        let folder = self.folder(above(path))?;
+        unlinkat(&folder, name(path), flags)?;
+        self.system.sync(&folder)
+    }
+
     /// Held until the file is closed, also by a kill.
     fn lock(&self) -> Done<File> {
         let at = self.at(PLACE);
-        let locked = tree::folder(&at).and_then(|file| {
+        let locked = self.folder(PLACE).and_then(|file| {
             flock(&file, FlockOperation::NonBlockingLockExclusive)?;
             // Another command may have removed it in between.
             let (held, there) = (file.metadata()?, fs::symlink_metadata(&at)?);
@@ -381,12 +432,8 @@ impl<S: System> Installer<'_, S> {
 
     /// Whether nothing is in [`PLACE`] but what a kill can leave.
     fn place_is_empty(&self) -> Done<bool> {
-        for entry in fs::read_dir(self.at(PLACE)).map_err(why(PLACE))? {
-            if entry.map_err(why(PLACE))?.path() != self.at(NEXT) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        let more = self.has_more(PLACE, &[name(NEXT)]).map_err(why(PLACE))?;
+        Ok(!more)
     }
 
     fn record(&self, path: &str) -> Done<Option<Record>> {
@@ -395,7 +442,7 @@ impl<S: System> Installer<'_, S> {
         };
         self.fits(path, &facts, Kind::Text, (0, 0), 0o644)
             .map_err(|odd| format!("{path} {odd}"))?;
-        let text = fs::read(self.at(path)).map_err(why(path))?;
+        let text = self.text(path).map_err(why(path))?;
         let record = Record::parse(&text).map_err(|odd| format!("{path}: {odd}"))?;
         Ok(Some(record))
     }
@@ -471,7 +518,7 @@ impl<S: System> Installer<'_, S> {
                     if let Err(odd) = fits {
                         problems.push(format!("{path} {odd}"));
                     } else if kind == Kind::Text {
-                        let text = fs::read(self.at(path)).map_err(why(path))?;
+                        let text = self.text(path).map_err(why(path))?;
                         if !setting(path, &text) {
                             problems.push(format!("{path} can't be used"));
                         }
@@ -510,14 +557,22 @@ impl<S: System> Installer<'_, S> {
     /// Writes the beginning of a record. It appears as a whole.
     fn begin(&self, record: &Record) -> Done {
         self.system.before();
-        match fs::remove_file(self.at(NEXT)) {
+        match self.unlink(NEXT, AtFlags::empty()) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(why(NEXT)(e)),
             _ => {}
         }
         self.write(NEXT, record.text().as_bytes())?;
         self.system.before();
-        fs::rename(self.at(NEXT), self.at(BEGUN)).map_err(why(BEGUN))?;
-        self.sync_above(BEGUN)
+        self.rename_in_place(NEXT, BEGUN)
+    }
+
+    /// The only rename that may replace something, and only a record of ours.
+    fn rename_in_place(&self, from: &str, to: &str) -> Done {
+        let done = self.folder(PLACE).and_then(|folder| {
+            renameat(&folder, name(from), &folder, name(to))?;
+            self.system.sync(&folder)
+        });
+        done.map_err(why(to))
     }
 
     /// Writes down one more step and then nothing else: the caller takes it.
@@ -558,7 +613,9 @@ impl<S: System> Installer<'_, S> {
 
     fn sync_above(&self, path: &str) -> Done {
         let above = above(path);
-        let done = tree::folder(&self.at(above)).and_then(|folder| self.system.sync(&folder));
+        let done = self
+            .folder(above)
+            .and_then(|folder| self.system.sync(&folder));
         done.map_err(why(above))
     }
 
@@ -640,9 +697,7 @@ impl<S: System> Installer<'_, S> {
     /// What was begun is finished.
     fn end(&self) -> Done {
         self.system.before();
-        // The only rename that may replace something: the record of kept data.
-        fs::rename(self.at(BEGUN), self.at(INSTALLED)).map_err(why(INSTALLED))?;
-        self.sync_above(INSTALLED)?;
+        self.rename_in_place(BEGUN, INSTALLED)?;
         self.system.before();
         Ok(())
     }
@@ -665,9 +720,13 @@ impl<S: System> Installer<'_, S> {
         }
         .map_err(why(path))?;
         self.system.before();
-        renameat_with(CWD, half, CWD, self.at(path), RenameFlags::NOREPLACE)
-            .map_err(|e| why(path)(e.into()))?;
-        self.sync_above(path)
+        let done = self.folder(above(path)).and_then(|folder| {
+            // Both are in the same folder.
+            let half = half.file_name().unwrap_or_default();
+            renameat_with(&folder, half, &folder, name(path), RenameFlags::NOREPLACE)?;
+            self.system.sync(&folder)
+        });
+        done.map_err(why(path))
     }
 
     /// One of our own programs or units, if it has the digest from `sums`.
@@ -780,7 +839,7 @@ impl<S: System> Installer<'_, S> {
                 digest
             }
         };
-        let found = File::open(self.at(path)).and_then(unpack::digest);
+        let found = self.file(path).and_then(unpack::digest);
         match found.map_err(why(path))? == digest {
             true => Ok(()),
             false => Err(odd("has another content")),
@@ -792,7 +851,7 @@ impl<S: System> Installer<'_, S> {
         let facts = self.facts(SUMS).ok()??;
         let what = What::Ours(Kind::Text);
         self.is_ours(record, None, SUMS, what, &facts).ok()?;
-        sums(&fs::read(self.at(SUMS)).ok()?).ok()
+        sums(&self.text(SUMS).ok()?).ok()
     }
 
     /// What is missing or something else than the list says.
@@ -883,20 +942,22 @@ impl<S: System> Installer<'_, S> {
         };
         let going: Vec<Thing> = record.all().filter(goes).collect();
         let all = all(ENTRIES, self.list, self.cpu)?;
-        // If our own folder is something else by now, nothing below it is ours.
-        let wants = self.facts(WANTS)?;
-        let no_wants = going.contains(&Thing::Path(WANTS)) && wants.is_some_and(|w| !w.is_dir());
         let mut unit_files = false;
         // The digests are needed until every program and unit is gone.
         for line in ENTRIES.iter().rev() {
             let path = line.0;
-            let through = no_wants && above(path) == WANTS;
-            if path == PLACE || through || !going.contains(&Thing::Path(path)) {
+            if path == PLACE || !going.contains(&Thing::Path(path)) {
                 continue;
             }
             unit_files |= path.starts_with(UNITS);
             if path != PROGRAMS {
-                self.take(&record, sums.as_ref(), path, What::Ours(line.1), &mut left)?;
+                let ours = above(path) == WANTS && going.contains(&Thing::Path(WANTS));
+                match self.take(&record, sums.as_ref(), path, What::Ours(line.1), &mut left) {
+                    // We made this folder. If it is something else by now, nothing below it
+                    // is ours, and it is named below.
+                    Err(_) if ours && self.facts(WANTS)?.is_some_and(|w| !w.is_dir()) => {}
+                    done => done?,
+                }
                 continue;
             }
             let inside = all.iter().rev().filter(|(path, _)| below(path, PROGRAMS));
@@ -914,11 +975,8 @@ impl<S: System> Installer<'_, S> {
             } else {
                 self.system.before();
                 // Somebody else may use it by now, and then it stays.
-                match fs::remove_dir(self.at(WANTS)) {
-                    Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {}
-                    gone => gone.map_err(why(WANTS))?,
-                }
-                self.sync_above(WANTS)?;
+                let gone = self.unlink(WANTS, AtFlags::REMOVEDIR);
+                self.gone(WANTS, gone, &mut left)?;
             }
         }
         if unit_files {
@@ -949,13 +1007,11 @@ impl<S: System> Installer<'_, S> {
     /// Whether the data has a launch in it. If something else is there by now, nobody can
     /// say so any more. Then it counts as one if there can have been any.
     fn launched(&self, started: bool) -> Done<bool> {
-        match self.facts(LAUNCHES)? {
-            None => return Ok(false),
-            Some(facts) if !facts.is_dir() => return Ok(started),
-            Some(_) => {}
+        match self.has_more(LAUNCHES, &[]) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) if no_folder(&e) => Ok(started),
+            more => more.map_err(why(LAUNCHES)),
         }
-        let mut launches = fs::read_dir(self.at(LAUNCHES)).map_err(why(LAUNCHES))?;
-        Ok(launches.next().is_some())
     }
 
     /// Whatever has the random name was never finished, so it can have any content.
@@ -965,20 +1021,39 @@ impl<S: System> Installer<'_, S> {
             _ => None,
         });
         for folder in paths.collect::<BTreeSet<_>>() {
+            let half = format!("{folder}/{}", half_name(record));
             // If ours is something else by now, what is behind it isn't ours.
-            if self.facts(folder)?.is_some_and(|facts| facts.is_dir()) {
-                self.take_tree(folder, half_name(record).as_bytes())?;
+            match self.take_tree(&half, tree::remove) {
+                Err(e) if no_folder(&e) || e.kind() == ErrorKind::NotFound => {}
+                done => done.map_err(why(folder))?,
             }
         }
         Ok(())
     }
 
-    fn take_tree(&self, folder: &str, name: &[u8]) -> Done {
-        let name = CString::new(name).map_err(|e| e.to_string())?;
-        let removed = tree::remove(&self.at(folder), &name, &|| self.system.before());
-        removed.map_err(why(folder))?;
-        let done = tree::folder(&self.at(folder)).and_then(|folder| self.system.sync(&folder));
-        done.map_err(why(folder))
+    fn take_tree(&self, path: &str, how: tree::How) -> io::Result<()> {
+        let name = CString::new(name(path))?;
+        let folder = self.folder(above(path))?;
+        how(&folder, &name, &|| self.system.before())?;
+        self.system.sync(&folder)
+    }
+
+    /// What was ours can become something else, or get something new in it, right before it
+    /// is removed. Then it stays and is named.
+    fn gone(&self, path: &str, done: io::Result<()>, left: &mut Left) -> Done {
+        match done {
+            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {
+                left.other.push(format!("{path} is not empty"));
+            }
+            // If it is a folder above, that is named when its own turn comes.
+            Err(e) if no_folder(&e) || e.kind() == ErrorKind::NotFound => {
+                if self.facts(path)?.is_some() {
+                    left.other.push(format!("{path} is something else"));
+                }
+            }
+            done => done.map_err(why(path))?,
+        }
+        Ok(())
     }
 
     /// Removes one entry if it is ours, and names it otherwise.
@@ -999,29 +1074,21 @@ impl<S: System> Installer<'_, S> {
         }
         // Whoever changed a setting before the end would miss it.
         if let (Doing::Install, Some(normal)) = (record.doing, normal(path))
-            && fs::read(self.at(path)).map_err(why(path))? != normal.as_bytes()
+            && self.text(path).ok().as_deref() != Some(normal.as_bytes())
         {
             left.other.push(format!("{path} has another content"));
             return Ok(());
         }
         if what == What::Ours(Kind::Data) {
-            let name = self.at(path);
-            let name = name.file_name().unwrap_or_default();
-            return self.take_tree(above(path), name.as_bytes());
+            let gone = self.take_tree(path, tree::remove_folder);
+            return self.gone(path, gone, left);
         }
         self.system.before();
-        let gone = match facts.is_dir() {
-            true => fs::remove_dir(self.at(path)),
-            false => fs::remove_file(self.at(path)),
+        let flags = match facts.is_dir() {
+            true => AtFlags::REMOVEDIR,
+            false => AtFlags::empty(),
         };
-        match gone {
-            // Something of somebody else is in it, or something that was left.
-            Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {
-                left.other.push(format!("{path} is not empty"));
-                Ok(())
-            }
-            gone => gone.map_err(why(path)).and_then(|()| self.sync_above(path)),
-        }
+        self.gone(path, self.unlink(path, flags), left)
     }
 
     /// Each by itself, because a kill can come between any two of them. A user has to go
@@ -1074,9 +1141,9 @@ impl<S: System> Installer<'_, S> {
 
     fn take_file(&self, path: &str) -> Done {
         self.system.before();
-        match fs::remove_file(self.at(path)) {
+        match self.unlink(path, AtFlags::empty()) {
             Err(e) if e.kind() != ErrorKind::NotFound => Err(why(path)(e)),
-            _ => self.sync_above(path),
+            _ => Ok(()),
         }
     }
 
@@ -1084,14 +1151,13 @@ impl<S: System> Installer<'_, S> {
     fn last(&self, left: &mut Left) -> Done<bool> {
         self.take_file(NEXT)?;
         self.system.before();
-        match fs::remove_dir(self.at(PLACE)) {
+        match self.unlink(PLACE, AtFlags::REMOVEDIR) {
             Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {
                 left.other.push(format!("{PLACE} is not empty"));
                 return Ok(false);
             }
             gone => gone.map_err(why(PLACE))?,
         }
-        self.sync_above(PLACE)?;
         self.system.before();
         Ok(true)
     }

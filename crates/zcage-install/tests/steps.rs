@@ -10,7 +10,7 @@
 mod common;
 
 use common::{file, tar};
-use rustix::fs::{CWD, FileType, Mode, mknodat};
+use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
@@ -137,6 +137,8 @@ struct Machine {
     step: Cell<usize>,
     /// The length of each file when it was synced, by its [`key`].
     synced: RefCell<BTreeMap<String, u64>>,
+    /// Before this step somebody puts a link in the place of this folder.
+    swap: Option<(usize, &'static str)>,
 }
 
 impl Machine {
@@ -147,6 +149,7 @@ impl Machine {
             end_at,
             step: Cell::new(0),
             synced: RefCell::new(BTreeMap::new()),
+            swap: None,
         }
     }
 
@@ -240,6 +243,21 @@ impl Machine {
         picture
     }
 
+    /// What changes with everything that happens to a file or folder.
+    fn marks(&self) -> BTreeMap<PathBuf, (u64, i64, i64)> {
+        let mut marks = BTreeMap::new();
+        let mut paths = vec![self.root.clone()];
+        while let Some(path) = paths.pop() {
+            let facts = fs::symlink_metadata(&path).unwrap();
+            if facts.is_dir() {
+                let inside = fs::read_dir(&path).unwrap();
+                paths.extend(inside.map(|entry| entry.unwrap().path()));
+            }
+            marks.insert(path, (facts.ino(), facts.ctime(), facts.ctime_nsec()));
+        }
+        marks
+    }
+
     fn installer<'a>(&'a self, list: &'a List) -> Commands<'a> {
         Commands(Installer {
             root: &self.root,
@@ -260,36 +278,128 @@ impl Machine {
     }
 }
 
+/// Fails if something of ours is among `there` and not in `left`.
+fn all_is_named(there: &BTreeSet<String>, made: &[Record], left: &Left, uninstall: bool) {
+    let recorded = |path: &str| {
+        !uninstall
+            || made.iter().any(|record| {
+                // Only data is left of an installation that was taken away.
+                let gone = record.doing == Doing::Uninstall;
+                let mut things = record.all();
+                things.any(|thing| match thing {
+                    Thing::Path(p) => {
+                        let line = ENTRIES.iter().find(|line| line.0 == p);
+                        let kept = line.is_some_and(|line| line.4 == Kept::Yes);
+                        (p == path || (p == "/opt/zcage" && path.starts_with("/opt/zcage/")))
+                            && (kept || !gone)
+                    }
+                    Thing::Account(..) => false,
+                })
+            })
+    };
+    let (_, list) = Fetched::files();
+    let ours = all(ENTRIES, &list, Cpu::HERE).unwrap();
+    for path in ours.into_keys().chain([WANTS.to_owned()]) {
+        if !there.contains(&path) || !recorded(&path) {
+            continue;
+        }
+        let named = left.other.iter().any(|l| {
+            let rest = l.strip_prefix(path.as_str());
+            rest.is_some_and(|rest| rest.starts_with([' ', ':']))
+        });
+        // The record of kept data belongs to it.
+        let kept = left.data.contains(&path) || (path == INSTALLED && !left.data.is_empty());
+        // It stays as long as a process does, and the answer says so.
+        let waits = path == PLACE && there.contains(BEGUN);
+        assert!(named || kept || waits, "{path} is still there: {left:?}");
+    }
+    for record in made.iter().filter(|_| uninstall) {
+        let half = format!("/.zcage-{}", record.random);
+        assert!(!there.iter().any(|path| path.contains(&half)), "{there:?}");
+    }
+    let waits = left
+        .other
+        .iter()
+        .any(|l| l.contains("Run the same command again"));
+    assert_eq!(there.contains(BEGUN), waits, "{left:?}");
+}
+
 /// A child has the open files of all threads here until its own program begins, and with
 /// them the lock of a command. So none is started while a command works in this process.
 static STARTING: RwLock<()> = RwLock::new(());
 
-/// Whatever a command refuses, it has changed nothing.
+/// **The rule for every case here, also after each kill:** what a command refuses has
+/// changed nothing, and otherwise what is still there of ours is named or kept.
 struct Commands<'a>(Installer<'a, Machine>);
 
 impl Commands<'_> {
-    fn asked<T>(&self, command: impl FnOnce() -> Result<T, Stop>) -> Result<T, Stop> {
+    fn asked<T>(
+        &self,
+        command: impl FnOnce() -> Result<T, Stop>,
+        left: impl Fn(&T) -> Option<&Left>,
+    ) -> Result<T, Stop> {
         let machine = self.0.system;
-        let before = machine.picture();
+        let (before, marks) = (machine.picture(), machine.marks());
+        let made = self.made();
         // What an earlier process left is as it is.
         if let Ok(begun) = File::open(machine.at(BEGUN)) {
             machine.sync(&begun).unwrap();
         }
         let seen = command();
-        if let Err(Stop::Refused(why)) = &seen {
-            assert_eq!(machine.picture(), before, "refused: {why:?}");
+        match &seen {
+            Err(Stop::Refused(why)) => {
+                assert_eq!(machine.picture(), before, "refused: {why:?}");
+                // This also shows what was changed back.
+                assert_eq!(machine.marks(), marks, "refused: {why:?}");
+            }
+            // Nothing of it was there before, so all that is new is the installation's.
+            Err(Stop::Failed(_, left)) => {
+                let new = machine.picture().into_keys();
+                let new = new.filter(|path| !before.contains_key(path)).collect();
+                all_is_named(&new, &made, left, false);
+            }
+            Err(Stop::Stuck(_)) => {}
+            Ok(done) => {
+                if let Some(left) = left(done) {
+                    let there = machine.picture().into_keys().collect();
+                    all_is_named(&there, &made, left, true);
+                    self.accounts_are_named(&made, left);
+                }
+            }
         }
         seen
     }
 
+    /// What the records say that an installation made here.
+    fn made(&self) -> Vec<Record> {
+        let machine = self.0.system;
+        let records = [BEGUN, INSTALLED].into_iter();
+        let records = records.filter_map(|path| fs::read(machine.at(path)).ok());
+        records
+            .filter_map(|text| Record::parse(&text).ok())
+            .collect()
+    }
+
+    fn accounts_are_named(&self, made: &[Record], left: &Left) {
+        for (kind, name) in accounts() {
+            let number = made.iter().find_map(|record| record.number(kind, name));
+            let there = self.0.system.number(kind, name).unwrap();
+            if number.is_some() && there.is_some() {
+                let named = left.other.iter().any(|l| l.starts_with(name));
+                let kept = !left.data.is_empty() && name != ACCOUNTS[1];
+                assert!(named || kept, "{name} is still there: {left:?}");
+            }
+        }
+    }
+
     fn install(&self, from: &Sources) -> Result<(), Stop> {
         let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
-        self.asked(|| self.0.install(from))
+        self.asked(|| self.0.install(from), |()| None)
     }
 
     fn uninstall(&self, data: bool, launches: bool) -> Result<Left, Stop> {
         let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
-        self.asked(|| self.0.uninstall(data, launches))
+        self.asked(|| self.0.uninstall(data, launches), |left| Some(left))
     }
 
     fn check(&self) -> Result<Vec<String>, String> {
@@ -417,6 +527,13 @@ impl System for Machine {
         if self.end_at == Some(self.step.get()) {
             // Nothing is cleaned up.
             std::process::exit(KILLED);
+        }
+        if let Some((step, path)) = self.swap
+            && step == self.step.get()
+            && self.at(path).is_dir()
+        {
+            fs::rename(self.at(path), self.state.join("away")).unwrap();
+            symlink(self.state.join("strange"), self.at(path)).unwrap();
         }
         self.step.set(self.step.get() + 1);
     }
@@ -1484,10 +1601,21 @@ fn removing_a_folder_never_leaves_its_mount() {
     assert!(tree::enter(&root, c"link").is_err());
     assert!(tree::enter(&root, c"..").is_err());
     fs::write(machine.at("/opt/x"), "x").unwrap();
-    assert!(tree::remove(&machine.at("/link"), c"x", &|| {}).is_err());
-    assert!(machine.at("/opt/x").exists());
-    tree::remove(&machine.root, c"link", &|| {}).unwrap();
-    tree::remove(&machine.root, c"link", &|| {}).unwrap();
+    assert!(tree::open(&machine.root, "/opt", OFlags::DIRECTORY).is_ok());
+    assert!(tree::open(&machine.root, "/opt/x", OFlags::empty()).is_ok());
+    // Not in the last part, not in one above it, and not out of the top.
+    for path in ["/link", "/link/x", "/opt/../../x", "/opt/x/y"] {
+        assert!(
+            tree::open(&machine.root, path, OFlags::empty()).is_err(),
+            "{path}"
+        );
+    }
+    assert!(tree::open(&machine.root, "/opt/x", OFlags::DIRECTORY).is_err());
+    assert!(tree::remove_folder(&root, c"link", &|| {}).is_err());
+    assert!(tree::remove_folder(&root, c"nothing", &|| {}).is_err());
+    assert!(machine.at("/opt/x").exists() && machine.at("/link").is_symlink());
+    tree::remove(&root, c"link", &|| {}).unwrap();
+    tree::remove(&root, c"link", &|| {}).unwrap();
     assert!(machine.at("/opt").is_dir());
 }
 
@@ -1597,7 +1725,8 @@ fn the_wants_folder_goes_only_if_we_made_it_and_nobody_uses_it() {
     let other = format!("{WANTS}/other.service");
     installer.install(&fetched.sources()).unwrap();
     symlink("../other.service", machine.at(&other)).unwrap();
-    assert_eq!(installer.uninstall(true, false).unwrap(), Left::default());
+    let left = installer.uninstall(true, false).unwrap();
+    assert_eq!(left.other, [format!("{WANTS} is not empty")]);
     assert!(
         fs::symlink_metadata(machine.at(&other))
             .unwrap()
@@ -2041,4 +2170,77 @@ fn a_setting_that_was_changed_before_the_end_stays() {
             assert_eq!(fs::read_dir(machine.at("/etc/zcage")).unwrap().count(), 1);
         }
     }
+}
+
+/// A look at a folder says nothing about the next moment. So the kernel has to refuse the
+/// link when something is removed, and not only a check before it.
+#[test]
+fn a_folder_that_is_swapped_at_any_step_is_not_followed() {
+    let fetched = fetched("swap");
+    let folders = [
+        "/etc/zcage",
+        "/opt/zcage",
+        "/opt/zcage/gvisor",
+        "/var/lib/zcage/audit",
+        "/var/lib/zcage/launches",
+        WANTS,
+    ];
+    // Where the names of ours are too.
+    let strange = |machine: &Machine| {
+        let strange = machine.state.join("strange");
+        fs::create_dir_all(strange.join("gvisor-bin")).unwrap();
+        for name in [
+            "sums",
+            "zcage-helper",
+            "limits.json",
+            "audit.json",
+            "store",
+            "1000-1",
+            "gvisor-bin/one",
+            "zcage-audit.service",
+        ] {
+            fs::write(strange.join(name), "a stranger's").unwrap();
+        }
+        let look = Machine {
+            root: strange,
+            ..Machine::open(Path::new("/nowhere"), None)
+        };
+        move || look.marks()
+    };
+    std::thread::scope(|s| {
+        for (n, path) in folders.into_iter().enumerate() {
+            let (fetched, strange) = (&fetched, &strange);
+            s.spawn(move || {
+                let mut named = 0;
+                for step in 0.. {
+                    let (made, at) = Machine::new(&format!("swap-{n}"));
+                    made.installer(&fetched.list)
+                        .install(&fetched.sources())
+                        .unwrap();
+                    use_it(&made);
+                    let there = strange(&made);
+                    let before = there();
+                    let machine = Machine {
+                        swap: Some((step, path)),
+                        ..Machine::open(&at, None)
+                    };
+                    let left = machine.installer(&fetched.list).uninstall(true, false);
+                    let left = left.unwrap_or_else(|stop| panic!("{path} {step}: {stop:?}"));
+                    assert_eq!(there(), before, "{path} {step}");
+                    if machine.state.join("away").exists() {
+                        // The link isn't ours either.
+                        assert!(machine.at(path).is_symlink(), "{path} {step}");
+                        let name = format!("{path} is something else");
+                        assert!(left.other.contains(&name), "{path} {step}: {left:?}");
+                        named += 1;
+                    }
+                    assert!(!machine.at(BEGUN).exists());
+                    if step >= machine.step.get() {
+                        break;
+                    }
+                }
+                assert!(named > 5, "{path}: {named}");
+            });
+        }
+    });
 }
