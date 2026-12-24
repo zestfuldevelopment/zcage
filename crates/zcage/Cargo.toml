@@ -1,0 +1,20 @@
+[package]
+name = "zcage"
+version = "0.0.0"
+description = "The program that a user runs. Unfinished, and in no release. Not covered by the proof."
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+zcage-authorize = { path = "../zcage-authorize" }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zcage-launcher = { path = "../zcage-launcher" }
+
+# `fixtures` lets a test make up the owner's machine. Never on in a release build.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zcage-authorize = { path = "../zcage-authorize", features = ["fixtures"] }
+rustix = { version = "1.1", features = ["process"] }

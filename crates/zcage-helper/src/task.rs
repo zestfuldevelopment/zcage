@@ -13,11 +13,11 @@ use crate::question::{Answer, Question, Status};
 use crate::records::{Outcome, Producer, Records, Stamp, append};
 use crate::runsc::{Runsc, Streams};
 use crate::spec::{self, Ids, Place};
-use crate::{mount, order, release};
+use crate::{copies, mount, order, release};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use serde_json::Value;
 use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
-use std::io::{self, PipeReader, PipeWriter, Read};
+use std::io::{self, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
@@ -86,12 +86,12 @@ fn fresh_id() -> io::Result<u128> {
     }
 }
 
-/// The first of `ids` that is not `theirs`. A record that names itself as its
+/// The first of `ids` that is none of `theirs`. A record that names itself as its
 /// cause is not valid.
-fn other_than(theirs: u128, mut ids: impl FnMut() -> io::Result<u128>) -> io::Result<u128> {
+fn other_than(theirs: &[u128], mut ids: impl FnMut() -> io::Result<u128>) -> io::Result<u128> {
     loop {
         let id = ids()?;
-        if id != theirs {
+        if !theirs.contains(&id) {
             return Ok(id);
         }
     }
@@ -145,8 +145,8 @@ struct Audit<'a> {
     records: Records<'a>,
     file: File,
     intent: Option<u128>,
-    /// The launcher's own event ID, which no record made here may have.
-    theirs: u128,
+    /// The launcher's own event IDs, which no record made here may have.
+    theirs: Vec<u128>,
 }
 
 impl Audit<'_> {
@@ -159,7 +159,7 @@ impl Audit<'_> {
 
     fn stamp(&self) -> Result<Stamp, Reason> {
         Ok(Stamp {
-            event_id: other_than(self.theirs, fresh_id).map_err(host("an ID"))?,
+            event_id: other_than(&self.theirs, fresh_id).map_err(host("an ID"))?,
             at: now().map_err(host("the time"))?,
         })
     }
@@ -384,7 +384,7 @@ impl Task {
             records: Records::new(producer, launch),
             file,
             intent: None,
-            theirs: launch.granted.event_id,
+            theirs: launch.granted.iter().map(|g| g.event_id).collect(),
         })
     }
 
@@ -399,8 +399,11 @@ impl Task {
 
         let started = audit.records.epoch_started(audit.stamp()?);
         audit.keep(&started)?;
-        let decision = audit.records.decision(now().map_err(host("the time"))?);
-        audit.keep(&decision)?;
+        for granted in &launch.granted {
+            let at = now().map_err(host("the time"))?;
+            let decision = audit.records.decision(granted, at);
+            audit.keep(&decision)?;
+        }
         let stamp = audit.stamp()?;
         let intent = audit.records.intent(stamp);
         audit.keep(&intent)?;
@@ -488,7 +491,11 @@ impl Task {
         std::env::set_current_dir("/").map_err(host("a folder"))?;
         let writer = spawned.map_err(host("the writer"))?;
 
-        let status = attend(&self.writer, &limits, writer, to_writer, |to_writer| {
+        // Before the launcher has the sending end, so the names are the helper's.
+        let names = copies::names(launch.granted.iter().map(|g| &g.input));
+        let names = names.map_err(host("the names"))?;
+        let status = attend(&self.writer, &limits, writer, to_writer, |mut to_writer| {
+            to_writer.write_all(&names)?;
             channel.reply(Reply::SendInput, &[to_writer.as_fd()])
         })?;
         match status.and_then(|status| status.code()) {
@@ -1053,11 +1060,11 @@ mod tests {
 
     #[test]
     fn no_event_gets_the_launchers_id() {
-        let mut ids = [7, 7, 8].into_iter();
+        let mut ids = [7, 9, 7, 8].into_iter();
         let next = || ids.next().ok_or_else(|| io::ErrorKind::Other.into());
-        assert_eq!(other_than(7, next).unwrap(), 8);
+        assert_eq!(other_than(&[7, 9], next).unwrap(), 8);
         let none = || Err(io::ErrorKind::Other.into());
-        assert!(other_than(7, none).is_err());
+        assert!(other_than(&[7], none).is_err());
     }
 
     #[test]

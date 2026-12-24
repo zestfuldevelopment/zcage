@@ -114,16 +114,31 @@ fn another_record_under_the_same_id_is_kept() {
     other["body"] = json!({ "changed": true });
     let done = store.append(OWNER, &other).unwrap();
     assert_eq!(done, Appended::Conflicting(2));
-    assert_eq!(store.append(OWNER, &other).unwrap(), Appended::Again(2));
+    // What is there is answered without asking, also if it differs in
+    // `ingestion` only. What is not there is written only if allowed.
+    for held in [&first, &launcher(1, 1, 1, STARTED).at(9)] {
+        let done = store.append_if(OWNER, held, |_| panic!("it was asked"));
+        assert_eq!(done.unwrap(), Appended::Again(1));
+    }
+    let mut third = launcher(1, 1, 1, STARTED).at(3);
+    third["body"] = json!({ "changed": false });
+    let done = store.append_if(OWNER, &third, |_| false);
+    assert_eq!(done.unwrap(), Appended::Refused);
+    assert_eq!(store.next_position(), 3);
 
     // Another user's record under that ID conflicts with nothing.
     let third = launcher(1, 1, 1, STARTED).at(3);
     let done = store.append(OWNER + 1, &third).unwrap();
     assert_eq!(done, Appended::Stored(3));
+    let id = first["event_id"].as_str().unwrap();
+    assert!(store.disputed(OWNER, id));
+    assert!(!store.disputed(OWNER + 1, id));
     drop(store);
     let report = check(&dir.0).unwrap();
     assert_eq!(report.conflicts.len(), 1);
     assert_eq!(report.conflicts[0].sender, OWNER);
+    // It stands after the store is opened again.
+    assert!(open(&dir).disputed(OWNER, id));
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! A valid launch order for the tests. All of it is made up.
 #![allow(dead_code)]
 
+pub mod filter;
+
 use std::path::PathBuf;
 use zcage_protocol::message::{Command, Granted, Holder, Label, Launch, Limits, Rights};
 
@@ -34,11 +36,11 @@ pub fn order() -> Launch {
         request_id: 0x100,
         profile: label("explorer"),
         policy_revision: [0xa1; 32],
-        granted: Granted {
+        requester: holder(0x201),
+        recipient: holder(0x203),
+        granted: vec![Granted {
             event_id: 0x101,
             input: label("source"),
-            requester: holder(0x201),
-            recipient: holder(0x203),
             parent: 0x301,
             grant_id: 0x302,
             resource: 0x401,
@@ -51,7 +53,7 @@ pub fn order() -> Launch {
             requested_expires_at_ms: 1_767_225_700_000,
             expires_at_ms: 1_767_225_660_000,
             rules: vec![label("rule-read")],
-        },
+        }],
         command: command(&["/probe", "read=/in", "two words", ""]),
         limits: Limits {
             cpu_thousandths: 500,

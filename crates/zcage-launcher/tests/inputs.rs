@@ -6,10 +6,14 @@ use std::convert::Infallible;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use zcage_launcher::inputs::{Unsent, Why, send};
+use std::time::Duration;
+use zcage_authorize::{Others, Profile, Resource, Store, authorize};
+use zcage_launcher::inputs::{Source, Unsent, Why, send};
+use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
+use zcage_protocol::message::{Label, Limits};
 use zcage_protocol::stream::{Caps, Name, Refused, Sender, Sink, Target, receive};
 
 const CAPS: Caps = Caps {
@@ -27,15 +31,22 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn sent_to<W: Write>(at: &Path, caps: Caps, to: W) -> Result<W, Unsent> {
-    let folder = File::open(at).unwrap();
+    all_sent_to(&[("source", at)], caps, to)
+}
+
+fn all_sent_to<W: Write>(inputs: &[(&str, &Path)], caps: Caps, to: W) -> Result<W, Unsent> {
+    let open = |&(name, at): &(&str, &Path)| (Label::new(name).unwrap(), File::open(at).unwrap());
+    let open: Vec<_> = inputs.iter().map(open).collect();
+    let others = Others::none();
+    let sources = open.iter().map(|(name, folder)| Source {
+        name,
+        folder: folder.as_fd(),
+        others: &others,
+    });
+    let sources: Vec<_> = sources.collect();
     let mut sender = Sender::new(to);
     let mut left = caps;
-    send(
-        folder.as_fd(),
-        Name::new(b"source").unwrap(),
-        &mut left,
-        &mut sender,
-    )?;
+    send(&sources, &mut left, &mut sender)?;
     Ok(sender.end().unwrap())
 }
 
@@ -421,4 +432,185 @@ fn one_name_that_moves_is_not_counted_twice() {
     };
     let unsent = sent_to(&at, CAPS, to).err().unwrap();
     assert_eq!((unsent.entry, unsent.why), (b"d/x".to_vec(), Why::Changed));
+}
+
+/// The owner's resources `source` and `notes` in `base`. `notes` may have been moved
+/// into the other one, and be `later` seconds younger than the store says.
+fn two_resources(base: &Path, later: u64) -> Store {
+    let moved = base.join("source/deep/notes");
+    let resource = |name: &str, key, later| {
+        let path = base.join(name);
+        let facts = fs::metadata(&path).or_else(|_| fs::metadata(&moved));
+        let facts = facts.unwrap();
+        let made = facts.created().map_or(0, |at| {
+            at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+        });
+        Resource {
+            name: name.into(),
+            key: ResourceKey::new(key),
+            path,
+            device: facts.dev(),
+            inode: facts.ino(),
+            created: made + later,
+        }
+    };
+    let policy = r#"{"format":"zcage.policy/v1alpha1","rules":[{"id":"a","subject":"explorer","resource":{"kind":"file_tree","name":"source"},"allow":["read"]}]}"#;
+    let profile = Profile {
+        name: "explorer".into(),
+        subject: SubjectId::new(1),
+        lifetime: Duration::from_secs(60),
+        rights: RightSet::none().with(Right::Read),
+        required: Vec::new(),
+        limits: Limits {
+            cpu_thousandths: 1,
+            memory_bytes: 1,
+            processes: 1,
+            scratch_bytes: 1,
+            wall_ms: 1,
+            input_bytes: 1,
+            input_entries: 1,
+        },
+    };
+    let resources = vec![resource("source", 1, 0), resource("notes", 2, later)];
+    Store::fixture(policy.into(), profile, resources)
+}
+
+/// Three folders with one file of 5 bytes each.
+fn three(name: &str) -> [PathBuf; 3] {
+    let base = folder(name);
+    ["a", "b", "c"].map(|one| {
+        let at = base.join(one);
+        fs::create_dir(&at).unwrap();
+        fs::write(at.join("x"), "12345").unwrap();
+        at
+    })
+}
+
+fn named(at: &[PathBuf; 3]) -> [(&'static str, &Path); 3] {
+    [("first", &at[0]), ("second", &at[1]), ("third", &at[2])]
+}
+
+#[test]
+fn several_inputs_are_one_stream_under_their_names() {
+    let at = three("three");
+    let sent = all_sent_to(&named(&at), CAPS, Vec::new()).unwrap();
+    let mut log = Log::default();
+    receive(&mut &sent[..], CAPS, &mut log).unwrap();
+    let entered = log.0.iter().filter(|line| line.starts_with("enter"));
+    let entered: Vec<_> = entered.collect();
+    assert_eq!(entered, ["enter first", "enter second", "enter third"]);
+}
+
+/// SEC-RES-001: no input has a limit of its own.
+#[test]
+fn the_limits_count_for_all_inputs_together() {
+    let at = three("three-limits");
+    let with = |entries, bytes| {
+        let caps = Caps {
+            entries,
+            bytes,
+            ..CAPS
+        };
+        let sent = all_sent_to(&named(&at), caps, Vec::new());
+        sent.map(drop)
+            .map_err(|unsent| (unsent.input, unsent.entry, unsent.why))
+    };
+    assert_eq!(with(6, 15), Ok(()));
+    let third = |entry: &str, why| Err(("third".to_owned(), entry.as_bytes().to_vec(), why));
+    // It sees that in the list of the folder, before it looks at the file.
+    assert_eq!(with(5, 15), third("", Why::TooManyEntries));
+    assert_eq!(with(6, 14), third("x", Why::TooLarge));
+    // The depth starts again in each.
+    let deep = Caps { depth: 1, ..CAPS };
+    assert!(all_sent_to(&named(&at), deep, Vec::new()).is_ok());
+}
+
+#[test]
+fn the_input_that_cannot_be_sent_is_named_wherever_it_is() {
+    /// Keeps what was written, also after an error.
+    struct Kept<'a>(&'a mut Vec<u8>);
+    impl Write for Kept<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    for bad in 0..3 {
+        let at = three("three-bad");
+        let _socket = UnixListener::bind(at[bad].join("s")).unwrap();
+        let mut sent = Vec::new();
+        let unsent = all_sent_to(&named(&at), CAPS, Kept(&mut sent))
+            .err()
+            .unwrap();
+        assert_eq!(unsent.input, ["first", "second", "third"][bad]);
+        assert_eq!((unsent.entry, unsent.why), (b"s".to_vec(), Why::Special));
+        // It stops there, and the writer cannot take what it got for the whole.
+        let mut log = Log::default();
+        let received = receive(&mut &sent[..], CAPS, &mut log);
+        assert_eq!(received, Err(Refused::CutShort));
+        let entered = log.0.iter().filter(|line| line.starts_with("enter"));
+        assert_eq!(entered.count(), bad + 1);
+    }
+}
+
+/// SEC-PLAT-002: somebody can act on it, and no name in an input writes to a terminal.
+#[test]
+fn the_owner_reads_which_input_failed_and_what_to_do() {
+    let unsent = |entry: &[u8], why| Unsent {
+        input: "notes".into(),
+        entry: entry.to_vec(),
+        why,
+    };
+    let one = unsent(b"a/\x1b[2J", Why::Special);
+    let start =
+        r#"nothing was started. Input "notes", "a/\x1b[2J": it is a socket, a pipe or a device. "#;
+    let (must, may) = (one.text(true), one.text(false));
+    assert_eq!(must, format!("{start}Correct that and start again."));
+    assert!(may.starts_with(start), "{may}");
+    assert!(may.ends_with("Correct that, or start again without this input."));
+    let own = unsent(b"", Why::NamedOutside).text(true);
+    assert!(own.contains(r#"its folder: it also has a name outside input "notes""#));
+}
+
+/// SEC-AUTH-001: the answer about one input does not depend on the others.
+#[test]
+fn a_file_with_a_name_in_two_inputs_is_refused() {
+    let at = three("three-linked");
+    fs::hard_link(at[0].join("x"), at[1].join("y")).unwrap();
+    let unsent = all_sent_to(&named(&at), CAPS, Vec::new()).unwrap_err();
+    assert_eq!((&*unsent.input, &unsent.entry[..]), ("first", &b"x"[..]));
+    assert_eq!(unsent.why, Why::NamedOutside);
+    refused(&at[0], "x", Why::NamedOutside);
+}
+
+/// Another resource of the owner's that was moved into the input is not at its own
+/// path any more. Only its numbers tell.
+#[test]
+fn another_resource_that_was_moved_into_the_input_is_refused() {
+    let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+    let base = base.join(format!("zcage-moved-{}", std::process::id()));
+    for folder in ["source/deep", "notes/more"] {
+        fs::create_dir_all(base.join(folder)).unwrap();
+    }
+    let walk = |later| {
+        let order = authorize(&two_resources(&base, later), &["source"]).unwrap();
+        let input = &order.inputs()[0];
+        let (mut left, mut to) = (CAPS, Sender::new(Vec::new()));
+        let source = Source {
+            name: &Label::new("source").unwrap(),
+            folder: input.directory(),
+            others: input.others(),
+        };
+        send(&[source], &mut left, &mut to)
+    };
+    walk(0).unwrap();
+    fs::rename(base.join("notes"), base.join("source/deep/notes")).unwrap();
+    let unsent = walk(0).unwrap_err();
+    assert_eq!(unsent.entry, b"deep/notes");
+    assert_eq!(unsent.why, Why::Another("notes".into()));
+    // A folder that only got the numbers of a deleted one is another folder.
+    walk(1).unwrap();
+    fs::remove_dir_all(base).unwrap();
 }

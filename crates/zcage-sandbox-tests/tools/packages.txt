@@ -1,0 +1,111 @@
+# The tools for the sandbox tests of the call list (SEC-ISO-003). `fetch.sh` reads
+# this file. It is for tests only, and not the root image of the preview.
+#
+# Packages: Ubuntu 24.04, from https://snapshot.ubuntu.com at 15 December 2026. The
+# digests come from its package lists, which match the release file signed with
+# Ubuntu's archive key F6ECB3762474EDA9D21B7022871920D1991BC93C.
+#
+# Node: from https://nodejs.org. The digests come from SHASUMS256.txt of the release,
+# signed with the key 5BE8A3F6C8A5C01D106C0AD820B1A390B168D356. That key is in
+# github.com/nodejs/release-keys at aa9c60e03ede6da1e133786ee621a6083b3a5e71. Checked
+# on 24 December 2026. Only the program `node` is taken from the archive.
+#
+# The licence is the main one. Each package holds its full text in usr/share/doc.
+#
+# CPU, name, version, SHA-256, source package, licence, address
+amd64 bash 5.2.21-2ubuntu4 73de311a21e094e29ac01527d2b52226cc87fde0a5b57032902251b426d92c66 bash GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/b/bash/bash_5.2.21-2ubuntu4_amd64.deb
+amd64 coreutils 9.4-3ubuntu6 0d19c3e94f04ff1aafde46701fe1783da0a068a4904adc3794c30140f1aaeb8f coreutils GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/c/coreutils/coreutils_9.4-3ubuntu6_amd64.deb
+amd64 dash 0.5.12-6ubuntu5 e97728d8deaa51300255f0572bbd68b9549e0894a184c056dc420fc4e0ba0781 dash BSD-3-Clause https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/dash/dash_0.5.12-6ubuntu5_amd64.deb
+amd64 diffutils 1:3.10-1build1 f9b8ff6528114ba4c6a9ec94570c838a266f9f196969ae08f310725fa830d958 diffutils GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/diffutils/diffutils_3.10-1build1_amd64.deb
+amd64 findutils 4.9.0-5build1 96490acdee09245bb47ff4684dc59a7ac3b29619da868ef3e9d8323c61a02ac4 findutils GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/f/findutils/findutils_4.9.0-5build1_amd64.deb
+amd64 git 1:2.43.0-1ubuntu7 664e394169ca5f1643b096059cf45169e360ced9e96ed378465dd03d47309074 git GPL-2.0-only https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/git/git_2.43.0-1ubuntu7_amd64.deb
+amd64 grep 3.11-4build1 fc0fdc5983ea3d3579ccf335e51dec69684a0dd9bb915734999c5733add9507a grep GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/grep/grep_3.11-4build1_amd64.deb
+amd64 gzip 1.12-1ubuntu3 d38bb6657d6bd909422ec862c268fb44256eb50df27a8229ceb525cdfafe92a4 gzip GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gzip/gzip_1.12-1ubuntu3_amd64.deb
+amd64 jq 1.7.1-3build1 36276dcac711c742776377001886f5a72293391446b5d5e7646541336f2234aa jq MIT https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/j/jq/jq_1.7.1-3build1_amd64.deb
+amd64 less 590-2ubuntu2 e8560662fbf944dd4a4348faa0d8b4652fbc24939e6fe4ac06c0bdf946f9f935 less GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/l/less/less_590-2ubuntu2_amd64.deb
+amd64 libacl1 2.3.2-1build1 892dd9edaded972367e19713e5b0a3144409d9ef6613da5b7734a56f8e8f582b acl LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/a/acl/libacl1_2.3.2-1build1_amd64.deb
+amd64 libatomic1 14-20240412-0ubuntu1 f496d80626e1512456273965d44f47b281edf53fa26d0d8bd0defc5be7e4601c gcc-14 GPL-3.0-with-GCC-exception https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gcc-14/libatomic1_14-20240412-0ubuntu1_amd64.deb
+amd64 libattr1 1:2.5.2-1build1 204e45dde86d1cf762114bd91fdab9d820de08e3da8216c7b25382924a96aa9f attr LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/a/attr/libattr1_2.5.2-1build1_amd64.deb
+amd64 libbz2-1.0 1.0.8-5.1 695132af8a40fe417f7d4e5ea742d64521c04e069442a4719c2bd0f10ab93d94 bzip2 bzip2 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/b/bzip2/libbz2-1.0_1.0.8-5.1_amd64.deb
+amd64 libc6 2.39-0ubuntu8 af36c7ac770770fe3d3c10e85d6bc538e76e57570ba7db7d397fb9f654783ef3 glibc LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8_amd64.deb
+amd64 libcrypt1 1:4.4.36-4build1 9474785cd6f398512bf8c305c3901dbb111569dccb6f5832002373c0a8ac5832 libxcrypt LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libx/libxcrypt/libcrypt1_4.4.36-4build1_amd64.deb
+amd64 libdb5.3t64 5.3.28+dfsg2-7 a78a25c8fad8fdd0b7bc6b297da5d5685579be1e57732aa47870830e4a13161e db5.3 Sleepycat https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/db5.3/libdb5.3t64_5.3.28+dfsg2-7_amd64.deb
+amd64 libexpat1 2.6.1-2build1 730b29497212289cda8a3139e693a3538af0cb57846c24f807d1bb293a591c5e expat MIT https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/e/expat/libexpat1_2.6.1-2build1_amd64.deb
+amd64 libffi8 3.4.6-1build1 637e6a7744de08cd331a41f4efd0d24e6ea9064843dea9d1c6ca87bdb5f038a2 libffi MIT https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libf/libffi/libffi8_3.4.6-1build1_amd64.deb
+amd64 libgcc-s1 14-20240412-0ubuntu1 a39efdcaa2245f026dc3254ce14fcff255fc430a17064632b6ba7c5da974a912 gcc-14 GPL-3.0-with-GCC-exception https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gcc-14/libgcc-s1_14-20240412-0ubuntu1_amd64.deb
+amd64 libgmp10 2:6.3.0+dfsg-2ubuntu6 649a5ee5f74f0aa1e1b9c4f169eabbae56a79aa5aac51ef733eb9e18700bd8fc gmp LGPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gmp/libgmp10_6.3.0+dfsg-2ubuntu6_amd64.deb
+amd64 libjq1 1.7.1-3build1 aaecde9f29e7485de2e6bb12f1d322b6da7bee5a63914c40b599bce517ef3938 jq MIT https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/j/jq/libjq1_1.7.1-3build1_amd64.deb
+amd64 liblzma5 5.6.1+really5.4.5-1 28851b3997e4ba74bb3197bd58796bd3041c204c21df85fe0ddafdcaced647f0 xz-utils public-domain https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/x/xz-utils/liblzma5_5.6.1+really5.4.5-1_amd64.deb
+amd64 libncursesw6 6.4+20240113-1ubuntu2 96d1e64bb1a80f2005f41c4112d10e4756a222a6c245e9383fc8da924bd40bf9 ncurses X11 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/n/ncurses/libncursesw6_6.4+20240113-1ubuntu2_amd64.deb
+amd64 libonig5 6.9.9-1build1 605f42287d2bcb6c84f5a02377c7cd777090c5e857259a4030a571989f19dde2 libonig BSD-2-Clause https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libo/libonig/libonig5_6.9.9-1build1_amd64.deb
+amd64 libpcre2-8-0 10.42-4ubuntu2 bb38c38adb4ef548f2851b5cf7f70bbdbcb27d582c17550aa053edb9e4098d84 pcre2 BSD-3-Clause https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2_amd64.deb
+amd64 libpython3-stdlib 3.12.3-0ubuntu1 34c8e8b75a6f00fc40ed978dae59a49c0b4775a558ddb631308cb2c7f79267c3 python3-defaults PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3-defaults/libpython3-stdlib_3.12.3-0ubuntu1_amd64.deb
+amd64 libpython3.12-minimal 3.12.3-1 28ddd9458eee6592895865de205ee8bd173fc4107e3efd9be214ecb4dbb2b151 python3.12 PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3.12/libpython3.12-minimal_3.12.3-1_amd64.deb
+amd64 libpython3.12-stdlib 3.12.3-1 d5428fb7fc16f2b930d6df489bdb69a94f72adb7ed21541c9e76f2d5c2a444e1 python3.12 PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3.12/libpython3.12-stdlib_3.12.3-1_amd64.deb
+amd64 libreadline8t64 8.2-4build1 563977a16df03b611f5239cc1e9a0426e86479fcc616b5c9e200ea32063119e5 readline GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/r/readline/libreadline8t64_8.2-4build1_amd64.deb
+amd64 libselinux1 3.5-2ubuntu2 c0fe6dfac61d458f3e65c4a2bf6a920030a97d2429e33d0b405a8c4a63ef2864 libselinux public-domain https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_amd64.deb
+amd64 libsqlite3-0 3.45.1-1ubuntu2 6ea94c8a822551187cef0085073910eeae0a7525cfec4415171942c7019c68af sqlite3 public-domain https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/s/sqlite3/libsqlite3-0_3.45.1-1ubuntu2_amd64.deb
+amd64 libssl3t64 3.0.13-0ubuntu3 6cde53feabd28f26586a4db2ffb9fc84e7b0598aee15b33bee907b6392a92d24 openssl Apache-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3_amd64.deb
+amd64 libstdc++6 14-20240412-0ubuntu1 4863e880d6ee538e4734c430c5579c1ac933b88a42c25bc9980d0f148c54b21e gcc-14 GPL-3.0-with-GCC-exception https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gcc-14/libstdc++6_14-20240412-0ubuntu1_amd64.deb
+amd64 libtinfo6 6.4+20240113-1ubuntu2 53e1e1753729d04cf65b05e6e58abe06e2bb76cc07eff0e1b2a638a638ca209b ncurses X11 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2_amd64.deb
+amd64 mawk 1.3.4.20240123-1build1 dc7f7f4dad4b48f6012ea65de3198d8376604afef39f06d65ec6167740e203c9 mawk GPL-2.0-only https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/m/mawk/mawk_1.3.4.20240123-1build1_amd64.deb
+amd64 patch 2.7.6-7build3 fb7d78ed25c2788a607802270f3c28ac5ed6857bfb6cce9f73ad2cafac9159b3 patch GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/patch/patch_2.7.6-7build3_amd64.deb
+amd64 perl-base 5.38.2-3.2build2 82a75783b5b63b92d83c3f022e98dba9542e30d3a228b3e381d9c302b14df095 perl GPL-1.0-or-later/Artistic https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/perl/perl-base_5.38.2-3.2build2_amd64.deb
+amd64 python3 3.12.3-0ubuntu1 4e0327510491374556c3a1af16af1cbf27eb94d228c9391efe116a8b84261f44 python3-defaults PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3-defaults/python3_3.12.3-0ubuntu1_amd64.deb
+amd64 python3-minimal 3.12.3-0ubuntu1 3eff923ca78fc71fd332f9e0c1e8e46eac4ee6cb8e4cc9d8c34e33271aed3871 python3-defaults PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3-defaults/python3-minimal_3.12.3-0ubuntu1_amd64.deb
+amd64 python3.12 3.12.3-1 b4f42ae5295d74dffeac08ce22c70986322801ad6ab8279bdaf083d3440ea30a python3.12 PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3.12/python3.12_3.12.3-1_amd64.deb
+amd64 python3.12-minimal 3.12.3-1 af9ce0b1da62af10ae8984d27638a7f6901cb20a2893fbedb72dc52fa53c87bc python3.12 PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3.12/python3.12-minimal_3.12.3-1_amd64.deb
+amd64 ripgrep 14.1.0-1 c5ae63c7bee915b1cfc9f0bd07c55b4ce7f2bcd1133cba4da56719aac26101a4 rust-ripgrep MIT/Unlicense https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/universe/r/rust-ripgrep/ripgrep_14.1.0-1_amd64.deb
+amd64 sed 4.9-2build1 a09b856849cf36190f8cd39da33486b14bcaf81b592530b2f3236da17daaad2f sed GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/s/sed/sed_4.9-2build1_amd64.deb
+amd64 strace 6.8-0ubuntu2 d588810ae26b06fee6678dc81e5b54f6efcde8e718e4589adb4d11d254b9820b strace LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/s/strace/strace_6.8-0ubuntu2_amd64.deb
+amd64 tar 1.35+dfsg-3build1 015b65ef176021c1846ec8b6152167d5d266c1949ec30ee3367e95fa2b2ead27 tar GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/t/tar/tar_1.35+dfsg-3build1_amd64.deb
+amd64 zlib1g 1:1.3.dfsg-3.1ubuntu2 0b93d16d7498f092fa3070fbbad28cdbc6b3d640f1a7681b96fc37f20d1219f1 zlib Zlib https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2_amd64.deb
+arm64 bash 5.2.21-2ubuntu4 1cb8aa182b8124a5304b5d5cf24300e295c9f6ff22a2565fcecae686c0492f09 bash GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/b/bash/bash_5.2.21-2ubuntu4_arm64.deb
+arm64 coreutils 9.4-3ubuntu6 6a49cb31be2c0d5403da0c675a5b3af9e7b2461b2d4c6a0e243f1627bed9cc81 coreutils GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/c/coreutils/coreutils_9.4-3ubuntu6_arm64.deb
+arm64 dash 0.5.12-6ubuntu5 ff6f0bbd178f02160f3b1de49650b2d9686aace1ac7bf14f85201f8502f1df20 dash BSD-3-Clause https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/dash/dash_0.5.12-6ubuntu5_arm64.deb
+arm64 diffutils 1:3.10-1build1 701c359987d41f5ed649e1c93850af242ead4b861ea5f3da5ed097dfd5916270 diffutils GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/diffutils/diffutils_3.10-1build1_arm64.deb
+arm64 findutils 4.9.0-5build1 260f15b1da771ce33c9179970aab3fbc0104620628d1826b8b9de19ea4483fe4 findutils GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/f/findutils/findutils_4.9.0-5build1_arm64.deb
+arm64 git 1:2.43.0-1ubuntu7 583889dc368369b2888c0c53c96b8e3f8fca74d5f9dcba5948dcfc96fee4278b git GPL-2.0-only https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/git/git_2.43.0-1ubuntu7_arm64.deb
+arm64 grep 3.11-4build1 275938cc6b1e4ab16f803bcc62961ee88312298d9d36b5b1e7a3590d795e3921 grep GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/grep/grep_3.11-4build1_arm64.deb
+arm64 gzip 1.12-1ubuntu3 f5e58ece5f9bbe6b90c6692d08ade8af050b6673e112b5ae29c8b415cecf3ffc gzip GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gzip/gzip_1.12-1ubuntu3_arm64.deb
+arm64 jq 1.7.1-3build1 5d41870b5e22674b0919078c101894cbc1b29a9dfb4d0b234d41b9effc9f8ce0 jq MIT https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/j/jq/jq_1.7.1-3build1_arm64.deb
+arm64 less 590-2ubuntu2 e3952081e47f611e911484d5ed1e620cafbc89a22219f54af6307bb46338d6f3 less GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/l/less/less_590-2ubuntu2_arm64.deb
+arm64 libacl1 2.3.2-1build1 9085ce0c1a9ff8da0ffdbfa3aaf34c2f7504c46ba17198d3a6b9c968398ce495 acl LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/a/acl/libacl1_2.3.2-1build1_arm64.deb
+arm64 libatomic1 14-20240412-0ubuntu1 017fa4bd88e8ff1cbaf75a26765b8c1255a5cd91d6ce838273bcb64190f15e37 gcc-14 GPL-3.0-with-GCC-exception https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gcc-14/libatomic1_14-20240412-0ubuntu1_arm64.deb
+arm64 libattr1 1:2.5.2-1build1 a1258f17a222fef2125baec48cef37946cdcbf51a92ce02cfbc51088ec680d3d attr LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/a/attr/libattr1_2.5.2-1build1_arm64.deb
+arm64 libbz2-1.0 1.0.8-5.1 89eefec795475ab9fd9bd13d74412a4ec49b06bffb3a3fbd3af78aed60941aa9 bzip2 bzip2 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/b/bzip2/libbz2-1.0_1.0.8-5.1_arm64.deb
+arm64 libc6 2.39-0ubuntu8 04d7cb73e608b41713b63ef915577f7f5d75e95b1b33174e82e05687fdb6cfaf glibc LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/glibc/libc6_2.39-0ubuntu8_arm64.deb
+arm64 libcrypt1 1:4.4.36-4build1 5cd73ba112507dabd8e43b528ca9f530719a370e014b8e3e797770e6e940cccf libxcrypt LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libx/libxcrypt/libcrypt1_4.4.36-4build1_arm64.deb
+arm64 libdb5.3t64 5.3.28+dfsg2-7 b04d246b871e2e745538fa71ce2d1a127dfd65e7b1438bc6b8e2bb86538f519e db5.3 Sleepycat https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/d/db5.3/libdb5.3t64_5.3.28+dfsg2-7_arm64.deb
+arm64 libexpat1 2.6.1-2build1 f6cea0cbe617519480ab3501166eab7092a9a75332cb186c30eee8107da381b9 expat MIT https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/e/expat/libexpat1_2.6.1-2build1_arm64.deb
+arm64 libffi8 3.4.6-1build1 a4d4607144bc599328a913d7312761fd8f4a650d67c7d5058f1f3667d771d37c libffi MIT https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libf/libffi/libffi8_3.4.6-1build1_arm64.deb
+arm64 libgcc-s1 14-20240412-0ubuntu1 bb1c262f2ac9aeb357d3344a06f22f1057306694f6200896775a03ecced08b13 gcc-14 GPL-3.0-with-GCC-exception https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gcc-14/libgcc-s1_14-20240412-0ubuntu1_arm64.deb
+arm64 libgmp10 2:6.3.0+dfsg-2ubuntu6 8b09803a6318428836ed522f8891edb2a7cf3197433d6aa1bbdedcd07d4124db gmp LGPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gmp/libgmp10_6.3.0+dfsg-2ubuntu6_arm64.deb
+arm64 libjq1 1.7.1-3build1 95d05fa2db72a77721f571e7f89a4a3144927a844e87395c67de1cf54217b248 jq MIT https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/j/jq/libjq1_1.7.1-3build1_arm64.deb
+arm64 liblzma5 5.6.1+really5.4.5-1 649856baf5e43a011c46b0fd3a2a1bad574f4663e0b90c39a3ac609f297d60b7 xz-utils public-domain https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/x/xz-utils/liblzma5_5.6.1+really5.4.5-1_arm64.deb
+arm64 libncursesw6 6.4+20240113-1ubuntu2 b301f776112fadae74852adb953e9b3f8ce5f896a4b927a916b402e51d8b08a9 ncurses X11 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/n/ncurses/libncursesw6_6.4+20240113-1ubuntu2_arm64.deb
+arm64 libonig5 6.9.9-1build1 12044a8919f3aae339652bfcd8b424245d6606a6124ae3ce08682485c12b124f libonig BSD-2-Clause https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libo/libonig/libonig5_6.9.9-1build1_arm64.deb
+arm64 libpcre2-8-0 10.42-4ubuntu2 9ebb6ce8788d75beeb127ee13ebd28746511cf6f2d0499cab5f8f031858152ee pcre2 BSD-3-Clause https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/pcre2/libpcre2-8-0_10.42-4ubuntu2_arm64.deb
+arm64 libpython3-stdlib 3.12.3-0ubuntu1 f6fb3faf5bba564776a040f2911233dc56caccb7627c81cebae3bc919f5d5d0a python3-defaults PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3-defaults/libpython3-stdlib_3.12.3-0ubuntu1_arm64.deb
+arm64 libpython3.12-minimal 3.12.3-1 905e0dfd142df77fe170c6a4b19512cc627d95ee1df98a7d919936a3aad265f6 python3.12 PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3.12/libpython3.12-minimal_3.12.3-1_arm64.deb
+arm64 libpython3.12-stdlib 3.12.3-1 f5669a5361bcb028bbbcf88d5811f83298278ae8247eff249164a5e0333c9a7e python3.12 PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3.12/libpython3.12-stdlib_3.12.3-1_arm64.deb
+arm64 libreadline8t64 8.2-4build1 7f46b2f3ca588cd2f05d2cfb6844017309760b4201105cdfda4b339f9e6c69da readline GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/r/readline/libreadline8t64_8.2-4build1_arm64.deb
+arm64 libselinux1 3.5-2ubuntu2 07a4937bc8eb5a30373a6dcbd54f72761981d4dc342cd62b2e5fb5efe7f0b9b7 libselinux public-domain https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_arm64.deb
+arm64 libsqlite3-0 3.45.1-1ubuntu2 b71c08ea650c212b2c8fa5bbcef9957e5e85c8f5c484a85cfb8961a8271bf376 sqlite3 public-domain https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/s/sqlite3/libsqlite3-0_3.45.1-1ubuntu2_arm64.deb
+arm64 libssl3t64 3.0.13-0ubuntu3 d2207f12435060893997880a34d7ed91d14e163862d5d1394d51918d0723d7e0 openssl Apache-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3_arm64.deb
+arm64 libstdc++6 14-20240412-0ubuntu1 cd9ad360c8eee25e1fd9869303f4782eeaa47723594e85631c3def7ec42c3b08 gcc-14 GPL-3.0-with-GCC-exception https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/g/gcc-14/libstdc++6_14-20240412-0ubuntu1_arm64.deb
+arm64 libtinfo6 6.4+20240113-1ubuntu2 e8d06277be81d0f6e7d49ce796a477a9fc88e755bf3048e0afe44fc14a310b72 ncurses X11 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2_arm64.deb
+arm64 mawk 1.3.4.20240123-1build1 a6fa75e49de6327ccdbf664e905cde229df77116a966c310e81c778eba756dca mawk GPL-2.0-only https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/m/mawk/mawk_1.3.4.20240123-1build1_arm64.deb
+arm64 patch 2.7.6-7build3 29c96f8e8cd1f6470c7a13cfd76d4127a977d849f83d616648369fd87c0a6907 patch GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/patch/patch_2.7.6-7build3_arm64.deb
+arm64 perl-base 5.38.2-3.2build2 107537c94bf3a8822c93281a67d301d4cec7f65e0139b53abd9627cdd20a66da perl GPL-1.0-or-later/Artistic https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/perl/perl-base_5.38.2-3.2build2_arm64.deb
+arm64 python3 3.12.3-0ubuntu1 6ee6fcd0dae8beaa3090704c21864cf44121646444d14127cf675131ced5d6cb python3-defaults PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3-defaults/python3_3.12.3-0ubuntu1_arm64.deb
+arm64 python3-minimal 3.12.3-0ubuntu1 7aed0e332aeb4de38ae918a35c8853e9ac1c85e50f16790395bb50a7cee29c7b python3-defaults PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3-defaults/python3-minimal_3.12.3-0ubuntu1_arm64.deb
+arm64 python3.12 3.12.3-1 c73fb14a5bdbdc9a026d62d4bee3aeec0f1d5df0c40abd6cc136403b1b24df9a python3.12 PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3.12/python3.12_3.12.3-1_arm64.deb
+arm64 python3.12-minimal 3.12.3-1 c5ce70a0cc04dbe9e7e6a1bdf21c0989f7d7c69ef2fd53ff98a6d3ac00d02d5f python3.12 PSF-2.0 https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/p/python3.12/python3.12-minimal_3.12.3-1_arm64.deb
+arm64 ripgrep 14.1.0-1 71fe8a5667bc87d2bca175a3426c6ec518e0679cc821d23ae7056de7096f04de rust-ripgrep MIT/Unlicense https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/universe/r/rust-ripgrep/ripgrep_14.1.0-1_arm64.deb
+arm64 sed 4.9-2build1 fdcaa3eaaaa511ec87d7847622aa4036d56f17f251c48b4113b515f589a0b121 sed GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/s/sed/sed_4.9-2build1_arm64.deb
+arm64 strace 6.8-0ubuntu2 41a1f7409e46251b6e66db834456cbda1e4f0bf58c52d015a0130630f6ef0a24 strace LGPL-2.1-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/s/strace/strace_6.8-0ubuntu2_arm64.deb
+arm64 tar 1.35+dfsg-3build1 2df76253d79fd27b8e10b4b1426e2a229c1f374406a80607878eb66bdc1edcf6 tar GPL-3.0-or-later https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/t/tar/tar_1.35+dfsg-3build1_arm64.deb
+arm64 zlib1g 1:1.3.dfsg-3.1ubuntu2 66aaebb68401a88b4f70a5f48e1a516b611fdcaae15208d8aee677c556d2cf01 zlib Zlib https://snapshot.ubuntu.com/ubuntu/20261215T000000Z/pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2_arm64.deb
+arm64 node 26.14.0 99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b node MIT https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-arm64.tar.xz
+amd64 node 26.14.0 9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1 node MIT https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz

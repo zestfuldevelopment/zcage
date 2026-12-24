@@ -1,0 +1,23 @@
+# first control: 1
+TRY at=1250121734754 tid=6644 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:27 ino=10032 comm=cat name=control-refused-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=1250121752687 tid=6644 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 6
+TRY at=1250633657221 tid=6008 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:27 ino=10030 comm=zcage-sandbox-t name=refused|
+RET at=1250633673201 tid=6008 ret=0|
+TRY at=1250633731540 tid=6008 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:27 ino=10030 comm=zcage-sandbox-t name=refused|
+RET at=1250633739736 tid=6008 ret=0|
+TRY at=1250794083018 tid=6647 uid=902325 gid=902325 group0=0 caps=0 userns=4026531837 dev=0:50 ino=1 comm=zcage-copy-writ name=/|
+RET at=1250794101793 tid=6647 ret=0|
+TRY at=1250794110218 tid=6647 uid=902325 gid=902325 group0=0 caps=0 userns=4026531837 dev=0:50 ino=1 comm=zcage-copy-writ name=/|
+RET at=1250794111771 tid=6647 ret=0|
+TRY at=1250795192817 tid=6647 uid=902325 gid=902325 group0=0 caps=0 userns=4026531837 dev=0:50 ino=2 comm=zcage-copy-writ name=source|
+RET at=1250795213506 tid=6647 ret=0|
+TRY at=1250795229696 tid=6647 uid=902325 gid=902325 group0=0 caps=0 userns=4026531837 dev=0:50 ino=3 comm=zcage-copy-writ name=only-refused.txt|
+RET at=1250795231900 tid=6647 ret=0|
+# last control: 1
+TRY at=1250835994523 tid=6651 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:27 ino=10033 comm=cat name=control-refused-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=1250836035429 tid=6651 ret=0|
+# other opens, left out: 36
+# lines printed late: 1, within one thread: 0
+# opens after the last control without a result: 0

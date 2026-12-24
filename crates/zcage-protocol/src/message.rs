@@ -7,7 +7,8 @@
 //!
 //! Before any message, each side sends a fixed word (6) and the version of these
 //! messages (2), the launcher first. A side that does not know the other's version
-//! reads nothing more. **Any change to a message is a new version.**
+//! reads nothing more. **Any change to a message is a new version.** The audit
+//! collector and those who send to it greet in the same way, the sender first.
 //!
 //! A message is its length (4), then its kind (1) and its fields. Numbers are
 //! big-endian. A list or text is its length (2) and then its content.
@@ -15,18 +16,22 @@
 use std::io::{self, Read, Write};
 
 pub mod audit;
+pub mod own;
 
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
-/// The version of all messages here and of the stream of input files.
-pub const VERSION: u16 = 1;
+/// The version of all messages here, of [`audit`] and of the stream of input files.
+pub const VERSION: u16 = 3;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
 /// The most arguments, the program's own name included.
 pub const ARGUMENTS_MAX: usize = 64;
-/// The most rules that one decision may name.
+/// The most rules that one record may name: for one decision, and for all inputs of a
+/// launch together.
 pub const RULES_MAX: usize = 64;
+/// The most inputs of one launch. It has at least one.
+pub const INPUTS_MAX: usize = 16;
 
 const LAUNCH: u8 = 1;
 const GO: u8 = 2;
@@ -88,16 +93,14 @@ pub struct Holder {
     pub sandbox: u128,
 }
 
-/// The one input of a launch, and the grant that covers it. The launcher says all
-/// of this, and the helper cannot check it. It is for the audit record.
+/// One input of a launch, and the grant that covers it. The launcher says all of
+/// this, and the helper cannot check it. It is for the audit record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Granted {
     /// The launcher's ID for its record of this decision.
     pub event_id: u128,
     /// The input's name in the policy. The workload finds it under this name.
     pub input: Label,
-    pub requester: Holder,
-    pub recipient: Holder,
     pub parent: u128,
     pub grant_id: u128,
     pub resource: u128,
@@ -140,7 +143,12 @@ pub struct Launch {
     pub profile: Label,
     /// The SHA-256 digest of the policy.
     pub policy_revision: [u8; 32],
-    pub granted: Granted,
+    /// Who asked for every grant. One launcher asks for one workload.
+    pub requester: Holder,
+    /// The workload, which holds every grant.
+    pub recipient: Holder,
+    /// Every input, in the order in which their copies are sent.
+    pub granted: Vec<Granted>,
     pub command: Command,
     pub limits: Limits,
 }
@@ -228,6 +236,29 @@ pub enum Ending {
     Unresolved,
 }
 
+impl Ending {
+    fn code(self) -> [u8; 2] {
+        match self {
+            Ending::Exited(code) => [0, code],
+            Ending::TimeLimit => [1, 0],
+            Ending::Unknown => [2, 0],
+            Ending::Unresolved => [3, 0],
+            Ending::Signalled(signal) => [4, signal],
+        }
+    }
+
+    fn from_code(code: [u8; 2]) -> Option<Ending> {
+        match code {
+            [0, code] => Some(Ending::Exited(code)),
+            [1, 0] => Some(Ending::TimeLimit),
+            [2, 0] => Some(Ending::Unknown),
+            [3, 0] => Some(Ending::Unresolved),
+            [4, signal @ 1..=64] => Some(Ending::Signalled(signal)),
+            _ => None,
+        }
+    }
+}
+
 macro_rules! reasons {
     ($($(#[$doc:meta])* $name:ident = $code:literal $text:literal,)*) => {
         /// Why nothing ran.
@@ -258,7 +289,7 @@ reasons! {
     InvalidOrder = 1 "invalid_order",
     OverCap = 2 "over_cap",
     Expired = 3 "expired",
-    /// A right that the helper cannot enforce, or no right to read.
+    /// A right or a profile that the helper cannot enforce, or no right to read.
     RightNotEnforced = 4 "right_not_enforced",
     /// This is not a machine that the helper may run on.
     NotDisposable = 5 "not_disposable",
@@ -288,6 +319,10 @@ reasons! {
     OutlastsGrant = 18 "outlasts_grant",
     /// The other side speaks another version of these messages.
     VersionUnknown = 19 "version_unknown",
+    /// This user has used the request ID before.
+    RequestIdUsed = 20 "request_id_used",
+    /// The user stopped the launch before its workload was started.
+    Stopped = 21 "stopped",
 }
 
 /// Why no message was read.
@@ -346,16 +381,7 @@ fn decode_reply(body: &[u8]) -> Result<Reply, Unread> {
         SEND_INPUT => Some(Reply::SendInput),
         READY => Some(Reply::Ready),
         ENDED => {
-            let how = f.byte()?;
-            let code = f.byte()?;
-            let ending = match (how, code) {
-                (0, code) => Ending::Exited(code),
-                (1, 0) => Ending::TimeLimit,
-                (2, 0) => Ending::Unknown,
-                (3, 0) => Ending::Unresolved,
-                (4, signal @ 1..=64) => Ending::Signalled(signal),
-                _ => return None,
-            };
+            let ending = Ending::from_code([f.byte()?, f.byte()?])?;
             Some(Reply::Ended(ending, Left::from_bits(f.byte()?)?))
         }
         REFUSED => {
@@ -407,24 +433,11 @@ fn launch(f: &mut Fields) -> Option<Launch> {
         request_id: f.id()?,
         profile: f.label()?,
         policy_revision: f.array()?,
-        granted: Granted {
-            event_id: f.id()?,
-            input: f.label()?,
-            requester: f.holder()?,
-            recipient: f.holder()?,
-            parent: f.id()?,
-            grant_id: f.id()?,
-            resource: f.id()?,
-            generation: f.u64()?,
-            requested: f.rights()?,
-            requested_delegable: f.rights()?,
-            held: f.rights()?,
-            delegable: f.rights()?,
-            decided_at_ms: f.u64()?,
-            requested_expires_at_ms: f.u64()?,
-            expires_at_ms: f.u64()?,
-            rules: f.list(RULES_MAX, Fields::label)?,
-        },
+        requester: f.holder()?,
+        recipient: f.holder()?,
+        granted: f
+            .list(INPUTS_MAX, Fields::granted)
+            .filter(|all| !all.is_empty())?,
         command: Command::new(f.list(ARGUMENTS_MAX, Fields::text)?)?,
         limits: Limits {
             cpu_thousandths: f.u32()?,
@@ -442,6 +455,25 @@ fn launch(f: &mut Fields) -> Option<Launch> {
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
+    fn granted(&mut self) -> Option<Granted> {
+        Some(Granted {
+            event_id: self.id()?,
+            input: self.label()?,
+            parent: self.id()?,
+            grant_id: self.id()?,
+            resource: self.id()?,
+            generation: self.u64()?,
+            requested: self.rights()?,
+            requested_delegable: self.rights()?,
+            held: self.rights()?,
+            delegable: self.rights()?,
+            decided_at_ms: self.u64()?,
+            requested_expires_at_ms: self.u64()?,
+            expires_at_ms: self.u64()?,
+            rules: self.list(RULES_MAX, Fields::label)?,
+        })
+    }
+
     fn bytes(&mut self, count: usize) -> Option<&'a [u8]> {
         let (taken, rest) = self.0.split_at_checked(count)?;
         self.0 = rest;
@@ -519,15 +551,14 @@ pub fn encode_ask(ask: &Ask) -> io::Result<Vec<u8>> {
 
 /// The whole message, its length included.
 pub fn encode_reply(reply: Reply) -> Vec<u8> {
-    let body: &[u8] = match reply {
-        Reply::SendInput => &[SEND_INPUT],
-        Reply::Ready => &[READY],
-        Reply::Ended(Ending::Exited(code), left) => &[ENDED, 0, code, left.0],
-        Reply::Ended(Ending::TimeLimit, left) => &[ENDED, 1, 0, left.0],
-        Reply::Ended(Ending::Unknown, left) => &[ENDED, 2, 0, left.0],
-        Reply::Ended(Ending::Unresolved, left) => &[ENDED, 3, 0, left.0],
-        Reply::Ended(Ending::Signalled(signal), left) => &[ENDED, 4, signal, left.0],
-        Reply::Refused(reason, left) => &[REFUSED, reason.code(), left.0],
+    let body = match reply {
+        Reply::SendInput => vec![SEND_INPUT],
+        Reply::Ready => vec![READY],
+        Reply::Ended(ending, left) => {
+            let [how, code] = ending.code();
+            vec![ENDED, how, code, left.0]
+        }
+        Reply::Refused(reason, left) => vec![REFUSED, reason.code(), left.0],
     };
     // At most four bytes.
     let mut message = vec![0, 0, 0, body.len() as u8];
@@ -551,16 +582,37 @@ impl Out {
     }
 
     fn launch(&mut self, l: &Launch) -> io::Result<()> {
-        let g = &l.granted;
         self.id(l.request_id);
         self.text(l.profile.as_str())?;
         self.0.extend(l.policy_revision);
-        self.id(g.event_id);
-        self.text(g.input.as_str())?;
-        for holder in [g.requester, g.recipient] {
+        for holder in [l.requester, l.recipient] {
             self.id(holder.subject);
             self.id(holder.sandbox);
         }
+        if l.granted.is_empty() || l.granted.len() > INPUTS_MAX {
+            return Err(io::Error::other("the launch has no input or too many"));
+        }
+        self.length(l.granted.len())?;
+        for one in &l.granted {
+            self.granted(one)?;
+        }
+        self.length(l.command.0.len())?;
+        for argument in &l.command.0 {
+            self.text(argument)?;
+        }
+        self.u32(l.limits.cpu_thousandths);
+        self.u64(l.limits.memory_bytes);
+        self.u32(l.limits.processes);
+        self.u64(l.limits.scratch_bytes);
+        self.u32(l.limits.wall_ms);
+        self.u64(l.limits.input_bytes);
+        self.u32(l.limits.input_entries);
+        Ok(())
+    }
+
+    fn granted(&mut self, g: &Granted) -> io::Result<()> {
+        self.id(g.event_id);
+        self.text(g.input.as_str())?;
         for id in [g.parent, g.grant_id, g.resource] {
             self.id(id);
         }
@@ -578,17 +630,6 @@ impl Out {
         for rule in &g.rules {
             self.text(rule.as_str())?;
         }
-        self.length(l.command.0.len())?;
-        for argument in &l.command.0 {
-            self.text(argument)?;
-        }
-        self.u32(l.limits.cpu_thousandths);
-        self.u64(l.limits.memory_bytes);
-        self.u32(l.limits.processes);
-        self.u64(l.limits.scratch_bytes);
-        self.u32(l.limits.wall_ms);
-        self.u64(l.limits.input_bytes);
-        self.u32(l.limits.input_entries);
         Ok(())
     }
 

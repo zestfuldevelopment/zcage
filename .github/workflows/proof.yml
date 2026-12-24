@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+# A newer head ends the runs of a pull request. Every other run is a group of its
+# own, so no run on main is ended or dropped.
+concurrency:
+  group: proof-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   proof-gate:
     name: proof-gate

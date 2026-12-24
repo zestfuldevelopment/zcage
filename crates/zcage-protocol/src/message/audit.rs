@@ -4,10 +4,16 @@
 //! A message holds only what its sender may say. Who sent it, when it arrived
 //! and where it stands in the log are the collector's to add, so there is no
 //! place for them here. Nor is there one for the sender's role.
-//!
-//! **Unfinished.** A decision, an intent and a refusal have no message yet.
 
-use super::{Fields, Label, Out, RULES_MAX, Unread, decode, read_message};
+mod decided;
+
+pub use decided::{Correlation, Decision, Denial, Refusal, Refused, Verdict};
+
+use super::{
+    ARGUMENTS_MAX, Command, Fields, Label, Out, RULES_MAX, Unread, decode, read_greeting,
+    read_message, write_greeting,
+};
+use decided::are_rules;
 use std::io::{self, Read, Write};
 use std::time::Duration;
 
@@ -21,10 +27,23 @@ const SESSION_CLOSED: u8 = 2;
 const TIME_LIMIT: u8 = 3;
 const OUTCOME: u8 = 4;
 const WORKLOAD_STARTED: u8 = 5;
+const DECISION: u8 = 6;
+const REFUSAL: u8 = 7;
+const INTENT: u8 = 8;
+const ASK_RESULT: u8 = 9;
+const ASK_CHECK: u8 = 10;
+
+/// The most decisions that one intent names, one for each input.
+pub const DECISIONS_MAX: usize = 64;
 
 const KEPT: u8 = 1;
 const CONFLICTING: u8 = 2;
 const REFUSED: u8 = 3;
+const STANDING: u8 = 4;
+const CHECKED: u8 = 5;
+
+/// The most sessions that the reply to a check lists.
+pub const LISTED_MAX: usize = 64;
 
 /// One event of the sender's session.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +64,18 @@ pub enum Event {
     SessionStarted,
     /// The sender's run ends, and it says nothing more.
     SessionClosed,
+    /// The launcher: what the core answered for one input.
+    Decision(Box<Decision>),
+    /// The launcher: a launch will not go ahead.
+    Refusal(Box<Refusal>),
+    /// The helper: what is about to run. It must be kept before anything does.
+    Intent {
+        launch: Launched,
+        profile: Label,
+        /// The launcher's decision for each input.
+        decisions: Vec<u128>,
+        command: Command,
+    },
     /// The helper: the workload of an intent is running.
     WorkloadStarted {
         launch: Launched,
@@ -67,8 +98,9 @@ pub struct Launched {
     pub request_id: u128,
     /// The user whose order it was. The helper asked the kernel.
     pub caller: u32,
-    /// The authority that the grant came from.
-    pub parent: u128,
+    /// The authority that the grant came from, or `None` if the launch acts on
+    /// decisions that name different ones.
+    pub parent: Option<u128>,
     pub workload: u128,
     pub sandbox: u128,
     pub gvisor: Label,
@@ -123,6 +155,22 @@ impl Said {
         };
         let event = match &self.event {
             Event::SessionStarted | Event::SessionClosed => true,
+            Event::Decision(decision) => decision.is_sound(),
+            Event::Refusal(refusal) => {
+                refusal.is_sound() && refusal.reason.after().is_none_or(other)
+            }
+            Event::Intent {
+                launch, decisions, ..
+            } => {
+                let once = |(i, id)| !decisions[..i].contains(id);
+                are_rules(&launch.rules)
+                    && !decisions.is_empty()
+                    // Different parents take two decisions at least.
+                    && (launch.parent.is_some() || decisions.len() > 1)
+                    && decisions.len() <= DECISIONS_MAX
+                    && decisions.iter().enumerate().all(once)
+                    && decisions.iter().all(|&id| other(id))
+            }
             Event::WorkloadStarted {
                 launch,
                 intent,
@@ -165,12 +213,6 @@ impl Said {
     }
 }
 
-/// A record names at most [`RULES_MAX`] rules, and each only once.
-fn are_rules(rules: &[Label]) -> bool {
-    let once = |(i, rule)| !rules[..i].contains(rule);
-    rules.len() <= RULES_MAX && rules.iter().enumerate().all(once)
-}
-
 /// The whole message, its length included. An error means that the collector
 /// would not take it.
 pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
@@ -184,6 +226,9 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
         Event::WorkloadStarted { .. } => WORKLOAD_STARTED,
         Event::TimeLimit { .. } => TIME_LIMIT,
         Event::Outcome { .. } => OUTCOME,
+        Event::Decision(_) => DECISION,
+        Event::Refusal(_) => REFUSAL,
+        Event::Intent { .. } => INTENT,
     });
     out.id(said.event_id);
     out.id(said.epoch);
@@ -191,6 +236,25 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
     out.time(said.at);
     match &said.event {
         Event::SessionStarted | Event::SessionClosed => {}
+        Event::Decision(decision) => out.decision(decision)?,
+        Event::Refusal(refusal) => out.refusal(refusal)?,
+        Event::Intent {
+            launch,
+            profile,
+            decisions,
+            command,
+        } => {
+            out.launched(launch)?;
+            out.text(profile.as_str())?;
+            out.length(decisions.len())?;
+            for &decision in decisions {
+                out.id(decision);
+            }
+            out.length(command.arguments().len())?;
+            for argument in command.arguments() {
+                out.text(argument)?;
+            }
+        }
         Event::WorkloadStarted {
             launch,
             intent,
@@ -217,9 +281,23 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
     out.framed()
 }
 
-/// Reads one message. Anything that [`encode`] would not write is refused.
+/// Reads one record. Anything that [`encode`] would not write is refused, and so
+/// is a question.
 pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
+    match read_sent(from)? {
+        Sent::Record(said) => Ok(*said),
+        Sent::Result(_) | Sent::Check => Err(Unread::Invalid),
+    }
+}
+
+/// Reads one record or question, as the collector does.
+pub fn read_sent(from: &mut impl Read) -> Result<Sent, Unread> {
     let body = read_message(from)?;
+    match body.first() {
+        Some(&ASK_RESULT) => return decode(&body, |_, f| f.id().map(Sent::Result)),
+        Some(&ASK_CHECK) => return decode(&body, |_, _| Some(Sent::Check)),
+        _ => {}
+    }
     let said = decode(&body, |kind, f| {
         let event_id = f.id()?;
         let epoch = f.id()?;
@@ -228,6 +306,14 @@ pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
         let event = match kind {
             SESSION_STARTED => Event::SessionStarted,
             SESSION_CLOSED => Event::SessionClosed,
+            DECISION => Event::Decision(Box::new(f.decision()?)),
+            REFUSAL => Event::Refusal(Box::new(f.refusal()?)),
+            INTENT => Event::Intent {
+                launch: f.launched()?,
+                profile: f.label()?,
+                decisions: f.list(DECISIONS_MAX, Fields::id)?,
+                command: Command::new(f.list(ARGUMENTS_MAX, Fields::text)?)?,
+            },
             WORKLOAD_STARTED => Event::WorkloadStarted {
                 launch: f.launched()?,
                 intent: f.id()?,
@@ -252,7 +338,8 @@ pub fn read(from: &mut impl Read) -> Result<Said, Unread> {
             event,
         })
     })?;
-    said.is_sound().then_some(said).ok_or(Unread::Invalid)
+    let record = said.is_sound().then(|| Sent::Record(Box::new(said)));
+    record.ok_or(Unread::Invalid)
 }
 
 /// What the collector says to each message.
@@ -287,10 +374,22 @@ pub enum Why {
     NotKept,
     /// The collector is stopping.
     Stopping,
+    /// A decision that the intent names is not one the collector has kept
+    /// since it started: a committed grant from the ordering user, for this
+    /// request, to this workload and sandbox, under this policy, that has not
+    /// expired, and no two for one input. A collector that can no longer tell
+    /// whether it has the intent says [`Why::NotKept`] instead.
+    ///
+    /// Nothing of the intent was written. So its sequence number is free, and
+    /// the sender's next message uses it.
+    NotDecided,
+    /// Of a read: the collector has nothing of the asker's under this request
+    /// ID. It says the same whether or not another user has something there.
+    NoResult,
 }
 
 /// In the order of their codes, from 1.
-const WHY: [Why; 8] = [
+const WHY: [Why; 10] = [
     Why::NotRoot,
     Why::Root,
     Why::WrongSocket,
@@ -299,7 +398,246 @@ const WHY: [Why; 8] = [
     Why::StoreUnknown,
     Why::NotKept,
     Why::Stopping,
+    Why::NotDecided,
+    Why::NoResult,
 ];
+
+/// How far the store shows one of the asker's own launches to have got. It says
+/// no more than the records do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// A refusal is stored, and nothing from the helper.
+    Refused,
+    /// Decisions are stored, and no refusal or anything from the helper.
+    Decided,
+    /// The helper has spoken of it, and no outcome is stored. It may still run,
+    /// or how it ended has not arrived.
+    NoOutcome,
+    /// The stored outcomes contradict each other.
+    Disputed,
+    /// The outcomes, as the helper recorded them.
+    NotStarted,
+    Exited(u8),
+    Signalled(u8),
+    TimeLimit,
+    EndUnknown,
+    Unresolved,
+}
+
+impl Standing {
+    fn bytes(self) -> Vec<u8> {
+        match self {
+            Standing::Refused => vec![1],
+            Standing::Decided => vec![2],
+            Standing::NoOutcome => vec![3],
+            Standing::Disputed => vec![4],
+            Standing::NotStarted => vec![5],
+            Standing::Exited(code) => vec![6, code],
+            Standing::Signalled(signal) => vec![7, signal],
+            Standing::TimeLimit => vec![8],
+            Standing::EndUnknown => vec![9],
+            Standing::Unresolved => vec![10],
+        }
+    }
+
+    fn from(f: &mut Fields) -> Option<Standing> {
+        Some(match f.byte()? {
+            1 => Standing::Refused,
+            2 => Standing::Decided,
+            3 => Standing::NoOutcome,
+            4 => Standing::Disputed,
+            5 => Standing::NotStarted,
+            6 => Standing::Exited(f.byte()?),
+            7 => Standing::Signalled(f.byte()?),
+            8 => Standing::TimeLimit,
+            9 => Standing::EndUnknown,
+            10 => Standing::Unresolved,
+            _ => return None,
+        })
+    }
+}
+
+/// How whole a session is, as far as the store shows. A later one in this list
+/// says more against it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum State {
+    /// It has its end, nothing is missing or in question, and every intent in it
+    /// has an outcome.
+    Complete,
+    /// An intent in it has no outcome.
+    Open,
+    /// It has no end. It may still run, or its end is lost.
+    NoEnd,
+    /// A record is missing from it, comes after its end, shares its place in
+    /// the session, or shares its event ID with another.
+    Damaged,
+}
+
+/// In the order of their codes, from 1.
+const STATE: [State; 4] = [State::Complete, State::Open, State::NoEnd, State::Damaged];
+
+fn state(f: &mut Fields) -> Option<State> {
+    STATE.get(usize::from(f.byte()?).checked_sub(1)?).copied()
+}
+
+/// What the store shows of one of the asker's requests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub standing: Standing,
+    /// The least whole of the sessions that hold its records.
+    pub session: State,
+}
+
+impl Found {
+    /// Only an exit code of 0, from sessions that are complete.
+    pub fn succeeded(self) -> bool {
+        self.standing == Standing::Exited(0) && self.session == State::Complete
+    }
+}
+
+/// One session that holds records of the asker's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub epoch: u128,
+    /// The helper's session of one of the asker's launches, not the launcher's.
+    pub helpers: bool,
+    pub state: State,
+}
+
+/// The reply to a check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// When the collector opened the store, it showed that something that had
+    /// been in it may be gone. A session that is gone whole is not listed.
+    pub lost: bool,
+    /// How many sessions the asker has.
+    pub sessions: u32,
+    /// And how many of them are not complete.
+    pub incomplete: u32,
+    /// At most [`LISTED_MAX`]: those that are not complete first, and each
+    /// kind with the newest first.
+    pub listed: Vec<Listed>,
+}
+
+/// What a producer sends: a record of its own, or a question. Only the
+/// launcher's socket is asked. Who asks is the kernel's word, so a question
+/// names no user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sent {
+    Record(Box<Said>),
+    /// How did the request with this ID end?
+    Result(u128),
+    /// Which of the asker's sessions are complete?
+    Check,
+}
+
+/// The question of a result, its length included.
+pub fn encode_question(request_id: u128) -> Vec<u8> {
+    let mut message = vec![0, 0, 0, 17, ASK_RESULT];
+    message.extend(request_id.to_be_bytes());
+    message
+}
+
+/// The question of a check, its length included.
+pub fn encode_check() -> Vec<u8> {
+    vec![0, 0, 0, 1, ASK_CHECK]
+}
+
+fn framed(kind: u8, body: &[u8]) -> Vec<u8> {
+    // A reply is far shorter than a message may be.
+    let mut message = (body.len() as u32 + 1).to_be_bytes().to_vec();
+    message.push(kind);
+    message.extend(body);
+    message
+}
+
+/// The whole reply to the question of a result, its length included.
+pub fn encode_reply(reply: Result<Found, Why>) -> Vec<u8> {
+    match reply {
+        Err(why) => encode_answer(Answer::Refused(why)),
+        Ok(found) => {
+            let mut body = found.standing.bytes();
+            body.push(found.session as u8 + 1);
+            framed(STANDING, &body)
+        }
+    }
+}
+
+/// The whole reply to the question of a check, its length included.
+pub fn encode_checked(reply: Result<&Checked, Why>) -> Vec<u8> {
+    match reply {
+        Err(why) => encode_answer(Answer::Refused(why)),
+        Ok(checked) => {
+            let listed = &checked.listed[..checked.listed.len().min(LISTED_MAX)];
+            let mut body = vec![u8::from(checked.lost)];
+            body.extend(checked.sessions.to_be_bytes());
+            body.extend(checked.incomplete.to_be_bytes());
+            body.push(listed.len() as u8);
+            for session in listed {
+                body.extend(session.epoch.to_be_bytes());
+                body.push(u8::from(session.helpers));
+                body.push(session.state as u8 + 1);
+            }
+            framed(CHECKED, &body)
+        }
+    }
+}
+
+fn why(f: &mut Fields) -> Option<Why> {
+    WHY.get(usize::from(f.byte()?).checked_sub(1)?).copied()
+}
+
+fn flag(f: &mut Fields) -> Option<bool> {
+    match f.byte()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+pub fn read_reply(from: &mut impl Read) -> Result<Result<Found, Why>, Unread> {
+    let body = read_message(from)?;
+    decode(&body, |kind, f| match kind {
+        STANDING => Some(Ok(Found {
+            standing: Standing::from(f)?,
+            session: state(f)?,
+        })),
+        REFUSED => why(f).map(Err),
+        _ => None,
+    })
+}
+
+pub fn read_checked(from: &mut impl Read) -> Result<Result<Checked, Why>, Unread> {
+    let body = read_message(from)?;
+    decode(&body, |kind, f| match kind {
+        CHECKED => {
+            let lost = flag(f)?;
+            let sessions = u32::from_be_bytes([f.byte()?, f.byte()?, f.byte()?, f.byte()?]);
+            let incomplete = u32::from_be_bytes([f.byte()?, f.byte()?, f.byte()?, f.byte()?]);
+            let count = usize::from(f.byte()?);
+            if count > LISTED_MAX || incomplete > sessions {
+                return None;
+            }
+            let listed = (0..count)
+                .map(|_| {
+                    Some(Listed {
+                        epoch: f.id()?,
+                        helpers: flag(f)?,
+                        state: state(f)?,
+                    })
+                })
+                .collect::<Option<_>>()?;
+            Some(Ok(Checked {
+                lost,
+                sessions,
+                incomplete,
+                listed,
+            }))
+        }
+        REFUSED => why(f).map(Err),
+        _ => None,
+    })
+}
 
 /// The whole answer, its length included.
 pub fn encode_answer(answer: Answer) -> Vec<u8> {
@@ -330,17 +668,89 @@ pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
     })
 }
 
-/// Sends one message and reads the answer. An error means that nothing is known
-/// about the record, and the same message may be sent again.
-pub fn tell(to: &mut (impl Read + Write), said: &Said) -> io::Result<Answer> {
-    let bytes = encode(said)?;
-    // A collector that refuses the sender answers without reading, so the
-    // answer is read even if the message could not be written.
-    let sent = to.write_all(&bytes);
-    match (read_answer(to), sent) {
-        (Ok(answer), _) => Ok(answer),
-        (Err(_), Err(e)) => Err(e),
-        (Err(e), Ok(())) => Err(io::Error::other(format!("no answer: {e:?}"))),
+/// A connection to the collector, given up at its first error.
+///
+/// An answer does not say which message it is for. After an error it may still
+/// be on its way, and would then be read as the answer to the next message
+/// (SEC-AUD-005). So the stream is dropped, and the caller connects again.
+pub struct Connection<S>(Option<S>);
+
+impl<S: Read + Write> Connection<S> {
+    /// Greets the collector, which has to speak the same version. Set the
+    /// stream's time limits first.
+    pub fn open(mut stream: S) -> Result<Self, Unread> {
+        // A collector that refuses the sender greets and answers without
+        // reading, so its greeting is read even if ours could not be written.
+        let _ = write_greeting(&mut stream);
+        read_greeting(&mut stream)?;
+        Ok(Connection(Some(stream)))
+    }
+
+    /// Whether another message can be sent here.
+    pub fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Sends one message and reads the answer. An error means that nothing is
+    /// known about the record, and the same message may be sent again, on a new
+    /// connection.
+    pub fn tell(&mut self, said: &Said) -> io::Result<Answer> {
+        // Nothing has been sent, so this leaves the connection as it is.
+        let bytes = encode(said)?;
+        // Only a refusal can be true of a message that did not arrive whole: a
+        // `Kept` then belongs to something else.
+        let refusal = |answer: &Answer| matches!(answer, Answer::Refused(_));
+        self.exchange(&bytes, |stream| read_answer(stream), refusal)
+    }
+
+    /// Asks how one of the sender's own requests ended. As [`tell`](Self::tell),
+    /// an error leaves nothing known and the connection given up. So does a
+    /// refusal, after which the collector reads nothing more here.
+    pub fn ask(&mut self, request_id: u128) -> io::Result<Result<Found, Why>> {
+        let question = encode_question(request_id);
+        let reply = self.exchange(&question, |stream| read_reply(stream), Result::is_err)?;
+        self.ended_by(&reply);
+        Ok(reply)
+    }
+
+    /// Asks which of the sender's sessions are complete. A refusal ends the
+    /// connection, as for [`ask`](Self::ask).
+    pub fn check(&mut self) -> io::Result<Result<Checked, Why>> {
+        let question = encode_check();
+        let reply = self.exchange(&question, |stream| read_checked(stream), Result::is_err)?;
+        self.ended_by(&reply);
+        Ok(reply)
+    }
+
+    fn ended_by<T>(&mut self, reply: &Result<T, Why>) {
+        if reply.is_err() {
+            self.0 = None;
+        }
+    }
+
+    fn exchange<T>(
+        &mut self,
+        bytes: &[u8],
+        read: impl FnOnce(&mut S) -> Result<T, Unread>,
+        refusal: impl FnOnce(&T) -> bool,
+    ) -> io::Result<T> {
+        let gone = || io::Error::other("this connection was given up");
+        let mut stream = self.0.take().ok_or_else(gone)?;
+        // A collector that refuses the sender answers without reading, so the
+        // answer is read even if the message could not be written.
+        let sent = stream.write_all(bytes);
+        match (read(&mut stream), sent) {
+            (Ok(answer), Ok(())) => {
+                self.0 = Some(stream);
+                Ok(answer)
+            }
+            (Ok(answer), Err(e)) => match refusal(&answer) {
+                true => Ok(answer),
+                false => Err(e),
+            },
+            (Err(_), Err(e)) => Err(e),
+            (Err(e), Ok(())) => Err(io::Error::other(format!("no answer: {e:?}"))),
+        }
     }
 }
 
@@ -360,7 +770,8 @@ impl Out {
     fn launched(&mut self, l: &Launched) -> io::Result<()> {
         self.id(l.request_id);
         self.u32(l.caller);
-        for id in [l.parent, l.workload, l.sandbox] {
+        self.maybe(l.parent);
+        for id in [l.workload, l.sandbox] {
             self.id(id);
         }
         self.text(l.gvisor.as_str())?;
@@ -442,7 +853,7 @@ impl Fields<'_> {
         Some(Launched {
             request_id: self.id()?,
             caller: self.u32()?,
-            parent: self.id()?,
+            parent: self.maybe()?,
             workload: self.id()?,
             sandbox: self.id()?,
             gvisor: self.label()?,

@@ -14,7 +14,7 @@ zcage run --profile readonly -- rg "parse_config"
 
 ## Build and test
 
-This builds and tests zcage's policy core and its tools. **zcage does not isolate anything yet**, and there is no program to install or run.
+This builds and tests zcage's policy core and its tools. **zcage does not isolate anything yet**, and there is no program to install. The unfinished `zcage` can only show which settings would apply.
 
 Install Git, a C toolchain and [rustup](https://rustup.rs). rustup installs the Rust version in [`rust-toolchain.toml`](rust-toolchain.toml) the first time you run Cargo. You do not need Verus or any other Zestful product.
 

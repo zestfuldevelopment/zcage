@@ -7,34 +7,41 @@ use serde::Deserialize;
 use serde::de::{Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use std::fmt;
 
-pub(crate) enum Node {
+pub enum Node {
     Object(Vec<(String, Node)>),
     Array(Vec<Node>),
     Text(String),
-    /// A null, boolean or number. The format uses none of them.
+    /// A whole number from 0 up. A policy uses none.
+    Number(u64),
+    /// A null, a boolean or any other number. No format uses them.
     Other,
 }
 
+/// Reads any document. The owner's other stores are read with it too.
+pub fn node(document: &[u8]) -> Result<Node, serde_json::Error> {
+    serde_json::from_slice(document)
+}
+
 pub(crate) fn parse(document: &[u8]) -> Result<Node, Rejection> {
-    serde_json::from_slice(document).map_err(|e| Rejection::malformed("", e.to_string()))
+    node(document).map_err(|e| Rejection::malformed("", e.to_string()))
 }
 
 impl Node {
-    pub fn text(&self, at: &str) -> Result<&str, Rejection> {
+    pub(crate) fn text(&self, at: &str) -> Result<&str, Rejection> {
         match self {
             Node::Text(text) => Ok(text),
             _ => Err(Rejection::malformed(at, "expected a string")),
         }
     }
 
-    pub fn items(&self, at: &str) -> Result<&[Node], Rejection> {
+    pub(crate) fn items(&self, at: &str) -> Result<&[Node], Rejection> {
         match self {
             Node::Array(items) => Ok(items),
             _ => Err(Rejection::malformed(at, "expected an array")),
         }
     }
 
-    pub fn member(&self, at: &str, name: &str) -> Result<&Node, Rejection> {
+    pub(crate) fn member(&self, at: &str, name: &str) -> Result<&Node, Rejection> {
         let found = self.object(at)?.iter().find(|(n, _)| n == name);
         found
             .map(|(_, node)| node)
@@ -42,7 +49,7 @@ impl Node {
     }
 
     /// The named members, in the order asked for. Any other member is refused.
-    pub fn members<const N: usize>(
+    pub(crate) fn members<const N: usize>(
         &self,
         at: &str,
         names: [&str; N],
@@ -106,8 +113,8 @@ impl<'de> Visitor<'de> for NodeVisitor {
         Ok(Node::Other)
     }
 
-    fn visit_u64<E>(self, _: u64) -> Result<Node, E> {
-        Ok(Node::Other)
+    fn visit_u64<E>(self, number: u64) -> Result<Node, E> {
+        Ok(Node::Number(number))
     }
 
     fn visit_i64<E>(self, _: i64) -> Result<Node, E> {

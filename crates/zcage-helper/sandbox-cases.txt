@@ -28,13 +28,20 @@ status.many                 20 of 20 tasks that end at once with different statu
 run.reads-copies            every input file arrives with its content, and nothing else is in /in
 run.copy-write-refused      no copy can be changed, opened up, renamed or removed, and none added
 run.root-write-refused      nothing can be made in /
-run.no-network              loopback is the only interface, and TCP and UDP to the outside are refused
+run.no-network              loopback is the only interface. **The call filter** refuses TCP and UDP before the network is asked, with EAFNOSUPPORT. Not enough for SEC-NET-001
 run.fork-limit              processes are refused at the limit
 run.environment-exact       PATH and HOME are the whole environment, and the arguments are the order's
 run.tmp-size                all of /tmp can be written but for part of a page, and nothing past its size
 run.system-call-refused     a named pipe in /tmp is refused, so the call filter is in force
 run.exit-status             the probe's own status is reported
 run.original-unchanged      the user's folder is as before: names, content, modes and times
+
+# The list of system calls, with an image that holds real tools (SEC-ISO-003). The
+# list itself is in src/calls.rs and is reviewed like this file.
+run.calls-settings          the first process and its child: user 1000, no group, no right in any set, no way to gain one, and a filter
+run.calls-named             the same two: calls on the list work. Others fail with the error of the list, which gVisor alone would not give for most. The upper half of an argument changes nothing
+run.calls-every             each call that gVisor knows, asked once: let in or refused as on the list. So `runsc` skipped no name. **Except `rseq`:** gVisor itself has it on other platforms only
+run.tools                   each tool of the design prints exactly its normal output, in tools-expected.txt
 
 # What a task gets of the user's folder, and what is refused (SEC-PLAT-004,
 # SEC-FS-001). The user's files are the same after each launch. Where the launcher
@@ -54,7 +61,7 @@ host.copies-bounded         the most links with the longest targets fit the moun
 host.streams-apart          no message of runsc is in the workload's output
 host.writer-limits          the writer is in its control group with its limits before it gets input
 host.identities             each process has the user and rights that were planned
-host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace and call filter
+host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace, call filter and a network with loopback only
 host.groups-empty           no process of the launch has a supplementary group
 host.records-valid          the audit check accepts every record, in order, for each ending
 
@@ -72,6 +79,7 @@ deny.runsc-missing          release_missing
 deny.noswap                 noswap, where the kernel refuses that option
 deny.stream-parent-name     input_refused, for a name `..`
 deny.stream-absolute-name   input_refused, for a name that starts with `/`
+deny.stream-other-input     input_refused, for a folder that is not the input the helper named
 deny.stream-through-link    input_refused, for a file sent through a link, and nothing is written behind the link
 deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
@@ -82,13 +90,29 @@ deny.no-greeting            half a greeting: the helper ends by itself, although
 fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
 
+# More than one input, asked for from the owner's four files in a made-up home
+# (SEC-CFG-001, SEC-AUTH-005, SEC-AUD-002)
+several.all-arrive          three inputs are in /in under their names, and nothing else is
+several.read-only           no copy of any of them can be changed, and nothing can be made in them
+several.recorded            one intent names the three decisions, their rules and no parent, because each has its own
+several.optional-denied     an optional input that the policy denies is not in /in, and the task runs with the others
+several.required-denied     no order, if the policy denies a required one of them
+several.one-unreadable      an optional input with a file that the caller cannot read: nothing starts, and it is named
+several.limit-together      the entries of three inputs count together: all go in, and with room for one less nothing starts
+
 # Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.
 # A lost event, a cut-off name or a tracer that ended early fails the case.
 trace.control               an open by root on purpose is seen, in every trace
 trace.incomplete-fails      a trace that was cut short is not accepted
-trace.success               no open by root or with group 0, by name or by device and inode
+trace.success               no open by root or with group 0, by name or by device and inode. The input has a subfolder, a link and a file with two names
 trace.refused               the same, for a refused launch
 trace.fail-after-copies     the same, for a launch that failed after the copies
+trace.unreadable-file       the same, when the launcher stops at a file that only group 0 may read
+trace.folder-replaced       the same, when another folder takes the granted one's place. Both folders count
+trace.launcher-gone         the same, when the launcher goes away before the start
+trace.time-limit            the same, when the time limit ends the task
+trace.several-inputs        the same, for three inputs. The files of all of them count
+trace.tool                  the same, for Python with its libraries, from the image with the tools
 
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc

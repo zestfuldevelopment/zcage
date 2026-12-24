@@ -1,0 +1,162 @@
+//! The one connection that systemd hands to the helper (SEC-AUTH-002, SEC-ISO-005).
+//!
+//! With `StandardInput=socket` it is the standard input. systemd gives it no name
+//! then, so the name is the address of the socket that it came in on.
+//!
+//! **Nothing is read here,** so whoever is refused has not been listened to.
+
+use rustix::fs::{CWD, Dir, Mode, OFlags, openat};
+use rustix::io::Errno;
+use rustix::net::{AddressFamily, SocketType, sockopt};
+use std::ffi::OsString;
+use std::io;
+use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+
+/// Where launchers connect. The unit files use it too.
+pub const SOCKET: &str = "/run/zcage/helper.sock";
+
+/// systemd sets these when it passes handles in another way than the standard input.
+const PASSED: [&str; 4] = [
+    "LISTEN_FDS",
+    "LISTEN_FDNAMES",
+    "LISTEN_PID",
+    "LISTEN_PIDFDID",
+];
+
+/// Why the helper has no connection that it may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unusable {
+    /// The environment speaks of more handles.
+    PassedHandles,
+    /// Something else than the standard three is open.
+    OtherHandles,
+    NotASocket,
+    /// Not a Unix stream.
+    OtherKind,
+    /// It takes connections and is none itself.
+    Listening,
+    NotConnected,
+    /// It came in on another socket than ours.
+    OtherSocket,
+    /// The system did not say.
+    Failed,
+}
+
+impl Unusable {
+    pub fn name(self) -> &'static str {
+        match self {
+            Unusable::PassedHandles => "passed_handles",
+            Unusable::OtherHandles => "other_handles",
+            Unusable::NotASocket => "not_a_socket",
+            Unusable::OtherKind => "other_kind_of_socket",
+            Unusable::Listening => "listening_socket",
+            Unusable::NotConnected => "not_connected",
+            Unusable::OtherSocket => "other_socket",
+            Unusable::Failed => "not_readable",
+        }
+    }
+}
+
+/// The connection in `input`, if it came in on [`SOCKET`] and is the only thing that
+/// this process was given. `open` are the handles that it has open.
+pub fn take(
+    input: BorrowedFd,
+    variable: impl Fn(&str) -> Option<OsString>,
+    open: &[RawFd],
+) -> Result<UnixStream, Unusable> {
+    check(input, Path::new(SOCKET), variable, open)
+}
+
+/// The same with another socket, which only a test may name.
+#[cfg(feature = "test-only")]
+pub fn take_from(
+    input: BorrowedFd,
+    socket: &Path,
+    variable: impl Fn(&str) -> Option<OsString>,
+    open: &[RawFd],
+) -> Result<UnixStream, Unusable> {
+    check(input, socket, variable, open)
+}
+
+fn check(
+    input: BorrowedFd,
+    socket: &Path,
+    variable: impl Fn(&str) -> Option<OsString>,
+    open: &[RawFd],
+) -> Result<UnixStream, Unusable> {
+    if PASSED.iter().any(|name| variable(name).is_some()) {
+        return Err(Unusable::PassedHandles);
+    }
+    if open != [0, 1, 2] {
+        return Err(Unusable::OtherHandles);
+    }
+    let failed = |e| match e {
+        Errno::NOTSOCK => Unusable::NotASocket,
+        _ => Unusable::Failed,
+    };
+    let family = sockopt::socket_domain(input).map_err(failed)?;
+    let kind = sockopt::socket_type(input).map_err(failed)?;
+    if (family, kind) != (AddressFamily::UNIX, SocketType::STREAM) {
+        return Err(Unusable::OtherKind);
+    }
+    if sockopt::socket_acceptconn(input).map_err(failed)? {
+        return Err(Unusable::Listening);
+    }
+    // The copy is closed in every program that this one starts.
+    let copy = input.try_clone_to_owned().map_err(|_| Unusable::Failed)?;
+    let stream = UnixStream::from(copy);
+    match stream.peer_addr() {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotConnected => return Err(Unusable::NotConnected),
+        Err(_) => return Err(Unusable::Failed),
+    }
+    let address = stream.local_addr().map_err(|_| Unusable::Failed)?;
+    if address.as_pathname() != Some(socket) {
+        return Err(Unusable::OtherSocket);
+    }
+    Ok(stream)
+}
+
+/// The numbers of all handles that this process has open, in order.
+pub fn open_handles() -> io::Result<Vec<RawFd>> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let list = openat(CWD, "/proc/self/fd", flags, Mode::empty())?;
+    let own = list.as_raw_fd();
+    let mut found = Vec::new();
+    for entry in Dir::new(list)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy();
+        if name == "." || name == ".." {
+            continue;
+        }
+        let number = name.parse().map_err(io::Error::other)?;
+        if number != own {
+            found.push(number);
+        }
+    }
+    found.sort_unstable();
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn a_connection_on_any_other_path_is_refused() {
+        assert_eq!(SOCKET, "/run/zcage/helper.sock");
+        let path = std::env::temp_dir().join(format!("zcage-other-{}", std::process::id()));
+        let listener = UnixListener::bind(&path).unwrap();
+        let _launcher = UnixStream::connect(&path).unwrap();
+        let accepted = listener.accept().unwrap().0;
+        std::fs::remove_file(&path).unwrap();
+        // What the environment says about a path changes nothing.
+        let variable = |name: &str| (!PASSED.contains(&name)).then(|| path.clone().into());
+        let refused = take(accepted.as_fd(), variable, &[0, 1, 2]).unwrap_err();
+        assert_eq!(refused, Unusable::OtherSocket);
+    }
+}

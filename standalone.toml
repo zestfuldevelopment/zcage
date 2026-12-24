@@ -21,8 +21,9 @@ manifests = [
   "schemas/audit/check/Cargo.toml",              # the audit record checker
 ]
 
-# Build and tests only. There is no program to install or run yet. The proof
-# needs Verus and is not run here, so a pass says nothing about it.
+# Build and tests only. There is no program to install. The unfinished `zcage`
+# can only show which settings would apply. The proof needs Verus and is not run
+# here, so a pass says nothing about it.
 build = [
   ["cargo", "build", "--workspace", "--locked"],
   ["cargo", "test", "--workspace", "--locked"],

@@ -1,0 +1,37 @@
+# first control: 1
+TRY at=238235187462 tid=5765 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10036 comm=cat name=control-fails-late-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=238235199670 tid=5765 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 13
+TRY at=238747049280 tid=5119 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10034 comm=zcage-sandbox-t name=fails-late|
+RET at=238747060111 tid=5119 ret=0|
+TRY at=238747119972 tid=5119 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10034 comm=zcage-sandbox-t name=fails-late|
+RET at=238747125100 tid=5119 ret=0|
+TRY at=238896512075 tid=5768 uid=924099 gid=924099 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=238896529922 tid=5768 ret=0|
+TRY at=238896535994 tid=5768 uid=924099 gid=924099 group0=0 caps=0 userns=4026531837 dev=0:51 ino=1 comm=zcage-copy-writ name=/|
+RET at=238896536802 tid=5768 ret=0|
+TRY at=238896637812 tid=5119 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10034 comm=zcage-sandbox-t name=fails-late|
+RET at=238896648524 tid=5119 ret=0|
+TRY at=238896669778 tid=5119 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10034 comm=zcage-sandbox-t name=fails-late|
+RET at=238896676194 tid=5119 ret=0|
+TRY at=238896710408 tid=5119 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10035 comm=zcage-sandbox-t name=only-fails-late.txt|
+RET at=238896715520 tid=5119 ret=0|
+TRY at=238896720864 tid=5119 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:29 ino=10035 comm=zcage-sandbox-t name=only-fails-late.txt|
+RET at=238896721800 tid=5119 ret=0|
+TRY at=238896772773 tid=5768 uid=924099 gid=924099 group0=0 caps=0 userns=4026531837 dev=0:51 ino=2 comm=zcage-copy-writ name=source|
+RET at=238896781836 tid=5768 ret=0|
+TRY at=238896791892 tid=5768 uid=924099 gid=924099 group0=0 caps=0 userns=4026531837 dev=0:51 ino=3 comm=zcage-copy-writ name=only-fails-late.txt|
+RET at=238896792900 tid=5768 ret=0|
+TRY at=238911823611 tid=5776 uid=924100 gid=924100 group0=0 caps=1ffffffffff userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=238911833347 tid=5776 ret=0|
+TRY at=238928210127 tid=5776 uid=924100 gid=924100 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=238928218902 tid=5776 ret=0|
+TRY at=238928889681 tid=5799 uid=924100 gid=924100 group0=0 caps=4001f userns=4026532263 dev=0:51 ino=1 comm=exe name=/|
+RET at=238928904848 tid=5799 ret=0|
+# last control: 1
+TRY at=238988560417 tid=5818 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:29 ino=10037 comm=cat name=control-fails-late-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=238988579104 tid=5818 ret=0|
+# other opens, left out: 84
+# lines printed late: 0, within one thread: 0
+# opens after the last control without a result: 0

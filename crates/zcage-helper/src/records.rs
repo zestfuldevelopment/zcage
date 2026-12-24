@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::fs::File;
 use std::io::{self, Write};
 use std::time::Duration;
-use zcage_protocol::message::{Holder, Label, Launch, Rights};
+use zcage_protocol::message::{Granted, Holder, Label, Launch, Rights};
 
 /// The largest number that the audit format takes.
 const MAX_COUNT: u64 = (1 << 53) - 1;
@@ -103,9 +103,9 @@ impl<'a> Records<'a> {
         self.envelope(stamp, "producer.epoch_closed", "standalone", body)
     }
 
-    /// The decision that covers the input. Its event ID is the launcher's.
-    pub fn decision(&mut self, at: Duration) -> Value {
-        let g = &self.order.granted;
+    /// The decision `g` of the order, which covers one input. Its event ID is the
+    /// launcher's.
+    pub fn decision(&mut self, g: &Granted, at: Duration) -> Value {
         let stamp = Stamp {
             event_id: g.event_id,
             at,
@@ -129,8 +129,8 @@ impl<'a> Records<'a> {
             "decision": seen("granted"),
             "reason": absent("not_applicable"),
             "grant_id": seen(id(g.grant_id)),
-            "requester": holder(g.requester),
-            "recipient": holder(g.recipient),
+            "requester": holder(self.order.requester),
+            "recipient": holder(self.order.recipient),
             "resource": seen(json!({ "kind": "file_tree", "key": id(g.resource) })),
             "rights_vocabulary": seen(1),
             "requested": seen(names(g.requested)),
@@ -144,7 +144,7 @@ impl<'a> Records<'a> {
             "expires_at_unix_ms": seen(g.expires_at_ms.to_string()),
         });
         let mut record = self.envelope(stamp, "authorization.decision", "standalone", body);
-        self.about_the_launch(&mut record, None);
+        self.about(&mut record, None, std::slice::from_ref(g));
         record["where"]["backend"] = absent("not_yet_known");
         record["where"]["snapshot"] = absent("not_yet_known");
         // The order has no place for them.
@@ -159,12 +159,12 @@ impl<'a> Records<'a> {
 
     /// Must be on disk before the sandbox is made.
     pub fn intent(&mut self, stamp: Stamp) -> Value {
-        let decision = self.order.granted.event_id;
+        let decisions: Vec<u128> = self.order.granted.iter().map(|g| g.event_id).collect();
         let arguments = self.order.command.arguments();
         let vector: Vec<Value> = arguments.iter().map(|a| utf8(a)).collect();
         let native = |text| seen(json!({ "convention": "posix", "string": utf8(text) }));
         let body = json!({
-            "authorization_event_ids": seen(json!([uuid(decision)])),
+            "authorization_event_ids": seen(decisions.iter().map(|&d| uuid(d)).collect::<Vec<_>>()),
             "profile": seen(self.order.profile.as_str()),
             "executable": native(&arguments[0]),
             "arguments": seen(json!({ "convention": "posix", "vector": vector })),
@@ -172,7 +172,8 @@ impl<'a> Records<'a> {
             "guest_visibility": seen("entry_command_only"),
         });
         let mut record = self.envelope(stamp, "launch.intent", "intent", body);
-        self.about_the_launch(&mut record, Some(decision));
+        // The others are in the list.
+        self.about_the_launch(&mut record, decisions.first().copied());
         record
     }
 
@@ -300,15 +301,24 @@ impl<'a> Records<'a> {
 
     /// Who, where and why, as far as the helper knows.
     fn about_the_launch(&self, record: &mut Value, caused_by: Option<u128>) {
-        let g = &self.order.granted;
-        let rules: Vec<&str> = g.rules.iter().map(Label::as_str).collect();
+        self.about(record, caused_by, &self.order.granted);
+    }
+
+    /// The same for a record that only `grants` of the order are behind.
+    fn about(&self, record: &mut Value, caused_by: Option<u128>, grants: &[Granted]) {
+        let rules = grants.iter().flat_map(|g| &g.rules).map(Label::as_str);
+        let rules: Vec<&str> = rules.collect();
+        // An authority is named only if it is behind all of them.
+        let parent = grants.first().map(|g| g.parent);
+        let parent = parent.filter(|&one| grants.iter().all(|g| g.parent == one));
+        let none = || absent("not_applicable");
         record["request_id"] = uuid(self.order.request_id).into();
         record["caused_by"] = caused_by.map_or_else(|| absent("not_applicable"), |c| seen(uuid(c)));
         record["who"] = json!({
             "caller": seen(json!({ "kind": "service", "id": format!("uid-{}", self.producer.caller) })),
             "agent": absent("not_applicable"),
-            "parent": seen(id(g.parent)),
-            "workload": seen(id(g.recipient.subject)),
+            "parent": parent.map_or_else(none, |one| seen(id(one))),
+            "workload": seen(id(self.order.recipient.subject)),
             "model": absent("not_applicable"),
             "provider": absent("not_applicable"),
         });
@@ -320,7 +330,7 @@ impl<'a> Records<'a> {
                 "guest_os": "linux",
                 "guest_arch": std::env::consts::ARCH,
             })),
-            "sandbox": seen(id(g.recipient.sandbox)),
+            "sandbox": seen(id(self.order.recipient.sandbox)),
             // Nobody computes a digest of the copies yet.
             "snapshot": absent("not_observed"),
             "destination": absent("not_applicable"),
@@ -329,7 +339,7 @@ impl<'a> Records<'a> {
             // One request is one task for now.
             "task": seen(id(self.order.request_id)),
             // The launcher asks with a root authority, so the chain has one part.
-            "delegation_chain": seen(json!([id(g.parent)])),
+            "delegation_chain": parent.map_or_else(none, |one| seen(json!([id(one)]))),
             "policy_revision": seen(digest(&self.order.policy_revision)),
             "policy_rules": seen(rules),
             "approval": absent("not_applicable"),
