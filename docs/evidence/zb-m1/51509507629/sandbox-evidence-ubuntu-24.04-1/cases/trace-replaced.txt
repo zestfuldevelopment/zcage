@@ -1,0 +1,61 @@
+# first control: 1
+TRY at=627682261595 tid=10951 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:30 ino=10082 comm=cat name=control-replaced-before-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=627682265156 tid=10951 ret=0|
+# of the task, with root's authority: 0
+# of the task, by others: 25
+TRY at=628183247154 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10080 comm=zcage-sandbox-t name=replaced|
+RET at=628183253740 tid=6969 ret=0|
+TRY at=628183382437 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10085 comm=zcage-sandbox-t name=only-planted.txt|
+RET at=628183383017 tid=6969 ret=0|
+TRY at=628334126985 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10080 comm=zcage-sandbox-t name=replaced-away|
+RET at=628334128518 tid=6969 ret=0|
+TRY at=628334149267 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10080 comm=zcage-sandbox-t name=replaced-away|
+RET at=628334149768 tid=6969 ret=0|
+TRY at=628334184705 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10081 comm=zcage-sandbox-t name=only-replaced.txt|
+RET at=628334185489 tid=6969 ret=0|
+TRY at=628334190559 tid=6969 uid=1001 gid=1001 group0=0 caps=0 userns=4026531837 dev=0:30 ino=10081 comm=zcage-sandbox-t name=only-replaced.txt|
+RET at=628334191126 tid=6969 ret=0|
+TRY at=628334402306 tid=10954 uid=919620 gid=919620 group0=0 caps=0 userns=4026531837 dev=0:46 ino=1 comm=zcage-copy-writ name=/|
+RET at=628334403286 tid=10954 ret=0|
+TRY at=628334408205 tid=10954 uid=919620 gid=919620 group0=0 caps=0 userns=4026531837 dev=0:46 ino=1 comm=zcage-copy-writ name=/|
+RET at=628334408567 tid=10954 ret=0|
+TRY at=628334439575 tid=10954 uid=919620 gid=919620 group0=0 caps=0 userns=4026531837 dev=0:46 ino=2 comm=zcage-copy-writ name=source|
+RET at=628334439917 tid=10954 ret=0|
+TRY at=628334443899 tid=10954 uid=919620 gid=919620 group0=0 caps=0 userns=4026531837 dev=0:46 ino=3 comm=zcage-copy-writ name=only-replaced.txt|
+RET at=628334444308 tid=10954 ret=0|
+TRY at=628348128932 tid=10962 uid=919621 gid=919621 group0=0 caps=1ffffffffff userns=4026532751 dev=0:46 ino=1 comm=exe name=/|
+RET at=628348129716 tid=10962 ret=0|
+TRY at=628366364463 tid=10962 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=1 comm=exe name=/|
+RET at=628366372283 tid=10962 ret=0|
+TRY at=628366652265 tid=10991 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=1 comm=exe name=/|
+RET at=628366658355 tid=10991 ret=0|
+TRY at=638378906619 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=1 comm=exe name=/|
+RET at=638378916841 tid=10993 ret=0|
+TRY at=638379370638 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=2 comm=exe name=source|
+RET at=638379374245 tid=10993 ret=0|
+TRY at=638379457378 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=2 comm=exe name=source|
+RET at=638379459866 tid=10993 ret=0|
+TRY at=638379498967 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=2 comm=exe name=source|
+RET at=638379500377 tid=10993 ret=0|
+TRY at=638379750908 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=2 comm=exe name=source|
+RET at=638379752540 tid=10993 ret=0|
+TRY at=638379790419 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=3 comm=exe name=only-replaced.txt|
+RET at=638379792651 tid=10993 ret=0|
+TRY at=638379921661 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=2 comm=exe name=source|
+RET at=638379924230 tid=10993 ret=0|
+TRY at=638380021185 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=2 comm=exe name=source|
+RET at=638380027272 tid=10993 ret=0|
+TRY at=638380030785 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=3 comm=exe name=only-replaced.txt|
+RET at=638380031453 tid=10993 ret=0|
+TRY at=638380068559 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=2 comm=exe name=source|
+RET at=638380071156 tid=10993 ret=0|
+TRY at=638380079785 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=3 comm=exe name=only-replaced.txt|
+RET at=638380080272 tid=10993 ret=0|
+TRY at=638380098586 tid=10993 uid=919621 gid=919621 group0=0 caps=4001f userns=4026532751 dev=0:46 ino=3 comm=exe name=only-replaced.txt|
+RET at=638380101608 tid=10993 ret=0|
+# last control: 1
+TRY at=638432359271 tid=11007 uid=0 gid=0 group0=1 caps=1ffffffffff userns=4026531837 dev=0:30 ino=10083 comm=cat name=control-replaced-after-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|
+RET at=638432363086 tid=11007 ret=0|
+# other opens, left out: 113
+# lines printed late: 3, within one thread: 0
+# opens after the last control without a result: 0

@@ -1,0 +1,235 @@
+pass status.old-way-loses-it
+  expected: `unknown`, 5 times of 5: `runsc wait` 1 second after the start
+  observed: Ended(Unknown) (Unknown(\"runsc wait failed\") after 1.027469713s) , Ended(Unknown) (Unknown(\"runsc wait failed\") after 1.021080971s) , Ended(Unknown) (Unknown(\"runsc wait failed\") after 1.027137099s) , Ended(Unknown) (Unknown(\"runsc wait failed\") after 1.021263432s) , Ended(Unknown) (Unknown(\"runsc wait failed\") after 1.026186244s) 
+pass status.kept-at-once
+  expected: 7, 5 times of 5: asked on the open connection right after the start
+  observed: Ended(Exited(7)) (Status(Exited(7)) after 15.586008ms) , Ended(Exited(7)) (Status(Exited(7)) after 15.655435ms) , Ended(Exited(7)) (Status(Exited(7)) after 15.547294ms) , Ended(Exited(7)) (Status(Exited(7)) after 15.528655ms) , Ended(Exited(7)) (Status(Exited(7)) after 15.573006ms) 
+pass status.kept-after-1s
+  expected: 7, 5 times of 5: the same, 1 second later
+  observed: Ended(Exited(7)) (Status(Exited(7)) after 1.015928078s) , Ended(Exited(7)) (Status(Exited(7)) after 1.015914173s) , Ended(Exited(7)) (Status(Exited(7)) after 1.015934605s) , Ended(Exited(7)) (Status(Exited(7)) after 1.015832776s) , Ended(Exited(7)) (Status(Exited(7)) after 1.015865888s) 
+pass status.kept-after-10s
+  expected: 7: the same, 10 seconds later
+  observed: Ended(Exited(7)) (Status(Exited(7)) after 10.015839212s) 
+pass status.too-late-is-unknown
+  expected: `unknown`: the same, 20 seconds later
+  observed: Ended(Unknown) (Unknown(\"the Sentry is gone\") after 20.015510484s) 
+pass status.exact
+  expected: 0, 1, 2, 7, 128, 137, 139 and 255 of tasks that end at once
+  observed: [0, 1, 2, 7, 128, 137, 139, 255]
+pass status.signal
+  expected: Signal 6 of a task that calls `abort`, and no exit code
+  observed: signal 6
+pass status.start-fails
+  expected: 7. **Simulated:** `runsc start` really worked, and the helper then takes it as failed
+  observed: 7
+pass status.connection-left-open
+  expected: 7, and the sandbox is ended although the connection is never closed
+  observed: 7, and the sandbox was ended after 5.255616364s
+pass status.others-still-run
+  expected: 7, although a process that the task started still runs. The sandbox ends by itself
+  observed: 7, and the sandbox was gone after 5.121527ms
+pass status.after-the-limit
+  expected: Time limit: the task ended with 0 in time, and was asked after its limit
+  observed: time limit
+pass status.sentry-killed-before
+  expected: `unknown`: the task ended with 0, and the Sentry is killed before the question
+  observed: unknown (Unknown(\"the Sentry is gone\") after 6.015577053s)
+pass status.sentry-killed-while-asked
+  expected: `unknown`: the Sentry is killed while it is asked
+  observed: unknown (Unknown(\"unexpected end of file\") after 2.021261767s)
+pass status.many
+  expected: 20 of 20 tasks that end at once with different statuses, half with all processors busy
+  observed: 20 launches in 7.0s: half within 323.85ms, 95% within 482.81ms, the longest 482.81ms
+pass run.reads-copies
+  expected: every input file arrives with its content, and nothing else is in /in
+  observed: list /in ok, /in/source folder 755, /in/source/link link to sub/tool, /in/source/only-work.txt file 444 4 work, /in/source/sub folder 755, /in/source/sub/tool file 555 7 #!tool\\n
+pass run.copy-write-refused
+  expected: no copy can be changed, opened up, renamed or removed, and none added
+  observed: open /in/source/only-work.txt refused: Permission denied (os error 13), mode /in/source/only-work.txt refused: Operation not permitted (os error 1), rename /in/source/only-work.txt refused: Read-only file system (os error 30), remove /in/source/only-work.txt refused: Permission denied (os error 13), open /in/source/sub/tool refused: Permission denied (os error 13), mode /in/source/sub/tool refused: Operation not permitted (os error 1), rename /in/source/sub/tool refused: Read-only file system (os error 30), remove /in/source/sub/tool refused: Permission denied (os error 13)
+pass run.root-write-refused
+  expected: nothing can be made in /
+  observed: file in / refused: Permission denied (os error 13), folder in / refused: Read-only file system (os error 30)
+pass run.no-network
+  expected: loopback is the only interface. **The call filter** refuses TCP and UDP before the network is asked, with EAFNOSUPPORT. Not enough for SEC-NET-001
+  observed: tcp refused: Address family not supported by protocol (os error 97), udp refused: Address family not supported by protocol (os error 97)
+pass run.fork-limit
+  expected: processes are refused at the limit
+  observed: 31 started, refused: Resource temporarily unavailable (os error 11)
+pass run.environment-exact
+  expected: PATH and HOME are the whole environment, and the arguments are the order's
+  observed: PATH and HOME, and the order\'s arguments
+pass run.tmp-size
+  expected: all of /tmp can be written but for part of a page, and nothing past its size
+  observed: /tmp 1048576 bytes refused: No space left on device (os error 28)
+pass run.system-call-refused
+  expected: a named pipe in /tmp is refused, so the call filter is in force
+  observed: /tmp refused: Operation not permitted (os error 1)
+pass run.exit-status
+  expected: the probe's own status is reported
+  observed: exited with 7
+pass run.original-unchanged
+  expected: the user's folder is as before: names, content, modes and times
+  observed: 5 entries unchanged
+pass host.streams-apart
+  expected: no message of runsc is in the workload's output
+  observed: every line of the output is the probe\'s, and its error stream is empty
+pass run.calls-settings
+  expected: the first process and its child: user 1000, no group, no right in any set, no way to gain one, and a filter
+  observed: the first process and its child: Uid 1000 1000 1000 1000, Gid 1000 1000 1000 1000, Groups none, CapInh 0000000000000000, CapPrm 0000000000000000, CapEff 0000000000000000, CapBnd 0000000000000000, CapAmb 0000000000000000, NoNewPrivs 1, Seccomp 2
+pass run.calls-named
+  expected: the same two: calls on the list work. Others fail with the error of the list, which gVisor alone would not give for most. The upper half of an argument changes nothing
+  observed: the first process and its child: 8 worked, 23 were refused
+pass run.calls-every
+  expected: each call that gVisor knows, asked once: let in or refused as on the list. So `runsc` skipped no name. **Except `rseq`:** gVisor itself has it on other platforms only
+  observed: 165 calls were let in, 163 were refused as listed
+pass run.tools
+  expected: each tool of the design prints exactly its normal output, in tools-expected.txt
+  observed: 15 groups of commands gave their normal results
+pass input.link-outside
+  expected: two links to a file that nobody granted arrive as links and lead nowhere. One to a granted file works
+  observed: /in/source/near ok links, /in/source/absolute refused: No such file or directory (os error 2), /in/source/relative refused: No such file or directory (os error 2)
+pass input.hard-links-inside
+  expected: a file with two names in the folder arrives twice
+  observed: list /in ok, /in/source folder 755, /in/source/only-names.txt file 444 5 names, /in/source/second file 444 5 names
+pass input.hard-link-outside
+  expected: refused: the file also has a name outside the folder
+  observed: NamedOutside: alias
+pass input.folder-replaced
+  expected: the files of the folder that was checked, although another one has its place before the copy
+  observed: list /in ok, /in/source folder 755, /in/source/only-granted.txt file 444 7 granted
+pass input.socket
+  expected: refused
+  observed: Special: s
+pass input.pipe
+  expected: refused, and nobody waits for it
+  observed: Special: p
+pass input.one-entry-too-many
+  expected: five entries go in with room for five, and are refused with room for four
+  observed: five of five go in. With room for four, TooManyEntries: only-over.txt
+pass input.sealed-only-when-closed
+  expected: `copies_not_sealed` while a file is open for writing, and sealed once it is closed. **By itself:** a test program does this with the helper's code
+  observed: open for writing: copies_not_sealed, and still rw. closed: sealed, and ro. afterwards: no write and no new file, both with error 30
+pass host.limits-read-back
+  expected: CPU, memory, swap and process limits are in force before the start
+  observed: {\"cpu.max\": \"100000 100000\", \"memory.max\": \"268435456\", \"memory.swap.max\": \"0\", \"pids.max\": \"1024\"}
+pass host.identities
+  expected: each process has the user and rights that were planned
+  observed: exe uid 921358 921358 921358 921358 rights 000000000004001f, exe uid 65534 65534 65534 65534 rights 0000000000000000, 4 uid 65534 65534 65534 65534 rights 00000000002c0100, exe uid 65534 65534 65534 65534 rights 0000000000000000
+pass host.groups-empty
+  expected: no process of the launch has a supplementary group
+  observed: 4 processes without a group
+pass host.while-running
+  expected: while the task runs, only planned processes are there, each with its user, rights, user namespace, call filter and a network with loopback only
+  observed: 1 file server, 1 Sentry, 3 stubs
+pass host.copies-bounded
+  expected: the most links with the longest targets fit the mount, and the writer keeps its memory cap
+  observed: 10000 entries, tmpfs tmpfs ro,size=41024k,nr_inodes=10001,mode=755,uid=907779,gid=907779,inode64,noswap
+pass host.writer-limits
+  expected: the writer is in its control group with its limits before it gets input
+  observed: {\"cpu.max\": \"100000 100000\", \"memory.max\": \"35426304\", \"memory.swap.max\": \"0\", \"pids.max\": \"1\"}, uid 925524 925524 925524 925524
+pass deny.policy
+  expected: a policy without the right gives no order
+  observed: no order: Denied(\"source\")
+pass deny.expired-order
+  expected: expired
+  observed: expired
+pass deny.over-cap
+  expected: over_cap
+  observed: over_cap
+pass deny.outlasts-grant
+  expected: outlasts_grant, when the time limit would end after the grant does
+  observed: outlasts_grant
+pass deny.group0-file
+  expected: the launcher cannot read a file that only group 0 may read
+  observed: Unreadable: root-group.txt
+pass deny.noswap
+  expected: noswap, where the kernel refuses that option
+  observed: noswap
+pass deny.writer-group0
+  expected: the copy writer refuses root's group, as its own and as an extra one
+  observed: its own group: 2, an extra group: 2, no group 0: 1
+pass deny.runsc-changed
+  expected: release_changed, for one byte of runsc
+  observed: release_changed: /opt/zcage/gvisor/runsc
+pass deny.companion-changed
+  expected: release_changed, for one byte of a program that runsc runs
+  observed: release_changed: /opt/zcage/gvisor/gvisor-bin/gvisor_sentry
+pass deny.image-changed
+  expected: release_changed, for one byte of the root image
+  observed: release_changed: /opt/zcage/own/image/probe
+pass deny.runsc-missing
+  expected: release_missing
+  observed: release_missing: /opt/zcage/gvisor/runsc
+pass deny.stream-parent-name
+  expected: input_refused, for a name `..`
+  observed: input_refused
+pass deny.stream-absolute-name
+  expected: input_refused, for a name that starts with `/`
+  observed: input_refused
+pass deny.stream-through-link
+  expected: input_refused, for a file sent through a link, and nothing is written behind the link
+  observed: input_refused, and nothing behind the link
+pass deny.stream-cut-short
+  expected: input_refused
+  observed: input_refused
+pass deny.launcher-gone
+  expected: launcher_gone, before the start
+  observed: launcher_gone
+pass deny.version-unknown
+  expected: the helper says its own version, reads nothing more and ends
+  observed: refused: version_unknown
+pass deny.no-greeting
+  expected: half a greeting: the helper ends by itself, although the other side stays connected
+  observed: no greeting: Broken
+pass fail.after-copies
+  expected: a program that does not exist ends as `unknown`, never as a success, and all is removed
+  observed: unknown
+pass fail.time-limit
+  expected: the workload is ended, and the record says why
+  observed: cancelled after 15409400 us
+pass trace.control
+  expected: an open by root on purpose is seen, in every trace
+  observed: both opens by root were seen in 8 of 8 traces
+pass trace.success
+  expected: no open by root or with group 0, by name or by device and inode. The input has a subfolder, a link and a file with two names
+  observed: 65 opens by the users [1001, 919530, 919531], none by root
+pass trace.refused
+  expected: the same, for a refused launch
+  observed: 5 opens by the users [1001, 908616], none by root
+pass trace.fail-after-copies
+  expected: the same, for a launch that failed after the copies
+  observed: 12 opens by the users [1001, 910431, 910432], none by root
+pass trace.unreadable-file
+  expected: the same, when the launcher stops at a file that only group 0 may read
+  observed: 7 opens by the users [1001, 917583], none by root
+pass trace.folder-replaced
+  expected: the same, when another folder takes the granted one's place. Both folders count
+  observed: 25 opens by the users [1001, 919656, 919657], none by root
+pass trace.launcher-gone
+  expected: the same, when the launcher goes away before the start
+  observed: 10 opens by the users [1001, 923820, 923821], none by root
+pass trace.time-limit
+  expected: the same, when the time limit ends the task
+  observed: 24 opens by the users [1001, 928431, 928432], none by root
+pass trace.tool
+  expected: the same, for Python with its libraries, from the image with the tools
+  observed: 15 opens by the users [1001, 905334, 905335], none by root
+pass trace.incomplete-fails
+  expected: a trace that was cut short is not accepted
+  observed: the tracer did not end by itself
+pass guard.not-github
+  expected: not_disposable
+  observed: not_disposable, status 2
+pass guard.self-hosted
+  expected: not_disposable
+  observed: not_disposable, status 2
+pass guard.no-feature
+  expected: a normal build has no such mode
+  observed: a normal build has no zcage-helper
+pass host.records-valid
+  expected: the audit check accepts every record, in order, for each ending
+  observed: 358 records accepted: not_started by setup_failed, terminated by cancelled, terminated by unknown, terminated by workload_exit
+pass teardown.nothing-left
+  expected: no mount, control group, process or file is left, of zcage or of runsc
+  observed: nothing was left after any launch
+78 listed, 78 ran, 0 faults

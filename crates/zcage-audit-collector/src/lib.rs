@@ -7,8 +7,8 @@
 #![forbid(unsafe_code)]
 
 #[cfg(unix)]
-#[cfg(unix)]
 mod answers;
+#[cfg(unix)]
 mod grants;
 pub mod records;
 #[cfg(unix)]
