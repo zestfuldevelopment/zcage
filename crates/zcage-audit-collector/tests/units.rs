@@ -43,8 +43,8 @@ fn holds(name: &str, wanted: &[(&str, &str, &str)]) {
 
 #[test]
 fn the_service_stays_down_once_it_has_ended_and_needs_both_sockets() {
-    let start =
-        format!("/opt/zcage/zcage-audit-collector /var/lib/zcage/audit {HELPER} {LAUNCHER}");
+    let folders = "/var/lib/zcage/audit /var/lib/zcage/evidence /var/lib/zcage/keys";
+    let start = format!("/opt/zcage/zcage-audit-collector {folders} {HELPER} {LAUNCHER}");
     holds(
         "zcage-audit.service",
         &[
@@ -57,13 +57,18 @@ fn the_service_stays_down_once_it_has_ended_and_needs_both_sockets() {
             ("Service", "Sockets", SOCKETS),
             ("Service", "ExecStart", &start),
             ("Service", "Restart", "no"),
+            ("Service", "LimitCORE", "0"),
             ("Service", "LimitNOFILE", "1024"),
             ("Service", "NoNewPrivileges", "yes"),
             ("Service", "CapabilityBoundingSet", ""),
             ("Service", "ProtectSystem", "strict"),
-            ("Service", "ReadWritePaths", "/var/lib/zcage/audit"),
+            (
+                "Service",
+                "ReadWritePaths",
+                "/var/lib/zcage/audit /var/lib/zcage/evidence",
+            ),
             ("Service", "ProtectHome", "yes"),
-            ("Service", "PrivateTmp", "yes"),
+            ("Service", "InaccessiblePaths", "/tmp /var/tmp"),
             ("Service", "PrivateNetwork", "yes"),
             ("Install", "WantedBy", "multi-user.target"),
         ],

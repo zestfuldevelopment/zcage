@@ -10,10 +10,10 @@ mod collector;
 use collector::{DECISION, Ground, PATIENT, REQUEST, USER, made_up, now};
 
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, connect, listen, socket};
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -23,7 +23,7 @@ use zcage_helper::delivery::{Collector, NotSaid};
 use zcage_helper::launch_file::{Disk, LaunchFile};
 use zcage_helper::launch_state::Entry;
 use zcage_protocol::message::audit::{
-    Answer, Correlation, Event, Launched, Outcome, Why, encode_answer,
+    Answer, Correlation, Event, Launched, Outcome, Redacted, Why, encode_answer,
 };
 use zcage_protocol::message::{Command, Label};
 
@@ -50,7 +50,16 @@ fn intent() -> Event {
         launch: launched(),
         profile: Label::new("explorer").unwrap(),
         decisions: vec![DECISION],
-        command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+        command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
+        limits: zcage_protocol::message::Limits {
+            cpu_thousandths: 1_000,
+            memory_bytes: 1 << 28,
+            processes: 64,
+            scratch_bytes: 1 << 26,
+            wall_ms: 60_000,
+            input_bytes: 1 << 20,
+            input_entries: 100,
+        },
     }
 }
 
@@ -208,6 +217,31 @@ fn an_intent_that_is_refused_for_good_is_dropped_and_frees_its_number() {
     assert_eq!(report.records, 4, "{report:?}");
 }
 
+/// SEC-AUD-006: no evidence, no launch.
+#[test]
+fn an_intent_refused_for_lack_of_evidence_is_dropped_too() {
+    let ground = Ground::new();
+    let asked = AtomicUsize::new(0);
+    let _messages = made_up(&ground, move |stream| {
+        let answer = match asked.fetch_add(1, Ordering::Relaxed) {
+            0 => Answer::Kept,
+            _ => Answer::Refused(Why::EvidenceUnavailable),
+        };
+        stream.write_all(&encode_answer(answer))
+    });
+    let socket = ground.helper();
+    let to = Collector {
+        socket: &socket,
+        within: PATIENT,
+    };
+    let mut file = ground.file();
+    say(&to, &mut file, 1, Event::SessionStarted).unwrap();
+    let said = say(&to, &mut file, INTENT, intent());
+    assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
+    assert_eq!(file.state().next_sequence(), 2);
+    assert_eq!(waiting(&file), 0);
+}
+
 #[test]
 fn a_message_whose_id_is_taken_arrived_and_is_disputed() {
     let ground = Ground::new();
@@ -256,7 +290,13 @@ fn a_message_goes_out_again_byte_for_byte_after_its_answer_is_lost() {
 
 #[test]
 fn no_refusal_but_of_an_intent_drops_anything() {
-    for why in [Why::NotDecided, Why::Stopping, Why::NotKept, Why::Invalid] {
+    for why in [
+        Why::NotDecided,
+        Why::EvidenceUnavailable,
+        Why::Stopping,
+        Why::NotKept,
+        Why::Invalid,
+    ] {
         let ground = Ground::new();
         let answer = encode_answer(Answer::Refused(why));
         let _messages = made_up(&ground, move |stream| stream.write_all(&answer));
@@ -439,8 +479,35 @@ fn a_decision_is_not_the_helpers_to_send() {
         sandbox: None,
         policy_revision: None,
         rules: Vec::new(),
+        detail: None,
     }));
     let said = say(&to, &mut file, 1, decision);
     assert!(matches!(said, Err(NotSaid::File(_))), "{said:?}");
     assert_eq!(waiting(&file), 0);
+}
+
+/// SEC-PLAT-002: the look before a launch, which leaves no record.
+#[test]
+fn a_look_at_the_collector_only_greets() {
+    let ground = Ground::new();
+    let helper = ground.helper();
+    let there = |within| {
+        let socket = &helper;
+        Collector { socket, within }.is_there()
+    };
+    assert!(!there(SHORT), "nobody has made the socket");
+    // The collector's own records of a start and an end, where nobody looks.
+    ground.collector().stop().unwrap();
+    let own = ground.report().records;
+    let running = ground.collector();
+    assert!(there(PATIENT) && there(PATIENT));
+    running.stop().unwrap();
+    assert_eq!(ground.report().records, 2 * own);
+
+    // Somebody listens there and never greets.
+    let _ = fs::remove_file(&helper);
+    let _silent = UnixListener::bind(&helper).unwrap();
+    let since = Instant::now();
+    assert!(!there(SHORT));
+    assert!(since.elapsed() < SHORT * 5, "{:?}", since.elapsed());
 }

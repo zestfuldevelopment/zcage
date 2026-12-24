@@ -157,7 +157,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 
 **A slot says whose it is.** A launch takes one of 1,024 slots of three IDs, for the writer, the files and the workload. A slot is one symbolic link, `/run/zcage/ids/<number>`, whose target is the launch's name. Making it is one step and fails if the slot is taken. The number goes to the launch's file before that. `settle` removes a slot only if it names its own launch. So a helper that died before it had the slot, or that found it taken, never costs another launch its IDs. Nothing follows the link. It is given back last, when the groups are confirmed empty and the files are gone.
 
-If no slot is free, the launch is refused with `no_identity`. All Sentries still share host user 65534, as the [backend decision](../decisions/0001-linux-backend.md#host-identity-of-each-process) says.
+If no slot is free, the launch is refused with `no_identity`. A user can also have [too many launches or too little memory left](zb-m1-users.md#6-places-and-memory). All Sentries still share host user 65534, as the [backend decision](../decisions/0001-linux-backend.md#host-identity-of-each-process) says.
 
 ## The launch's file
 
@@ -259,6 +259,8 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 
 ## The installer
 
+[Preflight, checked files, the root image and the installation](zb-m1-artifacts.md) is the design of P6. It has the full list of what lies where, and says where it differs from this section.
+
 A Rust program of its own, `zcage-install`, with `install`, `uninstall` and `check`. It needs no network and refuses if it is not root.
 
 **One list,** `packaging/admin-install.toml`, is compiled into it. It has every file and folder, link with its target, socket with its type and the collector's access list, download with its address and SHA-256, account, group, ID range and unit. The links that enable units are on it too. So the list and what is done cannot differ.
@@ -347,7 +349,7 @@ Any instance answers from the launch files. So this works when the program that 
 | 100,000 | 0.15 s | 0.04 s |
 | 300,000 | 0.5 s | 0.12 s |
 
-So it would take millions of them to reach the 5 seconds. The limit on how many a user can have belongs to P10.
+So it would take millions of them to reach the 5 seconds. [P10](zb-m1-users.md) limits how many a user can have: each launch needs room in the user's part of the audit store.
 
 ## Threats
 
@@ -372,7 +374,7 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | T15 | A broken-out Sentry reaches other tasks | W: user 65534, shared by all Sentries | Own namespaces and no rights. **Not fully closed** | P11 |
 | T16 | A broken-out file server | W: its reserved ID | It sees one filesystem, and only its own copies have its ID | It tries another task's process and files |
 | T17 | False records | M: decisions that never happened | What the helper says counts only from root's socket. A decision alone never shows access | P4 |
-| T18 | A full disk | M: one small file for each launch, records | **Not closed until P10 and P12.** New launches stop, and stopping a task still works | A full disk |
+| T18 | A full disk | M: one small file for each launch, records | **Not closed until [P10](zb-m1-users.md) and P12.** New launches stop, and stopping a task still works | A full disk |
 | T19 | The collector is broken into | False acknowledgements | It cannot reach root's sockets or files. It can make a launch start without a kept record. **Its integrity is assumed** | None possible |
 | T20 | `runsc` or systemd has a fault | Whatever the fault gives | Pinned release and digest, fewer rights, no network, no homes. Otherwise trusted | The list of rights |
 
@@ -380,7 +382,7 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 
 1. A fault in the helper or in `runsc` gives root on the host, less the rights that the unit takes away. `CAP_SYS_ADMIN` alone is nearly root. The shorter list makes a mistake less harmful and is no second wall.
 2. Any program of a member can ask for a sandbox without a decision. It gets nothing that it could not already read.
-3. Being in the group is the right to use zcage. A member can start 24 launches at a time and slow the machine within the limits. P10 sets limits for one member and for all together.
+3. Being in the group is the right to use zcage. A member can start 24 launches at a time and slow the machine within the limits, until [P10](zb-m1-users.md#2-the-parts) gives each an equal part and sets a limit for all together.
 4. All Sentries share a host user (T15).
 5. The collector's own integrity is assumed (T19).
 

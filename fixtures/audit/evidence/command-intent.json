@@ -1,0 +1,39 @@
+{
+  "arguments": {
+    "source": "host_observed",
+    "status": "present",
+    "value": {
+      "convention": "posix",
+      "vector": [
+        {
+          "data": "/probe",
+          "encoding": "utf8"
+        },
+        {
+          "data": "read=/in",
+          "encoding": "utf8"
+        },
+        {
+          "data": "two words",
+          "encoding": "utf8"
+        },
+        {
+          "data": "",
+          "encoding": "utf8"
+        }
+      ]
+    }
+  },
+  "executable": {
+    "source": "host_observed",
+    "status": "present",
+    "value": {
+      "convention": "posix",
+      "string": {
+        "data": "/probe",
+        "encoding": "utf8"
+      }
+    }
+  },
+  "schema_version": "zcage.audit/v1"
+}

@@ -1,6 +1,6 @@
 # System calls of the profile `explorer`
 
-**Status:** the first part of P11 (SEC-ISO-003). The list is in the unfinished helper, and the sandbox tests run with it. The requirement stays Pending until P13. The two other parts of P11 are not built: isolation between tasks, and the network checks.
+**Status:** the first part of P11 (SEC-ISO-003). The list is in the unfinished helper, and the sandbox tests run with it. The requirement stays Pending until P13. The two other parts of P11 have [a page of their own](zb-m1-peers.md): isolation between tasks, and the network checks.
 
 A task gets the calls on the list below. Every other call fails with an error that is chosen here. gVisor answers all calls itself, so this is a second line: it makes the part of gVisor smaller that a task can reach. It does not replace the [sandbox's own limits](zb-m1-plan.md#gvisor-settings).
 
@@ -27,11 +27,11 @@ Every call on our list is also on both runtimes' lists, and gVisor has it, some 
 
 ## The list
 
-There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on at least one of the two CPUs: 123 of them. Three of these, `dup`, `flock` and `setpriority`, come from the first run on ARM64 only, and not from `tools.sh`. Of the four with an argument, all were measured, but not every allowed value. The other 75 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
+There are 198 calls on x86-64 and 165 on ARM64, and four more that are limited by an argument. **Measured** means that a tool made the call on at least one of the two CPUs: 124 of them. Three of these, `dup`, `flock` and `setpriority`, come from the first run on ARM64 only, and not from `tools.sh`. Of the four with an argument, all were measured, but not every allowed value. The other 74 come from the runtimes' lists and gVisor's table, and no run has shown that a tool needs them.
 
 | Group, and why a read-only task needs it | Measured | From a source only | Only on x86-64, measured | Only on x86-64, from a source only |
 | --- | --- | --- | --- | --- |
-| **Start and end.** Run a program and wait for it | `execve`, `exit`, `exit_group`, `wait4` | `waitid`, `restart_syscall` | `arch_prctl`, `vfork` | `fork` |
+| **Start and end.** Run a program and wait for it | `execve`, `exit`, `exit_group`, `wait4`, `restart_syscall` | `waitid` | `arch_prctl`, `vfork` | `fork` |
 | **Memory.** Every program | `brk`, `mmap`, `munmap`, `mprotect`, `mremap`, `madvise` | `mincore`, `msync`, `membarrier` | – | – |
 | **Find and read files.** The task itself | `openat`, `close`, `close_range`, `read`, `pread64`, `lseek`, `fstat`, `newfstatat`, `statx`, `faccessat`, `faccessat2`, `readlinkat`, `getdents64`, `getcwd`, `chdir`, `fchdir`, `statfs`, `fstatfs`, `fadvise64`, `lgetxattr`, `fgetxattr`, `listxattr`, `fcntl`, `flock`, `dup`, `dup3`, `sendfile`, `copy_file_range` | `openat2`, `readv`, `preadv`, `preadv2`, `readahead`, `getxattr`, `llistxattr`, `flistxattr` | `access`, `readlink`, `dup2` | `open`, `stat`, `lstat`, `getdents` |
 | **Write files.** Temporary files in `/tmp` | `write`, `ftruncate`, `mkdirat`, `unlinkat`, `renameat`, `renameat2`, `linkat`, `symlinkat`, `fchmod`, `fchmodat`, `fchown`, `utimensat`, `fsync`, `umask`, `fsetxattr` | `writev`, `pwrite64`, `pwritev`, `pwritev2`, `truncate`, `fallocate`, `fchownat`, `fdatasync`, `setxattr`, `lsetxattr`, `removexattr`, `lremovexattr`, `fremovexattr` | `creat`, `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `chmod` | `symlink`, `chown`, `lchown`, `utime`, `utimes`, `futimesat` |
@@ -45,7 +45,16 @@ The files are protected by the read-only mounts, not by this list. The writing c
 
 ### The measurement on x86-64
 
-**No call was missing.** The same commands ran once with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox: [run 51500441709](https://github.com/zestfuldevelopment/zcage/actions/runs/51500441709) at `8c64cd9`, on 24 December 2026. The tools were those of the test image below. They used 121 calls. [`measured-calls.txt`](../../crates/zcage-sandbox-tests/tools/measured-calls.txt) has the count of each, for both CPUs, because GitHub keeps a run's files for 90 days only. Three of them are not on this list, and all three are left out on purpose: `clone3`, `io_uring_setup` and `io_uring_enter`.
+**No call was missing.** The same commands ran once with `strace` on GitHub's x86-64 machine, as the ordinary user and without a sandbox: [run 51500441709](https://github.com/zestfuldevelopment/zcage/actions/runs/51500441709) at `8c64cd9`, on 24 December 2026. The tools were those of the test image below. They used 121 calls. Three of them are not on this list, and all three are left out on purpose: `clone3`, `io_uring_setup` and `io_uring_enter`.
+
+**Measured again with Ubuntu's security updates, on both CPUs, and no call was missing** (ZCAG-79): [run 51538765009](https://github.com/zestfuldevelopment/zcage/actions/runs/51538765009) at `63d7021`, on 24 December 2026, with the same commands and without root. Both machines had the kernel `7.0.0-1020-azure`. The one of the first measurement had `7.0.0-1018-aws`. The tools used 123 calls on x86-64 and 113 on ARM64. Compared with the first measurement, `sched_getparam` and `sched_getscheduler` are new on x86-64, and `mremap` and `restart_syscall` on ARM64. All four were on this list already. [`measured-calls.txt`](../../crates/zcage-sandbox-tests/tools/measured-calls.txt) has the count of each, because GitHub keeps a run's files for 90 days only.
+
+**In the sandbox, the updated tools have passed on both x86-64 kernels.** All 105 cases passed on both CPUs in each of these runs of 24 December 2026:
+
+| Run | x86-64 | ARM64 |
+| --- | --- | --- |
+| [51541319572](https://github.com/zestfuldevelopment/zcage/actions/runs/51541319572), the pull request of ZCAG-79 | `7.0.0-1020-azure`, Azure | `7.0.0-1020-azure`, Azure |
+| [51544468502](https://github.com/zestfuldevelopment/zcage/actions/runs/51544468502), main at `b049732` | `7.0.0-1018-aws`, Amazon EC2 | `7.0.0-1020-azure`, Azure |
 
 The older forms that no tool used stay on the list for programs with another C library. They can do nothing that the newer forms on the list can't.
 
@@ -95,7 +104,7 @@ The filter refuses IPv4 and IPv6 before gVisor looks at them. So a refused conne
 
 The case `run.no-network` then expects `EAFNOSUPPORT` for IPv4 and IPv6, and says that the filter refuses them.
 
-**This is not enough for SEC-NET-001,** and the row stays Pending. It asks for receivers for IPv4, IPv6 and DNS on the machine that see nothing arrive. The run above tried one IPv4 address and had no receiver. The later network part of P11 (ZCAG-74) still has to run them twice:
+**This is not enough for SEC-NET-001,** and the row stays Pending. It asks for receivers for IPv4, IPv6 and DNS on the machine that see nothing arrive. The run above tried one IPv4 address and had no receiver. The [network part of P11](zb-m1-peers.md#network-sec-net-001) (ZCAG-74) runs them twice:
 
 1. With the real `explorer` sandbox.
 2. With a filter that allows IPv4 and IPv6, in the tests only. It must never be a switch in the helper. So `--network=none` and the network namespace are tested by themselves too.
@@ -149,13 +158,17 @@ The list belongs to the profile `explorer`, not to the helper as a whole. The he
 - **`trace.tool`:** a launch of Python with its libraries has a trace of opens, like the [other traces](../decisions/0001-linux-backend.md#what-is-shown-so-far) (SEC-ISO-005).
 - **`host.while-running`:** from outside, each process of the sandbox has a network with loopback only.
 
+### What a run has shown
+
+[Run 51509507629 on `main`](https://github.com/zestfuldevelopment/zcage/actions/runs/51509507629) at `182f75a` passed all 78 cases on both CPUs, those above among them. This is what the case tables of the two artifacts say. Nobody else has judged the run. Its case tables and traces are [kept in this repository](../evidence/zb-m1/README.md). The requirement stays Pending until P13.
+
 ### The image with the tools
 
-**It is for these tests only, and is not the root image of the preview (P6).** The tools come as packages from the Ubuntu snapshot of 15 December 2026. Only Node comes from nodejs.org, and only the program `node`: Ubuntu's Node needs files at a fixed path, so it can't be measured outside a sandbox. [`packages.txt`](../../crates/zcage-sandbox-tests/tools/packages.txt) names each download with its version, CPU, address, SHA-256, source and licence. No program is in the repository. `git` has no network parts, and no Perl scripts.
+**It is for these tests only, and is not the root image of the preview (P6).** The [root image](zb-m1-artifacts.md#5-the-root-image) has some of the same packages, in the same versions. The tools come as packages of Ubuntu 24.04 with its security updates, from the snapshot of 24 December 2026. Only Node comes from nodejs.org, and only the program `node`: Ubuntu's Node needs files at a fixed path, so it can't be measured outside a sandbox. [`packages.txt`](../../crates/zcage-sandbox-tests/tools/packages.txt) names each download with its version, CPU, address, SHA-256, source and licence. No program is in the repository. `git` has no network parts, and no Perl scripts.
 
 **The image has no links.** The helper checks each file of a root image by its digest and refuses a link, so `fetch.sh` puts a copy in the place of each. The root image of the preview will need an answer to that too (P6).
 
-The ordinary user downloads them, checks each digest and unpacks them, all with [`fetch.sh`](../../crates/zcage-sandbox-tests/tools/fetch.sh). If a source does not answer, the run fails, and no other source is used. No package is installed and no script of a package runs, and a wrong digest ends the run before root starts anything. Then root copies the checked files into a folder of their own, `/opt/zcage-tools`. That is the tests' folder and not part of zcage, so no uninstall removes it. It goes with GitHub's machine. The tools run only in the sandbox.
+The ordinary user downloads them, checks each digest and unpacks them, all with [`fetch.sh`](../../crates/zcage-sandbox-tests/tools/fetch.sh). A package that Ubuntu's snapshot server does not give comes from Launchpad, where Ubuntu builds it and keeps every version, under the same file name. There are these two fixed sources and no other. The digest decides, and if a file comes from neither, the run fails. No package is installed and no script of a package runs, and a wrong digest ends the run before root starts anything. Then root copies the checked files into a folder of their own, `/opt/zcage-tools`. That is the tests' folder and not part of zcage, so no uninstall removes it. It goes with GitHub's machine. The tools run only in the sandbox.
 
 ## Limits
 

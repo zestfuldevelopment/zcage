@@ -9,11 +9,13 @@
 use crate::audit::{self, Audit, LAUNCHES, fresh_id, now};
 use crate::channel::Channel;
 use crate::delivery::{Collector, NotSaid};
+use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
 use crate::launch_file::{Folder, LaunchFile};
 use crate::launch_state::{Opened, UnitGroup};
 use crate::own_view::{self, WORK};
+use crate::preflight::{Facts, judge, may_go_on};
 use crate::question::{Answer, Question, Status};
 use crate::runsc::{Runsc, Streams};
 use crate::spec::{self, Ids, Place};
@@ -30,6 +32,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
+use zcage_artifacts::list::GVISOR;
 use zcage_protocol::message::audit::Outcome;
 use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
 use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, NOTE, QUESTION, READY, RECORD};
@@ -101,6 +104,9 @@ pub struct Trial {
     pub start_fails: bool,
     /// Never closes the connection to the Sentry.
     pub keep_open: bool,
+    /// The filter for a profile, and not the helper's own.
+    #[cfg(feature = "other-calls")]
+    pub calls: Option<fn(&str) -> serde_json::Value>,
 }
 
 /// Everything that one launch made, noted before it is used.
@@ -165,8 +171,22 @@ pub fn serve(
         _ => return refuse(&channel, Reason::InvalidOrder),
     };
     let checked = now_ms().and_then(|now| order::check(&launch, now));
-    let ready = checked.and_then(|()| check_installed());
-    let mut task = match ready.and_then(|()| Task::prepare(unit)) {
+    if let Err(reason) = checked {
+        return refuse(&channel, reason);
+    }
+    // Step 3: every file that will run is the listed one, on a system that was tested.
+    let facts = Facts::of_files_and_system(Path::new(INSTALLED), launch.profile.as_str());
+    let found = judge(&facts, SYSTEMS);
+    for (condition, reason) in found.failed() {
+        note(
+            "refused",
+            format!("{}: {}", condition.name(), reason.name()),
+        );
+    }
+    if !may_go_on(found.answer()) {
+        return channel.reply(Reply::NotReady(found), &[]);
+    }
+    let mut task = match Task::prepare(unit) {
         Ok(task) => task,
         Err(reason) => return refuse(&channel, reason),
     };
@@ -190,7 +210,9 @@ pub fn serve(
         // has to be cleared right after `Settled`, as `settle` does, or it stays
         // for good.
         let mut log = Vec::new();
-        let ended = audit.end(result.unwrap_or(Outcome::NotStarted), gone, &mut log);
+        // With why, if it did not start.
+        let outcome = result.unwrap_or_else(|why| Outcome::NotStarted(Some(why)));
+        let ended = audit.end(outcome, gone, &mut log);
         for line in log {
             note("the records", line);
         }
@@ -220,7 +242,7 @@ pub fn serve(
 /// What the launcher is told about a launch that was recorded.
 fn reply_for(outcome: Outcome, left: Left) -> Reply {
     let ending = match outcome {
-        Outcome::NotStarted => return Reply::Refused(Reason::HostFailure, left),
+        Outcome::NotStarted(_) => return Reply::Refused(Reason::HostFailure, left),
         Outcome::Exited { code, .. } => Ending::Exited(code),
         Outcome::Signalled { signal, .. } => Ending::Signalled(signal),
         Outcome::TimeLimit { .. } => Ending::TimeLimit,
@@ -233,7 +255,7 @@ fn reply_for(outcome: Outcome, left: Left) -> Reply {
 /// The same launch, if its sandbox may still be there.
 fn unresolved(outcome: Outcome) -> Outcome {
     let (started, cancellation) = match outcome {
-        Outcome::NotStarted => return outcome,
+        Outcome::NotStarted(_) => return outcome,
         Outcome::Exited { started, .. }
         | Outcome::Signalled { started, .. }
         | Outcome::Unknown { started, .. } => (started, None),
@@ -251,29 +273,6 @@ fn unresolved(outcome: Outcome) -> Outcome {
         started,
         cancellation,
     }
-}
-
-/// Step 3: every file that will run is the listed one, and only root can have
-/// put it there. zcage's own files are listed beside them.
-fn check_installed() -> Result<(), Reason> {
-    let installed = Path::new(INSTALLED);
-    let list = installed.join("own.sums");
-    release::only_root_can_replace(&list)?;
-    release::check(
-        &installed.join("gvisor"),
-        0,
-        release::GVISOR_FILES.iter().copied(),
-    )?;
-    let text = fs::read_to_string(&list).map_err(|_| Reason::ReleaseMissing)?;
-    let own: Option<Vec<(&str, &str)>> = text
-        .lines()
-        .map(|line| line.split_once("  ").map(|(digest, path)| (path, digest)))
-        .collect();
-    release::check(
-        &installed.join("own"),
-        0,
-        own.ok_or(Reason::ReleaseChanged)?,
-    )
 }
 
 impl Task {
@@ -410,7 +409,7 @@ impl Task {
             socket,
             within: RECORD,
         };
-        let opened = Audit::new(collector, file, launch, caller, release::GVISOR);
+        let opened = Audit::new(collector, file, launch, caller, GVISOR);
         let audit = audit.insert(opened.map_err(host("the records"))?);
         self.copy(channel, launch, watch)?;
 
@@ -589,7 +588,7 @@ impl Task {
         if self.sandbox.exists() {
             return Err(Reason::ControlGroups);
         }
-        let config = spec::config(launch, place).to_string();
+        let config = self.specification(launch, place).to_string();
         let path = self.folder.join("config.json");
         fs::write(&path, config).map_err(host("the specification"))?;
         fs::set_permissions(&path, Permissions::from_mode(0o644))
@@ -624,6 +623,23 @@ impl Task {
         match status {
             Some(status) if status.success() => Ok(output),
             _ => Err(Reason::SandboxFailed),
+        }
+    }
+
+    #[cfg(not(feature = "other-calls"))]
+    #[expect(clippy::unused_self, reason = "the tests' own program has a choice")]
+    fn specification(&self, launch: &Launch, place: Place) -> serde_json::Value {
+        spec::config(launch, place)
+    }
+
+    #[cfg(feature = "other-calls")]
+    fn specification(&self, launch: &Launch, place: Place) -> serde_json::Value {
+        match self.trial.calls {
+            Some(filter) => {
+                note("the filter of system calls", spec::OTHER_CALLS);
+                spec::config_with(launch, place, filter(launch.profile.as_str()))
+            }
+            None => spec::config(launch, place),
         }
     }
 
@@ -1192,7 +1208,7 @@ mod tests {
         };
         assert_eq!(cancellation, Some(1));
         let refused = Reply::Refused(Reason::HostFailure, Left::NOTHING);
-        let not_started = unresolved(Outcome::NotStarted);
+        let not_started = unresolved(Outcome::NotStarted(None));
         assert_eq!(reply_for(not_started, Left::NOTHING), refused);
     }
 }

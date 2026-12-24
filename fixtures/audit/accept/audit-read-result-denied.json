@@ -1,5 +1,5 @@
 {
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "event_id": "00000000-0000-4000-8000-000000000046",
   "event_type": "audit.read",
   "phase": "standalone",
@@ -40,6 +40,10 @@
       "status": "present",
       "value": "denied",
       "source": "host_observed"
+    },
+    "content": {
+      "status": "absent",
+      "reason": "not_applicable"
     }
   }
 }

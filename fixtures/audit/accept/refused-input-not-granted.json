@@ -1,5 +1,5 @@
 {
-  "schema_version": "zcage.audit/v1alpha1",
+  "schema_version": "zcage.audit/v1",
   "event_id": "00000000-0000-4000-8000-000000000043",
   "event_type": "launch.refused",
   "phase": "standalone",
@@ -119,6 +119,10 @@
       "status": "present",
       "value": "input_not_granted",
       "source": "host_observed"
+    },
+    "detail": {
+      "status": "absent",
+      "reason": "not_applicable"
     },
     "unmet": {
       "status": "absent",

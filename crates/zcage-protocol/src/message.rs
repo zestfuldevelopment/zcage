@@ -13,18 +13,23 @@
 //! A message is its length (4), then its kind (1) and its fields. Numbers are
 //! big-endian. A list or text is its length (2) and then its content.
 
+use needs::{Answer, Found};
 use std::io::{self, Read, Write};
 
 pub mod audit;
+pub mod needs;
 pub mod own;
+mod redact;
 
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 8;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
+/// The longest reply, with its length: [`Reply::NotReady`].
+pub const REPLY_MAX: usize = 4 + 1 + needs::LENGTH;
 /// The most arguments, the program's own name included.
 pub const ARGUMENTS_MAX: usize = 64;
 /// The most rules that one record may name: for one decision, and for all inputs of a
@@ -39,6 +44,7 @@ const SEND_INPUT: u8 = 3;
 const READY: u8 = 4;
 const ENDED: u8 = 5;
 const REFUSED: u8 = 6;
+const NOT_READY: u8 = 7;
 
 /// A name that the policy format and the audit schema both accept: 1 to 128 ASCII
 /// letters, digits, `.`, `_`, `:` or `-`, starting with a letter or digit. So it
@@ -136,6 +142,21 @@ pub struct Limits {
     pub input_entries: u32,
 }
 
+impl Limits {
+    /// Each limit under the name that an audit record gives it.
+    pub fn named(&self) -> [(&'static str, u64); 7] {
+        [
+            ("cpu_thousandths", self.cpu_thousandths.into()),
+            ("memory_bytes", self.memory_bytes),
+            ("processes", self.processes.into()),
+            ("scratch_bytes", self.scratch_bytes),
+            ("wall_ms", self.wall_ms.into()),
+            ("input_bytes", self.input_bytes),
+            ("input_entries", self.input_entries.into()),
+        ]
+    }
+}
+
 /// Asks for one sandbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Launch {
@@ -173,6 +194,9 @@ pub enum Reply {
     Ended(Ending, Left),
     /// Nothing ran. Also what the clean-up left.
     Refused(Reason, Left),
+    /// The machine lacks something that a launch needs. Nothing was made. It names all
+    /// that is missing, and all that was not checked.
+    NotReady(Found),
 }
 
 /// What a launch left on the machine, as far as the helper could see.
@@ -323,6 +347,28 @@ reasons! {
     RequestIdUsed = 20 "request_id_used",
     /// The user stopped the launch before its workload was started.
     Stopped = 21 "stopped",
+    /// A file belongs to a version that was withdrawn.
+    ReleaseWithdrawn = 22 "release_withdrawn",
+    /// A file belongs to a version below the recorded minimum.
+    ReleaseTooOld = 23 "release_too_old",
+    /// A file was made for the other CPU.
+    ReleaseWrongCpu = 24 "release_wrong_cpu",
+    /// There is nothing at all where gVisor should be.
+    BackendMissing = 25 "backend_missing",
+    /// zcage was not tested on such a system.
+    NotEvaluated = 26 "not_evaluated",
+    /// There are no user or group IDs for the task.
+    NoIdentity = 27 "no_identity",
+    /// The kernel lacks a kind of namespace, or allows none of it.
+    Namespaces = 28 "namespaces",
+    /// The kernel has no filters for system calls.
+    CallFilter = 29 "call_filter",
+    /// This user has as many launches as one may have.
+    TooManyLaunches = 30 "too_many_launches",
+    /// This user's launches have all the memory that they may have.
+    NoMemoryLeft = 31 "no_memory_left",
+    /// Others are in the way. It can be tried again.
+    Busy = 32 "busy",
 }
 
 /// Why no message was read.
@@ -388,6 +434,11 @@ fn decode_reply(body: &[u8]) -> Result<Reply, Unread> {
             let reason = Reason::from_code(f.byte()?)?;
             Some(Reply::Refused(reason, Left::from_bits(f.byte()?)?))
         }
+        NOT_READY => {
+            let found = Found::from_bytes(f.array()?)?;
+            // It is a refusal, so something has to stand in the way.
+            (found.answer() != Answer::Available).then_some(Reply::NotReady(found))
+        }
         _ => None,
     })
 }
@@ -439,15 +490,7 @@ fn launch(f: &mut Fields) -> Option<Launch> {
             .list(INPUTS_MAX, Fields::granted)
             .filter(|all| !all.is_empty())?,
         command: Command::new(f.list(ARGUMENTS_MAX, Fields::text)?)?,
-        limits: Limits {
-            cpu_thousandths: f.u32()?,
-            memory_bytes: f.u64()?,
-            processes: f.u32()?,
-            scratch_bytes: f.u64()?,
-            wall_ms: f.u32()?,
-            input_bytes: f.u64()?,
-            input_entries: f.u32()?,
-        },
+        limits: f.limits()?,
     })
 }
 
@@ -455,6 +498,18 @@ fn launch(f: &mut Fields) -> Option<Launch> {
 struct Fields<'a>(&'a [u8]);
 
 impl<'a> Fields<'a> {
+    fn limits(&mut self) -> Option<Limits> {
+        Some(Limits {
+            cpu_thousandths: self.u32()?,
+            memory_bytes: self.u64()?,
+            processes: self.u32()?,
+            scratch_bytes: self.u64()?,
+            wall_ms: self.u32()?,
+            input_bytes: self.u64()?,
+            input_entries: self.u32()?,
+        })
+    }
+
     fn granted(&mut self) -> Option<Granted> {
         Some(Granted {
             event_id: self.id()?,
@@ -559,8 +614,9 @@ pub fn encode_reply(reply: Reply) -> Vec<u8> {
             vec![ENDED, how, code, left.0]
         }
         Reply::Refused(reason, left) => vec![REFUSED, reason.code(), left.0],
+        Reply::NotReady(found) => [&[NOT_READY][..], &found.to_bytes()].concat(),
     };
-    // At most four bytes.
+    const { assert!(REPLY_MAX <= 255) };
     let mut message = vec![0, 0, 0, body.len() as u8];
     message.extend(body);
     message
@@ -600,14 +656,18 @@ impl Out {
         for argument in &l.command.0 {
             self.text(argument)?;
         }
-        self.u32(l.limits.cpu_thousandths);
-        self.u64(l.limits.memory_bytes);
-        self.u32(l.limits.processes);
-        self.u64(l.limits.scratch_bytes);
-        self.u32(l.limits.wall_ms);
-        self.u64(l.limits.input_bytes);
-        self.u32(l.limits.input_entries);
+        self.limits(&l.limits);
         Ok(())
+    }
+
+    fn limits(&mut self, limits: &Limits) {
+        self.u32(limits.cpu_thousandths);
+        self.u64(limits.memory_bytes);
+        self.u32(limits.processes);
+        self.u64(limits.scratch_bytes);
+        self.u32(limits.wall_ms);
+        self.u64(limits.input_bytes);
+        self.u32(limits.input_entries);
     }
 
     fn granted(&mut self, g: &Granted) -> io::Result<()> {

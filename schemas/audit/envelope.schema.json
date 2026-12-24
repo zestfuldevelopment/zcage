@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:zcage:schema:audit:envelope:v1alpha1",
+  "$id": "urn:zcage:schema:audit:envelope:v1",
   "title": "zcage audit envelope",
   "description": "The part of a stored audit record that a reader can check without knowing the event type. Members outside this schema are left open here. event.schema.json closes them for the event types it knows.",
   "type": "object",
   "required": ["schema_version", "event_id", "event_type", "phase", "producer", "event_time", "ingestion", "body"],
   "properties": {
-    "schema_version": { "const": "zcage.audit/v1alpha1", "x-sensitivity": "routine" },
+    "schema_version": { "const": "zcage.audit/v1", "x-sensitivity": "routine" },
     "event_id": { "$ref": "#/$defs/uuid", "x-sensitivity": "routine" },
     "event_type": {
       "type": "string",

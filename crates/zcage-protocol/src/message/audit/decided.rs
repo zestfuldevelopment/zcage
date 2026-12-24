@@ -4,7 +4,7 @@
 //! The types hold some rules of the audit schema's checker by themselves, and
 //! the `is_sound` methods refuse the rest.
 
-use super::super::{Fields, Holder, Label, Out, RULES_MAX, Rights};
+use super::super::{Fields, Holder, Label, Out, RULES_MAX, Reason, Rights};
 use std::io;
 
 /// The most items that the unmet list of a refusal holds.
@@ -182,6 +182,8 @@ pub struct Refusal {
     /// The policy that was loaded, if one was, and the rules of it that match.
     pub policy_revision: Option<[u8; 32]>,
     pub rules: Vec<Label>,
+    /// The reason that the helper gave, if it was the helper that refused.
+    pub detail: Option<Reason>,
 }
 
 /// Why a launch was refused. Each case holds only what may go with it: `after`
@@ -263,7 +265,15 @@ impl Refusal {
                 && unmet.iter().enumerate().all(once)
                 && self.profile.is_some()
         });
-        unmet && are_rules(&self.rules) && (self.policy_revision.is_some() || self.rules.is_empty())
+        // No helper was asked about these.
+        let asked = !matches!(
+            self.reason,
+            Refused::InvalidRequest | Refused::InputNotGranted { .. }
+        );
+        unmet
+            && (asked || self.detail.is_none())
+            && are_rules(&self.rules)
+            && (self.policy_revision.is_some() || self.rules.is_empty())
     }
 }
 
@@ -350,7 +360,9 @@ impl Out {
         for id in [r.parent, r.workload, r.sandbox] {
             self.maybe(id);
         }
-        self.policy(r.policy_revision, &r.rules)
+        self.policy(r.policy_revision, &r.rules)?;
+        self.reason(r.detail);
+        Ok(())
     }
 
     fn rights(&mut self, r: Rights) {
@@ -473,6 +485,7 @@ impl Fields<'_> {
         let workload = self.maybe()?;
         let sandbox = self.maybe()?;
         let (policy_revision, rules) = self.policy()?;
+        let detail = self.reason()?;
         Some(Refusal {
             request_id,
             reason,
@@ -483,6 +496,7 @@ impl Fields<'_> {
             sandbox,
             policy_revision,
             rules,
+            detail,
         })
     }
 

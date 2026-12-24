@@ -3,14 +3,17 @@
 Builds zcage's audit records from what producers say (SEC-AUD-002).
 
 **Unfinished.** There is a program and its systemd units, and nothing installs
-them. No producer sends to it yet and no command asks it anything. `read`, of
-protected evidence, is not built (the plan's P12).
+them. No producer sends to it yet and no command asks it anything. It keeps each
+command as protected evidence, but nothing reads that evidence or expires it yet
+(the plan's P12).
 
 ## The program
 
 ```text
-zcage-audit-collector <store folder> <helper's socket> <launcher's socket>
-zcage-audit-collector init <store folder>
+zcage-audit-collector <store folder> <evidence folder> <key folder>
+                      <helper's socket> <launcher's socket>
+zcage-audit-collector init <store folder> <evidence folder> <key folder>
+zcage-audit-collector new-key <key folder>
 ```
 
 It runs on Linux, as the user that owns the store, and refuses to run as root.
@@ -22,8 +25,35 @@ after the record that is being written, and it ends its session.
 A later limit on the program's system calls has to allow `pidfd_open` and
 `pidfd_getfd`. It takes its sockets with them, and does not start without.
 
-`init` makes an empty store. Only an installation does that, so a deleted store
-does not come back empty.
+`init` makes an empty store, an empty evidence folder and the first key. Only an
+installation does that, so a deleted store does not come back empty. It refuses
+if any of the three holds something, so it makes no key over a store that is
+there. `new-key` writes a new key for later evidence and keeps the old ones.
+
+## Evidence
+
+**The command of an intent is written as evidence before the record, and without
+it there is no intent** (SEC-AUD-006). The record names the file, its digest and
+its size, and holds no argument. [`evidence`](src/evidence.rs) encrypts it under
+the current key and binds it to the store, the intent and the user. The design
+of it is [zb-m1-evidence.md](../../docs/design/zb-m1-evidence.md). `new-key`
+needs no restart.
+
+An intent that cannot have its evidence written, for want of a key, the folder or
+random bytes, is answered `EvidenceUnavailable`: nothing of it is written, as
+after `NotDecided`. Every other record is taken as before, and every question
+answered.
+
+**An intent that is stored already** is compared with its evidence: the same
+command is `Kept`, and another one is a conflict, kept with evidence of its own,
+or `NotKept` if that cannot be written. It is never answered
+`EvidenceUnavailable`. **The published limit:** if the stored evidence cannot be
+opened, only what the record holds in the clear is compared.
+
+At its start the collector compares the files with the records, and writes to
+its log the ID of each that is lost or damaged, and how many files no record
+names, such as one that a crash left before its record. It changes none of
+them. A folder it cannot read does not stop the start.
 
 ## Who starts it
 
@@ -34,7 +64,7 @@ back. The units in [`packaging/units`](../../packaging/units) do that:
 
 | Unit | What matters |
 | --- | --- |
-| `zcage-audit.service` | `Restart=no`. It requires both sockets, so it does not run with one. It alone is started at boot |
+| `zcage-audit.service` | `Restart=no`. It requires both sockets, so it does not run with one. It alone is started at boot. It can write the store and the evidence, not the keys, and dumps no core |
 | `zcage-audit-helper.socket` | `/run/zcage/audit/helper.sock`, root's, mode 0600. It stops with the service |
 | `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. An access list names each member who has a socket at the helper. It stops with the service |
 
@@ -110,8 +140,10 @@ refusals recorded a second. A record of one takes about 830 bytes, so that is
 up to about 6 GB a day for each user who does it. All users together have 64
 places, and so up to about eight times that.
 **That is no limit on how much.** Anyone who may open the socket can ask for IDs
-that nobody has used without end, and a full store stops every launch. The limit
-is the plan's P10, and is not built.
+that nobody has used without end, and a full store stops every launch. Records of
+refused launches have no pause and are larger, up to 15.4 KB: about 120 GB a day
+on the disk that we measured. The limit is the plan's P10. It is
+[designed](../../docs/design/zb-m1-users.md) and not built.
 
 **What an answer does not show.** `lost` in a `check` says that the store, when
 the collector opened it, showed that something that had been in it may be gone.
@@ -193,7 +225,9 @@ Not done here:
   Only root may be able to change the folder that holds the sockets.
 - **A test with the system's systemd.** The units were tried only as a user's
   own, without the users, groups and limits on the service that need root.
-- **A limit on how much one user writes.** That is the plan's P10.
+- **A limit on how much one user writes, and turns for the writer.** Whoever never
+  pauses can hold up the others. [P10](../../docs/design/zb-m1-users.md) is to
+  change both.
 - **The user of a peer on systems other than Linux.**
 
 ## Why the records fit the schema

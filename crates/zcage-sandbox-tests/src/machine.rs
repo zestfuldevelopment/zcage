@@ -15,9 +15,12 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_authorize::{LaunchOrder, Others, Profile, Resource, Store, authorize, authorize_as};
+use zcage_authorize::{
+    BACKEND, LaunchOrder, Others, Profile, Resource, Store, authorize, authorize_as,
+};
 use zcage_helper::own_view::WORK;
 use zcage_helper::sockets;
 use zcage_helper::unit_group::INSTANCE;
@@ -34,6 +37,8 @@ pub type Outcome<T> = Result<T, String>;
 
 pub const INSTALLED: &str = "/opt/zcage";
 const HELPER: &str = zcage_helper::units::PROGRAM;
+/// The helper with one change, in a folder of the tests' own.
+pub const FOR_TESTS: &str = "/opt/zcage-tests/zcage-helper-for-tests";
 /// Only root can change this folder. The workflow makes it, with `log` and `ended` for
 /// the units in it.
 pub const MEETING: &str = "/run/zcage-tests";
@@ -49,6 +54,7 @@ const SOCKETS: [&str; 2] = ["zcage-audit-helper.socket", "zcage-audit-launcher.s
 /// The length of a segment's header, before its first record.
 const SEGMENT_HEADER: u64 = 92;
 const PATIENCE: Duration = Duration::from_secs(90);
+static CONNECTS: Mutex<()> = Mutex::new(());
 
 pub const LIMITS: Limits = Limits {
     cpu_thousandths: 1000,
@@ -76,9 +82,11 @@ pub struct Machine {
     pub out: PathBuf,
     /// Changes in how the helper asks for the status (`task::Trial`).
     pub trial: Vec<&'static str>,
+    /// Starts the tests' own helper, and not the installed one.
+    pub instead: Option<Instead>,
     count: u32,
-    /// What the unit starts now.
-    starts: String,
+    /// What the unit starts now, and with which variables.
+    starts: (String, Vec<String>),
 }
 
 /// A place in the collector's store.
@@ -116,6 +124,14 @@ pub fn launchers() -> Result<Records, NotRecorded> {
     Records::new(PathBuf::from(zcage_launcher::records::SOCKET), RECORD)
 }
 
+/// See `zcage-helper-for-tests`.
+#[derive(Clone)]
+pub struct Instead {
+    pub word: &'static str,
+    /// More variables for it, as `NAME=value`.
+    pub variables: Vec<String>,
+}
+
 /// What one launch left behind.
 pub struct Ran {
     /// What the helper was asked for.
@@ -150,8 +166,9 @@ impl Machine {
             base,
             out,
             trial: Vec::new(),
+            instead: None,
             count: 0,
-            starts: HELPER.to_owned(),
+            starts: installed(),
         };
         machine.root(["install", "-d", "-m", "0755", MEETING])?;
         Ok(machine)
@@ -163,9 +180,22 @@ impl Machine {
             base: self.base.clone(),
             out: self.out.clone(),
             trial: Vec::new(),
+            instead: None,
             count: 0,
-            starts: HELPER.to_owned(),
+            starts: installed(),
         }
+    }
+
+    /// Two more for the same machine, for launches at the same time. Their files have
+    /// numbers that no other launch has. The unit is the installed one again first, because
+    /// neither of the two may change it for the other.
+    pub fn two(&mut self) -> Outcome<[Machine; 2]> {
+        self.count += 1;
+        self.start_with(HELPER, &[])?;
+        Ok([1000, 2000].map(|from| Machine {
+            count: self.count + from,
+            ..self.another()
+        }))
     }
 
     /// A command that will run as root. It is written down first.
@@ -179,10 +209,9 @@ impl Machine {
             "the log",
             OpenOptions::new().create(true).append(true).open(log),
         )?;
-        at(
-            "the log",
-            writeln!(log, "{}", line.display().to_string().replace('\n', "\\n")),
-        )?;
+        // In one piece, because two launches may write at the same time.
+        let line = line.display().to_string().replace('\n', "\\n") + "\n";
+        at("the log", log.write_all(line.as_bytes()))?;
         Ok(command)
     }
 
@@ -259,24 +288,35 @@ impl Machine {
         Ok((done.status.code(), said))
     }
 
-    /// Has every later launch start `words` in its unit. The unit itself comes from the
-    /// workflow, and without it this does nothing.
-    fn start_with(&mut self, words: &str) -> Outcome<()> {
-        if words == self.starts {
+    /// Has every later launch start `words` in its unit, with these variables more. The unit
+    /// itself comes from the workflow, and without it this does nothing.
+    fn start_with(&mut self, words: &str, variables: &[String]) -> Outcome<()> {
+        let wanted = (words.to_owned(), variables.to_vec());
+        if wanted == self.starts {
             return Ok(());
         }
+        // Anything else could mean something to systemd.
+        let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
+        want(
+            variables.iter().all(|v| v.chars().all(plain)),
+            "a variable that is not plain",
+        )?;
         let place = format!("/run/systemd/system/{INSTANCE}.service.d/trial.conf");
-        if words == HELPER {
+        if wanted == installed() {
             self.root(["rm", &place])?;
         } else {
             let file = self.out.join("trial.conf");
-            let text = format!("[Service]\nExecStart=\nExecStart={words}\n");
+            let more: String = variables
+                .iter()
+                .map(|v| format!("Environment={v}\n"))
+                .collect();
+            let text = format!("[Service]\nExecStart=\nExecStart={words}\n{more}");
             at("a unit's change", fs::write(&file, text))?;
             let words = ["install", "-D", "-m", "0644"].map(OsStr::new);
             self.root(words.into_iter().chain([file.as_ref(), place.as_ref()]))?;
         }
         self.root(["systemctl", "daemon-reload"])?;
-        words.clone_into(&mut self.starts);
+        self.starts = wanted;
         Ok(())
     }
 
@@ -285,13 +325,23 @@ impl Machine {
     pub fn helper(&mut self, before: &[&str]) -> Outcome<Helper> {
         self.count += 1;
         let mut words = before.to_vec();
-        words.push(HELPER);
-        words.extend(&self.trial);
-        self.start_with(&words.join(" "))?;
+        let mut variables = &[][..];
+        if let Some(instead) = &self.instead {
+            words.extend([FOR_TESTS, instead.word]);
+            variables = &instead.variables;
+        } else {
+            words.push(HELPER);
+            words.extend(&self.trial);
+        }
+        let (words, variables) = (words.join(" "), variables.to_vec());
+        self.start_with(&words, &variables)?;
         // The helper has said nothing yet.
         let mark = self.mark()?;
         let own = rustix::process::getuid().as_raw();
         let ours = unit_of(std::process::id(), own);
+        // Two launches of this process have names that end the same. So one connects and
+        // finds its helper before the other connects.
+        let _one = CONNECTS.lock().map_err(|_| "another launch failed")?;
         let known = unit_logs(&ours)?;
         let stream = at("the helper's socket", UnixStream::connect(sockets::of(own)))?;
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -325,6 +375,14 @@ impl Machine {
             let ids = ours.ordered(order)?;
             ours.close()?;
             Ok(ids)
+        })
+    }
+
+    /// As `order`, for a test without a collector: the decisions' IDs are made up.
+    #[cfg(test)]
+    pub fn order_unrecorded(asked: &Asked) -> Outcome<(Launch, Vec<(File, Others)>)> {
+        Machine::order_after(asked, |order| {
+            Ok((1..).take(order.decisions().len()).collect())
         })
     }
 
@@ -590,6 +648,7 @@ pub fn store(folder: &Path, allowed: bool, limits: Limits) -> Outcome<Store> {
         lifetime: Duration::from_secs(300),
         rights: RightSet::none().with(Right::Read),
         required: vec!["source".to_owned()],
+        backend: BACKEND.to_owned(),
         limits,
     };
     Ok(Store::fixture(policy.into_bytes(), profile, resources))
@@ -705,13 +764,18 @@ pub fn unit_ended(name: &str) -> Outcome<(String, String)> {
     }
 }
 
+/// What the unit starts when no test has changed it.
+fn installed() -> (String, Vec<String>) {
+    (HELPER.to_owned(), Vec::new())
+}
+
 /// Where the collector listens for launchers.
 pub fn launchers_socket() -> &'static str {
     zcage_launcher::records::SOCKET
 }
 
 /// The groups of all launches that systemd has not removed.
-fn units() -> Vec<PathBuf> {
+pub fn units() -> Vec<PathBuf> {
     let all = fs::read_dir(GROUPS).into_iter().flatten().flatten();
     let is_one = |path: &PathBuf| {
         let name = path.file_name().and_then(OsStr::to_str);
@@ -767,23 +831,27 @@ pub fn host(root: &Machine, part: &str) -> Outcome<Host> {
         let status = fs::read_to_string(format!("/proc/{process}/status"));
         host.processes.push(at("a process", status)?);
     }
-    let list = self::group("helper")?.join("cgroup.procs");
-    let helper = at("the helper", fs::read_to_string(list))?;
-    let helper = helper.lines().next().ok_or("no helper")?;
-    let mounts = root.root(["cat", &format!("/proc/{helper}/mountinfo")])?;
-    let copies = format!(" {WORK}/task/copies ");
-    let ours: Vec<&str> = mounts
-        .lines()
-        .filter(|l| l.contains(&copies) && l.contains(" - tmpfs "))
-        .collect();
-    let [mount] = ours[..] else {
+    let ours = copies_of(root, &self::group("")?)?;
+    let [mount] = &ours[..] else {
         return Err(format!("{} mounts", ours.len()));
     };
-    host.mount = mount.to_owned();
+    host.mount.clone_from(mount);
     let device = mount.split(' ').nth(2).and_then(|d| d.split_once(':'));
     let (high, low) = device.ok_or("the device")?;
     host.device = Some((at("a device", high.parse())?, at("a device", low.parse())?));
     Ok(host)
+}
+
+/// The mounts of the copies that the helper in the group `unit` has, one line for each.
+/// Only the helper and its children have them, so `root` reads them.
+pub fn copies_of(root: &Machine, unit: &Path) -> Outcome<Vec<String>> {
+    let list = unit.join("helper/cgroup.procs");
+    let helper = at("the helper", fs::read_to_string(list))?;
+    let helper = helper.lines().next().ok_or("no helper")?;
+    let mounts = root.root(["cat", &format!("/proc/{helper}/mountinfo")])?;
+    let copies = format!(" {WORK}/task/copies ");
+    let ours = |line: &&str| line.contains(&copies) && line.contains(" - tmpfs ");
+    Ok(mounts.lines().filter(ours).map(str::to_owned).collect())
 }
 
 /// Keeps what is written, and calls `first` after the first bytes.
@@ -808,10 +876,15 @@ impl<F: FnOnce()> Write for Watched<'_, F> {
     }
 }
 
-/// Every process in the sandbox's group, with every thread of it. The list has to
-/// be the same before and after, or it is read again.
+/// Every process in the group of the only sandbox.
 pub fn processes() -> Outcome<Vec<Process>> {
-    let list = group("sandbox")?.join("cgroup.procs");
+    processes_in(&group("sandbox")?)
+}
+
+/// Every process in `group`, with every thread of it. The list has to be the same
+/// before and after, or it is read again.
+pub fn processes_in(group: &Path) -> Outcome<Vec<Process>> {
+    let list = group.join("cgroup.procs");
     let mut why = String::new();
     for _ in 0..50 {
         let before = at("the processes", fs::read_to_string(&list))?;
@@ -917,6 +990,13 @@ pub fn hosted() -> [String; 2] {
         let value = std::env::var(name).unwrap_or_default();
         format!("{name}={value}")
     })
+}
+
+pub fn fresh_id() -> Outcome<u128> {
+    let mut bytes = [0u8; 16];
+    let read = |mut f: File| io::Read::read_exact(&mut f, &mut bytes);
+    at("an ID", File::open("/dev/urandom").and_then(read))?;
+    Ok(u128::from_ne_bytes(bytes))
 }
 
 #[cfg(test)]

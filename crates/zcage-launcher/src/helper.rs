@@ -20,9 +20,10 @@ use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 use zcage_authorize::Others;
+use zcage_protocol::message::needs::Found;
 use zcage_protocol::message::{
-    Ask, Ending, Label, Launch, Left, Reason, Reply, Unread, decode_reply_message, read_greeting,
-    write_ask, write_greeting,
+    Ask, Ending, Label, Launch, Left, REPLY_MAX, Reason, Reply, Unread, decode_reply_message,
+    read_greeting, write_ask, write_greeting,
 };
 use zcage_protocol::stream::{Caps, Sender};
 use zcage_protocol::time::{AFTER_TASK, OUTPUT, TO_GREETING, TO_INPUT, TO_READY, Until, left};
@@ -41,6 +42,9 @@ pub enum End {
     Ended(Ending),
     /// The helper refused. Nothing ran.
     Refused(Reason),
+    /// The machine lacks something that a launch needs. Nothing ran and nothing was
+    /// asked for.
+    NotReady(Found),
     /// The caller's input could not be sent. Nothing ran.
     InputNotSent(Unsent),
     /// The helper went away, said something unexpected or did not answer in time. If `started`, the task
@@ -140,6 +144,8 @@ pub fn launch(
             Err(_) => return NOT_STARTED.into(),
         },
         Ok((Reply::Refused(reason, left), _)) => return refused(End::Refused(reason), left),
+        // Only here: later the helper has made something.
+        Ok((Reply::NotReady(found), _)) => return refused(End::NotReady(found), Left::NOTHING),
         _ => return NOT_STARTED.into(),
     };
     let deadline = Instant::now() + waits.ready;
@@ -321,8 +327,7 @@ pub fn receive(helper: &UnixStream, deadline: Instant) -> io::Result<(Reply, Vec
             None => 4,
             Some(length) => 4 + u32::from_be_bytes(*length) as usize,
         };
-        // Every reply is a few bytes long.
-        if wanted > 16 {
+        if wanted > REPLY_MAX {
             return Err(invalid());
         }
         if message.len() >= 4 && message.len() == wanted {
@@ -330,7 +335,7 @@ pub fn receive(helper: &UnixStream, deadline: Instant) -> io::Result<(Reply, Vec
             return Ok((reply, handles));
         }
         // Never more than this message, because the next one may bring handles.
-        let mut bytes = [0u8; 16];
+        let mut bytes = [0u8; REPLY_MAX];
         let mut parts = [IoSliceMut::new(&mut bytes[..wanted - message.len()])];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
         let mut extra = RecvAncillaryBuffer::new(&mut space);

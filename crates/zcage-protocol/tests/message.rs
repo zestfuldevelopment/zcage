@@ -2,10 +2,12 @@
 //! refused.
 
 use std::collections::BTreeSet;
+use zcage_protocol::message::needs::{Answer, Condition, Found, State};
 use zcage_protocol::message::{
     ARGUMENTS_MAX, Ask, Command, Ending, Granted, Holder, INPUTS_MAX, Label, Launch, Left, Limits,
-    MESSAGE_MAX, RULES_MAX, Reason, Reply, Rights, Unread, VERSION, decode_reply_message,
-    encode_ask, encode_reply, read_ask, read_greeting, read_reply, write_greeting,
+    MESSAGE_MAX, REPLY_MAX, RULES_MAX, Reason, Reply, Rights, Unread, VERSION,
+    decode_reply_message, encode_ask, encode_reply, read_ask, read_greeting, read_reply,
+    write_greeting,
 };
 
 fn label(text: &str) -> Label {
@@ -98,11 +100,20 @@ fn every_reply_arrives_as_it_was_sent() {
         replies.push(Reply::Ended(Ending::Exited(0), left));
         replies.push(Reply::Refused(Reason::Noswap, left));
     }
+    let none = Found::NOTHING_CHECKED;
+    replies.push(Reply::NotReady(none));
+    for &condition in Condition::ALL {
+        replies.push(Reply::NotReady(none.with(condition, State::Holds)));
+        for &why in condition.reasons() {
+            replies.push(Reply::NotReady(none.with(condition, State::Fails(why))));
+        }
+    }
     let mut seen = BTreeSet::new();
     for reply in replies {
         let message = encode_reply(reply);
         assert_eq!(decode_reply_message(&message), Ok(reply));
         assert_eq!(read_reply(&mut &message[..]), Ok(reply));
+        assert!(message.len() <= REPLY_MAX);
         assert!(seen.insert(message), "{reply:?} reads as another reply");
     }
     let names: BTreeSet<_> = Reason::ALL.iter().map(|r| r.name()).collect();
@@ -353,4 +364,119 @@ fn the_longest_names_and_rules_of_all_inputs_leave_room_for_the_command() {
         .collect();
     let sent = encode_ask(&Ask::Launch(Box::new(most))).unwrap();
     assert!(sent.len() < 13 * 1024, "{}", sent.len());
+}
+
+fn all_hold() -> Found {
+    let all = Condition::ALL.iter();
+    all.fold(Found::NOTHING_CHECKED, |f, &c| f.with(c, State::Holds))
+}
+
+/// SEC-PLAT-002: what was not checked never counts as fine.
+#[test]
+fn only_a_machine_with_every_condition_checked_is_available() {
+    assert_eq!(all_hold().answer(), Answer::Available);
+    assert_eq!(Found::NOTHING_CHECKED.answer(), Answer::Unknown);
+    for &condition in Condition::ALL {
+        let open = all_hold().with(condition, State::NotChecked);
+        assert_eq!(open.answer(), Answer::Unknown, "{}", condition.name());
+        assert!(open.not_checked().eq([condition]));
+        for &why in condition.reasons() {
+            // Also if nobody looked at anything else.
+            for found in [all_hold(), Found::NOTHING_CHECKED] {
+                let found = found.with(condition, State::Fails(why));
+                assert_eq!(found.answer(), Answer::Refused, "{}", condition.name());
+                assert!(found.failed().eq([(condition, why)]));
+            }
+        }
+        // A reason of something else says nothing about this condition.
+        let odd = all_hold().with(condition, State::Fails(Reason::Expired));
+        assert_eq!(odd.state(condition), State::NotChecked);
+    }
+    let names: BTreeSet<_> = Condition::ALL.iter().map(|c| c.name()).collect();
+    assert_eq!(names.len(), Condition::ALL.len());
+}
+
+#[test]
+fn a_damaged_list_of_conditions_is_refused() {
+    let good = encode_reply(Reply::NotReady(Found::NOTHING_CHECKED));
+    let body = &good[4..];
+    assert_eq!(body.len(), 1 + Condition::ALL.len());
+    let invalid = |body: &[u8]| decode_reply_message(&framed(body)) == Err(Unread::Invalid);
+    assert!(!invalid(body));
+    assert!(invalid(&body[..body.len() - 1]));
+    assert!(invalid(&[body, &[0]].concat()));
+    // A refusal in which everything holds contradicts itself.
+    assert!(invalid(&encode_reply(Reply::NotReady(all_hold()))[4..]));
+    for (n, condition) in Condition::ALL.iter().enumerate() {
+        for byte in 0..=255 {
+            let mut changed = body.to_vec();
+            changed[1 + n] = byte;
+            let reasons = condition.reasons().iter();
+            let mut known = reasons.map(|&why| {
+                let found = Found::NOTHING_CHECKED.with(*condition, State::Fails(why));
+                encode_reply(Reply::NotReady(found))[5 + n]
+            });
+            let allowed = byte == 0 || byte == 255 || known.any(|b| b == byte);
+            assert_eq!(invalid(&changed), !allowed, "{} {byte}", condition.name());
+        }
+    }
+}
+
+/// SEC-PLAT-002: a record has one word for each thing that is missing, so no two may
+/// share one, and each has to be a word that a record takes.
+#[test]
+fn everything_that_is_missing_has_a_word_of_its_own() {
+    let mut words = Vec::new();
+    for &condition in Condition::ALL {
+        for &why in condition.reasons() {
+            words.push(condition.lacks(why));
+        }
+        words.push(format!("{}_not_checked", condition.name()));
+    }
+    for (i, word) in words.iter().enumerate() {
+        assert!(!words[..i].contains(word), "{word} is there twice");
+        assert!(word.len() <= 64 && word.starts_with(|c: char| c.is_ascii_lowercase()));
+        let fits = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        assert!(word.chars().all(fits), "{word}");
+    }
+    for (condition, why, word) in [
+        (
+            Condition::TestedSystem,
+            Reason::NotEvaluated,
+            "not_evaluated",
+        ),
+        (
+            Condition::Gvisor,
+            Reason::ReleaseChanged,
+            "gvisor_release_changed",
+        ),
+        (Condition::Gvisor, Reason::BackendMissing, "backend_missing"),
+        (
+            Condition::CpuController,
+            Reason::ControlGroups,
+            "cpu_controller",
+        ),
+        (Condition::Noswap, Reason::Noswap, "noswap"),
+        (
+            Condition::Slot,
+            Reason::TooManyLaunches,
+            "too_many_launches",
+        ),
+        (Condition::Slot, Reason::NoMemoryLeft, "no_memory_left"),
+        (Condition::Slot, Reason::Busy, "busy"),
+    ] {
+        assert_eq!(condition.lacks(why), word);
+    }
+
+    // What fails comes first, and what nobody looked at is there too.
+    let found = all_hold()
+        .with(Condition::Gvisor, State::NotChecked)
+        .with(
+            Condition::PidsController,
+            State::Fails(Reason::ControlGroups),
+        )
+        .with(Condition::TestedSystem, State::Fails(Reason::NotEvaluated));
+    let words = ["not_evaluated", "pids_controller", "gvisor_not_checked"];
+    assert_eq!(found.unmet(), words);
+    assert_eq!(all_hold().unmet(), Vec::<String>::new());
 }

@@ -332,7 +332,7 @@ pub(crate) fn write_outcome<D: Disk>(file: &mut LaunchFile<D>, outcome: Outcome)
 /// What `word` says, as of now.
 fn outcome_of(word: Word) -> Outcome {
     match word {
-        Word::NotStarted => Outcome::NotStarted,
+        Word::NotStarted => Outcome::NotStarted(None),
         Word::Unknown { started } => {
             // When it was found gone. The clock may have been set back since the start.
             let ended = now().max(started);

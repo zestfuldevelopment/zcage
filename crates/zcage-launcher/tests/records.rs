@@ -4,7 +4,7 @@
 //! who its peers are, so nothing here runs as root.
 #![cfg(target_os = "linux")]
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -14,18 +14,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Store as AuditStore, check};
 use zcage_authorize::{
-    Asked, LaunchOrder, Profile, Refusal, Resource, SomeLimits, Store, authorize, authorize_as,
+    Asked, BACKEND, LaunchOrder, Profile, Refusal, Resource, SomeLimits, Store, authorize,
+    authorize_as,
 };
 use zcage_launcher::order;
 use zcage_launcher::records::{NotRecorded, Records, SOCKET, Stopped};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
-    Answer, Connection, Event, Launched, Said, Why, encode_answer,
+    Answer, Connection, Event, Launched, Redacted, Said, Why, encode_answer,
 };
-use zcage_protocol::message::{Command, Label, read_greeting, write_greeting};
+use zcage_protocol::message::needs::{Condition, Found, State};
+use zcage_protocol::message::{Command, Label, Reason as Helper, read_greeting, write_greeting};
 
 const USER: u32 = 1001;
 /// Long enough for a busy runner, where the collector answers.
@@ -42,6 +45,8 @@ impl Ground {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir(&path).unwrap();
         AuditStore::init(&path.join("s")).unwrap();
+        Files::init(&path.join("ev")).unwrap();
+        Keys::init(&path.join("keys")).unwrap();
         Ground(path)
     }
 
@@ -70,7 +75,9 @@ impl Ground {
             Ok(if root { 0 } else { USER })
         });
         let host = Label::new("host-fixture").unwrap();
-        start(&self.0.join("s"), sockets, host, user_of, Limits::default()).unwrap()
+        let evidence = Evidence::at(&self.0.join("ev"), &self.0.join("keys"));
+        let store = self.0.join("s");
+        start(&store, evidence, sockets, host, user_of, Limits::default()).unwrap()
     }
 
     /// The stored records that launchers sent, read without the store's crate.
@@ -124,6 +131,17 @@ impl Ground {
         write: &[&str],
         required: &[&str],
     ) -> Store {
+        self.store_with(BACKEND, folders, allowed, write, required)
+    }
+
+    fn store_with(
+        &self,
+        backend: &str,
+        folders: [&str; 2],
+        allowed: &[&str],
+        write: &[&str],
+        required: &[&str],
+    ) -> Store {
         let mut resources = Vec::new();
         let mut rules = Vec::new();
         for (key, name) in (7..).zip(["source", "notes"]) {
@@ -162,6 +180,7 @@ impl Ground {
                 false => RightSet::none().with(Right::Read).with(Right::Write),
             },
             required: required.iter().map(|r| (*r).to_owned()).collect(),
+            backend: backend.to_owned(),
             limits: zcage_protocol::message::Limits {
                 cpu_thousandths: 1000,
                 memory_bytes: 1 << 28,
@@ -242,7 +261,8 @@ fn the_collector_takes_an_intent_for_the_decision_that_the_launcher_recorded() {
         },
         profile: launch.profile.clone(),
         decisions: vec![granted.event_id],
-        command: launch.command.clone(),
+        command: Redacted::of(&launch.command),
+        limits: launch.limits,
     };
     assert_eq!(helper.tell(&said(2, 2, intent)).unwrap(), Answer::Kept);
     records.close().unwrap();
@@ -287,7 +307,8 @@ fn the_collector_takes_an_intent_for_the_decisions_of_two_inputs() {
         },
         profile: launch.profile.clone(),
         decisions: granted.iter().map(|g| g.event_id).collect(),
-        command: launch.command.clone(),
+        command: Redacted::of(&launch.command),
+        limits: launch.limits,
     };
     assert_eq!(helper.tell(&said(2, 2, intent)).unwrap(), Answer::Kept);
     records.close().unwrap();
@@ -297,17 +318,36 @@ fn the_collector_takes_an_intent_for_the_decisions_of_two_inputs() {
 
 #[test]
 fn a_launch_that_stops_after_its_order_says_which_decision_it_followed() {
-    for (what, reason) in [
-        (Stopped::Input, "input_refused"),
-        (Stopped::Order, "order_refused"),
-        (Stopped::Audit, "audit_unavailable"),
+    let seen = |name| json!({ "status": "present", "value": name, "source": "host_observed" });
+    let not = |reason| json!({ "status": "absent", "reason": reason });
+    // The helper's reason, if it was the helper that refused (SEC-AUD-003).
+    for (what, reason, detail, written) in [
+        (
+            Stopped::Input,
+            "input_refused",
+            Some(Helper::InputRefused),
+            seen("input_refused"),
+        ),
+        (
+            Stopped::Order,
+            "order_refused",
+            Some(Helper::OverCap),
+            seen("over_cap"),
+        ),
+        (Stopped::Order, "order_refused", None, not("not_observed")),
+        (
+            Stopped::Audit,
+            "audit_unavailable",
+            None,
+            not("not_applicable"),
+        ),
     ] {
         let ground = Ground::new();
         let running = ground.collector();
         let order = ground.order();
         let mut records = ground.records();
         let ids = records.ordered(&order).unwrap();
-        records.stopped(what, None).unwrap();
+        records.stopped(what, None, detail).unwrap();
         records.close().unwrap();
         running.stop().unwrap();
         let stored = ground.stored();
@@ -322,8 +362,57 @@ fn a_launch_that_stops_after_its_order_says_which_decision_it_followed() {
         );
         assert_eq!(refusal["request_id"], stored[1]["request_id"]);
         assert_eq!(refusal["body"]["profile"]["value"], "explorer");
+        assert_eq!(refusal["body"]["detail"], written, "{reason}");
         assert_eq!(refusal["who"]["workload"], stored[1]["who"]["workload"]);
     }
+}
+
+/// SEC-PLAT-002, SEC-AUD-003: the record names everything that kept the launch from
+/// starting, and does not call it a bad order.
+#[test]
+fn a_machine_that_is_not_ready_is_recorded_with_all_that_is_missing() {
+    let good = Condition::ALL
+        .iter()
+        .fold(Found::NOTHING_CHECKED, |f, &c| f.with(c, State::Holds));
+    let untested = good.with(Condition::TestedSystem, State::Fails(Helper::NotEvaluated));
+    let two = untested.with(Condition::Noswap, State::Fails(Helper::Noswap));
+    let open = good.with(Condition::Collector, State::NotChecked);
+    let seen = |name| json!({ "status": "present", "value": name, "source": "host_observed" });
+    let not = json!({ "status": "absent", "reason": "not_applicable" });
+    for (found, unmet, detail) in [
+        (untested, vec!["not_evaluated"], seen("not_evaluated")),
+        (two, vec!["not_evaluated", "noswap"], seen("not_evaluated")),
+        // Nothing is known to fail, and nothing started all the same.
+        (open, vec!["collector_not_checked"], not),
+    ] {
+        let ground = Ground::new();
+        let running = ground.collector();
+        let order = ground.order();
+        let mut records = ground.records();
+        records.ordered(&order).unwrap();
+        records
+            .stopped(Stopped::NotReady(found), None, None)
+            .unwrap();
+        records.close().unwrap();
+        running.stop().unwrap();
+        let stored = ground.stored();
+        let refused = "launch.refused prerequisite_unmet";
+        assert_eq!(told(&stored), [STARTED, GRANTED, refused, CLOSED]);
+        let body = &stored[2]["body"];
+        assert_eq!(body["unmet"]["value"], json!(unmet));
+        assert_eq!(body["detail"], detail, "{unmet:?}");
+        let after = &body["authorization_event_id"]["value"];
+        assert_eq!(*after, stored[1]["event_id"]);
+    }
+
+    // The helper never says this, and there is nothing to write.
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    records.ordered(&ground.order()).unwrap();
+    let nothing = records.stopped(Stopped::NotReady(good), None, None);
+    assert!(nothing.is_err(), "{nothing:?}");
+    running.stop().unwrap();
 }
 
 #[test]
@@ -453,6 +542,29 @@ fn a_profile_that_this_version_cannot_enforce_is_recorded_with_what_is_missing()
     assert_eq!(*said.get("value").unwrap_or(said), Value::from(unmet));
 }
 
+/// SEC-ISO-001: whether the launcher asked for an order or not, the record says the same.
+#[test]
+fn a_profile_with_another_backend_is_recorded_as_unsupported() {
+    let ground = Ground::new();
+    let running = ground.collector();
+    let mut records = ground.records();
+    let store = ground.store_with("runc", ["source", "notes"], &["source"], &[], &[]);
+    let unmet = order::unsupported(&store);
+    assert_eq!(unmet, ["gvisor_backend"]);
+    let refusal = authorize(&store, &["source"]).unwrap_err();
+    records.refused(&refusal, "explorer").unwrap();
+    records.unsupported("explorer", unmet.clone()).unwrap();
+    running.stop().unwrap();
+    let stored = ground.stored();
+    let refused = "launch.refused profile_unsupported";
+    assert_eq!(told(&stored), [STARTED, refused, refused]);
+    for record in &stored[1..] {
+        let said = &record["body"]["unmet"];
+        let said = said.get("value").unwrap_or(said);
+        assert_eq!(*said, Value::from(unmet.clone()));
+    }
+}
+
 /// SEC-POL-004: a mistake in the owner's store, so no decision is recorded, and the
 /// refusal says which kind it is.
 #[test]
@@ -544,7 +656,7 @@ fn a_refused_input_is_named_by_its_own_decision() {
         records
             .ordered(&ground.ask(&both, &both, &both).unwrap())
             .unwrap();
-        records.stopped(Stopped::Input, input).unwrap();
+        records.stopped(Stopped::Input, input, None).unwrap();
         running.stop().unwrap();
         let stored = ground.stored();
         let after = &stored[3]["body"]["authorization_event_id"]["value"];
@@ -563,7 +675,7 @@ fn what_did_not_arrive_goes_first_when_the_collector_is_back() {
     assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
     assert!(since.elapsed() < PATIENT / 2);
     let running = ground.collector();
-    records.stopped(Stopped::Audit, None).unwrap();
+    records.stopped(Stopped::Audit, None, None).unwrap();
     records.close().unwrap();
     running.stop().unwrap();
     let want = [STARTED, GRANTED, "launch.refused audit_unavailable", CLOSED];
@@ -665,7 +777,7 @@ fn nothing_is_said_before_there_is_something_to_say() {
     let ground = Ground::new();
     let mut records = ground.records();
     records.close().unwrap();
-    let stopped = records.stopped(Stopped::Order, None);
+    let stopped = records.stopped(Stopped::Order, None, None);
     assert!(matches!(stopped, Err(NotRecorded::Unfit(_))), "{stopped:?}");
 }
 

@@ -172,8 +172,8 @@ impl Grants {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zcage_protocol::message::audit::{Correlation, Decision, Launched};
-    use zcage_protocol::message::{Command, Rights};
+    use zcage_protocol::message::audit::{Correlation, Decision, Launched, Redacted};
+    use zcage_protocol::message::{Command, Limits, Rights};
 
     fn said(event_id: u128, expires_at_ms: u64) -> Said {
         let read = Rights {
@@ -248,7 +248,16 @@ mod tests {
             },
             profile: Label::new("explorer").unwrap(),
             decisions: vec![decision],
-            command: Command::new(vec!["/probe".to_owned()]).unwrap(),
+            command: Redacted::of(&Command::new(vec!["/probe".to_owned()]).unwrap()),
+            limits: Limits {
+                cpu_thousandths: 1_000,
+                memory_bytes: 1 << 28,
+                processes: 64,
+                scratch_bytes: 1 << 26,
+                wall_ms: 60_000,
+                input_bytes: 1 << 20,
+                input_entries: 100,
+            },
         };
         grants.allow(&intent, now_ms, at, |_, _| false)
     }

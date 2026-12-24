@@ -7,4 +7,6 @@
 pub mod calls;
 pub mod list;
 pub mod running;
+#[cfg(feature = "test-only")]
+pub mod sockets;
 pub mod trace;

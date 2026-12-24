@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+use zcage_audit_collector::evidence::{Bound, Evidence};
 use zcage_helper::audit::{Audit, SOCKET, only_roots};
 use zcage_helper::delivery::{Collector, NotSaid};
 use zcage_helper::launch_file::{Folder, Look, Name};
@@ -159,7 +160,7 @@ fn an_intent_for_several_inputs_needs_every_decision() {
         if !all {
             assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
             assert!(audit.starting(now()).is_err());
-            assert!(end(audit, Outcome::NotStarted));
+            assert!(end(audit, Outcome::NotStarted(None)));
             running.stop().unwrap();
             continue;
         }
@@ -199,11 +200,55 @@ fn the_intent_says_what_the_order_says() {
     let arch = &mut built["where"]["backend"]["value"]["guest_arch"];
     assert_eq!(*arch, json!(std::env::consts::ARCH));
     *arch = json!("x86_64");
+    // The collector names the evidence that it wrote. The fixture is of a launch
+    // whose command was not captured.
+    let command = &mut built["body"]["command"];
+    assert_eq!(command["status"], "present", "{command}");
+    *command = fixture["body"]["command"].clone();
     for member in ["body", "caused_by", "request_id", "who", "where", "why"] {
         assert_eq!(built[member], fixture[member], "{member}");
     }
     assert_eq!(built["producer"]["id"], fixture["producer"]["id"]);
     assert_ne!(built["event_id"], built["caused_by"]["value"]);
+}
+
+/// SEC-AUD-006: what runs gets the arguments of the order, and the collector
+/// gets them only after the credential rules.
+#[test]
+fn an_argument_that_looks_like_a_credential_never_reaches_the_collector() {
+    let mut launch = Launching::new();
+    launch.order.command = common::command(&["/probe", "--token", "made-up-value", "kept"]);
+    let running = launch.ground.collector();
+    launch.ground.decide();
+    let mut audit = launch.audit(PATIENT);
+    audit.intend().unwrap();
+    running.stop().unwrap();
+
+    let intent = launch.ground.stored()[1].clone();
+    let command = &intent["body"]["command"]["value"];
+    assert_eq!(command["omissions"], json!(["suspected_credential"]));
+    // What the collector got is what it keeps as evidence.
+    let number = |id: &Value| u128::from_str_radix(&id.as_str().unwrap().replace('-', ""), 16);
+    let bound = Bound {
+        store: number(&command["store"]).unwrap(),
+        evidence: number(&command["object"]).unwrap(),
+        intent: number(&intent["event_id"]).unwrap(),
+        user: USER,
+    };
+    let folders = [launch.ground.0.join("ev"), launch.ground.0.join("keys")];
+    let kept = Evidence::at(&folders[0], &folders[1]).read(&bound).unwrap();
+    assert!(!String::from_utf8_lossy(&kept).contains("made-up-value"));
+    let kept: Value = serde_json::from_slice(&kept).unwrap();
+    let vector = &kept["arguments"]["value"]["vector"];
+    let withheld = json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" });
+    assert_eq!(vector[2], withheld);
+    assert_eq!(vector[3], json!({ "encoding": "utf8", "data": "kept" }));
+    assert!(!intent.to_string().contains("made-up-value"));
+    // Nor is it in the helper's own file of the launch.
+    for entry in fs::read_dir(launch.ground.0.join("launches")).unwrap() {
+        let held = fs::read(entry.unwrap().path()).unwrap();
+        assert!(!String::from_utf8_lossy(&held).contains("made-up-value"));
+    }
 }
 
 #[test]
@@ -214,7 +259,7 @@ fn without_a_collector_no_start_can_be_noted() {
     assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
     assert!(audit.starting(now()).is_err());
     // The end of the session waits in the file behind its start.
-    assert!(!end(audit, Outcome::NotStarted));
+    assert!(!end(audit, Outcome::NotStarted(None)));
     let state = launch.state();
     let to_do = state.to_do();
     assert_eq!(to_do.send.len(), 2);
@@ -231,7 +276,7 @@ fn a_launch_with_no_decision_kept_has_no_intent() {
     let said = audit.intend();
     assert!(matches!(said, Err(NotSaid::Refused)), "{said:?}");
     assert!(audit.starting(now()).is_err());
-    assert!(end(audit, Outcome::NotStarted));
+    assert!(end(audit, Outcome::NotStarted(None)));
     running.stop().unwrap();
     assert!(launch.cut_down());
     assert_eq!(
@@ -399,7 +444,7 @@ fn an_intent_that_arrives_on_a_resend_starts_nothing() {
     assert!(audit.started(now(), PATIENT).is_err());
 
     // The only resend is the end, which takes the launch's words with it.
-    assert!(end(audit, Outcome::NotStarted));
+    assert!(end(audit, Outcome::NotStarted(None)));
 
     assert!(launch.cut_down());
     let sent: Vec<_> = messages.try_iter().collect();
@@ -425,7 +470,7 @@ fn an_intent_that_is_refused_when_it_is_sent_again_leaves_a_closed_session() {
     let mut audit = launch.audit(PATIENT);
     assert!(audit.intend().is_err());
 
-    assert!(end(audit, Outcome::NotStarted));
+    assert!(end(audit, Outcome::NotStarted(None)));
 
     assert!(launch.cut_down());
     // The session, the intent twice, and the end of the session, which takes the

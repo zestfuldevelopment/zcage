@@ -8,16 +8,18 @@
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
 use std::time::Duration;
-use zcage_protocol::message::Label;
 use zcage_protocol::message::audit::{
-    Correlation, Decision, Event, Launched, Outcome, Refusal, Said, Verdict, Why,
+    Argument, Correlation, Decision, Event, Launched, Outcome, Redacted, Refusal, Refused, Said,
+    Verdict, Why,
 };
-use zcage_protocol::message::{Command, Holder, Rights};
+use zcage_protocol::message::{Holder, Label, Limits, Reason, Rights};
 
 /// The largest number that the audit format takes.
 const MAX_COUNT: u64 = (1 << 53) - 1;
 /// The user that the helper runs as.
 const HELPER: u32 = 0;
+/// The version of every record and of evidence.
+const SCHEMA_VERSION: &str = "zcage.audit/v1";
 
 /// The socket that a message came in on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,12 +81,12 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
         Event::Intent {
             profile,
             decisions,
-            command,
+            limits,
             ..
         } => (
             "launch.intent",
             "intent",
-            intent(profile, decisions, command),
+            intent(profile, decisions, limits),
         ),
         Event::WorkloadStarted { started, .. } => (
             "execution.started",
@@ -148,20 +150,66 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
     Ok(record)
 }
 
-fn intent(profile: &Label, decisions: &[u128], command: &Command) -> Value {
-    let arguments = command.arguments();
-    let vector: Vec<Value> = arguments.iter().map(|a| utf8(a)).collect();
-    let native = |text| seen(json!({ "convention": "posix", "string": utf8(text) }));
+/// The body of an intent. It holds no command: [`reference`] gives the member
+/// that names it, and without one it is as with capture switched off.
+fn intent(profile: &Label, decisions: &[u128], limits: &Limits) -> Value {
+    // The names are this program's own.
+    let limits: serde_json::Map<String, Value> = limits
+        .named()
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), json!(value)))
+        .collect();
     let decisions: Vec<String> = decisions.iter().map(|&d| uuid(d)).collect();
     json!({
         "authorization_event_ids": seen(json!(decisions)),
         "profile": seen(profile.as_str()),
-        "executable": native(&arguments[0]),
-        "arguments": seen(json!({ "convention": "posix", "vector": vector })),
+        "command": absent("capture_policy"),
+        // Nothing tells which image of the reviewed list the sandbox has.
+        "root_image": absent("not_observed"),
+        "limits": seen(json!(limits)),
         // The helper starts every task here.
-        "working_directory": native("/"),
+        "working_directory": seen(json!({ "convention": "posix", "string": utf8("/") })),
         "guest_visibility": seen("entry_command_only"),
     })
+}
+
+/// What is kept as evidence of a command: the document that
+/// `schemas/audit/evidence.schema.json` describes.
+pub fn evidence(command: &Redacted) -> Value {
+    let arguments = command.arguments();
+    let vector: Vec<Value> = arguments.iter().map(argument).collect();
+    let executable = match arguments.first() {
+        Some(Argument::Given(path)) => seen(json!({ "convention": "posix", "string": utf8(path) })),
+        _ => absent("redacted"),
+    };
+    json!({
+        "schema_version": SCHEMA_VERSION,
+        "executable": executable,
+        "arguments": seen(json!({ "convention": "posix", "vector": vector })),
+    })
+}
+
+/// An intent's `body.command`: where the evidence of `command` was written.
+pub fn reference(
+    store: u128,
+    evidence: u128,
+    digest: &[u8; 32],
+    size: u64,
+    command: &Redacted,
+) -> Value {
+    let withheld = command.arguments().contains(&Argument::Withheld);
+    let omissions: &[&str] = match withheld {
+        true => &["suspected_credential"],
+        false => &[],
+    };
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    seen(json!({
+        "store": id(store),
+        "object": id(evidence),
+        "digest": format!("sha256:{digest}"),
+        "size_bytes": size,
+        "omissions": omissions,
+    }))
 }
 
 /// The body of a decision.
@@ -239,6 +287,11 @@ fn refused(r: &Refusal) -> Value {
     json!({
         "requested_at": absent("not_observed"),
         "reason": seen(r.reason.name()),
+        "detail": why_not(r.detail, match r.reason {
+            // The helper refused, and its reason did not get here.
+            Refused::InputRefused { .. } | Refused::OrderRefused { .. } => "not_observed",
+            _ => "not_applicable",
+        }),
         "unmet": r.reason.unmet().map_or_else(unused, |unmet| seen(json!(unmet))),
         "profile": r.profile.as_ref().map_or_else(|| absent("not_observed"), |p| seen(p.as_str())),
         "authorization_event_id": r.reason.after().map_or_else(unused, |d| seen(uuid(d))),
@@ -314,6 +367,7 @@ impl Own {
             "operation": seen("result"),
             "target": seen(json!({ "request_id": uuid(request) })),
             "decision": seen("denied"),
+            "content": absent("not_applicable"),
         });
         self.envelope().around("audit.read", "standalone", body)
     }
@@ -357,7 +411,7 @@ struct Envelope {
 impl Envelope {
     fn around(self, kind: &str, phase: &str, body: Value) -> Value {
         json!({
-            "schema_version": "zcage.audit/v1alpha1",
+            "schema_version": SCHEMA_VERSION,
             "event_id": uuid(self.event_id),
             "event_type": kind,
             "phase": phase,
@@ -454,13 +508,24 @@ fn cancellation(outcome: Outcome) -> Option<u128> {
     }
 }
 
+/// A reason of the helper's, by the name in its own list, or why there is none.
+fn why_not(reason: Option<Reason>, else_: &str) -> Value {
+    reason.map_or_else(|| absent(else_), |r| seen(r.name()))
+}
+
 /// The body of an outcome. A status that was not seen is never a success.
 fn ending(outcome: Outcome) -> Value {
     let lost = || absent("not_observed");
     let unused = || absent("not_applicable");
     let link = |id: Option<u128>| id.map_or_else(|| absent("unknown"), |id| seen(uuid(id)));
+    let detail = match outcome {
+        Outcome::NotStarted(why) => why_not(why, "not_observed"),
+        Outcome::TimeLimit { .. } => seen("wall_ms"),
+        Outcome::Exited { .. } | Outcome::Signalled { .. } => unused(),
+        Outcome::Unknown { .. } | Outcome::Unresolved { .. } => lost(),
+    };
     let (result, status, cause, cancellation) = match outcome {
-        Outcome::NotStarted => ("not_started", unused(), seen("setup_failed"), unused()),
+        Outcome::NotStarted(_) => ("not_started", unused(), seen("setup_failed"), unused()),
         Outcome::Exited { code, .. } => (
             "terminated",
             seen(json!({ "kind": "exit_code", "code": code })),
@@ -486,7 +551,7 @@ fn ending(outcome: Outcome) -> Value {
         }
     };
     let (started_at, ended_at, elapsed_us) = match outcome {
-        Outcome::NotStarted => (unused(), unused(), unused()),
+        Outcome::NotStarted(_) => (unused(), unused(), unused()),
         Outcome::Unresolved { started, .. } => (seen(utc(started)), lost(), lost()),
         Outcome::Exited { started, ended, .. }
         | Outcome::Signalled { started, ended, .. }
@@ -504,13 +569,14 @@ fn ending(outcome: Outcome) -> Value {
         }
     };
     let cost = match outcome {
-        Outcome::NotStarted => unused(),
+        Outcome::NotStarted(_) => unused(),
         _ => lost(),
     };
     json!({
         "result": seen(result),
         "exit_status": status,
         "cause": cause,
+        "detail": detail,
         "cancellation_event_id": cancellation,
         "started_at": started_at,
         "ended_at": ended_at,
@@ -538,6 +604,17 @@ fn absent(reason: &str) -> Value {
 fn names(rights: Rights) -> Vec<&'static str> {
     let named = [(rights.read, "read"), (rights.write, "write")];
     named.iter().filter(|r| r.0).map(|r| r.1).collect()
+}
+
+/// An argument as the schema holds it. A withheld one keeps its place, and
+/// neither its length nor a digest of it is recorded.
+fn argument(argument: &Argument) -> Value {
+    match argument {
+        Argument::Given(text) => utf8(text),
+        Argument::Withheld => {
+            json!({ "encoding": "withheld", "withheld_reason": "suspected_credential" })
+        }
+    }
 }
 
 fn utf8(text: &str) -> Value {

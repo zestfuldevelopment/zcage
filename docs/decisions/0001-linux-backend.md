@@ -346,6 +346,12 @@ Residual risk: a Sentry flaw exposes the host system calls the sandbox is allowe
 
 A later run on `main`, [51487379898](https://github.com/zestfuldevelopment/zcage/actions/runs/51487379898) at [`1c55ae1`](https://github.com/zestfuldevelopment/zcage/commit/1c55ae11ba710b0d2fbc19552ef936303836a459), passed all 69 cases on both CPUs, and its six traces are complete and show no such open. cage-review judged this run as well and came to the same result ([verdict](https://github.com/zestfuldevelopment/zcage/pull/60#issuecomment-8018213589)). The limits below hold for it too, with two differences: a replaced folder (`input.folder-replaced`) was a case by then, which ran without a trace, and the helper asked for the exit status on a connection that it opened before the start, not with `runsc wait`. The helper still wrote its own records: no audit collector ran, although the code for one is in the tree at that commit.
 
+A third run on `main`, [51499166015](https://github.com/zestfuldevelopment/zcage/actions/runs/51499166015) at [`4c06939`](https://github.com/zestfuldevelopment/zcage/commit/4c069392c3ab67e90f1f86b88226c2b594c4d832), passed all 73 cases on both CPUs. It traced seven launches on each CPU: one that succeeds with a subfolder, a symbolic link and a second name of a file in its input, one that is refused, one that fails after the copies are made, one with a file that the caller cannot read, one whose folder is replaced, one whose launcher goes away and one that reaches its time limit. All 14 traces are complete, with 148 opens of task files on each CPU and none with root's authority. cage-review judged it and came to the same result for the test-only helper ([verdict](https://github.com/zestfuldevelopment/zcage/pull/62#issuecomment-8019757466)), within these limits:
+
+- The helper was not the installed one: the `test-only` build started with `sudo`, with no units, no check of zcage's group, no range of task user IDs from the host, no cleanup after a crash and no audit collector. Its own capabilities are not bounded.
+- The trace hooks `vfs_open` for files in memory only (`tmpfs`). It does not see other filesystems, or calls such as `statx`, `mount`, `chown` or `unlinkat`, and the kernel can skip a probe hit without counting it. The uploaded files hold the lines that the check kept.
+- The identity and capabilities of the processes were read at single moments. `main` had moved by one merge when the run was judged, which did not change the helper or these tests.
+
 **It is not met for the installed helper,** which has to pass the same traces (P5 in the [ZB-M1 plan](../design/zb-m1-plan.md)). No configuration is evaluated, and [SEC-ISO-005](../requirements.md#sec-iso-005) stays Pending.
 
 The limits of the first verdict, as of `b975950`:
@@ -356,7 +362,7 @@ The limits of the first verdict, as of `b975950`:
 - The users, groups, capabilities, namespaces and filters of the processes were read at two moments, not from the helper's first action to the end of teardown.
 - The stores for policies and resources were made up in memory, and the helper took a short task's exit status from `runsc wait`.
 
-GitHub keeps the artifacts of both runs until 24 March 2027. The run records, case tables and traces are [kept in this repository](../evidence/zb-m1/README.md).
+GitHub keeps the artifacts of these three runs until 24 March 2027. The run records, case tables and traces are [kept in this repository](../evidence/zb-m1/README.md).
 
 ## Rejected alternatives
 

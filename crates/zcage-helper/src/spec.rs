@@ -65,6 +65,20 @@ pub fn expected_limits(order: &Launch) -> [(&'static str, String); 4] {
 
 /// The bundle's `config.json`. It carries no annotation (GV7) and no hook.
 pub fn config(order: &Launch, place: Place) -> Value {
+    with_filter(order, place, calls::filter(order.profile.as_str()))
+}
+
+/// What a program says and holds if it was built with [`config_with`].
+#[cfg(feature = "other-calls")]
+pub const OTHER_CALLS: &str = "zcage-tests-only-another-call-filter";
+
+/// The same with another filter of system calls, for the tests only.
+#[cfg(feature = "other-calls")]
+pub fn config_with(order: &Launch, place: Place, filter: Value) -> Value {
+    with_filter(order, place, filter)
+}
+
+fn with_filter(order: &Launch, place: Place, filter: Value) -> Value {
     let l = &order.limits;
     let ids = json!([
         { "containerID": 0, "hostID": place.ids.files, "size": 1 },
@@ -115,7 +129,7 @@ pub fn config(order: &Launch, place: Place) -> Value {
                 "memory": { "limit": l.memory_bytes, "swap": l.memory_bytes },
                 "pids": { "limit": HOST_TASKS },
             },
-            "seccomp": calls::filter(order.profile.as_str()),
+            "seccomp": filter,
         },
     })
 }

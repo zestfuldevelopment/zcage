@@ -74,7 +74,10 @@ impl Collector<'_> {
                     add(file, &delivered)?;
                     return Err(NotSaid::Disputed);
                 }
-                Answer::Refused(Why::NotDecided) if message.kind == Kind::Intent => {
+                // Both say that nothing of the intent was written.
+                Answer::Refused(Why::NotDecided | Why::EvidenceUnavailable)
+                    if message.kind == Kind::Intent =>
+                {
                     add(file, &Entry::Refused(message.sequence))?;
                     return Err(NotSaid::Refused);
                 }
@@ -85,6 +88,14 @@ impl Collector<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Whether the collector takes a connection now and greets. It is told nothing, so
+    /// it records nothing.
+    pub fn is_there(&self) -> bool {
+        let deadline = Instant::now() + self.within;
+        connect(self.socket, deadline)
+            .is_ok_and(|stream| Connection::open(Until::new(&stream, deadline)).is_ok())
     }
 
     /// One message on one connection.

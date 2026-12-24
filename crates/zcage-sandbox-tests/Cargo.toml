@@ -14,6 +14,7 @@ test-only = [
     "dep:rustix",
     "dep:serde_json",
     "dep:zcage",
+    "dep:zcage-audit-collector",
     "dep:zcage-audit-store",
     "dep:zcage-authorize",
     "dep:zcage-helper",
@@ -21,6 +22,7 @@ test-only = [
     "dep:zcage-policy",
     "dep:zcage-protocol",
     "zcage-authorize/fixtures",
+    "zcage-helper/other-calls",
 ]
 
 [[bin]]
@@ -37,9 +39,16 @@ required-features = ["test-only"]
 name = "zcage-caller-test"
 required-features = ["test-only"]
 
+# The same. It is the helper with one of two changes, and is never installed with it.
+[[bin]]
+name = "zcage-helper-for-tests"
+required-features = ["test-only"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zcage = { path = "../zcage", optional = true }
-# To check a copy of the collector's store.
+# A real collector for the launcher's own records.
+zcage-audit-collector = { path = "../zcage-audit-collector", optional = true }
+# Also to check a copy of the collector's store.
 zcage-audit-store = { path = "../zcage-audit-store", optional = true }
 zcage-authorize = { path = "../zcage-authorize", optional = true }
 zcage-helper = { path = "../zcage-helper", optional = true }

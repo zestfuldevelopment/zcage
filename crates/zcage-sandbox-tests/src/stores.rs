@@ -13,14 +13,22 @@ use std::ffi::OsString;
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
+use std::time::Duration;
+use zcage_audit_collector::evidence::{Evidence, Files, Keys};
+use zcage_audit_collector::service::{Limits, Sockets, start, user_of};
+use zcage_audit_store::Store as AuditStore;
 use zcage_authorize::{
-    Asked as Wanted, Fault, Refusal, SomeLimits, StoreError, Why as NoOrder, authorize_as,
+    Asked as Wanted, Fault, Refusal, SomeLimits, Store, StoreError, Why as NoOrder, authorize_as,
 };
 use zcage_launcher::helper::End;
 use zcage_launcher::inputs::Why;
-use zcage_protocol::message::{Ending, Launch, Rights};
+use zcage_launcher::order::{NotAsked, message, unsupported};
+use zcage_launcher::records::{NotRecorded, Records};
+use zcage_protocol::message::{Command as MessageCommand, Ending, Label, Launch, Rights};
 
 const FILES: [&str; 4] = [
     "policy.json",
@@ -82,7 +90,7 @@ impl Owner {
     }
 
     /// Names as the policy fixtures have them.
-    fn like_the_fixtures(&self) -> Outcome<()> {
+    fn like_the_fixtures(&self, profile: &str) -> Outcome<()> {
         self.edit("resources.json", |all| {
             for one in all["resources"].as_array_mut().into_iter().flatten() {
                 if one["name"] == "data" {
@@ -91,8 +99,8 @@ impl Owner {
             }
         })?;
         self.edit("profiles.json", |all| {
-            all["use"] = json!("builder");
-            all["profiles"][0]["name"] = json!("builder");
+            all["use"] = json!(profile);
+            all["profiles"][0]["name"] = json!(profile);
         })
     }
 
@@ -289,8 +297,164 @@ fn fixtures(kind: &str) -> Outcome<Vec<Value>> {
     Ok(all[kind].as_array().ok_or("no fixtures")?.clone())
 }
 
+/// The valid fixtures with a rule for `source`. All are for the profile `builder`.
+const VALID: [&str; 3] = [
+    "accept/read-source.json",
+    "accept/read-source-compact.json",
+    "accept/read-write-source.json",
+];
+
+/// The digest that `cases.json` lists for the valid fixture `file`.
+fn listed(file: &str) -> Outcome<String> {
+    let valid = fixtures("accept")?;
+    let case = valid.iter().find(|c| c["file"] == file).ok_or(file)?;
+    Ok(case["sha256"].as_str().ok_or("no digest")?.to_owned())
+}
+
+/// The fixture `file` with the profile's name changed in its one place, and in nothing
+/// else.
+fn renamed(file: &str) -> Outcome<String> {
+    let (old, new) = (r#""builder""#, r#""explorer""#);
+    let text = at(file, String::from_utf8(fixture(file)?))?;
+    let places = text.matches(old).count();
+    want(places == 1, format!("{file}: {places} places"))?;
+    want(!text.contains(new), format!("{file} has {new} already"))?;
+    let changed = text.replace(old, new);
+    want(changed.replace(new, old) == text, format!("{file} differs"))?;
+    Ok(changed)
+}
+
+/// What another program than ours says about the bytes.
+fn sha256sum(path: &Path) -> Outcome<String> {
+    let done = at("sha256sum", Command::new("sha256sum").arg(path).output())?;
+    let said = String::from_utf8_lossy(&done.stdout);
+    let digest = said.split(' ').next().filter(|d| d.len() == 64);
+    Ok(digest.ok_or("no digest")?.to_owned())
+}
+
+fn hex(bytes: [u8; 32]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Also if the policy allows more, because the profile does not.
+fn only_reads(order: &Launch) -> Outcome<()> {
+    let read = Rights {
+        read: true,
+        write: false,
+    };
+    let so = order.granted.len() == 1 && order.granted[0].held == read;
+    want(so, format!("{:?}", order.granted))
+}
+
+impl Owner {
+    /// The store with the valid fixture `file` for `explorer`, and the digest of its bytes.
+    fn for_explorer(&self, file: &str) -> Outcome<(Store, String)> {
+        self.good()?;
+        self.like_the_fixtures("explorer")?;
+        self.put("policy.json", renamed(file)?)?;
+        let store = self.load().map_err(|why| format!("{why:?}"))?;
+        Ok((store, sha256sum(&self.path("policy.json"))?))
+    }
+
+    /// The valid fixture `file` as it is: the core gives an order with the listed digest,
+    /// `zcage settings` and the launcher name the same reason, and there is no message for
+    /// the helper. Gives the launcher's records from a collector in `base`.
+    fn of_another_profile(&self, base: &Path, file: &str) -> Outcome<Vec<Value>> {
+        self.good()?;
+        self.like_the_fixtures("builder")?;
+        self.put("policy.json", fixture(file)?)?;
+        let store = self.load().map_err(|why| format!("{why:?}"))?;
+        let order = authorize_as(&store, &ONLY_SOURCE).0;
+        let order = order.map_err(|no| format!("no order: {:?}", no.why()))?;
+        let digest = hex(order.policy_revision().get());
+        want(digest == listed(file)?, format!("{file}: {digest}"))?;
+        let command = MessageCommand::new(vec!["/probe".to_owned()]).ok_or("the command")?;
+        let asked = message(&order, &[1], command);
+        want(
+            matches!(asked, Err(NotAsked::Profile)),
+            format!("{file}: {asked:?}"),
+        )?;
+
+        let unmet = unsupported(&store);
+        want(unmet == ["explorer_profile"], format!("{unmet:?}"))?;
+        let words = ["settings", "--messages", "json", "--input", "source"];
+        let said = zcage::run(&words.map(OsString::from), &|| self.load());
+        let report: Value = at("the report", serde_json::from_str(&said.out))?;
+        let same = report["unsupported"] == json!(unmet);
+        want(said.code == 1 && same, format!("{said:?}"))?;
+        want(said.out.contains("profile_unsupported"), &said.out)?;
+
+        let records = told_a_collector(base, |ours| ours.unsupported(store.profile(), unmet))?;
+        let last = &records[1];
+        let kind = (&last["event_type"], &last["body"]["profile"]["value"]);
+        want(
+            kind == (&json!("launch.refused"), &json!("builder")),
+            format!("{last}"),
+        )?;
+        want(last.to_string().contains("profile_unsupported"), last)?;
+        Ok(records)
+    }
+}
+
+/// The records that the launcher's code sends to a real collector, which runs in this
+/// program, as this user and with a store of its own.
+fn told_a_collector(
+    base: &Path,
+    tell: impl FnOnce(&mut Records) -> Result<(), NotRecorded>,
+) -> Outcome<Vec<Value>> {
+    let folder = base.join("collector");
+    at("a folder", fs::create_dir(&folder))?;
+    let stored = folder.join("store");
+    at("a store", AuditStore::init(&stored))?;
+    let (files, keys) = (folder.join("evidence"), folder.join("keys"));
+    let made = Files::init(&files).and_then(|_| Keys::init(&keys));
+    at("the evidence", made)?;
+    let evidence = Evidence::at(&files, &keys);
+    let bound = |name: &str| at("a socket", UnixListener::bind(folder.join(name)));
+    let sockets = Sockets {
+        helper: bound("h")?,
+        launcher: bound("l")?,
+    };
+    let host = Label::new("sandbox-tests").ok_or("the host's name")?;
+    let limits = Limits::default();
+    let running = start(&stored, evidence, sockets, host, Box::new(user_of), limits);
+    let running = at("the collector", running)?;
+    let patience = Duration::from_secs(30);
+    let told = Records::new(folder.join("l"), patience).and_then(|mut ours| {
+        tell(&mut ours)?;
+        ours.close()
+    });
+    at("the collector", running.stop())?;
+    told.map_err(|why| format!("not recorded: {why:?}"))?;
+    let bytes = at(
+        "the store",
+        fs::read(stored.join("segment-0000000000000001")),
+    )?;
+    at("a folder", fs::remove_dir_all(&folder))?;
+    let mut records = frames(&bytes)?;
+    records.retain(|record| record["producer"]["role"] == "launcher");
+    let kinds: Vec<&Value> = records.iter().map(|r| &r["event_type"]).collect();
+    want(records.len() == 3, format!("{kinds:?}"))?;
+    Ok(records)
+}
+
+/// The records of one segment. Behind its header, each has its length twice and its sender
+/// in front of it, and a sum behind it.
+fn frames(segment: &[u8]) -> Outcome<Vec<Value>> {
+    let mut rest = segment.get(92..).ok_or("a cut segment")?;
+    let mut records = Vec::new();
+    while let Some(length) = rest.first_chunk() {
+        let end = 12 + u32::from_be_bytes(*length) as usize;
+        let record = rest.get(12..end).ok_or("a cut record")?;
+        records.push(at("a record", serde_json::from_slice(record))?);
+        rest = rest.get(end + 32..).ok_or("a cut record")?;
+    }
+    want(rest.is_empty(), "a cut record")?;
+    Ok(records)
+}
+
 /// It ran and ended with 0.
-fn ran_well(ran: &Ran) -> Outcome<()> {
+pub fn ran_well(ran: &Ran) -> Outcome<()> {
     let ended = matches!(ran.end, End::Ended(Ending::Exited(0)));
     want(ended, format!("{:?}", ran.end))
 }
@@ -425,8 +589,12 @@ impl All {
     pub fn stores(&mut self) -> Outcome<()> {
         let seen = self.valid_policies();
         self.case("store.valid-policy", seen);
+        let seen = self.other_profile();
+        self.case("store.valid-policy-other-profile", seen);
         let owner = Owner::new(&self.machine.base, "refused")?;
-        let seen = owner.good().and_then(|()| owner.like_the_fixtures());
+        let seen = owner
+            .good()
+            .and_then(|()| owner.like_the_fixtures("builder"));
         let seen = seen.and_then(|()| owner.each_rejected());
         self.case("store.rejected-policies", seen);
         self.case("store.newer-or-unreadable", owner.each_unusable());
@@ -446,20 +614,12 @@ impl All {
         Ok(())
     }
 
-    /// A launch for each policy fixture that lets `builder` read `source`.
+    /// A launch for each valid fixture, for the one profile that a launch can have now.
     fn valid_policies(&mut self) -> Outcome<String> {
         let owner = Owner::new(&self.machine.base, "fixtures")?;
-        owner.good()?;
-        owner.like_the_fixtures()?;
-        let valid = fixtures("accept")?;
-        for file in [
-            "accept/read-source.json",
-            "accept/read-source-compact.json",
-            "accept/read-write-source.json",
-        ] {
-            let case = valid.iter().find(|c| c["file"] == file).ok_or(file)?;
-            owner.put("policy.json", fixture(file)?)?;
-            let store = owner.load().map_err(|why| format!("{why:?}"))?;
+        let mut places = Vec::new();
+        for file in VALID {
+            let (store, digest) = owner.for_explorer(file)?;
             let command = ["/probe", "read=/in"];
             let mut asked = asked(&owner, &store, &command);
             asked.several = Some((&store, ONLY_SOURCE));
@@ -467,9 +627,30 @@ impl All {
             let arrived = whole("fixtures", &["source"]);
             let arrived: Vec<&str> = arrived.iter().map(String::as_str).collect();
             wrote(&ran, "read", &arrived)?;
-            recorded(&ran, case["sha256"].as_str().ok_or("no digest")?)?;
+            only_reads(&ran.order)?;
+            recorded(&ran, &digest)?;
+            places.push(format!("{file}: 1 place changed"));
         }
-        Ok("three valid ones start a task each, and its records have the listed digest".to_owned())
+        let places = places.join(", ");
+        Ok(format!(
+            "three start a task each, which may only read. {places}"
+        ))
+    }
+
+    /// The fixtures as they are. Their records are checked with all others.
+    fn other_profile(&mut self) -> Outcome<String> {
+        let base = self.machine.base.join("other-profile");
+        at("a folder", fs::create_dir(&base))?;
+        let owner = Owner::new(&base, "here")?;
+        for file in VALID {
+            let records = owner.of_another_profile(&base, file)?;
+            self.records.push(records);
+        }
+        Ok(
+            "three orders with the listed digest, and the launcher asks for none: \
+            profile_unsupported, explorer_profile"
+                .to_owned(),
+        )
     }
 
     /// Every store becomes unusable while a task runs. Its time limit still ends it.
@@ -682,7 +863,7 @@ impl All {
 }
 
 /// Whether the task had what `order` grants and nothing else, from what it printed.
-fn as_ordered(order: &Launch, stdout: &str) -> Outcome<String> {
+pub fn as_ordered(order: &Launch, stdout: &str) -> Outcome<String> {
     let mut granted: Vec<&str> = order.granted.iter().map(|g| g.input.as_str()).collect();
     granted.sort_unstable();
     let read = of_step(stdout, "read");
@@ -757,7 +938,6 @@ fn as_ordered(order: &Launch, stdout: &str) -> Outcome<String> {
 mod tests {
     use super::*;
     use crate::machine::Machine;
-    use zcage_authorize::LaunchOrder;
 
     /// What needs neither root nor a sandbox.
     #[test]
@@ -773,13 +953,19 @@ mod tests {
         }
         fs::remove_file(owner.folder("source").unwrap().join(REPOSITORY)).unwrap();
         owner.good().unwrap();
-        owner.like_the_fixtures().unwrap();
+        owner.like_the_fixtures("builder").unwrap();
         owner.each_rejected().unwrap();
-        owner
-            .put("policy.json", fixture("accept/read-source.json").unwrap())
-            .unwrap();
-        let store = owner.load().unwrap();
-        authorize_as(&store, &ONLY_SOURCE).0.unwrap();
+        for file in VALID {
+            // The message as well, or the helper could not be asked.
+            let (store, digest) = owner.for_explorer(file).unwrap();
+            let mut asked = asked(&owner, &store, &["/probe"]);
+            asked.several = Some((&store, ONLY_SOURCE));
+            let (order, _) = Machine::order_unrecorded(&asked).unwrap();
+            only_reads(&order).unwrap();
+            assert_eq!(hex(order.policy_revision), digest);
+            assert_ne!(digest, listed(file).unwrap());
+            owner.of_another_profile(&base, file).unwrap();
+        }
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -798,10 +984,8 @@ mod tests {
             handles: 1 pipe\nhandles: 2 pipe\nnet: interfaces lo\nnet: tcp refused: no\n";
         for allowed in [&["source"][..], &["data", "notes", "source"]] {
             let store = owner.store(allowed, &["source"], ENTRIES).unwrap();
-            let asked = asked(&owner, &store, &["/probe"]);
-            // There is no collector here, so the IDs are made up.
-            let ids = |order: &LaunchOrder| Ok((1..).take(order.decisions().len()).collect());
-            let (order, _) = Machine::order_after(&asked, ids).unwrap();
+            let (order, _) =
+                Machine::order_unrecorded(&asked(&owner, &store, &["/probe"])).unwrap();
             let read = whole("here", allowed);
             let read: String = read.iter().map(|l| format!("read: {l}\n")).collect();
             let stdout = read + rest;

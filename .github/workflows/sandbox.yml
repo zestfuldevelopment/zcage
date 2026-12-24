@@ -86,7 +86,12 @@ jobs:
             echo "workflow sha256: $(sha256sum .github/workflows/sandbox.yml | cut -d' ' -f1)"
             echo "image: $ImageOS $ImageVersion"
             echo "kernel: $(uname -srm)"
+            # GitHub's machines are in more than one cloud, with different kernels.
+            echo "cloud: $(cat /sys/class/dmi/id/sys_vendor || echo 'not known')"
             echo "cpu: $(lscpu | sed -n 's/^Model name: *//p' | head -1), $(nproc) processors"
+            # What reduces side channels between tasks (GAP-11). Only read.
+            grep -Hs . /sys/devices/system/cpu/smt/control /sys/kernel/mm/ksm/run \
+              /sys/devices/system/cpu/vulnerabilities/* || true
           } | tee "$EVIDENCE/run.txt"
 
       - name: Build
@@ -130,7 +135,7 @@ jobs:
           (cd own && sha256sum zcage-copy-writer image/probe) > own.sums
           (cd "$GITHUB_WORKSPACE/target/debug" \
               && sha256sum zcage-helper zcage-sandbox-tests zcage-seal-test zcage-caller-test \
-                zcage-audit-collector) \
+                zcage-audit-collector zcage-helper-for-tests) \
             | cat own.sums - | tee -a "$EVIDENCE/run.txt"
 
       # Real tools for the cases of the list of system calls (SEC-ISO-003). Every
@@ -148,6 +153,25 @@ jobs:
             > "$WORK/tools/own.sums"
           echo "tools sha256: $(sha256sum "$WORK/tools/own.sums" | cut -d' ' -f1)" | tee -a "$EVIDENCE/run.txt"
 
+      # The root image of the preview, from the same downloads (SEC-GOV-005). It is made
+      # twice in different folders, as files only: nothing of it is installed or runs.
+      - name: Make the root image twice and compare
+        if: ${{ !inputs.short_tasks }}
+        run: |
+          test "$(id -u)" != 0
+          case $CPU in x86_64) cpu=x86_64 ;; aarch64) cpu=arm64 ;; esac
+          cargo build --locked -p zcage-image
+          mkdir "$WORK/again"
+          for image in "$WORK/root-image" "$WORK/again/root-image"; do
+            target/debug/zcage-image build "$cpu" "$WORK/downloads" "$image"
+            (cd "$image" && find . -printf '%P %y %m\n' | sort \
+              && find . -type f -print0 | sort -z | xargs -0 sha256sum) > "$image.txt"
+          done
+          cmp "$WORK/root-image.txt" "$WORK/again/root-image.txt"
+          echo "root image: $(find "$WORK/root-image" -type f | wc -l) files, listed in root-image.txt with sha256 $(sha256sum "$WORK/root-image.txt" | cut -d' ' -f1)" \
+            | tee -a "$EVIDENCE/run.txt"
+          cp "$WORK/root-image.txt" "$EVIDENCE/"
+
       # From here on some commands run as root.
       - name: Install
         run: |
@@ -164,6 +188,10 @@ jobs:
             target/debug/zcage-caller-test /opt/zcage/
           sudo chmod -R u=rwX,go=rX /opt/zcage
           sudo find /opt/zcage/gvisor /opt/zcage/own -type f -exec chmod 0755 {} +
+          # The tests' own helper, which can take another filter of system calls. It is
+          # never in the installed helper's folder (SEC-NET-001).
+          sudo install -d -m 0755 /opt/zcage-tests
+          sudo install -m 0755 target/debug/zcage-helper-for-tests /opt/zcage-tests/
           # The same for the image with the tools, in the tests' own folder. The
           # cases put it in the place of the other one for as long as they need it.
           if [ -d "$WORK/tools" ]; then
@@ -184,9 +212,10 @@ jobs:
           sudo usermod -aG zcage "$USER"
           sudo install -m 0755 target/debug/zcage-audit-collector /opt/zcage/
           sudo install -d -m 0755 /var/lib/zcage
-          sudo install -d -o zcage-audit -g zcage-audit -m 0700 /var/lib/zcage/audit
+          sudo install -d -o zcage-audit -g zcage-audit -m 0700 /var/lib/zcage/audit \
+            /var/lib/zcage/evidence /var/lib/zcage/keys
           sudo install -d -o root -g root -m 0700 /var/lib/zcage/launches
-          sudo -u zcage-audit /opt/zcage/zcage-audit-collector init /var/lib/zcage/audit
+          sudo -u zcage-audit /opt/zcage/zcage-audit-collector init /var/lib/zcage/audit /var/lib/zcage/evidence /var/lib/zcage/keys
           sudo install -m 0644 packaging/units/zcage-audit.service \
             packaging/units/zcage-audit-helper.socket \
             packaging/units/zcage-audit-launcher.socket /etc/systemd/system/
@@ -257,6 +286,8 @@ jobs:
           owned /run/zcage/audit/helper.sock 'root root 600'
           owned /run/zcage/audit/launcher.sock 'root zcage 660'
           owned /var/lib/zcage/audit 'zcage-audit zcage-audit 700'
+          owned /var/lib/zcage/evidence 'zcage-audit zcage-audit 700'
+          owned /var/lib/zcage/keys 'zcage-audit zcage-audit 700'
           owned /var/lib/zcage/launches 'root root 700'
 
       # Which logs on the machine take note when an account is made and units
