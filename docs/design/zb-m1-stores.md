@@ -2,7 +2,7 @@
 
 Design for part P7 of the [ZB-M1 plan](zb-m1-plan.md): where the owner's policy, resources, profiles and settings lie, how they are read, and which value of a setting applies (SEC-POL-004, SEC-CFG-001, SEC-CFG-002, SEC-POL-001).
 
-**The first part is built, and no program uses it yet:** [`Store::load`](../../crates/zcage-authorize/src/lib.rs) reads the four files. The settings, the repository file and the report are still a plan. "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
+**The first two parts are built, and no program uses them yet:** [`Store::load`](../../crates/zcage-authorize/src/lib.rs) reads the four files, and `authorize_as` settles the settings, reads the repository files and gives the report. The program is still a plan. "Seen" marks what was tried on one Linux computer with ext4, and "read" what was found in the source of Linux.
 
 ## Where they lie
 
@@ -62,7 +62,7 @@ All are strict JSON like the policy: every member is required unless it says oth
 - **`created` is new: device and inode are not enough.** On ext4, a folder that was deleted and made again had the same two numbers in 20 of 20 tries (seen). So today's check takes the new folder for the old one. `created` is the folder's creation time in whole seconds, and `stat -c '%d %i %W' <folder>` prints all three. It is 0 if the filesystem does not know it, and then this gap stays. **One more stays open:** a folder that is deleted and made again within the second in which it was first made has the same three numbers (seen). The owner would have to note them in that same second. Two entries with the same device and inode are refused as one folder, whatever their `created` says.
 - **A device number can change with a restart** on some disks and filesystems. zcage then refuses and shows the new numbers. It never corrects the file.
 - **IDs are not in the files.** The key of a resource is a SHA-256 over its device, inode and creation time, cut to 128 bits. A profile's is one over the user ID and its name. So records of different launches can be compared, and nobody has to invent a number. Two equal keys are refused, as today.
-- `profiles.json` can hold several profiles, so a policy can have rules for each. `use` is the owner's choice. A launch also needs a profile that this version of zcage can enforce, and so far that is `explorer`.
+- `profiles.json` can hold several profiles, so a policy can have rules for each. `use` is the owner's choice. A launch also needs a profile that this version of zcage can enforce, and so far that is `explorer` with only `read`. The launcher checks this before the core is asked, and `launch.refused` says `profile_unsupported`.
 - In `settings.json`, `messages` (`text` or `json`) and each limit may be left out.
 
 ## Which value applies
@@ -75,6 +75,8 @@ All are strict JSON like the policy: every member is required unless it says oth
 | Inputs | The caller names them, the repository file can leave some out | What both want, and the policy grants. Without a required one nothing starts |
 | `messages` | The caller, then `settings.json`, then the default `text` | The first that has it |
 | Rights, `required`, `grant_ms`, `use` | The profile only | Nobody else can set them |
+
+The order holds the limits that apply, and the message to the helper takes them from there. So no caller can hand over others.
 
 For limits, tighter always means smaller, and 0 is refused. If two sources give the same smallest value, the report names the first in the table's order.
 
@@ -96,7 +98,7 @@ Everything except `format` may be left out. It has no `messages`, because that n
 
 **What it can do** is lower a limit or drop an input, so no new decision is needed. While `read` is the only right that an input can have, leaving it out is also the only way to ask for fewer rights. If several inputs have such a file, all of them apply. **One input's file can leave out another input.** That only takes something away, but it can change what a task finds. So the report always says which file left out which input. A name in `leave_out` that is no input of the launch has no effect. The report gives its place in the file and not the name.
 
-**What the records say.** The decision about an input that was left out stays a committed grant. That alone never means that the task had the input: `launch.intent` names in `authorization_event_ids` the decisions that the launch acted on, and **the one about a left-out input is not among them.** The records do not say why it is missing. Only the report does. If a required input is left out, or its file is refused, nothing starts, and `launch.refused` says `input_refused` and names the decision about that input. The [audit schema](audit-schema.md#launch-requests) says this today for refused files of an input. It gets one sentence for the left-out one.
+**What the records say.** The decision about an input that was left out stays a committed grant. That alone never means that the task had the input: `launch.intent` names in `authorization_event_ids` the decisions that the launch acted on, and **the one about a left-out input is not among them.** The records do not say why it is missing. Only the report does. If a required input is left out, or none remains, or an input's file is refused, nothing starts, and `launch.refused` says `input_refused` and names the decision about that input. The [audit schema](audit-schema.md#launch-requests) says this today for refused files of an input. It says the same for the left-out one.
 
 **The report** (`zcage settings`, as text or JSON) names the four stores with their versions, the policy's digest, the profile, each value with its source, and each value that had no effect. With `--input`, it asks the core as a launch does, and starts nothing. Messages about a store or a repository file give the file, the kind of fault and its place, but no text from the file. The policy's rejections still quote up to 64 characters of the owner's own policy. **A file outside the grant is never opened,** so nothing from it can show.
 
@@ -104,7 +106,7 @@ Everything except `format` may be left out. It has no `messages`, because that n
 
 A resource is refused if it is a folder of zcage's, lies in one, or contains one. This covers the user's `.config/zcage`, `/etc/zcage`, `/opt/zcage`, `/var/lib/zcage` and `/run/zcage`.
 
-The check uses open folders, not the text of paths. It goes up from the resource to `/`, and from each of zcage's folders too, and compares device and inode. The resource is refused if it is one of zcage's folders, if one of them is above it, or if it is above one of them. A bind mount shows the same two numbers, so another path to the same folder is found. The launcher also never crosses a mount point, so a store that is mounted somewhere inside a resource is not copied either. Each input is checked when it is opened for a launch, before the core is asked. Links to zcage's installed folders are followed for this, because it only matters where a folder really is. The folders above the link count too. A link that leads nowhere refuses the launch. One that is not there yet counts by the folders above it. So `/opt` is refused before zcage is installed too.
+The check uses open folders, not the text of paths. It goes up from the resource to `/`, and from each of zcage's folders too, and compares device and inode. The resource is refused if it is one of zcage's folders, if one of them is above it, or if it is above one of them. A bind mount shows the same two numbers, so another path to the same folder is found. The launcher also never crosses a mount point, so a store that is mounted somewhere inside a resource is not copied either. All inputs of a launch are opened and checked before the core is asked about any. Links to zcage's installed folders are followed for this, because it only matters where a folder really is. The folders above the link count too. A link that leads nowhere refuses the launch. One that is not there yet counts by the folders above it. So `/opt` is refused before zcage is installed too.
 
 So a home folder cannot be a resource. **Published limit:** a filesystem that shows the same files under other numbers, such as an overlay, FUSE or a second network mount, is not recognized. Neither is a second mount of a folder inside one of zcage's installed folders, which only root can make. In ZB-M1 a workload could at most read the owner's files that way, because it only gets copies.
 
@@ -113,6 +115,8 @@ So a home folder cannot be a resource. **Published limit:** a filesystem that sh
 - **By name:** its `directory` lies below the input's, compared part by part. So it also counts if it was deleted, made again or is not mounted now. For this, `directory` must be absolute, without `.` and `..`.
 - **By where its path leads,** if it can be opened. That finds one whose path goes through a link.
 - **During the walk:** if the launcher meets a folder with the device, inode and creation time of another resource, it stops. That finds one that was moved into the input. A copy of it is another folder and is not found.
+
+**Either of the two refuses the whole launch, also if the input is optional.** It is a mistake in `resources.json` and no answer of the policy, so the owner should notice it. Nothing is decided then. `launch.refused` says `prerequisite_unmet`, and `unmet` names `input_outside_zcage`, `input_without_other_resource` or both, for all inputs of the launch. A resource that no launch asks for changes nothing. What only the walk finds is `input_refused`, because the grant is there by then.
 
 ## Where else device and inode are trusted
 

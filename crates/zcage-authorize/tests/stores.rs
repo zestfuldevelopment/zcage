@@ -577,8 +577,25 @@ fn a_store_with_a_fault_is_refused_whole() {
 fn unresolved(store: &Store) -> Option<Unresolved> {
     match authorize(store, &["source"]) {
         Ok(_) => None,
-        Err(refusal) => refusal.decisions()[0].unresolved.clone(),
+        Err(refusal) => refusal.decisions()[0].unresolved,
     }
+}
+
+/// Why `source` gives no order, if it gives none. For a mistake in the store, the core
+/// is not asked at all.
+fn outcome(store: &Store) -> Option<String> {
+    let refusal = authorize(store, &["source"]).err()?;
+    Some(match refusal.why() {
+        Why::Store(why) => {
+            assert!(refusal.decisions().is_empty());
+            format!("{why:?}")
+        }
+        _ => format!("{:?}", refusal.decisions()[0].unresolved.unwrap()),
+    })
+}
+
+fn of_zcage() -> Option<String> {
+    Some(r#"Forbidden([OfZcage("source")])"#.to_owned())
 }
 
 #[test]
@@ -611,8 +628,8 @@ fn a_resource_that_touches_a_folder_of_zcage_is_refused() {
             "resources.json",
             w.resources(&[("source", place)]).as_bytes(),
         );
-        let why = unresolved(&w.load().unwrap());
-        assert_eq!(why, Some(Unresolved::OfZcage), "{place:?}");
+        let why = outcome(&w.load().unwrap());
+        assert_eq!(why, of_zcage(), "{place:?}");
     }
     // The user may not enter this one, and it still counts.
     w.mode("var/lib/zcage", 0);
@@ -620,7 +637,7 @@ fn a_resource_that_touches_a_folder_of_zcage_is_refused() {
         "resources.json",
         w.resources(&[("source", "var")]).as_bytes(),
     );
-    assert_eq!(unresolved(&w.load().unwrap()), Some(Unresolved::OfZcage));
+    assert_eq!(outcome(&w.load().unwrap()), of_zcage());
     w.mode("var/lib/zcage", 0o755);
     fs::create_dir(w.0.join("home/ada/project")).unwrap();
     for place in ["work/source", "work", "home/ada/project"] {
@@ -628,7 +645,7 @@ fn a_resource_that_touches_a_folder_of_zcage_is_refused() {
             "resources.json",
             w.resources(&[("source", place)]).as_bytes(),
         );
-        assert_eq!(unresolved(&w.load().unwrap()), None, "{place}");
+        assert_eq!(outcome(&w.load().unwrap()), None, "{place}");
     }
 }
 
@@ -656,11 +673,11 @@ fn a_folder_that_holds_an_installed_one_behind_a_link_is_refused() {
                 w.resources(&[("source", place)]).as_bytes(),
             );
             w.mode("srv/deep/zcage", mode);
-            found.push((place, unresolved(&w.load().unwrap())));
+            found.push((place, outcome(&w.load().unwrap())));
             w.mode("srv/deep/zcage", 0o755);
         }
         // With mode 0 the user cannot get to `bin` either.
-        let of_zcage = |place| (place, Some(Unresolved::OfZcage));
+        let refused = |place| (place, of_zcage());
         let mut expected = [
             "srv",
             "srv/deep",
@@ -668,22 +685,22 @@ fn a_folder_that_holds_an_installed_one_behind_a_link_is_refused() {
             "srv/deep/zcage/bin",
             "opt",
         ]
-        .map(of_zcage);
+        .map(refused);
         if mode == 0 {
-            expected[2].1 = Some(Unresolved::Unavailable);
-            expected[3].1 = Some(Unresolved::Unavailable);
+            expected[2].1 = Some("Unavailable".into());
+            expected[3].1 = Some("Unavailable".into());
         }
         assert_eq!(found, expected, "{mode:o}");
         for (place, why) in [
-            ("var/moved", Some(Unresolved::OfZcage)),
-            ("var/moved/zcage", Some(Unresolved::OfZcage)),
+            ("var/moved", of_zcage()),
+            ("var/moved/zcage", of_zcage()),
             ("srv/other", None),
         ] {
             w.put(
                 "resources.json",
                 w.resources(&[("source", place)]).as_bytes(),
             );
-            assert_eq!(unresolved(&w.load().unwrap()), why, "{place}");
+            assert_eq!(outcome(&w.load().unwrap()), why, "{place}");
         }
     }
     // Nobody can say where this one will be.
@@ -700,12 +717,12 @@ fn a_folder_that_zcage_will_be_installed_in_is_refused_before_that() {
     for folder in ["etc", "opt/other", "var/log"] {
         fs::create_dir_all(w.0.join(folder)).unwrap();
     }
-    let of_zcage = Some(Unresolved::OfZcage);
+    let refused = of_zcage();
     // There is no `/var/lib` and no `/run` yet.
     for (place, why) in [
-        ("etc", &of_zcage),
-        ("opt", &of_zcage),
-        ("var", &of_zcage),
+        ("etc", &refused),
+        ("opt", &refused),
+        ("var", &refused),
         ("opt/other", &None),
         ("var/log", &None),
     ] {
@@ -713,7 +730,7 @@ fn a_folder_that_zcage_will_be_installed_in_is_refused_before_that() {
             "resources.json",
             w.resources(&[("source", place)]).as_bytes(),
         );
-        assert_eq!(&unresolved(&w.load().unwrap()), why, "{place}");
+        assert_eq!(&outcome(&w.load().unwrap()), why, "{place}");
     }
 }
 
@@ -724,11 +741,12 @@ fn an_input_that_holds_another_resource_is_refused() {
     for folder in ["work/source/deep/secret", "work/source-2/deep"] {
         fs::create_dir_all(w.0.join(folder)).unwrap();
     }
-    let holds = Some(Unresolved::HoldsAnother("output".into()));
+    let holds =
+        Some(r#"Forbidden([HoldsAnother { input: "source", other: "output" }])"#.to_owned());
     let put = |output| {
         let all = w.resources(&[SOURCE, ("output", output)]);
         w.put("resources.json", all.as_bytes());
-        unresolved(&w.load().unwrap())
+        outcome(&w.load().unwrap())
     };
     for allowed in ["work/output", "work/source-2", "work/source-2/deep", "work"] {
         // In the last one, the input is the smaller of the two.
@@ -741,14 +759,59 @@ fn an_input_that_holds_another_resource_is_refused() {
     let inner = w.0.join("work/source/deep");
     fs::rename(&inner, w.0.join("work/moved")).unwrap();
     fs::create_dir(&inner).unwrap();
-    assert_eq!(unresolved(&w.load().unwrap()), holds);
+    assert_eq!(outcome(&w.load().unwrap()), holds);
     fs::remove_dir(&inner).unwrap();
-    assert_eq!(unresolved(&w.load().unwrap()), holds);
+    assert_eq!(outcome(&w.load().unwrap()), holds);
     fs::rename(w.0.join("work/moved"), &inner).unwrap();
 
     // By another path to it, which could not be an input itself.
     symlink(&inner, w.0.join("work/link")).unwrap();
     assert_eq!(put("work/link/secret"), holds);
+}
+
+/// It is a mistake in the store, so an input that a launch could do without refuses it
+/// too. One that nobody asks for does not.
+#[test]
+fn a_forbidden_input_refuses_the_launch_also_if_it_is_optional() {
+    let w = World::new("optional");
+    fs::create_dir_all(w.0.join("work/notes/deep")).unwrap();
+    fs::create_dir_all(w.0.join("opt/zcage")).unwrap();
+    let of_zcage = |name: &str| Forbidden::OfZcage(name.into());
+    let holds = |input: &str| Forbidden::HoldsAnother {
+        input: input.into(),
+        other: "output".into(),
+    };
+    let both = ["source", "notes"];
+    for (source, notes, why) in [
+        ("work/source", "opt/zcage", vec![of_zcage("notes")]),
+        ("work/source", "work/notes", vec![holds("notes")]),
+        // All mistakes at once.
+        (
+            "opt",
+            "work/notes",
+            vec![of_zcage("source"), holds("notes")],
+        ),
+    ] {
+        let named = [
+            ("source", source),
+            ("output", "work/notes/deep"),
+            ("notes", notes),
+        ];
+        w.put("resources.json", w.resources(&named).as_bytes());
+        let store = w.load().unwrap();
+        // Nothing is decided, also not about a good one that comes first.
+        let refusal = authorize(&store, &both).unwrap_err();
+        assert_eq!(refusal.why(), &Why::Store(StoreError::Forbidden(why)));
+        assert!(refusal.decisions().is_empty());
+        if source == "work/source" {
+            assert!(authorize(&store, &["source"]).is_ok());
+        }
+    }
+    let named = [("source", "opt"), ("output", "opt/zcage")];
+    w.put("resources.json", w.resources(&named).as_bytes());
+    let refusal = authorize(&w.load().unwrap(), &["source"]).unwrap_err();
+    let two = vec![of_zcage("source"), holds("source")];
+    assert_eq!(refusal.why(), &Why::Store(StoreError::Forbidden(two)));
 }
 
 /// A policy may have rules for each profile of the file.

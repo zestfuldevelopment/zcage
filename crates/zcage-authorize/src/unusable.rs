@@ -68,7 +68,13 @@ impl fmt::Display for Unusable {
             // Quoted, because a path can hold any character.
             write!(f, "{:?}: ", self.path)?;
         }
-        match &self.why {
+        write!(f, "{}", self.why)
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
             Fault::Unsupported => write!(f, "zcage can start nothing on this system yet"),
             Fault::Root => write!(f, "zcage does not work for root"),
             Fault::TwoUsers => write!(f, "this program runs with another user's rights"),

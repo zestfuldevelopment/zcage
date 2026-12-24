@@ -33,7 +33,7 @@
 //! use zcage_authorize::*;
 //! use zcage_policy::{PolicyRevision, Timestamp};
 //! fn construct(profile: String, policy_revision: PolicyRevision, expires_at: Timestamp) -> LaunchOrder {
-//!     LaunchOrder { request_id: 1, profile, policy_revision, expires_at, inputs: Vec::new(), decisions: Vec::new() }
+//!     LaunchOrder { request_id: 1, profile, policy_revision, expires_at, limits: todo!(), inputs: Vec::new(), decisions: Vec::new() }
 //! }
 //! ```
 //! Construct an input:
@@ -75,10 +75,10 @@
 //! ```
 //! use zcage_authorize::Decided;
 //! use zcage_policy::*;
-//! struct Order { request_id: u128, profile: String, policy_revision: PolicyRevision, expires_at: Timestamp, inputs: Vec<Input>, decisions: Vec<Decided> }
+//! struct Order { request_id: u128, profile: String, policy_revision: PolicyRevision, expires_at: Timestamp, limits: (), inputs: Vec<Input>, decisions: Vec<Decided> }
 //! struct Input { name: String, authority: Authority, directory: std::fs::File, others: () }
 //! fn order(profile: String, policy_revision: PolicyRevision, expires_at: Timestamp) -> Order {
-//!     Order { request_id: 1, profile, policy_revision, expires_at, inputs: Vec::new(), decisions: Vec::new() }
+//!     Order { request_id: 1, profile, policy_revision, expires_at, limits: todo!(), inputs: Vec::new(), decisions: Vec::new() }
 //! }
 //! fn input(name: String, authority: Authority) -> Input {
 //!     Input { name, authority, directory: todo!(), others: todo!() }
@@ -97,7 +97,7 @@
 //! fn construct(policy: Vec<u8>, profile: Profile) -> Store {
 //!     let (others, resources) = (Vec::new(), Vec::new());
 //!     let (settings, own) = (todo!(), todo!());
-//!     Store { policy, profile, others, resources, settings, #[cfg(target_os = "linux")] own }
+//!     Store { policy, profile, others, resources, settings, files: Vec::new(), #[cfg(target_os = "linux")] own }
 //! }
 //! ```
 //! Change:
@@ -113,12 +113,13 @@
 //!     others: Vec<Profile>,
 //!     resources: Vec<Resource>,
 //!     settings: zcage_authorize::Settings,
+//!     files: Vec<()>,
 //!     own: (),
 //! }
 //! fn construct(policy: Vec<u8>, profile: Profile) -> Store {
 //!     let (others, resources) = (Vec::new(), Vec::new());
 //!     let (settings, own) = (todo!(), todo!());
-//!     Store { policy, profile, others, resources, settings, own }
+//!     Store { policy, profile, others, resources, settings, files: Vec::new(), own }
 //! }
 //! fn widen(store: &mut Store, policy: Vec<u8>) { store.policy = policy; }
 //! ```

@@ -10,13 +10,16 @@
 
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, socket_with};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zcage_authorize::{Answer as CoreAnswer, Decided, LaunchOrder, Refusal, Why as NoOrder};
+use zcage_authorize::{
+    Answer as CoreAnswer, Decided, Forbidden, LaunchOrder, LeftOut, Refusal, StoreError,
+    Why as NoOrder,
+};
 use zcage_policy::{Holder, Reason, Right, RightSet};
 use zcage_protocol::message::audit::{
     self, Answer, Connection, Correlation, Decision, Denial, Event, Refused, Said, Verdict, Why,
@@ -162,6 +165,15 @@ impl Records {
         self.send()
     }
 
+    /// Records that this version of zcage cannot enforce the profile. The core was not
+    /// asked. `unmet` is what [`unsupported`](crate::order::unsupported) gives.
+    pub fn unsupported(&mut self, profile: &str, unmet: Vec<String>) -> Result<(), NotRecorded> {
+        let request = random().map_err(NotRecorded::NotKept)?;
+        let reason = Refused::ProfileUnsupported { unmet };
+        self.refusal(request, reason, Some(label(profile)?), None)?;
+        self.send()
+    }
+
     /// Ends the session. The launcher says nothing after it.
     pub fn close(&mut self) -> Result<(), NotRecorded> {
         if self.sequence == 0 {
@@ -207,10 +219,25 @@ impl Records {
             NoOrder::Expired(name) => unmet("live_grant", of(name)),
             NoOrder::NoTime => unmet("host_time", last()),
             NoOrder::NotCommitted(_) => unmet("committed_grant", last()),
-            NoOrder::Store(_) => unmet("usable_store", None),
+            NoOrder::Store(why) => {
+                let unmet = of_store(why);
+                Ok(Some((
+                    Refused::PrerequisiteUnmet { unmet, after: None },
+                    None,
+                )))
+            }
             NoOrder::NoId => unmet("fresh_id", last()),
-            NoOrder::NoInput | NoOrder::Repeated(_) | NoOrder::Missing(_) => {
-                Ok(Some((Refused::InvalidRequest, None)))
+            NoOrder::Profile
+            | NoOrder::Zero(_)
+            | NoOrder::NoInput
+            | NoOrder::Repeated(_)
+            | NoOrder::Missing(_) => Ok(Some((Refused::InvalidRequest, None))),
+            NoOrder::Repository { input, .. } | NoOrder::LeftOut(LeftOut { input, .. }) => {
+                let after = of(input).ok_or(NotRecorded::Unfit("no decision"))?;
+                let reason = Refused::InputRefused {
+                    after: after.event_id,
+                };
+                Ok(Some((reason, Some(after))))
             }
             NoOrder::Unsupported => Err(NotRecorded::Unfit("an ID on another system")),
         }
@@ -428,6 +455,21 @@ fn rights(from: RightSet) -> Rights {
     }
 }
 
+/// What of the owner's stores is unmet. A folder that no input may be has a name of its
+/// own, so that nobody takes it for a missing one.
+fn of_store(why: &StoreError) -> Vec<String> {
+    let StoreError::Forbidden(all) = why else {
+        return vec!["usable_store".to_owned()];
+    };
+    let name = |one: &Forbidden| match one {
+        Forbidden::OfZcage(_) => "input_outside_zcage",
+        Forbidden::HoldsAnother { .. } => "input_without_other_resource",
+    };
+    // Each kind once, however many inputs have it.
+    let names: BTreeSet<&str> = all.iter().map(name).collect();
+    names.into_iter().map(str::to_owned).collect()
+}
+
 fn denial(reason: Reason) -> Result<Denial, NotRecorded> {
     Ok(match reason {
         Reason::PolicyUnavailable => Denial::PolicyUnavailable,
@@ -452,6 +494,25 @@ fn denial(reason: Reason) -> Result<Denial, NotRecorded> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_mistake_in_a_store_has_its_name() {
+        let of_zcage = || Forbidden::OfZcage("a".into());
+        let holds = || Forbidden::HoldsAnother {
+            input: "a".into(),
+            other: "b".into(),
+        };
+        let (outside, without) = ("input_outside_zcage", "input_without_other_resource");
+        for (all, names) in [
+            (vec![of_zcage()], vec![outside]),
+            (vec![holds(), holds()], vec![without]),
+            (vec![holds(), of_zcage()], vec![outside, without]),
+        ] {
+            assert_eq!(of_store(&StoreError::Forbidden(all)), names);
+        }
+        let other = StoreError::SameDirectory("a".into());
+        assert_eq!(of_store(&other), ["usable_store"]);
+    }
 
     #[test]
     fn zcage_is_not_for_root() {

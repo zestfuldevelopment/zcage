@@ -170,7 +170,7 @@ pub(crate) fn read(
 
 const FOLDER: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
 /// Beneath the folder and through no link.
-const HERE: ResolveFlags = ResolveFlags::BENEATH
+pub(crate) const HERE: ResolveFlags = ResolveFlags::BENEATH
     .union(ResolveFlags::NO_SYMLINKS)
     .union(ResolveFlags::NO_MAGICLINKS);
 
@@ -224,7 +224,7 @@ pub(crate) fn checked(facts: &Stat, user: u32, kind: FileType) -> Result<(), Fau
     Ok(())
 }
 
-fn seen(e: Errno) -> Fault {
+pub(crate) fn seen(e: Errno) -> Fault {
     match e {
         Errno::NOENT => Fault::Missing,
         Errno::LOOP => Fault::Link,
@@ -235,7 +235,7 @@ fn seen(e: Errno) -> Fault {
     }
 }
 
-fn same(a: &Stat, b: &Stat) -> bool {
+pub(crate) fn same(a: &Stat, b: &Stat) -> bool {
     let facts = |s: &Stat| {
         (
             (
