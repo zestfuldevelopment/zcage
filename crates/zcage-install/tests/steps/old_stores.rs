@@ -40,7 +40,14 @@ fn is_ours(path: &str) -> bool {
 }
 
 impl Commands<'_> {
+    /// The list, if nothing speaks against its being whole.
     pub fn stores(&self) -> Result<Vec<Stored>, String> {
+        let all = self.all_stores()?;
+        assert_eq!(all.more, None);
+        Ok(all.stores)
+    }
+
+    pub fn all_stores(&self) -> Result<Stores, String> {
         let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
         let machine = self.0.system;
         let (before, marks) = (machine.picture(), machine.marks());
@@ -163,7 +170,7 @@ fn stores_are_listed_and_the_named_one_goes() {
         line(OTHER, OTHER.rsplit('/').next().unwrap(), "2 0"),
     ];
     assert_eq!(said, expected);
-    assert!((1 << 20..1 << 21).contains(&stores[1].bytes));
+    assert!((1 << 20..1 << 21).contains(stores[1].bytes.as_ref().unwrap()));
     let done = installer.remove_store(earlier()).unwrap();
     assert_eq!(done.notes, Vec::<String>::new());
     // Before it began, it said what would be gone.
@@ -502,7 +509,7 @@ fn a_store_that_cannot_be_read_is_named_and_can_go() {
         let installer = machine.installer(&fetched.list);
         let bytes = size(&machine.at(EARLIER));
         let stores = installer.stores().unwrap();
-        assert_eq!(stores[1].bytes, bytes, "{says}");
+        assert_eq!(stores[1].bytes, Ok(bytes), "{says}");
         let said = stores[1].to_string();
         assert!(
             said.contains("nobody can say") && said.contains(says),
@@ -517,6 +524,142 @@ fn a_store_that_cannot_be_read_is_named_and_can_go() {
     fs::write(machine.at(RECORDS), "damaged").unwrap();
     let stores = machine.installer(&fetched.list).stores().unwrap();
     assert!(stores[0].inside.is_err() && stores[1].inside.is_ok());
+}
+
+/// The list is needed most when something is wrong.
+#[test]
+fn one_odd_store_does_not_hide_the_others() {
+    let fetched = fetched("old-odd");
+    let odd = "0123456789abcdef0123456789abcdef";
+    let at = format!("{}/{odd}", PLACE_OF[1]);
+    for what in INSTEAD {
+        let (machine, _) = old_ones("old-odd", &fetched);
+        put_instead(what, &machine.at(&at), &machine.at(PLACE_OF[0]));
+        let installer = machine.installer(&fetched.list);
+        let stores = installer.stores().unwrap();
+        assert_eq!(stores.len(), 4, "{what}");
+        for store in &stores {
+            let is_odd = store.name.as_deref() == Some(odd);
+            assert_eq!(store.bytes.is_err(), is_odd, "{what}: {store}");
+            assert_eq!(store.inside.is_err(), is_odd, "{what}: {store}");
+            assert_eq!(store.to_string().contains("its size is not known"), is_odd);
+        }
+        assert!(
+            why(installer.remove_store(odd)).contains("is something else"),
+            "{what}"
+        );
+    }
+    // The one in use, and then the folder with the others.
+    for (path, there) in [(PLACE_OF[0], 3), (PLACE_OF[1], 1)] {
+        for what in ["missing", "a link", "a file"] {
+            let (machine, _) = old_ones("old-odd", &fetched);
+            let real = machine.state.join("real");
+            fs::rename(machine.at(path), &real).unwrap();
+            if what != "missing" {
+                put_instead(what, &machine.at(path), &real);
+            }
+            let all = machine.installer(&fetched.list).all_stores().unwrap();
+            assert_eq!(all.stores.len(), there, "{path} {what}: {all:?}");
+            let old = path == PLACE_OF[1];
+            assert_eq!(all.stores[0].bytes.is_ok(), old, "{path} {what}: {all:?}");
+            assert!(all.stores[1..].iter().all(|store| store.inside.is_ok()));
+            assert_eq!(
+                all.more.is_some_and(|why| why.contains(path)),
+                old,
+                "{path} {what}"
+            );
+        }
+    }
+}
+
+/// What nobody can look into would stop the removal in the middle.
+#[test]
+fn a_store_without_a_known_size_is_not_removed() {
+    let fetched = fetched("old-closed");
+    let (machine, _) = old_ones("old-closed", &fetched);
+    let closed = machine.at(&format!("{EARLIER}/evidence/closed"));
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, Permissions::from_mode(0o0)).unwrap();
+    let installer = machine.installer(&fetched.list);
+    if fs::read_dir(&closed).is_ok() {
+        eprintln!("not checked: root can look into it all the same");
+        return;
+    }
+    // Not by the rule for every case, because a picture can't look into it either.
+    let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+    let stores = installer.0.stores().unwrap().stores;
+    let known: Vec<bool> = stores.iter().map(|store| store.bytes.is_ok()).collect();
+    assert_eq!(known, [true, false, true]);
+    let seen = why(installer.0.remove_store(earlier()));
+    assert!(seen.starts_with("refused"), "{seen}");
+    assert!(closed.exists() && !machine.at(BEGUN).exists());
+    fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+    installer.0.remove_store(earlier()).unwrap();
+}
+
+/// An administrator removes `old` by hand after a kill. Everything still gets to its end.
+#[test]
+fn without_the_folder_of_old_stores_a_killed_command_is_finished() {
+    let fetched = fetched("old-away");
+    let clean = Machine::new("old-away").0.picture();
+    for killed_one in ["remove-store", "new-store"] {
+        for command in ["the same", "uninstall", "remove"] {
+            let about = format!("{killed_one} {command}");
+            let (machine, _) = moved("old-away", &fetched, killed_one);
+            fs::remove_dir_all(machine.at(PLACE_OF[1])).unwrap();
+            let commands = machine.installer(&fetched.list);
+            match (command, killed_one) {
+                ("the same", "remove-store") => drop(commands.remove_store(earlier()).unwrap()),
+                // Then nobody knows where the old one is, and the answer says so.
+                ("the same", _) => {
+                    let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+                    machine.is_synced(&File::open(machine.at(BEGUN)).unwrap());
+                    let done = commands.0.new_store(false, false).unwrap();
+                    assert!(done.notes.concat().contains("is missing"), "{done:?}");
+                    all_run(&machine);
+                }
+                _ => assert_eq!(
+                    commands
+                        .uninstall(command == "remove", false)
+                        .unwrap()
+                        .other,
+                    [""; 0]
+                ),
+            }
+            nothing_half_made(&machine);
+            commands.uninstall(true, false).unwrap();
+            assert_eq!(machine.picture(), clean, "{about}");
+        }
+        // Something else in its place stops it, and is named.
+        for what in ["a link", "a file"] {
+            let (machine, _) = moved("old-away", &fetched, killed_one);
+            let real = machine.state.join("real");
+            fs::rename(machine.at(PLACE_OF[1]), &real).unwrap();
+            put_instead(what, &machine.at(PLACE_OF[1]), &real);
+            let commands = machine.installer(&fetched.list);
+            let Err(Stop::Stuck(why)) = commands.uninstall(true, false) else {
+                panic!("{killed_one} {what}");
+            };
+            assert!(why.contains(PLACE_OF[1]), "{why}");
+            fs::remove_file(machine.at(PLACE_OF[1])).unwrap();
+            fs::rename(real, machine.at(PLACE_OF[1])).unwrap();
+            commands.uninstall(true, false).unwrap();
+            assert_eq!(machine.picture(), clean, "{killed_one} {what}");
+        }
+    }
+}
+
+/// Killed right after the old store got its new name.
+fn moved(name: &str, fetched: &Fetched, command: &str) -> (Machine, PathBuf) {
+    for step in 0.. {
+        let (machine, at) = old_ones(name, fetched);
+        assert!(killed(&at, fetched, command, step), "{command}");
+        let new = fs::read_to_string(machine.at(FORMAT)).unwrap() == format('b');
+        if new || !machine.at(EARLIER).exists() {
+            return (machine, at);
+        }
+    }
+    unreachable!()
 }
 
 #[test]

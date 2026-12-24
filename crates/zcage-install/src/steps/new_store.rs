@@ -324,8 +324,7 @@ impl<S: System> Installer<'_, S> {
         let old = old_place(record);
         if self.is_swapped(record) {
             // Once the record is gone, a power cut must not bring the old one back.
-            self.sync_folder(PLACE)?;
-            return self.sync_folder(OLD);
+            return self.sync_both();
         }
         if self.facts(&old)?.is_none() {
             return Ok(());

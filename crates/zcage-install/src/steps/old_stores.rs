@@ -13,7 +13,8 @@ use std::fmt::{Display, Formatter};
 #[derive(Debug, PartialEq, Eq)]
 pub struct Inside {
     pub records: u64,
-    /// The first and the last day, as `2026-12-24`. `None` without a record.
+    /// The earliest and the latest day of all records in UTC, as `2026-12-24`. `None`
+    /// without a record.
     pub days: Option<(String, String)>,
     /// How many pieces are left.
     pub evidence: u64,
@@ -23,10 +24,19 @@ pub struct Inside {
 pub struct Stored {
     /// `None` for the store in use.
     pub name: Option<String>,
-    /// What it takes on the disk.
-    pub bytes: u64,
+    /// What it takes on the disk, or why nobody can say it.
+    pub bytes: Result<u64, String>,
     /// Or why nobody can say it.
     pub inside: Result<Inside, String>,
+}
+
+/// **Whatever is wrong with one of them, the others are here too.**
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stores {
+    /// The one in use, and then the old ones by their names.
+    pub stores: Vec<Stored>,
+    /// Why there can be more old ones than these.
+    pub more: Option<String>,
 }
 
 /// An old store is gone.
@@ -38,7 +48,10 @@ pub struct Removed {
 impl Display for Stored {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         let name = self.name.as_deref().unwrap_or("in use");
-        write!(f, "{name}: {} bytes, ", self.bytes)?;
+        match &self.bytes {
+            Ok(bytes) => write!(f, "{name}: {bytes} bytes, ")?,
+            Err(why) => write!(f, "{name}: its size is not known ({why}), ")?,
+        }
         let Inside {
             records,
             days,
@@ -60,9 +73,8 @@ fn half_of(record: &Record) -> String {
 }
 
 impl<S: System> Installer<'_, S> {
-    /// The store in use and then the old ones. Changes nothing, and doesn't wait for
-    /// another command.
-    pub fn stores(&self) -> Done<Vec<Stored>> {
+    /// Changes nothing, and doesn't wait for another command.
+    pub fn stores(&self) -> Done<Stores> {
         let installed = match self.place_is_there()? {
             true => self.record(INSTALLED)?,
             false => None,
@@ -77,26 +89,27 @@ impl<S: System> Installer<'_, S> {
         let begun = self.record(BEGUN)?;
         let begun = begun.filter(|begun| begun.doing == Doing::NewStore && !self.is_swapped(begun));
         let mut names = Vec::new();
-        let old = self.folder(OLD).map_err(why(OLD))?;
-        for entry in Dir::read_from(old).map_err(|e| why(OLD)(e.into()))? {
-            let entry = entry.map_err(|e| why(OLD)(e.into()))?;
-            // Anything else is not a store of ours.
-            if let Ok(name) = entry.file_name().to_str()
-                && hex(name, 32)
-                && begun.as_ref().is_none_or(|begun| begun.random != name)
-            {
-                names.push(name.to_owned());
+        let read = self.folder(OLD).and_then(|old| {
+            for entry in Dir::read_from(old)? {
+                // Anything else is not a store of ours.
+                if let Ok(name) = entry?.file_name().to_str()
+                    && hex(name, 32)
+                    && begun.as_ref().is_none_or(|begun| begun.random != name)
+                {
+                    names.push(name.to_owned());
+                }
             }
-        }
+            Ok(())
+        });
         names.sort();
-        let mut stores = vec![self.stored(&place, None, ids)?];
-        for name in names {
-            stores.push(self.stored(&place, Some(name), ids)?);
-        }
-        Ok(stores)
+        let names = [None].into_iter().chain(names.into_iter().map(Some));
+        Ok(Stores {
+            stores: names.map(|name| self.stored(&place, name, ids)).collect(),
+            more: read.map_err(why(OLD)).err(),
+        })
     }
 
-    fn stored(&self, lock: &File, name: Option<String>, ids: (u32, u32)) -> Done<Stored> {
+    fn stored(&self, lock: &File, name: Option<String>, ids: (u32, u32)) -> Stored {
         let path = match &name {
             Some(name) => format!("{OLD}/{name}"),
             None => STORE.to_owned(),
@@ -105,11 +118,11 @@ impl<S: System> Installer<'_, S> {
             let name = CString::new(super::name(&path))?;
             tree::size(&folder, &name)
         });
-        Ok(Stored {
+        Stored {
             name,
-            bytes: bytes.map_err(why(&path))?,
+            bytes: bytes.map_err(why(&path)),
             inside: self.inside(lock, &path, ids),
-        })
+        }
     }
 
     fn inside(&self, lock: &File, store: &str, ids: (u32, u32)) -> Done<Inside> {
@@ -155,7 +168,8 @@ impl<S: System> Installer<'_, S> {
         self.is_right(&old, Kind::Data, (0, 0), 0o755)
             .or_else(refused)?;
         let stored = self.stored(&lock, Some(name.to_owned()), ids);
-        let stored = stored.or_else(refused)?;
+        // What has no size can't be deleted either, such as another mount in it.
+        stored.bytes.clone().or_else(refused)?;
         self.system.tell(&format!("this removes {stored}"));
         let record = Record {
             old: Some(name.to_owned()),
@@ -198,6 +212,15 @@ impl<S: System> Installer<'_, S> {
         }
     }
 
+    /// The two folders that a store is moved between. If somebody has removed `old`, there
+    /// is nothing left to sync in it, and the way out must not depend on it.
+    pub(super) fn sync_both(&self) -> Done {
+        if self.facts(OLD)?.is_some() {
+            self.sync_folder(OLD)?;
+        }
+        self.sync_folder(PLACE)
+    }
+
     fn half_gone(&self, old: &str, why: &str) -> Stop {
         let name = name(old);
         self.stuck(format!(
@@ -222,8 +245,7 @@ impl<S: System> Installer<'_, S> {
     /// stays,** also if a killed command was about to remove it.
     pub(super) fn no_removed_store(&self, record: &Record) -> Done {
         // A power cut must not bring its name back once a part of it is gone.
-        self.sync_folder(OLD)?;
-        self.sync_folder(PLACE)?;
+        self.sync_both()?;
         match self.take_tree(&half_of(record), tree::remove) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
             done => done.map_err(why(&half_of(record))),

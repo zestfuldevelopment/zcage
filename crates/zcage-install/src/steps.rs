@@ -10,7 +10,7 @@ mod new_store;
 mod old_stores;
 
 pub use new_store::NewStore;
-pub use old_stores::{Inside, Removed, Stored};
+pub use old_stores::{Inside, Removed, Stored, Stores};
 
 use crate::record::{
     self, BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, PROGRAMS, Record, TASKS, Thing, WANTS,

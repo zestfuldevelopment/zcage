@@ -215,7 +215,7 @@ It looks **twice**: in step 1, so nobody waits for the launches only to hear thi
 
 ## 8. Listing stores, and removing an old one for good
 
-`zcage-install stores` shows the store in use and then the old ones by their names, each with its size on the disk, its records, their first and last day, and the pieces of evidence that are left. The installer finds the size itself. The rest comes from the collector's program. If that can't read a store, the line says why and still has the size. The command takes no lock, so it also works while `new-store` waits for launches. A new store that isn't in use yet isn't shown. Without an installation it refuses, because the collector's program is missing then.
+`zcage-install stores` shows the store in use and then the old ones by their names, each with its size on the disk, its records, their earliest and latest day in UTC, and the pieces of evidence that are left. These are the days of all records and not of the first and the last one, because somebody can set the clock back. The installer finds the size itself. The rest comes from the collector's program. If that can't read a store, the line says why and still has the size. **One odd store never hides the others:** if it is missing, is something else or has another mount in it, its line says why its size isn't known. `remove-store` refuses such a store. The command takes no lock, so it also works while `new-store` waits for launches. A new store that isn't in use yet isn't shown. Without an installation it refuses, because the collector's program is missing then.
 
 `zcage-install remove-store <name>` says how many records and pieces of evidence will be gone, and from which days. Then it does it. It takes only a name from `old`, never the store in use, and needs no stop of zcage. A store that can't be read goes as well, and then it says the size and why nobody knows the rest.
 
@@ -224,6 +224,8 @@ It looks **twice**: in step 1, so nobody waits for the launches only to hear thi
 3. It is deleted without following a link and without entering another mount. Then `begun` goes.
 
 After a kill, the same command goes on. `install`, `new-store` and the removal of another store refuse and name it. `uninstall` deletes what was already renamed. **A store that still has its name stays then,** like all kept data: nothing of it is gone yet, and nobody asked `uninstall` for it.
+
+If somebody has removed `old` itself after a kill, each of these commands still gets to its end. Something else in its place stops them, and the answer names it.
 
 If the renaming fails, the store is still there as before, and the command says so. If both names are there, somebody has put a folder back in the meantime. Then the command stops and removes nothing.
 
@@ -273,7 +275,7 @@ If the renaming fails, the store is still there as before, and the command says 
 
 - `space` with an `audit` that is missing, and with one that its user can't open: it answers, and counts 0 for the old store.
 - `next` with `broken` and the same two: it makes the new store, although there is nothing it could read or lock.
-- `about` with the store in use, while the collector writes to it.
+- `about` with the store in use, while the collector writes to it, and with a last record that has an earlier day than the first.
 
 **On a real machine only:**
 
@@ -294,8 +296,9 @@ If the renaming fails, the store is still there as before, and the command says 
 | a | `store` and `old` in the list, the unit and the tests, without a command. A pull request of its own | The steps of the installer on main |
 | b | The collector's `space`, `next`, `close` and `about`, `store.began`, the check of two stores | Version 1 of the schema, and the segments that are allocated whole |
 | c | The commands' steps with a made-up system and a made-up collector. Built | a |
-| d | The commands with real units, and the messages. Only then does the program offer them | b, c, the installer's part for real machines, the helper's `recover` in a unit |
+| d | The commands with real units, and the messages. Only then does the program offer them. `uninstall --remove-data` says the numbers over all stores before it begins | b, c, the installer's part for real machines, the helper's `recover` in a unit |
 | e | Evidence that expires in old stores | The answer on how long it is kept, and expiry itself |
+| f | `stores` and the collector's message say when the store or a member's part is three quarters full | The count for each member on main |
 
 **The limits can be switched on after d.** Part a should come before anything is released, and best before the first real installation on a test machine, because it moves two folders.
 

@@ -31,7 +31,9 @@ use zcage_install::entries::{ACCOUNTS, ENTRIES, NUMBER, THERE_BEFORE};
 use zcage_install::record::{
     BEGUN, Doing, INSTALLED, Kind as Id, PLACE, Record, Thing, WANTS, accounts,
 };
-use zcage_install::steps::{Installer, Left, NewStore, Removed, Sources, Stop, Stored, sums};
+use zcage_install::steps::{
+    Installer, Left, NewStore, Removed, Sources, Stop, Stored, Stores, sums,
+};
 use zcage_install::system::{Asked, System, Unsettled};
 use zcage_install::{Kept, Kind, all, tree};
 
