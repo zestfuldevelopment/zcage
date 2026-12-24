@@ -60,6 +60,9 @@ pub const RECOVER: Duration = Duration::from_secs(120);
 pub const RECOVERED: Duration = Duration::from_secs(180);
 /// How long systemd lets the sockets of all members be made, or follow the group.
 pub const SOCKETS: Duration = Duration::from_secs(60);
+/// How long a helper goes on to the next launch of others before its own. It settles the
+/// one that it has begun, so all of them together have this time, [`EMPTY`] and [`RECORD`].
+pub const OTHERS: Duration = Duration::from_secs(10);
 /// How long one helper may live at all. This stands behind the watchdog.
 pub const RUN: Duration = Duration::from_secs(1200);
 

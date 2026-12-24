@@ -186,8 +186,12 @@ impl Places {
 
     /// Gives the slot back **if it names this launch**. Otherwise another launch has it, or
     /// nobody, and that is no error.
+    ///
+    /// **Whoever calls it holds the lock of this launch's file,** as `settle` does. It does
+    /// not wait for the lock of the folder, so a cleanup never waits for a new launch.
     pub fn give_back(&self, slot: u16, name: Name) -> io::Result<()> {
-        // Nobody else can take it or give it back between the two steps.
+        // So nobody else gives it back between the two steps, and nobody takes one that is
+        // still there.
         match self.read(slot)? {
             Some((theirs, _)) if theirs == name => {
                 match unlinkat(&self.0, slot.to_string(), AtFlags::empty()) {

@@ -6,11 +6,12 @@ use zcage_protocol::time::*;
 
 /// What a helper does from the order to its request for the input.
 const INPUT: &[Duration] = &[MESSAGE, OTHER];
-/// From there until everything is ready. The writer's group is ended before the copies
-/// are sealed. And three waits for the collector: for the start of the session, the
+/// From there until everything is ready. The first three are for launches of others that
+/// nobody has settled. The writer's group is ended before the copies are sealed. And three
+/// waits for the collector: for the start of the session, the
 /// intent, and the last words if it is refused after them.
 const PREPARE: &[Duration] = &[
-    COPY, EMPTY, CREATE, READY, QUESTION, OTHER, RECORD, RECORD, RECORD,
+    OTHERS, EMPTY, RECORD, COPY, EMPTY, CREATE, READY, QUESTION, OTHER, RECORD, RECORD, RECORD,
 ];
 /// After the task. One of the first two: it ends by itself, or is ended at its limit.
 /// With the word of the start and the last words.
@@ -33,6 +34,8 @@ fn each_limit_is_longer_than_everything_inside_it() {
         ("WATCHDOG", WATCHDOG, &[REPORT, GREETING, MESSAGE]),
         // The last words, and then the answer to the launcher.
         ("WATCHDOG", WATCHDOG, &[REPORT, RECORD, MESSAGE]),
+        // One launch of others. It has to report before each.
+        ("WATCHDOG", WATCHDOG, &[REPORT, EMPTY, RECORD]),
         ("TO_ANSWER", TO_ANSWER, &[MESSAGE, ANSWER]),
         // `settle` ends the groups and hands over the last record.
         ("STOP", STOP, &[EMPTY, RECORD, OTHER]),

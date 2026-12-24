@@ -120,7 +120,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | --- | --- | --- |
 | Launcher: the helper's greeting | 15 | The greeting (5) |
 | Launcher: from the order to the request for the input | 210 | Message 10, small steps 30, cleanup 60, a helper that hangs 90 |
-| Launcher: until everything is ready | 420 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, three records at 10 each, cleanup 60, a helper that hangs 90 |
+| Launcher: until everything is ready | 420 | Settling launches of others 30 (10 to begin with one, 10 to end it, 10 for the collector), copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, three records at 10 each, cleanup 60, a helper that hangs 90 |
 | Launcher: after the task's own time | 240 | The word of the start 1, end of the sandbox 5, or ending it 10, small steps 30, the last records 10, cleanup 60, a helper that hangs 90 |
 | Launcher: rest of the output after the answer or a loss | 5 | Nothing |
 | Cleanup | 60 | Ending the sandbox 10, `delete` 30, ending the writer 10, two unmounts of 1 |
@@ -138,7 +138,10 @@ Reading digests, writing records to disk and making folders have no limit of the
 | `WatchdogSec` | 30 | The time between two reports |
 | `TimeoutStopSec` | 60 | `settle` with its delivery: ending the groups 10, delivery 10, small steps 30 |
 | `zcage-sockets.service` | 60 | Nothing of ours. systemd makes the sockets, and by default such a unit has no limit |
-| `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 16 minutes together |
+| `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 17 minutes together |
+| `recover` at the start of the machine: beginning with one more launch | 120 | Nothing. After it, those that are left are named |
+| `TimeoutStartSec` of `zcage-recover.service` | 180 | The 120, and one launch that it began right before: ending the groups 10, delivery 10, small steps 30 |
+| A new launch: beginning with one more launch of others | 10 | Nothing. The one that it has begun is finished, so all together take 30 at most, without small steps |
 | Looking for an answer about one's launches | 5 | Nothing. After it, a list says that it is not whole |
 | A caller that waits for such an answer | 20 | Message 10, looking for the answer 5 |
 | Between two looks for a stop | 1 | Nothing |
@@ -192,7 +195,7 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 
 1. Take the lock and read the file. An unknown version: change nothing, say so and fail.
 2. **Compare the boot ID and the inode number of the unit's group.** The counter in a unit's name starts again after a restart, so another launch can have the same name. If either differs, the old group is gone, and nothing is killed.
-3. End `sandbox`, `writer`, `setup` and `helper` of that unit through a handle on the group that was compared. Repeat until each is empty, for at most 10 seconds.
+3. End `helper`, `setup`, `writer` and `sandbox` of that unit through a handle on the group that was compared. Repeat until each is empty, for at most 10 seconds. The first two come first, because only they can start something in another group or move something there.
 4. Write the outcome into the file.
 5. Remove the slot if it names this launch. Write `settled`. Take away the mark of a stop.
 6. Write the end of the session. Send what waits, for at most 10 seconds, and note `delivered`. If the collector is away, the records wait in the file.
@@ -208,6 +211,15 @@ The unit's stop command knows no request ID. It finds the launch by the unit's n
 
 If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
 
+**Built without root in P5-3b (b), and not used yet:** [`machine.rs`](../../crates/zcage-helper/src/machine.rs) is the real side of that interface.
+
+- It holds the root of the control groups open, and takes it only if it is the root of the whole machine. In any other view no unit of ours would be found, and each launch would be taken for one that is gone.
+- From there it opens the slice, the unit and each of the four groups one after the other, and follows no link. The inode number is read from the handle that is then used to end the group.
+- Only a name that isn't there counts as an empty group. Every other error is one, and the other groups are ended all the same.
+- If a group is not empty at the end and no process of it can be found, that is an error too, and not "nobody".
+
+**What its tests show, and what not.** The groups are ordinary files in a folder that the test makes, and a thread of the test takes the place of the kernel. That shows the rules and the order. It does not show that the kernel behaves in this way. The cases with real groups come with the units.
+
 ### `recover`
 
 - It looks at each file that is not settled **or** not fully delivered.
@@ -217,7 +229,8 @@ If a process survives, or the group cannot be looked at, the outcome is `unresol
 - A file of an unknown version stops everything. No file is changed, and no launch is accepted. If one appears while others are being settled, it stops there and says what it had done before.
 - The next launch begins after its own name in the order of the names and goes round. Otherwise four launches that cannot be settled would always take the four places.
 - A collector that did not answer once is not asked again for the other launches. Their records wait.
-- At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds. How long the next launch may spend on others is decided when the helper uses it.
+- At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds.
+- A new launch settles 4 of others at most, and begins with none after 10 seconds. So one that cannot be ended costs each new launch 10 seconds, and all together 30 at most. **It has to report to the watchdog before each of them,** which comes with the units.
 
 ### It cannot touch what is not ours
 
