@@ -7,10 +7,11 @@ use crate::records::{self, Shown};
 use crate::setting;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::mem;
 use std::time::Duration;
 use zcage_protocol::message::ARGUMENTS_MAX;
-use zcage_protocol::message::audit::{Argument, Content};
+use zcage_protocol::message::audit::{Argument, Content, Redacted};
 use zeroize::{Zeroize, Zeroizing};
 
 /// An intent that is stored.
@@ -142,6 +143,30 @@ impl Commands {
     }
 }
 
+/// The text of [`records::evidence`], which is what gets encrypted, in a buffer that is
+/// wiped. It has its whole length from the start, so that no part of the text is
+/// left where a shorter buffer grew.
+pub(crate) fn evidence_text(command: &Redacted) -> Zeroizing<Vec<u8>> {
+    struct Length(usize);
+    impl io::Write for Length {
+        fn write(&mut self, part: &[u8]) -> io::Result<usize> {
+            self.0 += part.len();
+            Ok(part.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let document = records::evidence(command);
+    let mut length = Length(0);
+    // A value is always JSON, and neither writer fails.
+    let counted = serde_json::to_writer(&mut length, &document);
+    let mut text = Zeroizing::new(Vec::with_capacity(length.0));
+    let written = serde_json::to_writer(&mut *text, &document);
+    debug_assert!(counted.is_ok() && written.is_ok());
+    text
+}
+
 /// The command that [`records::evidence`] wrote, the program's own name first. `None`
 /// for anything else.
 fn command_of(content: &[u8]) -> Option<Vec<Argument>> {
@@ -208,7 +233,6 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use zcage_protocol::message::Command;
-    use zcage_protocol::message::audit::Redacted;
 
     const STORE: u128 = 1;
     const INTENT_ID: u128 = 7;
@@ -365,7 +389,7 @@ mod tests {
         let hard = "\"\\\n\t\u{1}\u{1f}é\u{2028}".repeat(500);
         let command = Command::new(vec!["/bin/tool".to_owned(), hard.clone(), hard]).unwrap();
         let command = Redacted::of(&command);
-        let text = records::evidence_text(&command);
+        let text = evidence_text(&command);
         assert_eq!(
             text.as_slice(),
             records::evidence(&command).to_string().as_bytes()

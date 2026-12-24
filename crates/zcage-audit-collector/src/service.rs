@@ -10,7 +10,7 @@
 //! be one that its socket takes.
 
 use crate::answers::Answers;
-use crate::commands::{Commands, Intent, number};
+use crate::commands::{Commands, Intent, evidence_text, number};
 use crate::evidence::{Bound, Evidence};
 use crate::grants::Grants;
 use crate::random;
@@ -475,7 +475,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
             intent: said.event_id,
             user: launch.caller,
         };
-        let content = records::evidence_text(command);
+        let content = evidence_text(command);
         let earlier = commands.of_intent(sender, said.event_id);
         let is_stored = |member: &Value| {
             let mut with = record.clone();

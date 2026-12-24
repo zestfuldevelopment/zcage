@@ -6,7 +6,6 @@
 //! audit schema.
 
 use serde_json::{Value, json};
-use std::io;
 use std::num::NonZeroU64;
 use std::time::Duration;
 use zcage_protocol::message::audit::{
@@ -14,7 +13,6 @@ use zcage_protocol::message::audit::{
     Verdict, Why,
 };
 use zcage_protocol::message::{Holder, Label, Limits, Reason, Rights};
-use zeroize::Zeroizing;
 
 /// The largest number that the audit format takes.
 const MAX_COUNT: u64 = (1 << 53) - 1;
@@ -189,30 +187,6 @@ pub fn evidence(command: &Redacted) -> Value {
         "executable": executable,
         "arguments": seen(json!({ "convention": "posix", "vector": vector })),
     })
-}
-
-/// The text of [`evidence`], which is what gets encrypted, in a buffer that is
-/// wiped. It has its whole length from the start, so that no part of the text is
-/// left where a shorter buffer grew.
-pub(crate) fn evidence_text(command: &Redacted) -> Zeroizing<Vec<u8>> {
-    struct Length(usize);
-    impl io::Write for Length {
-        fn write(&mut self, part: &[u8]) -> io::Result<usize> {
-            self.0 += part.len();
-            Ok(part.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let document = evidence(command);
-    let mut length = Length(0);
-    // A value is always JSON, and neither writer fails.
-    let counted = serde_json::to_writer(&mut length, &document);
-    let mut text = Zeroizing::new(Vec::with_capacity(length.0));
-    let written = serde_json::to_writer(&mut *text, &document);
-    debug_assert!(counted.is_ok() && written.is_ok());
-    text
 }
 
 /// An intent's `body.command`: where the evidence of `command` was written.
