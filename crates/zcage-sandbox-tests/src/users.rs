@@ -14,6 +14,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use zcage_helper::group::CONTROLLERS;
+use zcage_helper::settle::OLD_ROOMS_FREE;
 use zcage_helper::sockets;
 
 const MEMBER: &str = "zcage-test-in";
@@ -138,6 +139,8 @@ impl All {
     pub fn units(&mut self) {
         let recovered = self.recoveries();
         self.case("unit.recovery-runs", recovered);
+        let told = self.recoveries_tell();
+        self.case("unit.recovery-tells-the-collector", told);
         let ends = self.ends();
         self.case("unit.gone-in-time", ends);
     }
@@ -158,6 +161,17 @@ impl All {
             "{ran} times: at each of {} starts of the collector and once with the sockets",
             starts + 1
         ))
+    }
+
+    /// The recovery says it only after the collector has answered that it has it. No room
+    /// is given back by that as long as the collector gives no allowances.
+    fn recoveries_tell(&self) -> Outcome<String> {
+        let read = |name: &str| fs::read_to_string(Path::new(MEETING).join(name));
+        let ran = at("the recovery", read("recovered"))?.lines().count();
+        let log = at("the recovery's messages", read("recovery.log"))?;
+        let told = log.lines().filter(|&line| line == OLD_ROOMS_FREE).count();
+        want(ran > 0 && told == ran, format!("{told} of {ran}: {log}"))?;
+        Ok(format!("at each of its {ran} runs"))
     }
 
     fn sockets_shown(&mut self) -> Outcome<String> {

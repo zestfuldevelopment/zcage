@@ -24,6 +24,10 @@ use zcage_protocol::time::{EMPTY, RECORD, left};
 /// How many launches of others the next launch settles before its own.
 pub const BEFORE_A_LAUNCH: usize = 4;
 
+/// The line of `recover` once the collector has been told that the old rooms are free.
+/// The sandbox tests count it.
+pub const OLD_ROOMS_FREE: &str = "helper: recover: the old rooms are free";
+
 /// What `settle` does to the machine.
 pub trait Host {
     /// A held control group. What it stands for cannot change any more.

@@ -496,6 +496,9 @@ impl Task {
         self.taken = true;
         let opened = Audit::new(collector, file, launch, self.name.user, GVISOR);
         let audit = audit.insert(opened.map_err(host("the records"))?);
+        // The groups, the launch's file and the slot wait for a disk, and the two records
+        // below can take most of the watchdog's time.
+        report(watch);
         // Before the copies, so that the room is not held over them.
         audit.begin(room).map_err(unrecorded)?;
         report(watch);

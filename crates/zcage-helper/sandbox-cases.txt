@@ -164,6 +164,7 @@ user.stores-of-another      neither test user can write, replace or remove one o
 # The unit of each launch (SEC-ISO-005, SEC-RES-002)
 unit.own-mounts             the machine's mounts are the same before, during and after a launch, and no process has the helper's afterwards. Above the unit, only cpu, cpuset, io, memory and pids are turned on besides what was on before, and nothing new stays on
 unit.recovery-runs          `zcage-recover.service` ended well at each start of the collector and once with the sockets, and ran at no launch or change of the group
+unit.recovery-tells-the-collector  every run of `zcage-recover.service` said that the old rooms are free, which it says only after the collector has answered. No room is given back, because the collector gives no allowances yet
 unit.gone-in-time           after every clean end of a helper, systemd removes the unit and its groups within 10 seconds
 
 # A helper that is killed while its task runs (SEC-RES-002, SEC-AUD-005). A process that
