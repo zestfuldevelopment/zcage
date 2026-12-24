@@ -601,7 +601,11 @@ impl<S: System> Installer<'_, S> {
             true => "Put the record of the kept data back, or move this away if it is lost",
             false => "Move it away",
         };
-        older.map_err(|odd| format!("{odd}. {then}, and then run uninstall"))
+        let next = match new_store {
+            true => "new-store or uninstall",
+            false => "uninstall",
+        };
+        older.map_err(|odd| format!("{odd}. {then}, and then run {next}"))
     }
 
     fn source_sums(&self, from: &Sources) -> Done<(Vec<u8>, Sums)> {

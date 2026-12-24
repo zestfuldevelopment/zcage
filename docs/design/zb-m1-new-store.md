@@ -2,7 +2,7 @@
 
 **Design for [SEC-AUD-005](../requirements.md#sec-aud-005) and [SEC-RES-004](../requirements.md#sec-res-004) · ZCAG-84 · Proposed, 24 December 2026**
 
-**Only the folders `store` and `old` are built, and no command.** It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
+**Built so far:** the folders `store` and `old`, and the steps of `new-store` in the installer. They are tested without root, and the collector's part is made up there. **The program doesn't offer the command yet,** because the collector can't do its part. It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
 
 "Tried" marks what was tried on one Linux computer, "read" what was found in our own code or units.
 
@@ -27,12 +27,15 @@ Both are the default until the project owner says otherwise.
 
 **In the installer's program, `zcage-install`.** It is root's, and it already has what this needs: the lock, the record of what it is doing, the clean-up after a kill, the way to open folders without following a link, and the list of units. The collector can't do it: it may not stop units, and its unit can't write above its own folders.
 
-**What is inside a store is still written by the collector's program,** started by the installer as `zcage-audit`, as for `init`. Root never writes into a store. It gets two new words:
+**What is inside a store is still written by the collector's program,** started by the installer as `zcage-audit`, as for `init`. Root never writes into a store. It gets three new words:
 
 | Word | What it does |
 | --- | --- |
+| `space` | Says how much is free, how much the old store could give back, and how much a new one needs. It reads only sizes and changes nothing |
 | `next` | Locks the old store, reads its end, makes the new store with its first records and an empty folder of evidence, prints the new store's ID, and keeps the lock until it is told to end |
-| `close` | Writes the old store's last records, once it is in its final place |
+| `close` | Writes the old store's last records, once it is in its final place, and gives back the space that the store doesn't use |
+
+**The installer trusts no answer that isn't exactly the agreed one.** Another number of words, a second line, a signal or no answer in time counts as a failure. `space` has 10 seconds, the others 10 minutes. Then the installer ends the process **and waits until it is gone** before it moves or removes anything. The process also gets the installer's lock, so if the installer itself is killed, no other command begins before both have ended.
 
 **A store that can't be read doesn't stop it.** The installer needs nothing from inside the old store. `next` then only makes the new one.
 
@@ -69,6 +72,8 @@ All of them run without questions, without a terminal and without a network.
 
 One gap has to be closed. The file is up to 10 seconds behind if the collector didn't end properly, and the next start would look for the missing records in the new store. So `next` compares it with the old store. **If the old store has later records of a member, or can't be read, all allowances begin empty.** Then the next launch waits a minute or a few. The counts of refused requests stay.
 
+**That is the last thing `next` changes,** after the new store is on disk. Whatever fails earlier takes nobody's allowance. **Published limit:** if the command goes back after `next` has answered, allowances that were behind stay empty. That can be a disk error in one of the two renames, or `--old-store-is-broken` for a store that can be read.
+
 **The part is new, and that is the purpose.** A member can fill it again, in 6 days at the earliest. Each round needs an administrator, so nobody can fill the disk with old stores by themselves.
 
 ## 3. The steps
@@ -79,7 +84,7 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 | --- | --- | --- | --- |
 | 1 | Look: there is a complete installation, no other command was interrupted, `store` and `old` are ours and on the same filesystem, and [there is space](#7-space) | Nothing | Nothing was changed |
 | 2 | Swap two empty folders of our own, to see that the filesystem can. Then stop the helper's sockets, so no launch begins | `begun` with `new-store` | The old store is in place. Until the next start of the computer, no launches |
-| 3 | [Wait for the launches](#4-open-launches), and let the helper hand over the ends that still wait | | As 2 |
+| 3 | Start the collector if it doesn't run, for instance after a kill in step 5. [Wait for the launches](#4-open-launches), and let the helper hand over the ends that still wait | | As 2 |
 | 4 | Stop the collector and its sockets | | As 2 |
 | 5 | Look at the space again. `next` locks the old store and makes the new one beside it, as `.zcage-<number>`. It is synced | | As 2, with something half-made that nobody else has the name of |
 | 6 | Rename it to `old/<number>`, which replaces nothing | The new store's ID | As 2. `old/<number>` is the new store and still empty |
@@ -94,11 +99,16 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 **What comes after a kill:**
 
 - `new-store` again goes on. Before the swap it begins anew. After it, it only finishes with steps 8 and 9 and begins no further store. It stops nothing and waits for nobody then, because nothing uses the old store any more.
+- Between the renaming and the end of the command, both folders are synced again. A power cut must not bring the old store back once `begun` is gone.
 - `uninstall` works too. It first removes the half-made store or the empty new one, and then does what it always does.
 - `install` and `remove-store` refuse and name `new-store`.
 - **A start of the computer in between is harmless.** It starts the units with the store that is in place, and that one is whole. If that was before the swap, launches may run again, so the next `new-store` stops and waits again.
 
 **After a failure before the swap** the command removes what it made, starts the units with the old store, says that the old store is still in use and why. After the swap it only goes forward.
+
+**If `close` can't do its part,** the command goes on. That can be because somebody started a program by hand that uses the old store, or because the store is broken. The answer says that the old store has no record of its end, and that it may hold space it doesn't use. **No command adds that end later:** once `begun` is gone, it is missing for good, as after a kill in step 8 that is followed by `uninstall`. Nothing is hidden by it, because the new store names the old one's last record.
+
+**If only the sync fails when `begun` is removed,** all is done. Running the command again would begin a further store, so it ends well and says what to do if `begun` is there again after a start of the computer.
 
 **If a unit doesn't start in step 9,** the new store is in place already, and going back would help nobody. The command fails and `begun` stays. It says:
 
@@ -232,7 +242,7 @@ After a kill, the same command goes on. `uninstall` finishes it too, `install` a
 
 ## 10. Tests
 
-**Without root,** in made-up folders and with a made-up system, as for the installer's steps:
+**Without root,** in made-up folders and with a made-up system, as for the installer's steps. Those for `new-store` are built. What needs the collector's real program comes with it: the check of two stores, damaged and full stores of its own making, and what `space` counts.
 
 - **A kill at each step,** and also at each single change to the disk. After each: `store` is one whole store with its own evidence, the old one is whole and has every byte, and `new-store` and `uninstall` both get to their end from there.
 - A failed sync at each step.
@@ -266,8 +276,8 @@ After a kill, the same command goes on. `uninstall` finishes it too, `install` a
 | --- | --- | --- |
 | a | `store` and `old` in the list, the unit and the tests, without a command. A pull request of its own | The steps of the installer on main |
 | b | The collector's `next` and `close`, `store.began`, the check of two stores | Version 1 of the schema, and the segments that are allocated whole |
-| c | The commands' steps with a made-up system | a and b |
-| d | The commands with real units, and the messages | The installer's part for real machines, the helper's `recover` in a unit |
+| c | The commands' steps with a made-up system and a made-up collector. `new-store` is built, `stores` and `remove-store` are not | a |
+| d | The commands with real units, and the messages. Only then does the program offer them | b, c, the installer's part for real machines, the helper's `recover` in a unit |
 | e | Evidence that expires in old stores | The answer on how long it is kept, and expiry itself |
 
 **The limits can be switched on after d.** Part a should come before anything is released, and best before the first real installation on a test machine, because it moves two folders.

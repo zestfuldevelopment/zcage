@@ -143,7 +143,8 @@ impl Machine {
     }
 
     pub fn made_up_recover(&self) -> io::Result<Unsettled> {
-        assert!(self.runs(OF_COLLECTOR) && !self.runs(OF_HELPER));
+        let dead = self.read("fails") == format!("unit {OF_COLLECTOR}");
+        assert!((dead || self.runs(OF_COLLECTOR)) && !self.runs(OF_HELPER));
         assert_eq!(self.read("running"), "");
         self.fails("recover")?;
         let text = self.read("unsettled");
@@ -175,9 +176,17 @@ impl Machine {
         {
             assert!(self.holds.borrow().is_some(), "swapped without the lock");
             assert!(self.at(RECORDS).exists());
+            // The names of its two folders are on the disk too.
+            let store = fs::metadata(self.at(PLACE_OF[0])).unwrap();
+            assert!(self.synced.borrow().contains_key(&key(&store)));
             assert!(self.at("/var/lib/zcage/store/evidence").is_dir());
         }
         *before = now;
+        // The two folders of the trial, while nothing has been stopped yet.
+        let mut place = fs::read_dir(self.at(PLACE)).into_iter().flatten().flatten();
+        if self.runs(OF_HELPER) && place.any(|half| half.path().join("2").is_dir()) {
+            self.set("tried", "yes");
+        }
     }
 
     /// Somebody starts the collector's unit. It works with the store in place, if it can.
@@ -270,6 +279,9 @@ impl Machine {
         assert_eq!(old, self.at("/var/lib/zcage/store/audit"));
         assert_eq!(Path::new(usage), self.at("/var/lib/zcage/usage"));
         assert!(!self.runs(OF_COLLECTOR) && !self.runs(OF_HELPER));
+        // What was synced of the folder above says nothing about these two.
+        let above = fs::metadata(records.parent().unwrap())?;
+        self.synced.borrow_mut().remove(&key(&above));
         // Both are empty and the collector's own.
         for folder in [records, Path::new(evidence)] {
             assert_eq!(fs::read_dir(folder)?.count(), 0);
@@ -524,6 +536,7 @@ fn a_new_store_takes_the_place_of_the_one_in_use() {
     assert_eq!(stores(&machine), std::slice::from_ref(&done.old));
     is_done(&machine, "new");
     assert_eq!(machine.read("asked"), "space\nspace\nnext\nclose\n");
+    assert_eq!(machine.read("tried"), "yes");
     assert_eq!(fs::read(machine.at(INSTALLED)).unwrap(), installed);
     assert_eq!(installer.check().unwrap(), Vec::<String>::new());
     // Nothing else is different, with owners and modes.
@@ -737,6 +750,8 @@ fn after_a_failed_sync_there_is_one_whole_store() {
             is_done(&made, &name);
         } else if new {
             is_done(&made, &name);
+            // Another command would begin a further store, so it says that all is done.
+            assert!(how.starts_with("done"), "{name}: {how}");
             assert_eq!(how.contains("a bad disk"), there, "{name}: {how}");
         }
         installer.uninstall(true, false).unwrap();
@@ -746,6 +761,146 @@ fn after_a_failed_sync_there_is_one_whole_store() {
     assert!(syncs > 15, "{syncs}");
     let ends = ends.into_inner().unwrap();
     assert_eq!(ends, ["done", "failed", "stuck"].map(str::to_owned).into());
+}
+
+/// The machine after a kill, and the folder in `old` that this command would use. With
+/// `swapped` the new store is in use.
+fn stopped(name: &str, fetched: &Fetched, swapped: bool) -> (Machine, PathBuf, String) {
+    for step in 5.. {
+        let (machine, at) = used(name, fetched);
+        assert!(killed(&at, fetched, "new-store", step));
+        if swapped && !is_whole(&machine, name) {
+            continue;
+        }
+        let begun = Record::parse(&fs::read(machine.at(BEGUN)).unwrap()).unwrap();
+        assert_eq!(begun.new.is_some(), swapped);
+        return (machine, at, format!("{}/{}", PLACE_OF[1], begun.random));
+    }
+    unreachable!()
+}
+
+/// The kill can come between the swap and its sync. Once `begun` is gone, nobody would
+/// notice that a power cut brought the old store back.
+#[test]
+fn the_swap_is_synced_before_its_record_goes() {
+    let fetched = fetched("new-sync");
+    for command in ["new-store", "uninstall"] {
+        for bad in [0, 1] {
+            let (made, at, _) = stopped("new-sync", &fetched, true);
+            let machine = Machine {
+                bad: Some(bad),
+                ..Machine::open(&at, None)
+            };
+            let installer = machine.installer(&fetched.list);
+            let stuck = match command {
+                "new-store" => matches!(installer.new_store(false, false), Err(Stop::Stuck(_))),
+                _ => matches!(installer.uninstall(false, false), Err(Stop::Stuck(_))),
+            };
+            assert!(stuck && made.at(BEGUN).exists(), "{command} {bad}");
+            made.installer(&fetched.list)
+                .new_store(false, false)
+                .unwrap();
+            is_done(&made, command);
+        }
+    }
+}
+
+/// Only what has the new store's ID is removed from `old`.
+#[test]
+fn a_folder_with_the_name_of_ours_stays() {
+    let fetched = fetched("new-stranger");
+    for command in ["new-store", "uninstall"] {
+        for id in [None, Some('a'), Some('b'), Some('c')] {
+            let about = format!("{command} {id:?}");
+            let (machine, _, path) = stopped("new-stranger", &fetched, false);
+            fs::create_dir_all(machine.at(&format!("{path}/audit"))).unwrap();
+            fs::create_dir_all(machine.at(&format!("{path}/evidence"))).unwrap();
+            if let Some(id) = id {
+                fs::write(machine.at(&format!("{path}/audit/format")), format(id)).unwrap();
+            }
+            let there = machine.picture();
+            let there: Vec<_> = there
+                .iter()
+                .filter(|(at, _)| at.starts_with(&path))
+                .collect();
+            let installer = machine.installer(&fetched.list);
+            let stuck = match command {
+                "new-store" => why(installer.new_store(false, false)),
+                _ => format!("{:?}", installer.uninstall(true, false)),
+            };
+            assert!(
+                stuck.contains("is something else. Move it away"),
+                "{about}: {stuck}"
+            );
+            assert!(machine.at(BEGUN).exists(), "{about}");
+            let now = machine.picture();
+            assert!(
+                there.iter().all(|(at, is)| now.get(*at) == Some(is)),
+                "{about}"
+            );
+            fs::rename(machine.at(&path), machine.state.join("moved")).unwrap();
+            installer.new_store(false, false).unwrap();
+            is_done(&machine, &about);
+        }
+    }
+}
+
+/// `begun` of a new store has no numbers, so nothing works without the other record.
+#[test]
+fn the_record_of_the_installation_is_needed_to_go_on() {
+    let fetched = fetched("new-record");
+    for swapped in [false, true] {
+        for what in ["missing", "only data", "a new store", "nothing in it"] {
+            let (machine, ..) = stopped("new-record", &fetched, swapped);
+            let good = fs::read_to_string(machine.at(INSTALLED)).unwrap();
+            match what {
+                "missing" => fs::remove_file(machine.at(INSTALLED)).unwrap(),
+                "only data" => {
+                    let mut record = Record::parse(good.as_bytes()).unwrap();
+                    record.doing = Doing::Uninstall;
+                    fs::write(machine.at(INSTALLED), record.text()).unwrap();
+                }
+                "a new store" => {
+                    let _ = fs::copy(machine.at(BEGUN), machine.at(INSTALLED)).unwrap();
+                }
+                _ => fs::write(machine.at(INSTALLED), "").unwrap(),
+            }
+            let installer = machine.installer(&fetched.list);
+            // Both rules for every case show that nothing has changed.
+            for seen in [
+                installer.new_store(false, false).map(drop),
+                installer.uninstall(false, false).map(drop),
+                installer.uninstall(true, true).map(drop),
+            ] {
+                let Err(Stop::Refused(why)) = seen else {
+                    panic!("{what}: {seen:?}");
+                };
+                let then = "Put the record of the installation back, and then run new-store or";
+                assert!(
+                    why[0].starts_with(INSTALLED) && why[0].contains(then),
+                    "{why:?}"
+                );
+            }
+            let _ = fs::remove_file(machine.at(INSTALLED));
+            fs::write(machine.at(INSTALLED), good).unwrap();
+            machine.dress(INSTALLED, (0, 0), 0o644);
+            installer.new_store(false, false).unwrap();
+            is_done(&machine, what);
+        }
+    }
+    // Alone it is no record of an installation either.
+    let (machine, ..) = stopped("new-record", &fetched, false);
+    fs::rename(machine.at(BEGUN), machine.at(INSTALLED)).unwrap();
+    let installer = machine.installer(&fetched.list);
+    for seen in [
+        installer.new_store(false, false).map(drop),
+        installer.uninstall(true, false).map(drop),
+    ] {
+        let Err(Stop::Refused(why)) = seen else {
+            panic!("{seen:?}");
+        };
+        assert!(why[0].contains("says something else than ours"), "{why:?}");
+    }
 }
 
 /// It finds the store in use, or works with the one in place. Nothing is written into the
@@ -1248,6 +1403,27 @@ fn a_unit_that_does_not_start_is_named_and_the_command_goes_on() {
             installer.new_store(false, false).unwrap();
             is_done(&machine, &about);
         }
+    }
+}
+
+/// With the word, a collector that doesn't start with the broken store is no reason to stop.
+#[test]
+fn a_collector_that_does_not_start_needs_the_word() {
+    let fetched = fetched("new-dead");
+    for broken in [false, true] {
+        let (machine, _) = used("new-dead", &fetched);
+        fs::write(machine.at(RECORDS), "damaged").unwrap();
+        machine.set("fails", &format!("unit {OF_COLLECTOR}"));
+        // Until the new store is there.
+        machine.set("fails after", if broken { "space\n" } else { "" });
+        let seen = why(machine.installer(&fetched.list).new_store(false, broken));
+        let begins = seen.starts_with("done");
+        assert_eq!(begins, broken, "{seen}");
+        let id = fs::read_to_string(machine.at(FORMAT)).unwrap();
+        assert_eq!(id == format('b'), broken, "{seen}");
+        assert!(broken || seen.contains(OF_COLLECTOR), "{seen}");
+        // Without it, nobody could take the ends of launches, so nothing goes on.
+        assert!(broken || machine.read("asked") == "space\n", "{seen}");
     }
 }
 
