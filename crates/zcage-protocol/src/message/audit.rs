@@ -704,28 +704,19 @@ impl<S: Read + Write> Connection<S> {
     }
 
     /// Asks how one of the sender's own requests ended. As [`tell`](Self::tell),
-    /// an error leaves nothing known and the connection given up. So does a
-    /// refusal, after which the collector reads nothing more here.
+    /// an error leaves nothing known and the connection given up.
     pub fn ask(&mut self, request_id: u128) -> io::Result<Result<Found, Why>> {
         let question = encode_question(request_id);
-        let reply = self.exchange(&question, |stream| read_reply(stream), Result::is_err)?;
-        self.ended_by(&reply);
-        Ok(reply)
+        self.exchange(&question, |stream| read_reply(stream), Result::is_err)
     }
 
-    /// Asks which of the sender's sessions are complete. A refusal ends the
-    /// connection, as for [`ask`](Self::ask).
+    /// Asks which of the sender's sessions are complete.
     pub fn check(&mut self) -> io::Result<Result<Checked, Why>> {
-        let question = encode_check();
-        let reply = self.exchange(&question, |stream| read_checked(stream), Result::is_err)?;
-        self.ended_by(&reply);
-        Ok(reply)
-    }
-
-    fn ended_by<T>(&mut self, reply: &Result<T, Why>) {
-        if reply.is_err() {
-            self.0 = None;
-        }
+        self.exchange(
+            &encode_check(),
+            |stream| read_checked(stream),
+            Result::is_err,
+        )
     }
 
     fn exchange<T>(

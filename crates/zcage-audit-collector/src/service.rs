@@ -43,10 +43,10 @@ pub struct Limits {
     pub launchers: usize,
     /// And of them for one user.
     pub each_user: usize,
-    /// How long a connection is held open, taking nothing more, after a result
-    /// that was refused. Then it ends. It keeps its place meanwhile, so one
-    /// user can have only so many refusals recorded in a time. That is no limit
-    /// on how many; that is the plan's P10.
+    /// How long nothing more is read from a connection after a result that was
+    /// refused. The connection keeps its place meanwhile, also if the asker has
+    /// closed it, so one user can have only so many refusals recorded in a time.
+    /// That is no limit on how many; that is the plan's P10.
     pub refused: Duration,
 }
 
@@ -351,7 +351,6 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
             until: None,
         };
         let mut pause = None;
-        // A refused question ends its connection.
         let (answer, more) = match read_sent(&mut message) {
             Ok(Sent::Record(said)) => (encode_answer(keep(shared, socket, user, &said)), true),
             Ok(Sent::Result(request)) => {
@@ -359,12 +358,11 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
                 // Either a record was written or one was tried.
                 let cost = matches!(found, Err(Why::NoResult | Why::NotKept));
                 pause = cost.then_some(shared.limits.refused);
-                (encode_reply(found), found.is_ok())
+                (encode_reply(found), true)
             }
             Ok(Sent::Check) => {
                 let checked = check(shared, socket, user);
-                let checked = checked.as_ref().map_err(|&why| why);
-                (encode_checked(checked), checked.is_ok())
+                (encode_checked(checked.as_ref().map_err(|&why| why)), true)
             }
             // What follows cannot be told apart from it.
             Err(Unread::Invalid) => (encode_answer(Answer::Refused(Why::Invalid)), false),

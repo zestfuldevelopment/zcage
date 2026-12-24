@@ -103,13 +103,15 @@ take the same steps.
 at most 64 sessions, those that are not complete first and each kind with the
 newest first, and counts all of them.
 
-**A refused question ends its connection.** After a refused `result` the
-connection is first held open for 100 ms, so it keeps its place, and one user,
-with 8 places, can have about 80 refusals recorded a second.
-**That is no limit on how many.** Anyone who may open the socket can ask for
-IDs that nobody has used without end, several users together faster than one,
-and a full store stops every launch. The limit is the plan's P10, and is not
-built.
+**A refused `result` holds back what follows it.** The collector reads nothing
+more from that connection for 100 ms, and the connection keeps its place
+meanwhile, also if the asker has closed it. So one user, with 8 places, can have
+at most about 80 refusals recorded a second. A record of one takes about 830
+bytes, so that is up to about 6 GB a day for each user who does it. All users
+together have 64 places, and so up to about eight times that.
+**That is no limit on how much.** Anyone who may open the socket can ask for IDs
+that nobody has used without end, and a full store stops every launch. The limit
+is the plan's P10, and is not built.
 
 **What an answer does not show.** `lost` in a `check` says that the store, when
 the collector opened it, showed that something that had been in it may be gone.

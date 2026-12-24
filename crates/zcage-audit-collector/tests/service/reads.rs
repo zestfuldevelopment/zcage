@@ -217,27 +217,33 @@ fn a_foreign_request_and_a_missing_one_get_the_same_answer_and_record() {
 }
 
 #[test]
-fn a_refused_question_ends_its_connection() {
+fn a_refused_result_holds_back_what_follows_on_its_connection() {
     let folder = Folder::new();
-    let collector = try_start(&folder, roomy()).unwrap();
+    let limits = Limits {
+        refused: Duration::from_millis(500),
+        ..roomy()
+    };
+    let collector = try_start(&folder, limits).unwrap();
     let mut launcher = Producer::start(&collector, USER, 1);
     launcher.keep(2, decided());
-    // Answered questions leave it open.
     let mut asker = collector.asker(USER);
+    // Questions that are answered are not held back.
+    let begun = Instant::now();
+    for _ in 0..4 {
+        assert!(asker.ask(REQUEST).unwrap().is_ok());
+        assert!(asker.check().unwrap().is_ok());
+    }
+    assert!(begun.elapsed() < limits.refused, "{:?}", begun.elapsed());
+    let begun = Instant::now();
+    for _ in 0..3 {
+        assert_eq!(asker.ask(UNUSED).unwrap(), Err(Why::NoResult));
+    }
+    // The second waited out the first's pause, and the third the second's.
+    let took = begun.elapsed();
+    assert!(took >= 2 * limits.refused, "{took:?}");
     assert!(asker.ask(REQUEST).unwrap().is_ok());
-    assert!(asker.check().unwrap().is_ok());
-    assert!(asker.ask(REQUEST).unwrap().is_ok());
-    assert_eq!(asker.ask(UNUSED).unwrap(), Err(Why::NoResult));
-    assert!(!asker.is_open());
-    // And the collector reads no question that follows a refused one.
-    let mut stream = greeted(&collector.launcher);
-    let questions = [encode_question(UNUSED), encode_question(REQUEST)].concat();
-    stream.write_all(&questions).unwrap();
-    let first = read_answer(&mut stream).unwrap();
-    assert_eq!(first, Answer::Refused(Why::NoResult));
-    assert!(closed(&mut stream));
     collector.stop();
-    assert_eq!(reads(&folder).len(), 2);
+    assert_eq!(reads(&folder).len(), 3);
 }
 
 #[test]
@@ -555,12 +561,6 @@ fn a_store_that_is_not_understood_answers_no_question() {
     assert_eq!(collector.result(USER, REQUEST), Err(Why::StoreUnknown));
     let checked = collector.asker(USER).check().unwrap();
     assert_eq!(checked, Err(Why::StoreUnknown));
-    // A refused check ends its connection too.
-    let mut stream = greeted(&collector.launcher);
-    stream.write_all(&encode_check()).unwrap();
-    let refused = read_checked(&mut stream).unwrap();
-    assert_eq!(refused, Err(Why::StoreUnknown));
-    assert!(closed(&mut stream));
     collector.stop();
     assert_eq!(fs::read(&format).unwrap(), b"another format\n");
     assert_eq!(fs::read_dir(folder.store()).unwrap().count(), 1);
@@ -635,6 +635,23 @@ fn a_read_that_cannot_be_recorded_is_not_answered() {
     let stored = fs::read(folder.store().join("segment-0000000000000001")).unwrap();
     let text = String::from_utf8_lossy(&stored);
     assert_eq!(text.matches("\"audit.read\"").count(), recorded);
+}
+
+#[test]
+fn a_stop_is_not_put_off_by_questions_that_wait_to_be_read() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    collector.user.store(USER, Ordering::SeqCst);
+    let mut stream = greeted(&collector.launcher);
+    let questions = encode_question(UNUSED).repeat(100);
+    stream.write_all(&questions).unwrap();
+    // The first is answered, so the others are on their way.
+    read_answer(&mut stream).unwrap();
+    let begun = Instant::now();
+    collector.stop();
+    // Each refused one would take its pause.
+    let took = begun.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
 #[test]
@@ -720,14 +737,20 @@ fn a_reader_that_stops_reading_holds_up_no_write() {
     collector.stop();
 }
 
-/// Asks for a request that there is none of, and takes whatever comes of it.
-fn ask_in_vain(path: &PathBuf) {
-    let Ok(stream) = UnixStream::connect(path) else {
+/// Asks for a request that there is none of, and takes whatever comes of it, or
+/// hangs up before the reply.
+fn ask_in_vain(path: &PathBuf, hang_up: bool) {
+    let Ok(mut stream) = UnixStream::connect(path) else {
         return;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    if let Ok(mut asker) = Connection::open(stream) {
-        let _ = asker.ask(UNUSED);
+    // One whom the collector refuses is greeted and then dropped.
+    let _ = write_greeting(&mut stream);
+    if read_greeting(&mut stream).is_err() {
+        return;
+    }
+    if stream.write_all(&encode_question(UNUSED)).is_ok() && !hang_up {
+        let _ = read_answer(&mut stream);
     }
 }
 
@@ -743,11 +766,13 @@ fn a_flood_of_questions_holds_up_no_write_and_is_slowed() {
     let begun = Instant::now();
     let slowest = thread::scope(|scope| {
         // Twice as many as one user may have at once, each asking again and
-        // again on a new connection.
-        for _ in 0..2 * limits.each_user {
-            scope.spawn(|| {
+        // again on a new connection. Every other one does not wait for the
+        // reply, which gets it no other place sooner.
+        for n in 0..2 * limits.each_user {
+            let done = &done;
+            scope.spawn(move || {
                 while !done.load(Ordering::SeqCst) {
-                    ask_in_vain(path);
+                    ask_in_vain(path, n % 2 == 1);
                     thread::sleep(Duration::from_millis(1));
                 }
             });
