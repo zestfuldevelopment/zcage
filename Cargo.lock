@@ -366,6 +366,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-display"
+version = "0.0.0"
+
+[[package]]
 name = "zcage-helper"
 version = "0.0.0"
 dependencies = [
