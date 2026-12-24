@@ -141,6 +141,9 @@ struct Shared {
     /// Held while the file of usage is written, from the picture on. So an
     /// older picture never takes the place of a newer one.
     filing: Mutex<()>,
+    /// The file of usage does not have where in the log this start of the
+    /// computer began. Until it does, nothing may begin (SEC-RES-004).
+    unplaced: AtomicBool,
     evidence: Evidence,
     host: Label,
     limits: Limits,
@@ -215,6 +218,7 @@ pub fn start_limited(
         }
     };
     let mut to_compare = None;
+    let mut unplaced = false;
     let (writer, found) = match Store::open_with(store, note) {
         Ok((store, found)) => {
             answers.lost = found.may_have_lost();
@@ -251,6 +255,17 @@ pub fn start_limited(
             {
                 eprintln!("the file of usage was not written: {e}");
                 account.behind();
+                // Otherwise a crash would put this start later than it was, and
+                // `Recovered` could then free the room of a launch that runs.
+                unplaced = account.file_lacks_start();
+                if unplaced {
+                    let folder = account.folder();
+                    eprintln!(
+                        "no launch can begin until it is: make room on the disk of {} and \
+                         see that the collector can write in it. It is tried again by itself",
+                        folder.display()
+                    );
+                }
             }
             (Some(writer), Some(found))
         }
@@ -267,6 +282,7 @@ pub fn start_limited(
         stopped: AtomicBool::new(false),
         asking: AtomicU64::new(0),
         filing: Mutex::new(()),
+        unplaced: AtomicBool::new(unplaced),
         evidence,
         host,
         limits,
@@ -509,6 +525,10 @@ fn save(shared: &Shared, folder: &Path) -> io::Result<()> {
         return Ok(());
     };
     let saved = Account::save(folder, &picture);
+    // Every picture has the position.
+    if saved.is_ok() && shared.unplaced.swap(false, Ordering::SeqCst) {
+        eprintln!("the file of usage is written: launches can begin");
+    }
     if saved.is_err() {
         let mut turn = shared.writer.take(Who::Member(None));
         if let Some(account) = turn.as_mut().and_then(|w| w.account.as_mut()) {
@@ -815,6 +835,9 @@ fn room(shared: &Shared, socket: Socket, caller: u32, session: u128, connection:
     let Some(account) = &mut writer.account else {
         return Answer::Granted;
     };
+    if shared.unplaced.load(Ordering::SeqCst) {
+        return Answer::Refused(Why::NotKept);
+    }
     // The same session asking again has the one that it has.
     match account.ledger().has_room(session) {
         Some(room) if room.user != caller => return Answer::Refused(Why::Invalid),
@@ -880,6 +903,9 @@ fn ask_room(shared: &Shared, socket: Socket, user: u32) -> Answer {
         Err(why) => return Answer::Refused(why),
     };
     if let Some(account) = &mut writer.account {
+        if shared.unplaced.load(Ordering::SeqCst) {
+            return Answer::Refused(Why::NotKept);
+        }
         if account.ledger().no_more_rooms() {
             return Answer::Refused(Why::Busy);
         }
@@ -996,6 +1022,9 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
     // What a launch has recorded has its most, but for what ends it.
     let over_quota = !is_end(&said.event)
         && launch.is_some_and(|account| account.ledger().over_quota(said.epoch, length));
+    // It waits for the position of this start. What ends a launch does not, and
+    // what is stored already is acknowledged as ever.
+    let waits = shared.unplaced.load(Ordering::SeqCst) && begins(&said.event);
     // Something new needs a next segment to be had.
     let new = matches!(unasked, Some((_, Need::Session | Need::Intent(_))));
     if new && !store.holds(sender, &record) && !store.room() {
@@ -1023,7 +1052,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
             Some(member) => member,
             None => {
                 // Nothing is written for an intent that would be refused.
-                if store.stopped() {
+                if store.stopped() || waits {
                     return Answer::Refused(Why::NotKept);
                 }
                 if !allows(grants, store) {
@@ -1053,6 +1082,10 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         record["body"]["command"] = member;
     }
     let allowed = |store: &Store| {
+        if waits {
+            over = Some(Why::NotKept);
+            return false;
+        }
         if !allows(grants, store) {
             return false;
         }
@@ -1095,6 +1128,14 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
             Answer::Refused(Why::NotKept)
         }
     }
+}
+
+/// Whether a launch begins with it, or can begin after it.
+fn begins(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::SessionStarted | Event::Decision(_) | Event::Intent { .. }
+    )
 }
 
 /// What `said` asks of a member's allowance before it is written. `None`: it is
@@ -1357,6 +1398,7 @@ mod tests {
             stopped: AtomicBool::new(true),
             asking: AtomicU64::new(0),
             filing: Mutex::new(()),
+            unplaced: AtomicBool::new(false),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
@@ -1438,6 +1480,7 @@ mod tests {
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
             filing: Mutex::new(()),
+            unplaced: AtomicBool::new(false),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
@@ -1500,6 +1543,7 @@ mod tests {
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
             filing: Mutex::new(()),
+            unplaced: AtomicBool::new(false),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits,
@@ -1529,6 +1573,7 @@ mod tests {
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
             filing: Mutex::new(()),
+            unplaced: AtomicBool::new(false),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
@@ -1643,6 +1688,7 @@ mod tests {
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
             filing: Mutex::new(()),
+            unplaced: AtomicBool::new(false),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits {
@@ -1732,6 +1778,7 @@ mod tests {
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
             filing: Mutex::new(()),
+            unplaced: AtomicBool::new(false),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
@@ -1795,6 +1842,7 @@ mod tests {
             stopped: AtomicBool::new(false),
             asking: AtomicU64::new(0),
             filing: Mutex::new(()),
+            unplaced: AtomicBool::new(false),
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
