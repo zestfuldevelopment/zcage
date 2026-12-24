@@ -7,7 +7,7 @@
 //! it waits for.** A thread that reports by itself would hide a helper that hangs. So
 //! this cannot be given to another thread:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! fn in_a_thread<T: Send>() {}
 //! in_a_thread::<zcage_helper::watchdog::Watchdog>();
 //! ```

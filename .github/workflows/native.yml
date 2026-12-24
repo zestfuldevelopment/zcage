@@ -101,6 +101,13 @@ jobs:
           # A whole case removed, which leaves every reason and combination.
           must_exit removed-case 2 '/"name": "example 4: /,/"expect"/d'
 
+      # Stable Rust checks only that a `compile_fail` test fails, not that it fails
+      # with the code it names. Nothing that is built here is used later.
+      - name: Run the compile tests in their strict form
+        if: matrix.os == 'ubuntu-24.04'
+        shell: bash
+        run: ci/strict-compile-tests.sh "$RUNNER_TEMP/strict"
+
       # Runs after a failure too. A job that succeeded must give a complete
       # record, or this fails it.
       - name: Write the run record
