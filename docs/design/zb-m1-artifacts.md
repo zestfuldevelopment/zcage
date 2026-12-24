@@ -186,7 +186,7 @@ What isn't there can't be started. This is from reading, so the first run with f
 | `/opt/zcage/image/preview-1` | The root image | root, 0755 and 0644 |
 | `/usr/local/bin/zcage` | Link to `/opt/zcage/zcage` | |
 | `/etc/zcage` | Folder | root, 0755 |
-| `/etc/zcage/limits.json`, `audit.json` | The highest limits that an order may have (the [plan's](zb-m1-plan.md) ceilings), and how long protected evidence is kept. Both are installed with their normal values | root, 0644 |
+| `/etc/zcage/limits.json`, `audit.json` | The highest limits that an order may have (the [plan's](zb-m1-plan.md) ceilings), and [how long protected evidence is kept](zb-m1-evidence.md). Both are installed with their normal values | root, 0644 |
 | `/etc/systemd/system` | `zcage.slice`, `zcage-audit.service` and its two sockets, `zcage-recover.service`, `zcage-helper.socket`, `zcage-helper@.service` | root, 0644 |
 | `/etc/systemd/system/multi-user.target.wants` | Links to `zcage-audit.service` and `zcage-helper.socket` | |
 | `/run/zcage`, `/run/zcage/audit` | Folders | root, 0755 |
@@ -284,7 +284,7 @@ All with made-up files or changed copies. The names are for `sandbox-cases.txt`.
 | Contradictions in the list | Each is named. **Built** | Without root |
 | The installation's own list | It agrees with this one in both directions | Without root |
 
-**For withdrawn, too old and unlisted entries** the helper needs another list, and the installed one has no way to take one. So the tests' own helper gets one more word, `list`, with made-up entries that are compiled in. It is the same program and the same guard, and the words and lists never get into the installed file. The matrix asks to see that such a file never runs, and only a run in the sandbox shows that.
+**For withdrawn and too old versions** the helper needs another list, and the installed one has no way to take one. So the [tests' own helper](zb-m1-peers.md#a-second-program-for-the-tests) gets one more word, `list`, with made-up entries that are compiled in. It is the same program and the same guard, and the words and lists never get into the installed file. The matrix asks to see that such a file never runs, and only a run in the sandbox shows that.
 
 **What can't be shown:** that gVisor's publisher is who we think, that a system outside the list would work or fail, that root can't get around the checks, and that a version with an unknown flaw is refused. The tests of the installation come with P5-6.
 

@@ -59,7 +59,7 @@ Then each looks for markers in all of `/`, with `/proc`, `/dev` and `/tmp`, and 
 
 ### What an escaped Sentry could reach
 
-The Sentry is the part of gVisor that answers the task's calls. **All Sentries run as host user 65534.** This is read from the source of the pinned gVisor and of Linux 6.14. **We don't test an escape.**
+The Sentry is the part of gVisor that answers the task's calls. **All Sentries run as host user 65534.** This is read from the source of the pinned gVisor and of Linux 6.14. The runs had Linux 7.0, where the rules used below for `ptrace`, signals, `epoll` and pipes are the same. **We don't test an escape.**
 
 **If a task took over its Sentry,** it would still be in the Sentry's own namespaces and behind the filter that gVisor puts on it:
 
