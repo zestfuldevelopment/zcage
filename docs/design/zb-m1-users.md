@@ -185,7 +185,7 @@ One record at a time is written and synced, for everybody. So the order decides 
 
 **The largest launch needs 1.2 GiB. The parts add up if each holds one,** and then nobody gets more than their part. That takes 2.5 GiB of the machine's memory for each member, so 20 GiB for 8. With less, a member's only launch may be larger than their part, if there is room. **Published limit:** on such a machine, others with large launches can be in the way.
 
-**Built:** [`places.rs`](../../crates/zcage-helper/src/places.rs) has the parts, the sums and the slots, and each launch takes its slot from there. That has not run as root yet. `Shares::read` takes them from the settings and the machine's memory. If either can't be used, it gives an error for the log and no numbers, so nothing new can start and the answer is `settings_unusable`. The number of members comes from the group.
+**Built:** [`places.rs`](../../crates/zcage-helper/src/places.rs) has the parts, the sums and the slots, and each launch takes its slot from there. It runs in the sandbox tests on both CPUs. `Shares::read` takes them from the settings and the machine's memory. If either can't be used, it gives an error for the log and no numbers, so nothing new can start and the answer is `settings_unusable`. The number of members comes from the group.
 
 **Questions need memory too.** A helper that refused at once used about 2 MB (measured). One that answers reads one launch's file at a time, twice, with 1 MiB at most. It is counted with 8 MiB.
 

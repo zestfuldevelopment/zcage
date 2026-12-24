@@ -69,7 +69,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 **The helper and `runsc`.** The helper stays in `<unit>/helper`. A new process is where its parent is, so the helper goes to `setup` for as long as it takes to start a `runsc`, and back.
 
-**Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. [`own_view.rs`](../../crates/zcage-helper/src/own_view.rs) makes it. The kernel has one filesystem for all control groups, also in such a namespace, and refuses to mount one at a place where it already is (`do_add_mount`, read at Linux 7.0; the first real run was refused there). So the helper mounts it in its own folder and moves it to `/sys/fs/cgroup`. At the end it takes it away and looks whether the machine's own is there again. `runsc` makes its group in this namespace. **No task has run in it yet.**
+**Controllers above our group.** `runsc` turns on every controller of the machine in each group from the root down to its own (read, `createCgroupPaths`). That changes a file of the machine that is not ours. The answer is a control group namespace whose root is the unit's own group, so that `runsc` sees nothing above it. [`own_view.rs`](../../crates/zcage-helper/src/own_view.rs) makes it. The kernel has one filesystem for all control groups, also in such a namespace, and refuses to mount one at a place where it already is (`do_add_mount`, read at Linux 7.0; the first real run was refused there). So the helper mounts it in its own folder and moves it to `/sys/fs/cgroup`. At the end it takes it away and looks whether the machine's own is there again. `runsc` makes its group in this namespace. **Seen** in the sandbox tests on both CPUs: every task ran in it, the machine's own mounts stayed as they were, and no controller stayed on that was off before. All five were on already on GitHub's machines, so a machine that has one off is not tested.
 
 **A possible later step:** the helper makes the group `sandbox` and sets its limits before `runsc` starts, so they hold before any process is there, and `cpuset` isn't needed. From its source, `runsc` accepts a group that exists and sets only its swap limit; it has to be tried that every limit then still holds, and that the group is removed at the end.
 
@@ -213,9 +213,10 @@ The unit's stop command knows no request ID. It finds the launch by the unit's n
 
 If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
 
-**Built without root in P5-3b (b):** [`machine.rs`](../../crates/zcage-helper/src/machine.rs) is the real side of that interface. The words `settle` and `recover` use it, and so does the helper before its own launch. **None of that has run with real groups yet.**
+**Built without root in P5-3b (b):** [`machine.rs`](../../crates/zcage-helper/src/machine.rs) is the real side of that interface. The words `settle` and `recover` use it, and so does the helper before its own launch. **It has run with real groups,** in the sandbox tests on both CPUs: a helper was killed while its task ran, and once the stop command ended and recorded the launch, once the next launch did.
 
 - It holds the root of the control groups open, and takes it only if it is the root of the whole machine. In any other view no unit of ours would be found, and each launch would be taken for one that is gone.
+- The root is known by having no `cgroup.events`. A group that was removed while it is held answers `ENOENT` for a file in it, and `ENODEV` for one that was opened before. Both were seen on Linux 7.0.
 - From there it opens the slice, the unit and each of the four groups one after the other, and follows no link. The inode number is read from the handle that is then used to end the group.
 - Only a name that isn't there counts as an empty group. Every other error is one, and the other groups are ended all the same.
 - If a group is not empty at the end and no process of it can be found, that is an error too, and not "nobody".
@@ -413,7 +414,7 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | P5-2b | The helper in a unit: its use of P5-2a, a socket for each member, the collector's access list, mount namespace | Units, group, test users |
 | P5-3a | The launch's file, its lock, and what is still to do after a death. **Built, not used yet** | Nothing |
 | P5-3b (a) | The rules of `settle` and `recover`. **Built** | Nothing |
-| P5-3b (b) | Slots, `settle` in the unit, `zcage-recover.service`. **Built, has not run as root.** The ID range is still to come | `zcage-tasks` with its range |
+| P5-3b (b) | Slots, `settle` in the unit, `zcage-recover.service`. **Built, and has run in the sandbox tests.** The ID range is still to come | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
 | P5-5a | Used IDs, `list`, `stop` and `ended`: messages, answers and the mark. **Built, not used yet** | Nothing |
 | P5-5b | Their use in the helper and in `settle`, two sessions | Nothing new |
@@ -434,14 +435,14 @@ The plan's text changes with the part that each of these belongs to.
 
 ## What has not been tried
 
-- The helper and gVisor in any unit. Of our system units, only the collector's three have run, in the sandbox tests on GitHub's machines (ZCAG-54).
-- `runsc` in a control group namespace, and `runsc` with fewer rights.
-- A member's own socket, and a connection through the collector's access list, with other users than the owner. Without root, one member was tried: the socket, a restart, a changed group and a stop.
+- The units anywhere but on GitHub's machines, which have Ubuntu 24.04 and Linux 7.0. There the sandbox tests run them on both CPUs, with gVisor and two test users.
+- `runsc` with fewer rights.
+- A process that survives the first kill, and a kill at each single step with real groups.
 - `useradd` with a set count of IDs.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
 - The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it.
-- The unit files as system units. With a user's systemd they were tried with a stand-in for the helper that starts one `sleep`: a clean end, a kill, a helper that hangs, and two connections at once. For that, the group of the socket and `sysinit.target` were taken out, `zcage-recover.service` only counted how often it ran, and the watchdog's time was 2 seconds.
+- A real helper that hangs, so that the watchdog ends it. That was tried only with a user's systemd, a stand-in for the helper that starts one `sleep`, and a time of 2 seconds.
 - The numbers in the table of planned limits.
 
 **A limit of every such file:** after a failed sync, `settle` may read an entry from memory that never reached the disk. If the machine then dies too, the file can be damaged, or another last word can follow under the same number. Nothing can rule that out.

@@ -6,7 +6,7 @@ use crate::cases::{All, outcome};
 use crate::machine::{Asked, Machine, Outcome, Ran, at, group, want};
 use crate::peers::split;
 use crate::stores::ran_well;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -95,8 +95,17 @@ impl All {
 /// The outcome of the launch `of` in `during` says that it ended, and that how is unknown.
 fn lost_outcome(during: &Ran, of: &Ran) -> Outcome<()> {
     let body = &outcome_of(&during.records, &of.records)?["body"];
-    let unknown = body["result"]["value"] == "terminated" && body["cause"]["value"] == "unknown";
-    want(unknown, body)
+    want(is_lost(body), body)
+}
+
+/// It ended, neither its cause nor its exit status is known, and nobody asked for it. A
+/// record leaves out what is not known and gives a reason. It never has the word as a value.
+fn is_lost(body: &Value) -> bool {
+    let absent = |reason: &str| json!({ "status": "absent", "reason": reason });
+    body["result"]["value"] == "terminated"
+        && body["cause"] == absent("unknown")
+        && body["exit_status"] == absent("unknown")
+        && body["cancellation_event_id"] == absent("not_applicable")
 }
 
 /// The one outcome among `records` that has the session of the intent in `launch`.
@@ -125,7 +134,86 @@ fn kill_helper(root: &Machine) -> Outcome<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use std::time::Duration;
+    use zcage_audit_collector::records::{self, Received, Socket};
+    use zcage_protocol::message::Label;
+    use zcage_protocol::message::audit::{self, Event, Launched, Said};
+
+    /// The body of the record that the collector itself makes of an outcome.
+    fn recorded(outcome: audit::Outcome) -> Value {
+        let label = |text: &str| Label::new(text).unwrap();
+        let launch = Launched {
+            request_id: 1,
+            caller: 1001,
+            parent: Some(2),
+            workload: 3,
+            sandbox: 4,
+            gvisor: label("release-20261222.0"),
+            policy_revision: [5; 32],
+            rules: vec![label("rule-read")],
+        };
+        let said = Said {
+            event_id: 6,
+            epoch: 7,
+            sequence: 4,
+            at: Duration::from_secs(1_800_000_009),
+            event: Event::Outcome {
+                launch,
+                intent: 8,
+                outcome,
+            },
+        };
+        let from = Received {
+            socket: Socket::Helper,
+            sender: 0,
+            at: said.at,
+            log_position: 9,
+            host: &label("host"),
+            arch: "x86_64",
+        };
+        records::record(&said, &from).unwrap()["body"].clone()
+    }
+
+    #[test]
+    fn only_an_end_that_nobody_saw_is_lost() {
+        let started = Duration::from_secs(1_800_000_000);
+        let ended = started + Duration::from_secs(5);
+        let lost = recorded(audit::Outcome::Unknown { started, ended });
+        assert!(is_lost(&lost), "{lost}");
+        for other in [
+            audit::Outcome::NotStarted(None),
+            audit::Outcome::Exited {
+                started,
+                ended,
+                code: 0,
+            },
+            audit::Outcome::Signalled {
+                started,
+                ended,
+                signal: 9,
+                core_dumped: false,
+            },
+            audit::Outcome::TimeLimit {
+                started,
+                ended,
+                cancellation: None,
+            },
+            audit::Outcome::Unresolved {
+                started,
+                cancellation: None,
+            },
+        ] {
+            let body = recorded(other);
+            assert!(!is_lost(&body), "{body}");
+        }
+        // Each of the four is looked at.
+        let parts = ["result", "cause", "exit_status", "cancellation_event_id"];
+        for part in parts {
+            let mut body = lost.clone();
+            body[part] = json!({ "status": "present", "value": "unknown" });
+            assert!(!is_lost(&body), "{part}");
+        }
+    }
 
     #[test]
     fn an_outcome_counts_only_for_the_launch_that_it_belongs_to() {
