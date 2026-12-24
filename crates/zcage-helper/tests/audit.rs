@@ -378,13 +378,14 @@ fn a_launch_of_which_something_is_left_is_not_settled() {
 
 /// Only with `test-only`, as `task` is.
 #[cfg(feature = "test-only")]
-mod on_a_slow_disk {
+mod at_the_last_check {
     use super::*;
     use std::fs::File;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::thread;
     use zcage_helper::launch_file::{Disk, LaunchFile, Place};
+    use zcage_helper::launch_state::Missing;
     use zcage_helper::task::last_check;
 
     /// A launch's file whose every sync waits as long as `slow` says, in
@@ -456,15 +457,26 @@ mod on_a_slow_disk {
             slow.store(0, Ordering::SeqCst);
             let wall = Duration::from_millis(wall_ms.into());
             if sync_ms < u64::from(wall_ms) {
-                let (_, deadline) = checked.unwrap();
-                assert!(deadline >= before + wall);
-                assert!(deadline <= after + wall - Duration::from_millis(sync_ms));
+                let timing = checked.ok().unwrap();
+                let note = Duration::from_millis(sync_ms);
+                assert!(timing.deadline >= before + wall);
+                assert!(timing.deadline <= after + wall - note);
+                assert!(timing.begin <= after - note);
+                audit.started(timing.started, PATIENT).unwrap();
+                // As `start` counts the end: not before the real one, so not
+                // before the record of the start either, and not much after it.
+                let real = now();
+                let ended = timing.ended();
+                assert!(ended >= real, "{:?} early", real - ended);
+                assert!(ended < real + note / 2, "{:?} late", ended - real);
                 running.stop().unwrap();
                 continue;
             }
-            assert_eq!(checked.unwrap_err(), Reason::HostFailure);
+            assert_eq!(checked.err(), Some(Reason::HostFailure));
             // As `serve` ends it.
             let outcome = Outcome::NotStarted(Some(Reason::HostFailure));
+            // A file is also cut before its first entry.
+            cut.store(false, Ordering::SeqCst);
             assert!(audit.end(outcome, true, &mut Vec::new()).unwrap());
             running.stop().unwrap();
 
@@ -478,6 +490,28 @@ mod on_a_slow_disk {
             assert_eq!(body["result"]["value"], "not_started", "{body}");
             assert!(launch.ground.report().open_intents.is_empty());
         }
+    }
+
+    /// SEC-AUTH-004: a grant that has expired since the order was taken stops the
+    /// start.
+    #[test]
+    fn a_grant_that_has_expired_by_the_last_check_starts_nothing() {
+        let mut launch = Launching::new();
+        let now_ms = u64::try_from(now().as_millis()).unwrap();
+        let granted = &mut launch.order.granted[0];
+        granted.decided_at_ms = now_ms - 2000;
+        granted.requested_expires_at_ms = now_ms - 1;
+        granted.expires_at_ms = now_ms - 1;
+        let running = launch.ground.collector();
+        launch.ground.decide();
+        let mut audit = launch.audit(PATIENT);
+        audit.intend().unwrap();
+        let checked = last_check(&launch.order, &mut audit);
+        assert_eq!(checked.err(), Some(Reason::Expired));
+        // Nothing notes a start, so nothing is started.
+        let to_do = audit.file().state().to_do().outcome;
+        assert!(matches!(to_do, Some(Missing::NotStarted)), "{to_do:?}");
+        running.stop().unwrap();
     }
 }
 
