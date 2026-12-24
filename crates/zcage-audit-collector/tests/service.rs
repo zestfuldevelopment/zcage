@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
 use zcage_audit_store::{Error, Report, Store, check};
 use zcage_protocol::message::audit::{
@@ -583,6 +583,15 @@ fn an_intent_is_taken_only_for_grants_that_allow_it() {
         expires_at_ms,
         committed,
     };
+    let second = Decision {
+        input: Label::new("notes").unwrap(),
+        ..grant()
+    };
+    let holder = |subject, sandbox| Decision {
+        recipient: Holder { subject, sandbox },
+        input: Label::new("other").unwrap(),
+        ..grant()
+    };
     let other_request = Decision {
         request_id: 0x999,
         ..grant()
@@ -604,11 +613,14 @@ fn an_intent_is_taken_only_for_grants_that_allow_it() {
     // check of its time would not be reached.
     for (n, decision) in (2..).zip([
         grant(),
-        grant(),
+        second,
         other_request,
         other_policy,
         not_committed,
         expired,
+        grant(),
+        holder(0x999, 0x204),
+        holder(0x203, 0x999),
     ]) {
         assert_eq!(decide(&mut mine, USER, n, decision), KEPT);
     }
@@ -621,6 +633,9 @@ fn an_intent_is_taken_only_for_grants_that_allow_it() {
         ("not committed", vec![id(USER, 6)]),
         ("expired", vec![id(USER, 7)]),
         ("one of two", vec![id(USER, 2), id(USER, 99)]),
+        ("two for one input", vec![id(USER, 2), id(USER, 8)]),
+        ("another workload's", vec![id(USER, 9)]),
+        ("another sandbox's", vec![id(USER, 10)]),
     ] {
         assert_eq!(intent(&mut helper, 2, &decisions), REFUSED, "{name}");
     }
@@ -674,5 +689,53 @@ fn a_restarted_collector_has_no_grant_until_it_is_sent_again() {
     let (mut mine, _) = collector.launcher(USER);
     assert_eq!(decide(&mut mine, USER, 2, grant()), KEPT);
     assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), KEPT);
+    collector.stop();
+}
+
+/// SEC-AUD-002: an intent whose answer was lost is in the store, so sending it
+/// again says so, though its grant is no longer enough for a new one.
+#[test]
+fn a_stored_intent_sent_again_is_kept() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = started_helper(&collector);
+    let (mut mine, _) = collector.launcher(USER);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let expires_at_ms = u64::try_from(now.as_millis()).unwrap() + 5000;
+    let short_lived = Decision {
+        verdict: Verdict::Granted {
+            held: READ,
+            expires_at_ms,
+            committed: true,
+        },
+        ..grant()
+    };
+    assert_eq!(decide(&mut mine, USER, 2, short_lived), KEPT);
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), KEPT);
+    let stored = folder.records().len();
+    while u128::from(expires_at_ms)
+        >= SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    {
+        thread::sleep(Duration::from_millis(100));
+    }
+    // A new one is refused, and the stored one is not.
+    assert_eq!(intent(&mut helper, 3, &[id(USER, 2)]), REFUSED);
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), KEPT);
+    assert_eq!(folder.records().len(), stored);
+    drop((mine, helper));
+    collector.stop();
+
+    // After a restart the collector has no grant, and still has the intent.
+    let collector = try_start(&folder, patient()).unwrap();
+    let mut helper = collector.helper();
+    assert_eq!(intent(&mut helper, 2, &[id(USER, 2)]), KEPT);
+    let intents = folder.records();
+    let intents = intents
+        .iter()
+        .filter(|r| r["event_type"] == "launch.intent");
+    assert_eq!(intents.count(), 1);
     collector.stop();
 }

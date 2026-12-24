@@ -348,7 +348,11 @@ pub enum Why {
     Stopping,
     /// A decision that the intent names is not one the collector has kept
     /// since it started: a committed grant from the ordering user, for this
-    /// request, under this policy, that has not expired.
+    /// request, to this workload and sandbox, under this policy, that has not
+    /// expired, and no two for one input.
+    ///
+    /// Nothing of the intent was written. So its sequence number is free, and
+    /// the sender's next message uses it.
     NotDecided,
 }
 

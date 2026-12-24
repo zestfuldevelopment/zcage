@@ -148,11 +148,6 @@ impl Store {
         self.next_position
     }
 
-    /// Keeps a record that the user `sender` sent. It is on disk when this
-    /// returns `Ok`.
-    ///
-    /// Its `ingestion.log_position` must be [`next_position`](Store::next_position),
-    /// unless the same sender sent it before. Two records are the same when they
     /// Whether the store has two records of `sender` under this event ID, so
     /// that neither can be taken for what happened.
     pub fn disputed(&self, sender: u32, event_id: &str) -> bool {
@@ -160,6 +155,26 @@ impl Store {
         self.held.get(&key).is_some_and(|all| all.len() > 1)
     }
 
+    /// Whether the store has this record from `sender` already, so that
+    /// [`append`](Store::append) would answer `Again`.
+    pub fn holds(&self, sender: u32, record: &Value) -> bool {
+        let facts = record::facts(record.to_string().as_bytes());
+        facts.is_ok_and(|facts| {
+            self.position(&(sender, facts.event_id), &facts.content)
+                .is_some()
+        })
+    }
+
+    fn position(&self, key: &(u32, String), content: &[u8; 32]) -> Option<u64> {
+        let same = self.held.get(key)?.iter().find(|(c, _)| c == content);
+        same.map(|&(_, position)| position)
+    }
+
+    /// Keeps a record that the user `sender` sent. It is on disk when this
+    /// returns `Ok`.
+    ///
+    /// Its `ingestion.log_position` must be [`next_position`](Store::next_position),
+    /// unless the same sender sent it before. Two records are the same when they
     /// differ in `ingestion` only.
     pub fn append(&mut self, sender: u32, record: &Value) -> Result<Appended, Error> {
         if self.stopped {
@@ -179,12 +194,10 @@ impl Store {
             })
         })?;
         let key = (sender, facts.event_id);
-        let same_id = self.held.get(&key);
-        let same = same_id.and_then(|all| all.iter().find(|(c, _)| *c == facts.content));
-        if let Some(&(_, position)) = same {
+        if let Some(position) = self.position(&key, &facts.content) {
             return Ok(Appended::Again(position));
         }
-        let conflicting = same_id.is_some();
+        let conflicting = self.held.contains_key(&key);
         let position = self.next_position;
         if facts.position != position {
             return Err(Error::Record("its log position is not the next one".into()));

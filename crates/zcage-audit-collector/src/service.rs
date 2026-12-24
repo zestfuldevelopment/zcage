@@ -333,14 +333,16 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said) -> Answer {
         Ok(record) => record,
         Err(why) => return Answer::Refused(why),
     };
-    // After the socket was checked, so the message is the helper's.
+    // After the socket was checked, so the message is the helper's. What is
+    // stored already was checked when it was written, and to refuse it now would
+    // say that nothing of it is there.
     let disputed = |user, decision| writer.store.disputed(user, &uuid(decision));
-    if !writer.grants.allow(&said.event, now_ms, disputed) {
+    if !writer.store.holds(sender, &record) && !writer.grants.allow(&said.event, now_ms, disputed) {
         return Answer::Refused(Why::NotDecided);
     }
     match writer.store.append(sender, &record) {
         Ok(Appended::Stored(_) | Appended::Again(_)) => {
-            writer.grants.kept(sender, said, now_ms);
+            writer.grants.kept(sender, said);
             Answer::Kept
         }
         Ok(Appended::Conflicting(_)) => Answer::Conflicting,

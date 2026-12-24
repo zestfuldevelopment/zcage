@@ -23,26 +23,29 @@ own session has no message, so nobody else can claim its role.
 
 The helper's intent names the launcher's decision for each input. The collector
 takes it only if each of those is a committed grant that it has kept, from the
-user whose order it is, for this request, under this policy, that has not
-expired by the collector's clock. Otherwise it answers `NotDecided`, and
+user whose order it is, for this request, to the workload and sandbox that the
+intent names, under this policy, that has not expired by the collector's clock,
+and no two of them are for one input. Otherwise it answers `NotDecided`: nothing
+was written, so the sequence number is free for the helper's next message, and
 nothing may start.
+
+**An intent that is stored already is answered `Kept`** without that check, which
+it passed when it was written. So the helper can send it again after a lost
+answer, also after a restart or after a grant expired. The helper checks the
+expiry itself before the start.
 
 An event ID that the store has two records of one user under is no grant, also
 after a restart.
 
-It holds the grants in memory only, **at most 1024 for one user and 16384 in
-all**. One goes only when:
-
-- the collector stops;
-- room is needed and it has expired;
-- room is needed, no expired one is left, and it is the oldest of the sender's
-  own, whose share is full, or else the oldest of whoever holds the most.
+The collector holds the grants in memory only, **at most 1024 for one user and
+16384 in all**. One goes only when the collector stops, or when room is needed:
+the oldest of the sender's own if their share is full, or else the oldest of
+whoever holds the most.
 
 A user who fills their share loses their own oldest grants and nobody else's.
-Every decision is still stored and answered `Kept`. An intent that names a
+Every decision is still stored and answered `Kept`. A new intent that names a
 forgotten one gets `NotDecided`, and so does one for an earlier decision after a
-restart, until the launcher sends that decision again. Sending a stored intent
-again is checked like the first time, so it can be refused though it is stored.
+restart, until the launcher sends that decision again.
 
 This stops mistakes and shows a skipped decision. It is no boundary against a
 program that runs as the owner, which can send a decision that never happened.

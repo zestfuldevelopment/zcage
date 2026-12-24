@@ -114,6 +114,13 @@ fn another_record_under_the_same_id_is_kept() {
     other["body"] = json!({ "changed": true });
     let done = store.append(OWNER, &other).unwrap();
     assert_eq!(done, Appended::Conflicting(2));
+    assert!(store.holds(OWNER, &first) && store.holds(OWNER, &other));
+    assert!(!store.holds(OWNER + 1, &first));
+    // Whatever differs in `ingestion` only is held, and nothing else is.
+    assert!(store.holds(OWNER, &launcher(1, 1, 1, STARTED).at(9)));
+    let mut third = other.clone();
+    third["body"] = json!({ "changed": false });
+    assert!(!store.holds(OWNER, &third));
     assert_eq!(store.append(OWNER, &other).unwrap(), Appended::Again(2));
 
     // Another user's record under that ID conflicts with nothing.

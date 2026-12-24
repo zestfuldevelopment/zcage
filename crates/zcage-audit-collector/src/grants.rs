@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use zcage_protocol::message::audit::{Event, Said, Verdict};
+use zcage_protocol::message::{Holder, Label};
 
 /// The most grants that one user has here. One intent names at most 64.
 const PER_USER: usize = 1024;
@@ -16,6 +17,8 @@ const TOTAL: usize = 16384;
 struct Grant {
     event_id: u128,
     request_id: u128,
+    input: Label,
+    recipient: Holder,
     policy_revision: [u8; 32],
     expires_at_ms: u64,
 }
@@ -44,11 +47,12 @@ impl Grants {
         }
     }
 
-    /// Whether `event` may be kept. Only an intent has anything to show: a grant
-    /// for each decision it names, from the ordering user, for this request,
-    /// under this policy, that has not expired. `disputed` says whether the
-    /// store has two records of a user under one ID, so that neither says what
-    /// was granted.
+    /// Whether `event` may be stored. Only an intent has anything to show: a
+    /// grant for each decision it names, from the ordering user, for this
+    /// request, to its workload and sandbox, under this policy, that has not
+    /// expired, and no two for one input. `disputed` says whether the store has
+    /// two records of a user under one ID, so that neither says what was
+    /// granted.
     pub(crate) fn allow(
         &self,
         event: &Event,
@@ -61,21 +65,29 @@ impl Grants {
         else {
             return true;
         };
+        let recipient = Holder {
+            subject: launch.workload,
+            sandbox: launch.sandbox,
+        };
         let mine = self.users.get(&launch.caller);
+        let mut inputs = Vec::new();
         decisions.iter().all(|&decision| {
             let held = mine.and_then(|all| all.iter().find(|g| g.event_id == decision));
             held.is_some_and(|grant| {
-                grant.request_id == launch.request_id
+                let once = !inputs.contains(&&grant.input);
+                inputs.push(&grant.input);
+                once && grant.request_id == launch.request_id
+                    && grant.recipient == recipient
                     && grant.policy_revision == launch.policy_revision
                     && now_ms < grant.expires_at_ms
             }) && !disputed(launch.caller, decision)
         })
     }
 
-    /// `said` is durable. If there is no room for its grant, the expired ones go
-    /// first. Then the oldest goes: of the sender's own if their share is full,
-    /// and else of whoever holds the most.
-    pub(crate) fn kept(&mut self, sender: u32, said: &Said, now_ms: u64) {
+    /// `said` is durable. If there is no room for its grant, the oldest one
+    /// goes: of the sender's own if their share is full, and else of whoever
+    /// holds the most.
+    pub(crate) fn kept(&mut self, sender: u32, said: &Said) {
         let Event::Decision(decision) = &said.event else {
             return;
         };
@@ -94,9 +106,6 @@ impl Grants {
         if mine.is_some_and(|all| all.iter().any(|g| g.event_id == said.event_id)) {
             return;
         }
-        if self.held >= self.total || self.count(sender) >= self.per_user {
-            self.drop_expired(now_ms);
-        }
         if self.count(sender) >= self.per_user {
             self.drop_oldest(sender);
         } else if self.held >= self.total {
@@ -108,6 +117,8 @@ impl Grants {
         self.users.entry(sender).or_default().push_back(Grant {
             event_id: said.event_id,
             request_id: decision.request_id,
+            input: decision.input.clone(),
+            recipient: decision.recipient,
             policy_revision,
             expires_at_ms,
         });
@@ -116,14 +127,6 @@ impl Grants {
 
     fn count(&self, user: u32) -> usize {
         self.users.get(&user).map_or(0, VecDeque::len)
-    }
-
-    fn drop_expired(&mut self, now_ms: u64) {
-        self.users.retain(|_, all| {
-            all.retain(|grant| now_ms < grant.expires_at_ms);
-            !all.is_empty()
-        });
-        self.held = self.users.values().map(VecDeque::len).sum();
     }
 
     fn drop_oldest(&mut self, user: u32) {
@@ -144,7 +147,7 @@ mod tests {
     use super::*;
     use std::time::Duration;
     use zcage_protocol::message::audit::{Correlation, Decision, Launched};
-    use zcage_protocol::message::{Command, Holder, Label, Rights};
+    use zcage_protocol::message::{Command, Rights};
 
     fn said(event_id: u128, expires_at_ms: u64) -> Said {
         let read = Rights {
@@ -215,9 +218,9 @@ mod tests {
     #[test]
     fn a_full_share_drops_its_own_oldest() {
         let mut grants = Grants::of(2, 10);
-        grants.kept(7, &said(1, 1000), 100);
+        grants.kept(7, &said(1, 1000));
         for id in 1..=3 {
-            grants.kept(8, &said(id, 1000), 100);
+            grants.kept(8, &said(id, 1000));
         }
         assert_eq!(held(&grants, 7), [1]);
         assert_eq!(held(&grants, 8), [2, 3]);
@@ -225,10 +228,10 @@ mod tests {
         assert!(!allows(&grants, 8, 1));
         assert!(allows(&grants, 8, 3));
         // Sent again, it is remembered again.
-        grants.kept(8, &said(1, 1000), 100);
+        grants.kept(8, &said(1, 1000));
         assert_eq!(held(&grants, 8), [3, 1]);
         // One that is held is not held twice.
-        grants.kept(8, &said(1, 1000), 100);
+        grants.kept(8, &said(1, 1000));
         assert_eq!(held(&grants, 8), [3, 1]);
         assert_eq!(grants.held, 3);
     }
@@ -238,27 +241,13 @@ mod tests {
     fn a_full_whole_drops_from_the_largest_share() {
         let mut grants = Grants::of(3, 4);
         for id in 1..=3 {
-            grants.kept(7, &said(id, 1000), 100);
+            grants.kept(7, &said(id, 1000));
         }
-        grants.kept(8, &said(1, 1000), 100);
-        grants.kept(9, &said(1, 1000), 100);
+        grants.kept(8, &said(1, 1000));
+        grants.kept(9, &said(1, 1000));
         assert_eq!(held(&grants, 7), [2, 3]);
         assert_eq!(held(&grants, 8), [1]);
         assert_eq!(held(&grants, 9), [1]);
         assert_eq!(grants.held, 4);
-    }
-
-    #[test]
-    fn expired_grants_make_room_first() {
-        let mut grants = Grants::of(2, 3);
-        grants.kept(7, &said(1, 1000), 100);
-        grants.kept(7, &said(2, 101), 100);
-        grants.kept(8, &said(1, 101), 100);
-        // The share of 7 is full, and so is the whole.
-        grants.kept(7, &said(3, 1000), 101);
-        assert_eq!(held(&grants, 7), [1, 3]);
-        assert!(held(&grants, 8).is_empty());
-        assert!(!grants.users.contains_key(&8));
-        assert_eq!(grants.held, 2);
     }
 }

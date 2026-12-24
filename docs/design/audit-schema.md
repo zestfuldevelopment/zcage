@@ -268,7 +268,7 @@ The schema judges one record at a time. A valid record can still be false. These
 | `event_id` is stable across retries. The same ID with different content is a conflict, and both are kept | SEC-AUD-004 |
 | Sequences have no gaps, and links name records that exist and belong to the same request | SEC-AUD-004 |
 | Each intent has one final outcome | SEC-AUD-005 |
-| Each decision an intent names is a committed grant for the same request, from the same user, under the same policy revision, and not expired | SEC-AUD-002 |
+| Each decision an intent names is a committed grant for the same request, from the same user, to the workload and sandbox it names, under the same policy revision, and not expired. No two are for one input | SEC-AUD-002 |
 | The decision matches what the core returned, including anything that depends on the parent or the policy | SEC-AUD-003 |
 | `policy_rules` lists every matching rule | SEC-AUD-002 |
 | `unmet` lists every missing item | SEC-PLAT-002 |
