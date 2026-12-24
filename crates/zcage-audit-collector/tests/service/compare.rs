@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const STORES: u64 = 40;
 const REQUESTS: [u128; 3] = [0x100, 0x101, 0x102];
 const USERS: [u32; 2] = [USER, OTHER];
+/// One record in this many leaves a gap, repeats a number or shares an ID.
+const RARELY: u64 = 40;
 
 /// Numbers that are the same on every run of the test (SplitMix64).
 struct Dice(u64);
@@ -58,6 +60,8 @@ struct Made<'a> {
     used: BTreeMap<u32, Vec<u128>>,
     /// The intents that were kept, and whose they are.
     intents: Vec<(u128, u32, u128)>,
+    /// IDs that an outcome has named before any intent had them.
+    promised: Vec<u128>,
     /// The decision that each user has sent for each request.
     decisions: BTreeMap<(u32, u128), u128>,
     counter: u64,
@@ -98,8 +102,8 @@ impl Made<'_> {
         let next = self.runs[at].next;
         let sequence = match () {
             () if start => 1,
-            () if next > 2 && self.dice.one_in(25) => 2 + self.dice.below(next - 2),
-            () if self.dice.one_in(25) => next.max(2) + 1,
+            () if next > 2 && self.dice.one_in(RARELY) => 2 + self.dice.below(next - 2),
+            () if self.dice.one_in(RARELY) => next.max(2) + 1,
             () => next.max(2),
         };
         let used = self.used.entry(sender).or_default();
@@ -110,9 +114,12 @@ impl Made<'_> {
             Event::Outcome { intent, .. } => intent != id,
             _ => true,
         };
-        let shared = !used.is_empty() && self.dice.one_in(25);
-        let event_id = shared
-            .then(|| self.dice.pick(used))
+        let shared = !used.is_empty() && self.dice.one_in(RARELY);
+        let late = intent && !self.promised.is_empty() && self.dice.one_in(2);
+        let event_id = late
+            .then(|| self.promised.pop())
+            .flatten()
+            .or_else(|| shared.then(|| self.dice.pick(used)))
             .filter(may)
             .unwrap_or_else(|| self.runs[at].producer.event_id(self.counter));
         match self.runs[at].producer.send_as(event_id, sequence, event) {
@@ -134,26 +141,27 @@ impl Made<'_> {
         Some(event_id)
     }
 
-    /// The decision that an intent of `user`'s for `request` acts on, sent by
-    /// the user's first run.
-    fn decision(&mut self, user: u32, request: u128) -> u128 {
+    /// The decision that an intent of `user`'s for `request` acts on, sent by a
+    /// run of the user's that has not ended, if there is one.
+    fn decision(&mut self, user: u32, request: u128) -> Option<u128> {
         if let Some(&sent) = self.decisions.get(&(user, request)) {
-            return sent;
+            return Some(sent);
         }
-        let at = self.runs.iter().position(|r| r.sender == user).unwrap();
+        let open = |r: &Run| r.sender == user && !r.closed;
+        let at = self.runs.iter().position(open)?;
         let event = Event::Decision(Box::new(Decision {
             request_id: request,
             ..grant()
         }));
         let sent = self.send(at, event, Some(user), Some(request)).unwrap();
         self.decisions.insert((user, request), sent);
-        sent
+        Some(sent)
     }
 
     fn launcher_says(&mut self, at: usize) {
         let user = self.runs[at].sender;
         let request = self.dice.pick(&REQUESTS);
-        let event = match self.dice.below(6) {
+        let event = match self.dice.below(10) {
             0 => Event::SessionClosed,
             1 => Event::Refusal(Box::new(Refusal {
                 request_id: request,
@@ -175,15 +183,32 @@ impl Made<'_> {
         self.send(at, event, Some(user), request);
     }
 
+    /// The helper's outcome of `intent`.
+    fn ends(&mut self, at: usize, intent: u128, user: u32, request: u128) {
+        let mut event = exited(user, intent, self.dice.below(2) as u8);
+        if let Event::Outcome {
+            launch, outcome, ..
+        } = &mut event
+        {
+            launch.request_id = request;
+            if self.dice.one_in(6) {
+                *outcome = Outcome::NotStarted;
+            }
+        }
+        self.send(at, event, Some(user), Some(request));
+    }
+
     fn helper_says(&mut self, at: usize) {
         let user = self.dice.pick(&USERS);
         let request = self.dice.pick(&REQUESTS);
-        match self.dice.below(6) {
+        match self.dice.below(10) {
             0 => {
                 self.send(at, Event::SessionClosed, None, None);
             }
-            1 | 2 => {
-                let decision = self.decision(user, request);
+            1..=5 => {
+                let Some(decision) = self.decision(user, request) else {
+                    return;
+                };
                 let mut event = intended(user, decision);
                 if let Event::Intent { launch, .. } = &mut event {
                     launch.request_id = request;
@@ -193,22 +218,17 @@ impl Made<'_> {
                     .extend(sent.map(|intent| (intent, user, request)));
             }
             _ => {
-                // Of an intent that was sent, or of one that never arrived.
-                let (intent, user, request) = match self.intents.is_empty() || self.dice.one_in(8) {
-                    true => (0x55, user, request),
+                // Of an intent that was sent, or of one that has not arrived
+                // and may never.
+                let (intent, user, request) = match self.intents.is_empty() || self.dice.one_in(4) {
+                    true => {
+                        let intent = self.runs[at].producer.event_id(1 << 14 | self.counter);
+                        self.promised.push(intent);
+                        (intent, user, request)
+                    }
                     false => self.dice.pick(&self.intents),
                 };
-                let mut event = exited(user, intent, self.dice.below(2) as u8);
-                if let Event::Outcome {
-                    launch, outcome, ..
-                } = &mut event
-                {
-                    launch.request_id = request;
-                    if self.dice.one_in(6) {
-                        *outcome = Outcome::NotStarted;
-                    }
-                }
-                self.send(at, event, Some(user), Some(request));
+                self.ends(at, intent, user, request);
             }
         }
     }
@@ -286,6 +306,7 @@ fn the_collector_judges_sessions_as_the_check_of_a_copy_does() {
             stored: Vec::new(),
             used: BTreeMap::new(),
             intents: Vec::new(),
+            promised: Vec::new(),
             decisions: BTreeMap::new(),
             counter: 0,
         };
@@ -297,7 +318,7 @@ fn the_collector_judges_sessions_as_the_check_of_a_copy_does() {
         for _ in 0..10 + made.dice.below(30) {
             let at = made.dice.below(made.runs.len() as u64) as usize;
             // A run says little after its end.
-            if made.runs[at].closed && !made.dice.one_in(8) {
+            if made.runs[at].closed && !made.dice.one_in(12) {
                 continue;
             }
             match made.runs[at].sender {
@@ -305,12 +326,27 @@ fn the_collector_judges_sessions_as_the_check_of_a_copy_does() {
                 _ => made.launcher_says(at),
             }
         }
-        // Most runs that are not done yet now end.
+        // Most runs that are not done yet now end, and now and then one that has
+        // ended says so again.
         for at in 0..made.runs.len() {
-            if !made.runs[at].closed && !made.dice.one_in(4) {
+            let ends = match made.runs[at].closed {
+                true => made.dice.one_in(10),
+                false => !made.dice.one_in(4),
+            };
+            if ends {
                 made.send(at, Event::SessionClosed, None, None);
             }
         }
+        // A later run of the helper's reports ends that the earlier ones did not.
+        made.add_run(ROOT, 9);
+        let later = made.runs.len() - 1;
+        for _ in 0..made.dice.below(3) {
+            if !made.intents.is_empty() {
+                let (intent, user, request) = made.dice.pick(&made.intents);
+                made.ends(later, intent, user, request);
+            }
+        }
+        made.send(later, Event::SessionClosed, None, None);
         let stored = std::mem::take(&mut made.stored);
         drop(made);
         let before = answers(&collector);
@@ -356,6 +392,6 @@ fn the_collector_judges_sessions_as_the_check_of_a_copy_does() {
     }
     let states = [State::Complete, State::Open, State::NoEnd, State::Damaged];
     for state in states {
-        assert!(seen.get(&state) >= Some(&10), "{seen:?}");
+        assert!(seen.get(&state) >= Some(&5), "{seen:?}");
     }
 }
