@@ -324,4 +324,23 @@ mod tests {
         }
         assert_eq!(answers.check(1001).listed.len(), LISTED_MAX);
     }
+
+    /// SEC-RES-002: a task that was cancelled for a reason that this program does
+    /// not know is never reported as one that ran past its time.
+    #[test]
+    fn a_cancellation_is_a_time_limit_only_if_it_says_so() {
+        let ended = |detail: Value| {
+            ending(&json!({
+                "result": { "value": "terminated" },
+                "cause": { "value": "cancelled" },
+                "detail": detail,
+            }))
+        };
+        assert_eq!(ended(json!({ "value": "wall_ms" })), Standing::TimeLimit);
+        let gone = json!({ "value": "launcher_gone" });
+        assert_eq!(ended(gone), Standing::LauncherGone);
+        // A stop by the user could be written like this one day.
+        assert_eq!(ended(json!({ "value": "stop" })), Standing::EndUnknown);
+        assert_eq!(ended(json!({ "absent": "unknown" })), Standing::EndUnknown);
+    }
 }
