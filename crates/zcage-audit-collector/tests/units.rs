@@ -1,66 +1,102 @@
-//! SEC-AUD-004: what the unit files have to say for the collector to get its two
-//! sockets, and to stay down once it has ended. Nothing here runs systemd.
+//! SEC-AUD-004: every setting of the collector's units in `packaging/units`,
+//! with its section, held against a second list. A setting that is missing, new,
+//! changed or in another section fails. systemd only logs one in the wrong
+//! section and goes on without it. Nothing here runs systemd.
 
 use std::fs;
 use std::path::Path;
 
-fn unit(name: &str) -> Vec<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("units")
-        .join(name);
-    let text = fs::read_to_string(path).unwrap();
-    let said = |line: &&str| !line.starts_with('#') && !line.is_empty();
-    text.lines().filter(said).map(str::to_owned).collect()
+const HELPER: &str = "/run/zcage/audit/helper.sock";
+const LAUNCHER: &str = "/run/zcage/audit/launcher.sock";
+const SOCKETS: &str = "zcage-audit-helper.socket zcage-audit-launcher.socket";
+
+type Setting = (String, String, String);
+
+/// Every setting of a unit, in its order.
+fn unit(name: &str) -> Vec<Setting> {
+    let units = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packaging/units");
+    let text = fs::read_to_string(units.join(name)).unwrap();
+    let mut section = "";
+    let mut settings = Vec::new();
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name;
+            continue;
+        }
+        let (name, value) = line.split_once('=').expect(line);
+        settings.push((section.to_owned(), name.to_owned(), value.to_owned()));
+    }
+    settings
 }
 
-/// The values of every line that sets `key`.
-fn values<'a>(unit: &'a [String], key: &str) -> Vec<&'a str> {
-    let set = |line: &'a String| line.strip_prefix(key)?.strip_prefix('=');
-    unit.iter().filter_map(set).collect()
+#[track_caller]
+fn holds(name: &str, wanted: &[(&str, &str, &str)]) {
+    let wanted: Vec<Setting> = wanted
+        .iter()
+        .map(|&(section, name, value)| (section.into(), name.into(), value.into()))
+        .collect();
+    assert_eq!(unit(name), wanted, "{name}");
 }
 
 #[test]
-fn the_sockets_are_those_that_the_program_is_told_to_expect() {
-    let service = unit("zcage-audit.service");
-    let start: Vec<&str> = values(&service, "ExecStart")[0].split(' ').collect();
-    let [_, _, helper, launcher] = start[..] else {
-        panic!("{start:?}");
-    };
-    let both = "zcage-audit-helper.socket zcage-audit-launcher.socket";
-    for key in ["Requires", "After", "Sockets"] {
-        assert_eq!(values(&service, key), [both], "{key}");
-    }
-    for (role, path, group, mode) in [
-        ("helper", helper, "root", "0600"),
-        ("launcher", launcher, "zcage", "0660"),
+fn the_service_stays_down_once_it_has_ended_and_needs_both_sockets() {
+    let start =
+        format!("/opt/zcage/zcage-audit-collector /var/lib/zcage/audit {HELPER} {LAUNCHER}");
+    holds(
+        "zcage-audit.service",
+        &[
+            ("Unit", "Description", "zcage audit collector"),
+            ("Unit", "Requires", SOCKETS),
+            ("Unit", "After", SOCKETS),
+            ("Service", "User", "zcage-audit"),
+            ("Service", "Group", "zcage-audit"),
+            ("Service", "Slice", "zcage.slice"),
+            ("Service", "Sockets", SOCKETS),
+            ("Service", "ExecStart", &start),
+            ("Service", "Restart", "no"),
+            ("Service", "LimitNOFILE", "1024"),
+            ("Service", "NoNewPrivileges", "yes"),
+            ("Service", "CapabilityBoundingSet", ""),
+            ("Service", "ProtectSystem", "strict"),
+            ("Service", "ReadWritePaths", "/var/lib/zcage/audit"),
+            ("Service", "ProtectHome", "yes"),
+            ("Service", "PrivateTmp", "yes"),
+            ("Service", "PrivateNetwork", "yes"),
+            ("Install", "WantedBy", "multi-user.target"),
+        ],
+    );
+}
+
+/// Neither has an `Install` section, so no unit wants one at boot.
+#[test]
+fn each_socket_ends_with_the_service_and_is_the_one_that_the_program_expects() {
+    for (role, path, group, mode, description) in [
+        ("helper", HELPER, "root", "0600", "the helper's socket"),
+        (
+            "launcher",
+            LAUNCHER,
+            "zcage",
+            "0660",
+            "the launcher's socket",
+        ),
     ] {
-        let socket = unit(&format!("zcage-audit-{role}.socket"));
-        let is = |key, value| assert_eq!(values(&socket, key), [value], "{role} {key}");
-        is("ListenStream", path);
-        is("FileDescriptorName", role);
-        is("Service", "zcage-audit.service");
-        is("SocketUser", "root");
-        is("SocketGroup", group);
-        is("SocketMode", mode);
+        let description = format!("zcage audit collector, {description}");
+        holds(
+            &format!("zcage-audit-{role}.socket"),
+            &[
+                ("Unit", "Description", &description),
+                ("Unit", "BindsTo", "zcage-audit.service"),
+                ("Socket", "ListenStream", path),
+                ("Socket", "Service", "zcage-audit.service"),
+                ("Socket", "FileDescriptorName", role),
+                ("Socket", "SocketUser", "root"),
+                ("Socket", "SocketGroup", group),
+                ("Socket", "SocketMode", mode),
+                ("Socket", "RemoveOnStop", "yes"),
+            ],
+        );
     }
-}
-
-#[test]
-fn nothing_but_the_boot_or_an_administrator_starts_it_again() {
-    let service = unit("zcage-audit.service");
-    assert_eq!(values(&service, "Restart"), ["no"]);
-    assert_eq!(values(&service, "WantedBy"), ["multi-user.target"]);
-    for role in ["helper", "launcher"] {
-        let socket = unit(&format!("zcage-audit-{role}.socket"));
-        assert_eq!(values(&socket, "BindsTo"), ["zcage-audit.service"]);
-        // No unit wants a socket at boot.
-        assert!(values(&socket, "WantedBy").is_empty());
-        assert!(!socket.contains(&"[Install]".to_owned()));
-    }
-}
-
-#[test]
-fn it_runs_in_the_slice_that_holds_everything_of_zcage() {
-    let service = unit("zcage-audit.service");
-    assert_eq!(values(&service, "Slice"), ["zcage.slice"]);
 }
