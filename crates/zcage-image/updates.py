@@ -100,5 +100,6 @@ def main():
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, lzma.LZMAError, KeyError, TypeError) as why:
+    # Whatever went wrong, 1 would say that something is newer.
+    except Exception as why:
         fail(f"{type(why).__name__}: {why}")
