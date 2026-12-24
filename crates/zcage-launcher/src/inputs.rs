@@ -112,15 +112,26 @@ pub struct Source<'a> {
 /// Sends the inputs one after the other, and stops at the first that cannot be sent
 /// whole. `left` is what the whole stream may still hold, and this lowers it.
 pub fn send(inputs: &[Source], left: &mut Caps, to: &mut Sender<impl Write>) -> Result<(), Unsent> {
-    let mut patience = Patience(PATIENCE);
+    send_by(&ticks, Patience(PATIENCE), inputs, left, to)
+}
+
+/// [`send`], with the clock that it reads and how long it may wait.
+fn send_by(
+    clock: &dyn Fn() -> Timespec,
+    mut patience: Patience,
+    inputs: &[Source],
+    left: &mut Caps,
+    to: &mut Sender<impl Write>,
+) -> Result<(), Unsent> {
     inputs
         .iter()
-        .try_for_each(|input| send_one(*input, left, &mut patience, to))
+        .try_for_each(|input| send_one(*input, left, clock, &mut patience, to))
 }
 
 fn send_one(
     input: Source,
     left: &mut Caps,
+    clock: &dyn Fn() -> Timespec,
     patience: &mut Patience,
     to: &mut Sender<impl Write>,
 ) -> Result<(), Unsent> {
@@ -136,6 +147,7 @@ fn send_one(
         to,
         path: Vec::new(),
         named: HashMap::new(),
+        clock,
         patience,
     };
     let look = || {
@@ -143,7 +155,7 @@ fn send_one(
         let facts = fstat(&own).map_err(why)?;
         Ok((own, facts))
     };
-    let own = walk.patience.first_look(ticks, look);
+    let own = walk.patience.first_look(clock, look);
     // A policy's name is never a path, so it is always one name here.
     let one = Name::new(name.as_str().as_bytes()).ok_or(Why::Failed(io::ErrorKind::InvalidInput));
     own.and_then(|(own, facts)| walk.folder(own, &facts, one?))
@@ -163,6 +175,7 @@ struct Walk<'a, W> {
     path: Vec<Vec<u8>>,
     /// Every file with several names, by its device and inode.
     named: HashMap<(u64, u64), Named>,
+    clock: &'a dyn Fn() -> Timespec,
     patience: &'a mut Patience,
 }
 
@@ -231,7 +244,7 @@ impl<W: Write> Walk<'_, W> {
     }
 
     fn entry(&mut self, folder: BorrowedFd, name: &CStr) -> Result<(), Why> {
-        let (found, facts) = self.patience.first_look(ticks, || {
+        let (found, facts) = self.patience.first_look(self.clock, || {
             // This opens nothing for reading, so a pipe or a device does nothing.
             let found = open(folder, name, OFlags::PATH).map_err(why)?;
             let facts = fstat(&found).map_err(why)?;
@@ -438,6 +451,7 @@ mod tests {
             to: &mut Sender::new(Vec::new()),
             path: Vec::new(),
             named: HashMap::new(),
+            clock: &ticks,
             patience: &mut Patience(PATIENCE),
         };
         let above = File::open("/proc/self").unwrap();
@@ -521,6 +535,46 @@ mod tests {
         assert!(at(4).is_ok());
     }
 
+    /// Each input alone could wait long enough. Together they can't.
+    #[test]
+    fn all_inputs_wait_out_of_one_time() {
+        // It stands still for a while at each look, and then all is old enough.
+        let since = std::cell::Cell::new(None::<Instant>);
+        let clock = || {
+            let began = since.get().unwrap_or_else(Instant::now);
+            let over = began.elapsed() >= Duration::from_millis(600);
+            since.set((!over).then_some(began));
+            Timespec {
+                tv_sec: if over { i64::MAX } else { 0 },
+                tv_nsec: 0,
+            }
+        };
+        let at = std::env::temp_dir().join(format!("zcage-together-{}", std::process::id()));
+        std::fs::create_dir(&at).unwrap();
+        let folder = File::open(&at).unwrap();
+        std::fs::remove_dir(&at).unwrap();
+        let names = ["first", "second"].map(|name| Label::new(name).unwrap());
+        let others = Others::none();
+        let inputs = names.each_ref().map(|name| Source {
+            name,
+            folder: folder.as_fd(),
+            others: &others,
+        });
+        let sent = |inputs| {
+            let mut caps = Caps {
+                entries: 2,
+                depth: 1,
+                bytes: 0,
+            };
+            let patience = Patience(Duration::from_secs(1));
+            let to = &mut Sender::new(Vec::new());
+            send_by(&clock, patience, inputs, &mut caps, to).map_err(|e| (e.input, e.why))
+        };
+        assert_eq!(sent(&inputs[..1]), Ok(()));
+        since.set(None);
+        assert_eq!(sent(&inputs), Err(("second".into(), Why::Changed)));
+    }
+
     /// All of them are old enough after one tick, so this waits about once and not once
     /// for each file.
     #[test]
@@ -542,6 +596,7 @@ mod tests {
             to: &mut Sender::new(Vec::new()),
             path: Vec::new(),
             named: HashMap::new(),
+            clock: &ticks,
             patience: &mut Patience(PATIENCE),
         };
         let folder = OwnedFd::from(File::open(&at).unwrap());
