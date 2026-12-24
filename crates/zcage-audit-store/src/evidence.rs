@@ -84,13 +84,22 @@ pub struct Held {
     pub damaged: Vec<Named>,
     /// Names in the folder that no record holds, such as what a crash left.
     pub unnamed: Vec<String>,
+    /// The file could not be looked at, with the error.
+    pub unread: Vec<(Named, String)>,
 }
 
 impl Held {
     /// Every file that a record names is there and right.
     pub fn intact(&self) -> bool {
-        self.lost.is_empty() && self.damaged.is_empty()
+        self.lost.is_empty() && self.damaged.is_empty() && self.unread.is_empty()
     }
+}
+
+/// The names in the folder of evidence.
+pub fn names(folder: &Path) -> io::Result<Vec<String>> {
+    fs::read_dir(folder)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// Reads the folder of evidence and changes nothing in it. `intents` are each
@@ -99,6 +108,21 @@ pub fn compare(
     folder: &Path,
     intents: impl IntoIterator<Item = (u32, String, Referred)>,
 ) -> io::Result<Held> {
+    let listed = names(folder)?;
+    let held = compare_listed(folder, listed, intents, || true)?;
+    Ok(held.expect("nothing stops it"))
+}
+
+/// Like [`compare`], for a folder that is written to meanwhile: only the files
+/// in `listed` can be unnamed, so list them before anybody can add one, and
+/// after `intents` are all read. Asks `go_on` before each file that it reads,
+/// and gives `None` if that says no.
+pub fn compare_listed(
+    folder: &Path,
+    listed: Vec<String>,
+    intents: impl IntoIterator<Item = (u32, String, Referred)>,
+    mut go_on: impl FnMut() -> bool,
+) -> io::Result<Option<Held>> {
     let mut named: BTreeMap<String, Vec<(u32, String, Referred)>> = BTreeMap::new();
     for intent in intents {
         named
@@ -106,50 +130,77 @@ pub fn compare(
             .or_default()
             .push(intent);
     }
-    let mut held = Held::default();
-    for entry in fs::read_dir(folder)? {
-        let name = entry?.file_name().to_string_lossy().into_owned();
-        if !named.contains_key(&name) {
-            held.unnamed.push(name);
-        }
-    }
+    let unnamed = listed
+        .into_iter()
+        .filter(|name| !named.contains_key(name))
+        .collect();
+    let mut held = Held {
+        unnamed,
+        ..Held::default()
+    };
     held.unnamed.sort();
     for (object, intents) in named {
-        let found = digest(&folder.join(&object))?;
+        if !go_on() {
+            return Ok(None);
+        }
+        // An error with one file never ends the check.
+        let found = digest(&folder.join(&object));
         for (sender, event_id, says) in intents {
             let of = Named {
                 sender,
                 event_id,
                 object: object.clone(),
             };
-            match found {
-                None => held.lost.push(of),
-                Some(found) if found != Some((says.digest, says.size)) => held.damaged.push(of),
-                Some(_) => held.kept += 1,
+            match &found {
+                Err(e) => held.unread.push((of, e.to_string())),
+                Ok(None) => held.lost.push(of),
+                Ok(Some(found)) if *found != Some((says.digest, says.size)) => {
+                    held.damaged.push(of);
+                }
+                Ok(Some(_)) => held.kept += 1,
             }
         }
     }
-    Ok(held)
+    Ok(Some(held))
 }
 
 /// The digest and length of a file, or `None` if nothing is there. The inner
 /// `None` is something that no evidence could be.
 #[expect(clippy::type_complexity)]
 fn digest(path: &Path) -> io::Result<Option<Option<([u8; 32], u64)>>> {
-    let found = match fs::symlink_metadata(path) {
-        Ok(found) => found,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    digest_between(path, || ())
+}
+
+/// As [`digest`]. `between` runs between the look and the opening, where a test
+/// takes the file away.
+#[expect(clippy::type_complexity)]
+fn digest_between(
+    path: &Path,
+    between: impl FnOnce(),
+) -> io::Result<Option<Option<([u8; 32], u64)>>> {
+    let Some(found) = there(fs::symlink_metadata(path))? else {
+        return Ok(None);
     };
     if !found.is_file() || found.len() > LONGEST_FILE {
         return Ok(Some(None));
     }
+    between();
+    let Some(file) = there(File::open(path))? else {
+        return Ok(None);
+    };
     let mut content = Vec::new();
-    File::open(path)?
-        .take(LONGEST_FILE)
-        .read_to_end(&mut content)?;
+    file.take(LONGEST_FILE).read_to_end(&mut content)?;
     let length = content.len() as u64;
     Ok(Some(Some((Sha256::digest(&content).into(), length))))
+}
+
+/// `None` if nothing is there, which it can stop being at any time.
+fn there<T>(found: io::Result<T>) -> io::Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Checks a store, or a copy of one, and its folder of evidence.
@@ -243,6 +294,36 @@ mod tests {
         assert_eq!(referred(&other), None);
     }
 
+    /// What was not there when the folder was listed is not called unnamed, and
+    /// a no before any file ends it.
+    #[test]
+    fn only_what_was_listed_can_be_unnamed_and_a_no_ends_it() {
+        let folder = std::env::temp_dir().join(format!("zc-l-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("before"), "abc").unwrap();
+        let listed = names(&folder).unwrap();
+        fs::write(folder.join("after"), "abc").unwrap();
+        let named = |object: &str| {
+            let says = Referred {
+                object: object.to_owned(),
+                digest: Sha256::digest(b"abc").into(),
+                size: 3,
+            };
+            (0, object.to_owned(), says)
+        };
+        let all = [named("a"), named("b")];
+        let held = compare_listed(&folder, listed.clone(), all.clone(), || true);
+        assert_eq!(held.unwrap().unwrap().unnamed, ["before"]);
+        let mut asked = 0;
+        let held = compare_listed(&folder, listed, all, || {
+            asked += 1;
+            asked < 2
+        });
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!((held.unwrap(), asked), (None, 2));
+    }
+
     #[test]
     fn what_is_not_a_file_of_evidence_is_damaged() {
         let folder = std::env::temp_dir().join(format!("zc-e-{}", std::process::id()));
@@ -275,5 +356,41 @@ mod tests {
         assert_eq!(ids(&held.damaged), ["changed", "folder", "length"]);
         assert_eq!(ids(&held.lost), ["gone"]);
         assert!(held.unnamed.is_empty() && !held.intact());
+    }
+
+    #[test]
+    fn a_file_that_goes_while_it_is_looked_at_is_gone() {
+        let path = std::env::temp_dir().join(format!("zc-g-{}", std::process::id()));
+        fs::write(&path, "abc").unwrap();
+        let found = digest_between(&path, || fs::remove_file(&path).unwrap());
+        assert_eq!(found.unwrap(), None);
+    }
+
+    /// SEC-AUD-006: what is wrong with one file hides nothing about another.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_named_and_the_check_goes_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("zc-u-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let named = |object: &str| {
+            let says = Referred {
+                object: object.to_owned(),
+                digest: Sha256::digest(b"abc").into(),
+                size: 3,
+            };
+            (0, object.to_owned(), says)
+        };
+        fs::write(folder.join("a"), "abc").unwrap();
+        fs::write(folder.join("b"), "abc").unwrap();
+        // The tests do not run as root, which could read it.
+        fs::set_permissions(folder.join("a"), fs::Permissions::from_mode(0o000)).unwrap();
+        let held = compare(&folder, [named("a"), named("b"), named("c")]).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let unread: Vec<_> = held.unread.iter().map(|(n, _)| n.object.as_str()).collect();
+        assert_eq!(unread, ["a"]);
+        assert_eq!((held.kept, held.lost.len()), (1, 1));
+        assert!(!held.intact());
     }
 }

@@ -29,7 +29,7 @@ mod program {
     use std::thread;
     use std::time::Duration;
     use zcage_audit_collector::evidence::{Evidence, Files, Keys, unused};
-    use zcage_audit_collector::service::{Limits, start, user_of};
+    use zcage_audit_collector::service::{Compared, Limits, start, user_of};
     use zcage_audit_collector::setting;
     use zcage_audit_store::Store;
     use zcage_protocol::message::Label;
@@ -90,6 +90,35 @@ mod program {
         writeln!(io::stdout(), "{records} {pieces}").map_err(|e| format!("the numbers: {e}"))
     }
 
+    fn say(found: &Compared) {
+        match found {
+            Compared::Done { held, expired } => {
+                for (what, all) in [("lost", &held.lost), ("damaged", &held.damaged)] {
+                    for named in all {
+                        eprintln!("evidence {} is {what}", named.object);
+                    }
+                }
+                for (named, error) in &held.unread {
+                    eprintln!("evidence {} cannot be read: {error}", named.object);
+                }
+                eprintln!(
+                    "the evidence was checked: {} there and right, {} lost, {} damaged, \
+                     {} that cannot be read, {expired} expired, and {} files that no record \
+                     names",
+                    held.kept,
+                    held.lost.len(),
+                    held.damaged.len(),
+                    held.unread.len(),
+                    held.unnamed.len()
+                );
+            }
+            Compared::Stopped => eprintln!(
+                "the check of the evidence was not finished, because the collector was stopped"
+            ),
+            Compared::Failed(e) => eprintln!("the folder of evidence cannot be read: {e}"),
+        }
+    }
+
     fn serve(
         store: &Path,
         evidence: Evidence,
@@ -112,26 +141,28 @@ mod program {
         if running.found.is_none() {
             eprintln!("the store is missing or not understood: every message is refused");
         }
-        match &running.held {
-            Some(Err(e)) => eprintln!("the folder of evidence cannot be read: {e}"),
-            Some(Ok(held)) => {
-                for (what, all) in [("lost", &held.lost), ("damaged", &held.damaged)] {
-                    for named in all {
-                        eprintln!("evidence {} is {what}", named.object);
-                    }
-                }
-                if !held.unnamed.is_empty() {
-                    let files = held.unnamed.len();
-                    eprintln!("files of evidence that no record names: {files}");
-                }
-            }
-            None => {}
+        // Connections are taken while the evidence is read. A line says that it
+        // began, so that no line after it is not taken for "all there".
+        let compared = running.compared.clone();
+        if compared.is_some() {
+            eprintln!("the evidence is being checked against the records");
         }
+        let mut told = false;
+        let mut tell = || {
+            let found = compared.as_ref().and_then(|compared| compared.get());
+            if let Some(found) = found.filter(|_| !told) {
+                say(found);
+                told = true;
+            }
+        };
         while !asked.load(Ordering::SeqCst) && !running.failed() {
+            tell();
             thread::sleep(Duration::from_millis(100));
         }
         let failed = running.failed();
         let stopped = running.stop();
+        // The stop has waited for the check to end.
+        tell();
         // A later sync can succeed without the data being there, so the program
         // ends and only the boot or an administrator starts it again.
         if failed {
