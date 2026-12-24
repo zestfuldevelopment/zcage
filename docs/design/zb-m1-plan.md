@@ -178,7 +178,7 @@ The helper builds the whole spec and every flag, so these are not settable by a 
 1. A test user owns a small folder. The launcher loads a fixture policy, asks the core, commits and streams the folder.
 2. The helper, started with `sudo` by the test, makes the copies, verifies the pinned `runsc` and its companions, and builds the spec.
 3. The sandbox runs the probe, a static program that is the whole root image. It reads the copies, then tries to write them and the root, to reach the network and to fork past the limit.
-4. The launcher records the decision, and the helper the intent and the outcome, with the audit collector. Nothing is made unless the collector has the intent. The test checks the stored records with the audit checker.
+4. The launcher records the decision, and the helper the intent and the outcome, with the audit collector. No sandbox is created unless the collector has the intent. The test checks the stored records with the audit checker.
 5. The test confirms that the original folder is unchanged and no mount, control group, process or state is left.
 
 The helper listens on a socket for one launcher, serves it and ends. So it knows the caller's user from the kernel. An order whose time limit would end after its grant does is refused, before the copies are made and again just before the start.

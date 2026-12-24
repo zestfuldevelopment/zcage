@@ -1,8 +1,8 @@
 //! What the helper says about one launch, and when (SEC-AUD-003, SEC-AUD-005).
 //!
 //! Each word goes into the launch's file first, and from there to the collector
-//! ([`delivery`](crate::delivery)). **Nothing of a task is made until the
-//! collector has its intent.** Once the task runs, nothing waits for the collector
+//! ([`delivery`](crate::delivery)). **No sandbox is created until the
+//! collector has the intent.** Once the task runs, nothing waits for the collector
 //! before it is ended.
 //!
 //! What the launch acts on comes from the launcher. The collector takes the intent
@@ -11,16 +11,24 @@
 use crate::delivery::{Collector, NotSaid, write};
 use crate::launch_file::{Disk, LaunchFile};
 use crate::launch_state::Entry;
+use crate::release;
 use std::fs::File;
 use std::io;
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zcage_protocol::message::audit::{Event, Launched, Outcome};
-use zcage_protocol::message::{Label, Launch};
+use zcage_protocol::message::{Label, Launch, Reason};
 
 /// The collector's socket for the helper, as its unit makes it.
 pub const SOCKET: &str = "/run/zcage/audit/helper.sock";
 /// The launches' files, which only root can read.
 pub const LAUNCHES: &str = "/var/lib/zcage/launches";
+
+/// Checks that only root can replace `path`, which holds what the helper says or
+/// takes it. A collector that never ran, or has stopped, leaves no socket there.
+pub fn only_roots(path: &Path) -> Result<(), Reason> {
+    release::only_root_can_replace(path).map_err(|_| Reason::AuditUnavailable)
+}
 
 /// A new random ID.
 pub(crate) fn fresh_id() -> io::Result<u128> {
@@ -99,8 +107,8 @@ impl<'a, D: Disk> Audit<'a, D> {
         &self.file
     }
 
-    /// Says that the session starts and what is about to run. **Nothing of the
-    /// task may be made unless this is `Ok`.**
+    /// Says that the session starts and what is about to run. **No sandbox may
+    /// be created unless this is `Ok`.**
     pub fn intend(&mut self) -> Result<(), NotSaid> {
         let (id, at) = self.stamp()?;
         self.collector

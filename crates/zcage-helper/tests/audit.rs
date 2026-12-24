@@ -14,11 +14,11 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-use zcage_helper::audit::{Audit, SOCKET};
+use zcage_helper::audit::{Audit, SOCKET, only_roots};
 use zcage_helper::delivery::{Collector, NotSaid};
 use zcage_helper::launch_file::{Folder, Name, Taken};
-use zcage_protocol::message::Launch;
 use zcage_protocol::message::audit::{Answer, Outcome, encode_answer};
+use zcage_protocol::message::{Launch, Reason};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/audit/accept");
 
@@ -307,6 +307,19 @@ fn an_intent_that_arrives_on_a_resend_starts_nothing() {
     // The session, the intent twice, byte for byte, then the outcome and the end.
     assert_eq!(sent.len(), 5);
     assert_eq!(sent[1], sent[2]);
+}
+
+#[test]
+fn a_socket_that_is_not_there_or_that_others_can_replace_is_no_collector() {
+    assert_eq!(only_roots(Path::new("/usr/bin")), Ok(()));
+    let unavailable = Err(Reason::AuditUnavailable);
+    // As after a boot on which the collector never ran.
+    assert_eq!(
+        only_roots(Path::new("/usr/no-such/helper.sock")),
+        unavailable
+    );
+    // Anybody can make names in `/tmp`.
+    assert_eq!(only_roots(Path::new("/tmp")), unavailable);
 }
 
 #[test]

@@ -803,13 +803,16 @@ impl All {
         let left = self.machine.left()?;
         self.left.extend(left);
         want(
-            reply == Reply::Refused(Reason::AuditUnavailable, Left::RECORDS),
+            reply == Reply::Refused(Reason::AuditUnavailable, Left::NOTHING),
             format!("{reply:?}"),
         )?;
-        want(status != Some(0), "the helper ended well")?;
+        want(
+            status == Some(0),
+            format!("the helper ended with {status:?}"),
+        )?;
         want(records.is_empty(), "records arrived")?;
         nothing_started(&log, &records)?;
-        Ok("audit_unavailable, and only records are left".to_owned())
+        Ok("audit_unavailable, and nothing is left".to_owned())
     }
 
     /// The collector goes away while the task runs.

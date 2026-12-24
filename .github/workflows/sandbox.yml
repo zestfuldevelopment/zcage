@@ -219,13 +219,18 @@ jobs:
       - name: Stop the audit collector
         if: always()
         run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           test -e /etc/systemd/system/zcage-audit.service || exit 0
-          sudo journalctl -u zcage-audit.service --no-pager > "$RUNNER_TEMP/evidence/collector-journal.txt"
-          sudo systemctl stop zcage-audit.service
+          # Stopped and removed even if the log cannot be saved.
+          failed=0
+          sudo journalctl -u zcage-audit.service --no-pager \
+            > "$RUNNER_TEMP/evidence/collector-journal.txt" || failed=1
+          sudo systemctl stop zcage-audit.service || failed=1
           sudo rm /etc/systemd/system/zcage-audit.service \
             /etc/systemd/system/zcage-audit-helper.socket \
-            /etc/systemd/system/zcage-audit-launcher.socket
-          sudo systemctl daemon-reload
+            /etc/systemd/system/zcage-audit-launcher.socket || failed=1
+          sudo systemctl daemon-reload || failed=1
+          exit "$failed"
 
       - name: Keep the evidence
         if: always()

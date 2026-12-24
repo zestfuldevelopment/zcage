@@ -325,7 +325,7 @@ impl Task {
         let mut made = DirBuilder::new();
         made.recursive(true).mode(0o700);
         made.create(folder).map_err(unavailable)?;
-        release::only_root_can_replace(folder)?;
+        audit::only_roots(folder)?;
         let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(unavailable)?;
         let boot_id = u128::from_str_radix(&boot.trim_end().replace('-', ""), 16);
         let group = self.parent.path().metadata().map_err(unavailable)?;
@@ -358,10 +358,14 @@ impl Task {
         caller: u32,
         audit: &mut Option<Audit<'a>>,
     ) -> Result<Outcome, Reason> {
+        // The collector's answer counts, so only root may be able to put a socket
+        // there. Looked at first, so that nothing is copied for a collector that
+        // is not there.
+        let socket = Path::new(audit::SOCKET);
+        audit::only_roots(socket)
+            .inspect_err(|_| note("refused", "the collector's socket is not there to use"))?;
         self.make_groups()?;
         let file = self.open_launch(launch, caller)?;
-        // Its answer counts, so only root may be able to put a socket there.
-        let socket = Path::new(audit::SOCKET);
         let collector = Collector {
             socket,
             within: RECORD,
@@ -370,7 +374,6 @@ impl Task {
         let audit = audit.insert(opened.map_err(host("the records"))?);
         self.copy(channel, launch)?;
 
-        release::only_root_can_replace(socket.parent().unwrap_or(socket))?;
         audit.intend().map_err(unrecorded)?;
 
         let output = self.create(launch)?;
