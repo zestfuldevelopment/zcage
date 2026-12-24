@@ -298,6 +298,25 @@ fn a_new_key_is_used_at_once_and_old_evidence_still_opens() {
     assert!(matches!(keys.open(&BOUND, &first), Err(Error::Missing)));
 }
 
+/// As two `new-key` at the same moment, after a crash in an earlier one.
+#[test]
+fn new_keys_made_at_once_don_t_spoil_each_other() {
+    let scratch = Scratch::new();
+    let (keys, folder) = scratch.keys();
+    fs::write(folder.join("current.new"), "half").unwrap();
+    let made: Vec<u128> = std::thread::scope(|scope| {
+        let many = || (0..50).map(|_| keys.new_key().unwrap()).collect::<Vec<_>>();
+        let both: Vec<_> = (0..4).map(|_| scope.spawn(many)).collect();
+        both.into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(made.contains(&keys.current().unwrap().id()));
+    for id in made {
+        keys.get(id).unwrap();
+    }
+    // The first key, those made here and the name of the current one.
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 202);
+}
+
 #[test]
 fn only_the_key_s_owner_can_reach_it() {
     let scratch = Scratch::new();

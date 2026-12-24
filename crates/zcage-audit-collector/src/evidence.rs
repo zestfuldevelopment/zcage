@@ -5,6 +5,7 @@
 //!
 //! **The service does not use this yet.**
 
+use crate::random;
 use chacha20poly1305::aead::{Aead, Payload};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, XNonce};
 use rustix::fs::OFlags;
@@ -116,7 +117,7 @@ impl Key {
             return Err(Error::Unusable("the content is too long"));
         }
         let mut nonce = [0; 24];
-        random(&mut nonce)?;
+        random::fill(&mut nonce)?;
         let payload = Payload {
             msg: content,
             aad: &bound.data(self.id),
@@ -168,9 +169,9 @@ impl Keys {
         }
         private_folder(&self.folder)?;
         let mut id = [0; 16];
-        random(&mut id)?;
+        random::fill(&mut id)?;
         let mut bytes = Zeroizing::new([0; 32]);
-        random(&mut bytes[..])?;
+        random::fill(&mut bytes[..])?;
         let id = u128::from_be_bytes(id);
         let mut content = Zeroizing::new(Vec::with_capacity(KEY_FILE));
         content.extend_from_slice(KEY_MAGIC);
@@ -293,12 +294,6 @@ pub fn unused(folder: &Path) -> Result<bool, Error> {
     }
 }
 
-/// From the kernel. There is no other source, so without it nothing is made.
-fn random(into: &mut [u8]) -> Result<(), Error> {
-    File::open("/dev/urandom")?.read_exact(into)?;
-    Ok(())
-}
-
 fn make_folder(folder: &Path) -> Result<(), Error> {
     if !unused(folder)? {
         return Err(Error::Unusable("the folder is not empty"));
@@ -367,7 +362,13 @@ enum Over {
 
 /// Writes `content` under a temporary name, syncs it, gives it `name` and syncs
 /// the folder. So nobody finds a part of it under `name`.
+///
+/// One writes to a folder at a time, so that nobody removes or renames what
+/// another is still writing. The lock ends with its holder, so what a crash
+/// left under the temporary name is written over.
 fn put(folder: &Path, name: &str, content: &[u8], over: Over) -> Result<(), Error> {
+    let held = File::open(folder)?;
+    held.lock()?;
     let path = folder.join(name);
     if over == Over::Never && fs::symlink_metadata(&path).is_ok() {
         return Err(Error::Unusable("the name is taken"));
@@ -391,6 +392,6 @@ fn put(folder: &Path, name: &str, content: &[u8], over: Over) -> Result<(), Erro
         let _ = fs::remove_file(&new);
         return Err(e.into());
     }
-    File::open(folder)?.sync_all()?;
+    held.sync_all()?;
     Ok(())
 }
