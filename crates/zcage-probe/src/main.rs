@@ -8,6 +8,7 @@
 //! | Step | Does |
 //! | --- | --- |
 //! | `read=DIR` | Prints everything below DIR, with modes and content |
+//! | `open=PATH` | Prints the start of one file, and follows links to it |
 //! | `make=DIR` | Tries to make a file and a folder in DIR, then removes them |
 //! | `change=DIR` | Tries to write to, open up, rename and remove every file below DIR. **Where it may, it does.** Never name a folder that matters |
 //! | `net` | Lists network interfaces and tries to connect out |
@@ -17,7 +18,9 @@
 //! | `fill=DIR:N` | Writes a file of up to N bytes in DIR, then removes it |
 //! | `fifo=DIR` | Tries to make a named pipe in DIR |
 //! | `wait=S` | Waits S seconds |
+//! | `leave=S` | Starts a process that stays S seconds, and does not wait for it |
 //! | `exit=N` | Ends with status N |
+//! | `abort` | Ends by a signal |
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "linux")]
@@ -60,6 +63,7 @@ mod linux {
             let (name, value) = step.split_once('=').unwrap_or((step, ""));
             let done = match name {
                 "read" => read(Path::new(value)),
+                "open" => open(Path::new(value)),
                 "make" => make(Path::new(value)),
                 "change" => change(Path::new(value)),
                 "net" => net(),
@@ -71,6 +75,8 @@ mod linux {
                 "wait" => value.parse().ok().map(|s| {
                     std::thread::sleep(Duration::from_secs(s));
                 }),
+                "leave" => leave(value),
+                "abort" => std::process::abort(),
                 "exit" => match value.parse::<u8>() {
                     Ok(status) => return ExitCode::from(status),
                     Err(_) => None,
@@ -139,6 +145,15 @@ mod linux {
                 what.unwrap_or_else(|e| format!("refused: {e}"))
             );
         }
+        Some(())
+    }
+
+    fn open(at: &Path) -> Option<()> {
+        let seen = match fs::read(at) {
+            Ok(content) => format!("ok {}", shown(&content[..content.len().min(64)])),
+            Err(e) => format!("refused: {e}"),
+        };
+        println!("open: {} {seen}", path(at));
         Some(())
     }
 
@@ -241,6 +256,19 @@ mod linux {
         for mut child in children {
             drop(child.stdin.take());
             let _ = child.wait();
+        }
+        Some(())
+    }
+
+    fn leave(seconds: &str) -> Option<()> {
+        let started = std::env::current_exe().and_then(|me| {
+            let mut other = Command::new(me);
+            other.arg(format!("wait={seconds}"));
+            other.stdin(Stdio::null()).spawn()
+        });
+        match started {
+            Ok(_) => println!("leave: started"),
+            Err(e) => println!("leave: refused: {e}"),
         }
         Some(())
     }

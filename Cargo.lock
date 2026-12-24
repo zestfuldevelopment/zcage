@@ -373,12 +373,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "zcage-authorize"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "sha2",
+ "zcage-authorize",
+ "zcage-policy",
+ "zcage-policy-loader",
+]
+
+[[package]]
+name = "zcage-display"
+version = "0.0.0"
+
+[[package]]
 name = "zcage-helper"
 version = "0.0.0"
 dependencies = [
  "rustix",
  "serde_json",
  "sha2",
+ "zcage-protocol",
+]
+
+[[package]]
+name = "zcage-launcher"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "zcage-authorize",
+ "zcage-policy",
  "zcage-protocol",
 ]
 
@@ -418,6 +444,19 @@ dependencies = [
  "serde",
  "serde_json",
  "zcage-policy",
+]
+
+[[package]]
+name = "zcage-sandbox-tests"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "zcage-authorize",
+ "zcage-helper",
+ "zcage-launcher",
+ "zcage-policy",
+ "zcage-protocol",
 ]
 
 [[package]]

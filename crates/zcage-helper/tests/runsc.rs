@@ -13,7 +13,7 @@ const STAND_IN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stand-in-runs
 fn runsc() -> Runsc {
     Runsc {
         program: STAND_IN.into(),
-        state: "/run/state".into(),
+        states: "/run/state".into(),
     }
 }
 
@@ -99,7 +99,7 @@ fn every_command_names_the_same_state_and_flags() {
     let runsc = runsc();
     let flags = |c: Command| -> Vec<_> { c.get_args().take(14).map(|a| a.to_owned()).collect() };
     let start = flags(runsc.start("t"));
-    assert_eq!(start[..2], ["--root", "/run/state"]);
+    assert_eq!(start[..2], ["--root", "/run/state/t"]);
     assert!(
         start[2..]
             .iter()

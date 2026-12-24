@@ -1,18 +1,29 @@
 //! The parts of zcage that make one gVisor sandbox for one launch order
 //! (SEC-ISO-001, SEC-ISO-005). Linux only: elsewhere this crate is empty.
 //!
-//! **Unfinished.** No program here runs as root yet, and nothing starts a
-//! sandbox. These are the parts that can be tested without root.
+//! **Unfinished.** The part that runs as root is `task`. It is built only with
+//! the feature `test-only` and runs only on a GitHub-hosted machine.
 //!
 //! The helper takes a launch order as it is. It holds no policy and cannot tell
 //! whether the order was authorized.
 #![cfg(target_os = "linux")]
 #![forbid(unsafe_code)]
 
+#[cfg(all(feature = "test-only", not(debug_assertions)))]
+compile_error!("the unfinished helper must not be in a release build");
+
+#[cfg(feature = "test-only")]
+pub mod channel;
 pub mod copies;
+pub mod group;
 pub mod guard;
+pub mod identity;
+pub mod mount;
 pub mod order;
+pub mod question;
 pub mod records;
 pub mod release;
 pub mod runsc;
 pub mod spec;
+#[cfg(feature = "test-only")]
+pub mod task;

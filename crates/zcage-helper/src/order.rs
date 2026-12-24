@@ -17,7 +17,8 @@ pub const CAPS: Limits = Limits {
 const LEAST_CPU: u32 = 10;
 
 /// Checks everything the helper can judge. Call it again just before the start,
-/// because the grant may have expired by then.
+/// because time has passed by then. A task that starts right after it ends by
+/// its time limit before its grant does (SEC-AUTH-004).
 pub fn check(order: &Launch, now_ms: u64) -> Result<(), Reason> {
     let l = &order.limits;
     let sizes = [
@@ -58,6 +59,9 @@ pub fn check(order: &Launch, now_ms: u64) -> Result<(), Reason> {
     }
     if now_ms >= g.expires_at_ms {
         return Err(Reason::Expired);
+    }
+    if now_ms.saturating_add(l.wall_ms.into()) > g.expires_at_ms {
+        return Err(Reason::OutlastsGrant);
     }
     // The sandbox gets copies, so a right to write could not be honoured.
     if !g.held.read || g.held.write {

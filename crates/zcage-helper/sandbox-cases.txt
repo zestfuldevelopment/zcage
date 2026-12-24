@@ -1,9 +1,28 @@
 # The cases of the sandbox tests, on each Linux CPU: a name, then what must be
-# seen. **None has run yet.** They need root, on GitHub's machines only.
-#
+# seen. Runs on a pull request are tests, not evidence. They need root, on GitHub's
+# machines only.
 # A listed case that did not run fails the job, and so does an unlisted one that
 # did. An unknown exit status, a time-out or a crash is never a pass. A `deny`
 # case passes only if the refusal has the named reason and nothing started.
+
+# Whether the status of a task that ends at once survives, if the helper asks late
+# on purpose (SEC-PLAT-006). The Sentry answers for 15 seconds after the end.
+status.old-way-loses-it     `unknown`, 5 times of 5: `runsc wait` 1 second after the start
+status.kept-at-once         7, 5 times of 5: asked on the open connection right after the start
+status.kept-after-1s        7, 5 times of 5: the same, 1 second later
+status.kept-after-10s       7: the same, 10 seconds later
+status.too-late-is-unknown  `unknown`: the same, 20 seconds later
+# The launcher is told the same as the record says. No other way of losing a status
+# gives a success either.
+status.exact                0, 1, 2, 7, 128, 137, 139 and 255 of tasks that end at once
+status.signal               Signal 6 of a task that calls `abort`, and no exit code
+status.start-fails          7. **Simulated:** `runsc start` really worked, and the helper then takes it as failed
+status.connection-left-open 7, and the sandbox is ended although the connection is never closed
+status.others-still-run     7, although a process that the task started still runs. The sandbox ends by itself
+status.after-the-limit      Time limit: the task ended with 0 in time, and was asked after its limit
+status.sentry-killed-before `unknown`: the task ended with 0, and the Sentry is killed before the question
+status.sentry-killed-while-asked `unknown`: the Sentry is killed while it is asked
+status.many                 20 of 20 tasks that end at once with different statuses, half with all processors busy
 
 # What the workload can do (SEC-ISO-001, SEC-FS-001, SEC-NET-001, SEC-RES-001)
 run.reads-copies            every input file arrives with its content, and nothing else is in /in
@@ -12,15 +31,30 @@ run.root-write-refused      nothing can be made in /
 run.no-network              loopback is the only interface, and TCP and UDP to the outside are refused
 run.fork-limit              processes are refused at the limit
 run.environment-exact       PATH and HOME are the whole environment, and the arguments are the order's
-run.tmp-size                a write to /tmp is refused at its size
+run.tmp-size                all of /tmp can be written but for part of a page, and nothing past its size
 run.system-call-refused     a named pipe in /tmp is refused, so the call filter is in force
 run.exit-status             the probe's own status is reported
 run.original-unchanged      the user's folder is as before: names, content, modes and times
 
+# What a task gets of the user's folder, and what is refused (SEC-PLAT-004,
+# SEC-FS-001). The user's files are the same after each launch. Where the launcher
+# refuses, it names the entry and nothing starts.
+input.link-outside          two links to a file that nobody granted arrive as links and lead nowhere. One to a granted file works
+input.hard-links-inside     a file with two names in the folder arrives twice
+input.hard-link-outside     refused: the file also has a name outside the folder
+input.folder-replaced       the files of the folder that was checked, although another one has its place before the copy
+input.socket                refused
+input.pipe                  refused, and nobody waits for it
+input.one-entry-too-many    five entries go in with room for five, and are refused with room for four
+input.sealed-only-when-closed `copies_not_sealed` while a file is open for writing, and sealed once it is closed. **By itself:** a test program does this with the helper's code
+
 # What the host sees (SEC-ISO-005, SEC-RES-001, SEC-AUD-003)
 host.limits-read-back       CPU, memory, swap and process limits are in force before the start
+host.copies-bounded         the most links with the longest targets fit the mount, and the writer keeps its memory cap
+host.streams-apart          no message of runsc is in the workload's output
 host.writer-limits          the writer is in its control group with its limits before it gets input
 host.identities             each process has the user and rights that were planned
+host.while-running          while the task runs, only planned processes are there, each with its user, rights, user namespace and call filter
 host.groups-empty           no process of the launch has a supplementary group
 host.records-valid          the audit check accepts every record, in order, for each ending
 
@@ -28,18 +62,22 @@ host.records-valid          the audit check accepts every record, in order, for 
 deny.policy                 a policy without the right gives no order
 deny.expired-order          expired
 deny.over-cap               over_cap
+deny.outlasts-grant         outlasts_grant, when the time limit would end after the grant does
 deny.group0-file            the launcher cannot read a file that only group 0 may read
+deny.writer-group0          the copy writer refuses root's group, as its own and as an extra one
 deny.runsc-changed          release_changed, for one byte of runsc
 deny.companion-changed      release_changed, for one byte of a program that runsc runs
 deny.image-changed          release_changed, for one byte of the root image
 deny.runsc-missing          release_missing
 deny.noswap                 noswap, where the kernel refuses that option
 deny.stream-parent-name     input_refused, for a name `..`
+deny.stream-absolute-name   input_refused, for a name that starts with `/`
+deny.stream-through-link    input_refused, for a file sent through a link, and nothing is written behind the link
 deny.stream-cut-short       input_refused
 deny.launcher-gone          launcher_gone, before the start
 
 # What fails after it began (SEC-RES-002)
-fail.after-copies           sandbox_failed, and all of it is removed
+fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
 
 # Whether root opened a task file (SEC-ISO-005). Each trace covers a whole launch.
@@ -51,7 +89,7 @@ trace.refused               the same, for a refused launch
 trace.fail-after-copies     the same, for a launch that failed after the copies
 
 # Afterwards (SEC-RES-002)
-teardown.nothing-left       no mount, control group, process or file is left
+teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc
 
 # Where the unfinished helper refuses to run
 guard.not-github            not_disposable

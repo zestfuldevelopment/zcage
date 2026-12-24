@@ -70,7 +70,7 @@
   "ingestion": {
     "collector_id": "zcage-helper",
     "ingested_at": "2026-01-01T00:00:24.250000000Z",
-    "log_position": 10
+    "log_position": 11
   },
   "intent_event_id": "00000000-0000-0000-0000-000000000102",
   "phase": "outcome",
@@ -78,7 +78,7 @@
     "epoch": "00000000-0000-0000-0000-000000000900",
     "id": "zcage-helper",
     "role": "supervisor",
-    "sequence": 10
+    "sequence": 11
   },
   "request_id": "00000000-0000-0000-0000-000000000100",
   "schema_version": "zcage.audit/v1alpha1",

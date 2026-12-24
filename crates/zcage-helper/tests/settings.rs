@@ -38,7 +38,7 @@ fn told() -> Told {
     };
     let runsc = Runsc {
         program: "/opt/zcage/runsc".into(),
-        state: "/run/zcage/state".into(),
+        states: "/run/zcage/state".into(),
     };
     let (stdin, _) = std::io::pipe().unwrap();
     let (_, stdout) = std::io::pipe().unwrap();
@@ -71,7 +71,7 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
     // Each flag exactly once and with this value. All others are refused.
     let (flags, rest): (Vec<&str>, Vec<&str>) = {
         let all: Vec<&str> = told.create.iter().map(String::as_str).collect();
-        let is_flag = |a: &&str| a.starts_with("--") || *a == "/run/zcage/state";
+        let is_flag = |a: &&str| a.starts_with("--") || a.starts_with("/run/zcage/state");
         let verb = all.iter().take_while(|a| is_flag(a)).count();
         (all[..verb].to_vec(), all[verb..].to_vec())
     };
@@ -86,6 +86,7 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
         ("--sandbox-lifecycle-cpu-policy=1x", "GV6"),
         ("--overlay2=none", "GV8"),
         ("--oci-seccomp=true", "GV10"),
+        ("--control-rpc-stop-timeout=15s", "GV12"),
         ("--directfs=false", "GV11"),
         ("--platform=systrap", "GV15"),
         ("--host-uds=none", "GV15"),
@@ -104,6 +105,8 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
             "--ignore-cgroups" => "GV3",
             "--allow-flag-override" => "GV7",
             "--no-root-container" => "GV12",
+            "--shared-root" => "GV21",
+            n if n.starts_with("/run/zcage/state") => "GV21",
             n if [
                 "debug",
                 "strace",
@@ -119,8 +122,8 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
             }
             _ => twice.map_or("other", |k| k.1),
         };
-        let allowed =
-            known.iter().any(|k| k.0 == *flag) || ["--root", "/run/zcage/state"].contains(flag);
+        let allowed = known.iter().any(|k| k.0 == *flag)
+            || ["--root", "/run/zcage/state/task-1"].contains(flag);
         need(allowed, blame);
     }
 
@@ -152,6 +155,68 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
         "other",
     );
     need(c["root"]["readonly"] == true, "GV8");
+    // Nothing that this checker does not know, at any depth that has names.
+    let known = |at: &str, names: &[&str]| {
+        let found = c.pointer(at).map(&keys).unwrap_or_default();
+        found.iter().all(|k| names.contains(&k.as_str()))
+    };
+    let deeper = [
+        ("/root", &["path", "readonly"][..]),
+        (
+            "/process",
+            &[
+                "args",
+                "capabilities",
+                "cwd",
+                "env",
+                "noNewPrivileges",
+                "rlimits",
+                "terminal",
+                "user",
+            ],
+        ),
+        (
+            "/linux",
+            &[
+                "cgroupsPath",
+                "gidMappings",
+                "namespaces",
+                "resources",
+                "seccomp",
+                "uidMappings",
+            ],
+        ),
+        ("/linux/resources", &["cpu", "devices", "memory", "pids"]),
+        ("/linux/resources/memory", &["limit", "swap"]),
+        ("/linux/resources/pids", &["limit"]),
+        ("/linux/seccomp", &["defaultAction", "syscalls"]),
+        (
+            "/process/capabilities",
+            &[
+                "ambient",
+                "bounding",
+                "effective",
+                "inheritable",
+                "permitted",
+            ],
+        ),
+    ];
+    for (at, names) in deeper {
+        need(known(at, names), "other");
+    }
+    // The same for each entry of a list.
+    let entries = [
+        ("/mounts", &["destination", "type", "source", "options"][..]),
+        ("/process/rlimits", &["type", "soft", "hard"]),
+        ("/linux/namespaces", &["type", "path"]),
+        ("/linux/seccomp/syscalls", &["names", "action", "errnoRet"]),
+    ];
+    for (at, names) in entries {
+        let count = c.pointer(at).and_then(Value::as_array).map_or(0, Vec::len);
+        for n in 0..count {
+            need(known(&format!("{at}/{n}"), names), "other");
+        }
+    }
 
     let p = &c["process"];
     need(
@@ -161,6 +226,14 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
     need(p["env"] == json!(["PATH=/", "HOME=/"]), "GV20");
     need(p["noNewPrivileges"] == true, "other");
     need(p["user"] == json!({ "uid": 1000, "gid": 1000 }), "other");
+    need(
+        p["cwd"] == "/" && p["args"] == json!(["/probe", "read=/in", "two words", ""]),
+        "other",
+    );
+    need(
+        p["rlimits"].as_array().is_some_and(|r| r.len() <= 2),
+        "other",
+    );
     let caps = &p["capabilities"];
     for set in [
         "bounding",
@@ -228,11 +301,16 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
             .iter()
             .all(|w| n.contains(&json!(w)))
     });
-    need(named && refused["action"] == "SCMP_ACT_ERRNO", "GV10");
+    let rules = l["seccomp"]["syscalls"].as_array().map_or(0, Vec::len);
+    need(
+        named && refused["action"] == "SCMP_ACT_ERRNO" && rules == 1,
+        "GV10",
+    );
 
     let spaces: Vec<&Value> = l["namespaces"].as_array().into_iter().flatten().collect();
     let has_space = |kind: &str| spaces.iter().any(|n| n["type"] == kind);
     need(has_space("network"), "GV1");
+    need(spaces.len() <= 6, "other");
     for kind in ["pid", "ipc", "uts", "mount", "user"] {
         need(has_space(kind), "other");
     }
@@ -372,6 +450,9 @@ fn gv12_create_start_and_wait_are_separate() {
         *verb = "run".to_owned();
     });
     add_flag("GV12", "--no-root-container");
+    // How long the Sentry still says how the task ended.
+    drop_flag("GV12", "--control-rpc-stop-timeout");
+    add_flag("GV12", "--control-rpc-stop-timeout=0s");
 }
 
 #[test]
@@ -431,6 +512,30 @@ fn gv20_the_environment_is_exact() {
 }
 
 #[test]
+fn gv21_each_task_has_its_own_state() {
+    let state = |t: &Told| t.create.iter().position(|a| a == "--root").unwrap() + 1;
+    // One folder for all tasks, or the folder of another one.
+    takes("GV21", |t| {
+        let at = state(t);
+        t.create[at] = "/run/zcage/state".to_owned();
+    });
+    takes("GV21", |t| {
+        let at = state(t);
+        t.create[at] = "/run/zcage/state/task-2".to_owned();
+    });
+    add_flag("GV21", "--shared-root=/run/zcage/state");
+    // Every later command looks in the same place.
+    let runsc = Runsc {
+        program: "/opt/zcage/runsc".into(),
+        states: "/run/zcage/state".into(),
+    };
+    for command in [runsc.start("a"), runsc.wait("a"), runsc.delete("a")] {
+        let arguments: Vec<_> = command.get_args().collect();
+        assert_eq!(arguments[..2], ["--root", "/run/zcage/state/a"]);
+    }
+}
+
+#[test]
 fn nothing_else_is_there() {
     takes("other", |t| {
         t.config["hooks"] = json!({ "prestart": [{ "path": "/bin/true" }] });
@@ -440,6 +545,48 @@ fn nothing_else_is_there() {
         mounts.push(json!({ "destination": "/host", "type": "bind", "source": "/" }));
     });
     set("other", "/linux/uidMappings/0/hostID", json!(0));
+    takes("other", |t| {
+        let spaces = t.config["linux"]["namespaces"].as_array_mut().unwrap();
+        spaces.push(json!({ "type": "time" }));
+    });
+    // An earlier or later rule could allow a call again.
+    takes("GV10", |t| {
+        let rules = &mut t.config["linux"]["seccomp"]["syscalls"];
+        let allow = json!({ "names": ["bpf"], "action": "SCMP_ACT_ALLOW" });
+        rules.as_array_mut().unwrap().push(allow);
+    });
+    // A member that nobody asked for, wherever there are names.
+    for at in [
+        "",
+        "/root",
+        "/process",
+        "/process/capabilities",
+        "/linux",
+        "/linux/resources",
+        "/linux/resources/memory",
+        "/linux/resources/pids",
+        "/linux/seccomp",
+        "/mounts/0",
+        "/mounts/1",
+        "/mounts/2",
+        "/process/rlimits/0",
+        "/linux/namespaces/0",
+        "/linux/seccomp/syscalls/0",
+    ] {
+        takes("other", |t| {
+            let members = t.config.pointer_mut(at).unwrap().as_object_mut().unwrap();
+            members.insert("devices2".to_owned(), json!([]));
+        });
+    }
+    for (at, member) in [
+        ("/linux", "sysctl"),
+        ("/linux", "devices"),
+        ("/process", "apparmorProfile"),
+    ] {
+        takes("other", |t| {
+            t.config.pointer_mut(at).unwrap()[member] = json!({})
+        });
+    }
     set(
         "other",
         "/process/capabilities/bounding",

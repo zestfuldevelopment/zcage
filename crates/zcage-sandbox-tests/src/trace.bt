@@ -1,0 +1,23 @@
+// Every open of a file in a filesystem in memory, by anyone, with its result.
+// The originals and the copies are both on one. Each line ends with "|", so a
+// line that was cut off is seen. Each CPU's lines are printed together, so each has
+// the kernel's time.
+//
+// The kernel keeps a process's groups sorted, so group 0 can only be the first.
+BEGIN { printf("BEGIN at=%llu|\n", nsecs); }
+kprobe:vfs_open
+{
+  $p = (struct path *)arg0;
+  $s = $p->dentry->d_sb;
+  if ($s->s_magic == 0x01021994) {
+    $c = curtask->cred;
+    $g = $c->group_info;
+    $first = $g->ngroups > 0 ? *(uint32 *)((uint64)$g + offsetof(struct group_info, gid)) : 1;
+    @open[tid] = 1;
+    printf("TRY at=%llu tid=%d uid=%u gid=%u group0=%d caps=%llx userns=%u dev=%u:%u ino=%lu comm=%s name=%s|\n", nsecs, tid,
+           $c->fsuid.val, $c->fsgid.val, $first == 0 ? 1 : 0, $c->cap_effective.val, $c->user_ns->ns.inum,
+           $s->s_dev >> 20, $s->s_dev & 0xfffff, $p->dentry->d_inode->i_ino, comm, str($p->dentry->d_name.name));
+  }
+}
+kretprobe:vfs_open /@open[tid]/ { printf("RET at=%llu tid=%d ret=%d|\n", nsecs, tid, (int32)retval); delete(@open[tid]); }
+END { clear(@open); printf("END at=%llu|\n", nsecs); }

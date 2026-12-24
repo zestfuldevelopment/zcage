@@ -1,0 +1,359 @@
+//! Asks the Sentry how the task ended (GV12, SEC-PLAT-006).
+//!
+//! The Sentry ends with the task. It then closes the socket on which it takes new
+//! connections, so a `runsc wait` that comes later finds nobody. But it still
+//! answers on a connection that is already open, for as long as
+//! `--control-rpc-stop-timeout` says (`pkg/urpc/urpc.go`, `Server.Stop`). **So the
+//! connection is opened before the start and kept.**
+//!
+//! gVisor does not promise this, and the form of the messages is its own. The
+//! release is pinned by digest, and a test makes the question late on purpose.
+//!
+//! The Sentry is not trusted here. Every answer that is not exactly as expected is
+//! no status.
+
+use serde_json::{Value, json};
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// `ContMgrWait` in `runsc/boot/sentryapi/controller.go`.
+const METHOD: &str = "containerManager.Wait";
+/// No answer to this question is nearly as long.
+const LONGEST: usize = 64 << 10;
+
+/// How a task ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Exited(u8),
+    Signalled { signal: u8, core_dumped: bool },
+}
+
+impl Status {
+    /// Linux's wait status, or `None` if a task cannot end with it.
+    fn from_wait(raw: u64) -> Option<Status> {
+        let low = u8::try_from(raw & 0xff).ok()?;
+        let high = u8::try_from(raw >> 8).ok()?;
+        match (high, low) {
+            (code, 0) => Some(Status::Exited(code)),
+            // The highest bit says that memory was written to a file.
+            (0, low) if (1..=64).contains(&(low & 0x7f)) => Some(Status::Signalled {
+                signal: low & 0x7f,
+                core_dumped: low & 0x80 != 0,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// What came of a question.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Answer {
+    Status(Status),
+    /// Nothing until the deadline.
+    TooLate,
+    /// Anything else, with the reason.
+    Unknown(String),
+}
+
+/// An open connection to the Sentry of one sandbox.
+#[derive(Debug)]
+pub struct Question {
+    stream: UnixStream,
+    id: String,
+}
+
+impl Question {
+    /// Connects before the start. The Sentry has to refuse the question now, which
+    /// shows that it serves this connection.
+    pub fn open(socket: &Path, id: &str, deadline: Instant) -> io::Result<Question> {
+        let mut question = Question {
+            stream: UnixStream::connect(socket)?,
+            id: id.to_owned(),
+        };
+        let expected = json!({
+            "success": false,
+            "err": format!("container \"{id}\" not started"),
+            "result": null,
+        });
+        match question.ask(deadline)? {
+            Some(answer) if answer == expected => Ok(question),
+            Some(answer) => Err(io::Error::other(format!("it said {}", short(&answer)))),
+            None => Err(io::ErrorKind::TimedOut.into()),
+        }
+    }
+
+    /// Asks and waits until `deadline`. The connection stays open until this is
+    /// dropped, and the Sentry stays with it, for as long as its time-out says.
+    pub fn status(&mut self, deadline: Instant) -> Answer {
+        // What came unasked would count as the answer.
+        match self.unasked() {
+            Ok(None) => {}
+            Ok(Some(0)) => return Answer::Unknown("the Sentry is gone".to_owned()),
+            Ok(Some(_)) => return Answer::Unknown("it spoke unasked".to_owned()),
+            Err(e) => return Answer::Unknown(e.to_string()),
+        }
+        let answer = match self.ask(deadline) {
+            Ok(Some(answer)) => answer,
+            Ok(None) => return Answer::TooLate,
+            Err(e) => return Answer::Unknown(e.to_string()),
+        };
+        let status = answer.as_object().filter(|a| {
+            a.len() == 3
+                && a.get("success") == Some(&json!(true))
+                && a.get("err") == Some(&json!(""))
+        });
+        let status = status
+            .and_then(|a| a.get("result")?.as_u64())
+            .and_then(Status::from_wait);
+        status.map_or_else(
+            || Answer::Unknown(format!("it said {}", short(&answer))),
+            Answer::Status,
+        )
+    }
+
+    /// How many bytes are there already, at most one. 0 means that the other side
+    /// has closed the connection.
+    fn unasked(&mut self) -> io::Result<Option<usize>> {
+        self.stream.set_nonblocking(true)?;
+        let read = self.stream.read(&mut [0]);
+        self.stream.set_nonblocking(false)?;
+        match read {
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            other => other.map(Some),
+        }
+    }
+
+    /// One question and its answer. `None` if there is no whole answer in time.
+    fn ask(&mut self, deadline: Instant) -> io::Result<Option<Value>> {
+        let question = json!({ "method": METHOD, "arg": self.id }).to_string();
+        let Some(left) = left(deadline) else {
+            return Ok(None);
+        };
+        self.stream.set_write_timeout(Some(left))?;
+        self.stream.write_all(question.as_bytes())?;
+        let mut said = Vec::new();
+        let mut part = [0; 4096];
+        loop {
+            let Some(left) = self::left(deadline) else {
+                return Ok(None);
+            };
+            self.stream.set_read_timeout(Some(left))?;
+            // Handles that come with it are never taken, so the kernel drops them.
+            let read = match self.stream.read(&mut part) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(read) => read,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            said.extend_from_slice(&part[..read]);
+            if said.len() > LONGEST {
+                return Err(io::Error::other("the answer is too long"));
+            }
+            match serde_json::from_slice(&said) {
+                Ok(answer) => return Ok(Some(answer)),
+                Err(e) if e.is_eof() => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+}
+
+/// The time until `deadline`, or `None` after it. A time-out of zero would mean
+/// none at all.
+fn left(deadline: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    (!left.is_zero()).then_some(left)
+}
+
+/// The beginning of an answer, for the log.
+fn short(answer: &Value) -> String {
+    let text = answer.to_string();
+    text.chars().take(200).collect::<String>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use std::thread::{JoinHandle, sleep, spawn};
+
+    const REFUSED: &str =
+        r#"{"success":false,"err":"container \"abc\" not started","result":null}"#;
+
+    /// A Sentry that says `answers` in turn, one for each question, and stays
+    /// connected for `stays`. It gives back the questions.
+    fn sentry(
+        name: &str,
+        answers: &[&str],
+        stays: Duration,
+    ) -> (std::path::PathBuf, JoinHandle<Vec<String>>) {
+        let folder = std::env::temp_dir().join(format!("zcage-question-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let answers: Vec<String> = answers.iter().map(|a| (*a).to_owned()).collect();
+        let served = spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut questions = Vec::new();
+            for answer in answers {
+                let mut part = [0; 1000];
+                let read = stream.read(&mut part).unwrap();
+                questions.push(String::from_utf8(part[..read].to_vec()).unwrap());
+                // In two parts, as a socket may deliver it.
+                let (one, two) = answer.as_bytes().split_at(answer.len() / 2);
+                let _ = stream.write_all(one);
+                sleep(Duration::from_millis(20));
+                let _ = stream.write_all(two);
+            }
+            sleep(stays);
+            questions
+        });
+        (path, served)
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(5)
+    }
+
+    fn answer(name: &str, said: &str) -> Answer {
+        let (path, served) = sentry(name, &[REFUSED, said], Duration::ZERO);
+        let answer = Question::open(&path, "abc", soon()).unwrap().status(soon());
+        let questions = served.join().unwrap();
+        let wanted: Value = json!({"method": "containerManager.Wait", "arg": "abc"});
+        for question in &questions {
+            assert_eq!(serde_json::from_str::<Value>(question).unwrap(), wanted);
+        }
+        assert_eq!(questions.len(), 2);
+        answer
+    }
+
+    fn signalled(signal: u8, core_dumped: bool) -> Status {
+        Status::Signalled {
+            signal,
+            core_dumped,
+        }
+    }
+
+    /// A Sentry that answers before it is asked, or goes away.
+    #[test]
+    fn only_an_answer_to_the_question_counts() {
+        let good = r#"{"success":true,"err":"","result":0}"#;
+        for (name, said) in [("unasked", good), ("gone", "")] {
+            let folder = std::env::temp_dir().join(format!("zcage-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join("socket");
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).unwrap();
+            let (said_it, wait) = std::sync::mpsc::channel();
+            let served = spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                assert!(stream.read(&mut [0; 1000]).unwrap() > 0);
+                stream.write_all(REFUSED.as_bytes()).unwrap();
+                // So that the first answer has been read by then.
+                sleep(Duration::from_millis(200));
+                stream.write_all(said.as_bytes()).unwrap();
+                let kept = (!said.is_empty()).then_some(stream);
+                said_it.send(()).unwrap();
+                sleep(Duration::from_secs(1));
+                drop(kept);
+            });
+            let mut question = Question::open(&path, "abc", soon()).unwrap();
+            wait.recv().unwrap();
+            let answer = question.status(soon());
+            assert!(matches!(answer, Answer::Unknown(_)), "{name}: {answer:?}");
+            served.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_whole_answer_is_the_status() {
+        for (n, (raw, status)) in [
+            (0, Status::Exited(0)),
+            (7 << 8, Status::Exited(7)),
+            (137 << 8, Status::Exited(137)),
+            (255 << 8, Status::Exited(255)),
+            (9, signalled(9, false)),
+            (64, signalled(64, false)),
+            (0x80 | 6, signalled(6, true)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let said = format!(r#"{{"success":true,"err":"","result":{raw}}}"#);
+            assert_eq!(answer(&format!("whole-{n}"), &said), Answer::Status(status));
+        }
+    }
+
+    #[test]
+    fn everything_else_is_unknown() {
+        let long = format!(
+            r#"{{"success":true,"err":"{}","result":0}}"#,
+            "x".repeat(LONGEST)
+        );
+        for (n, said) in [
+            "",
+            "{",
+            r#"{"success":true,"err":"","result":0"#,
+            "not json",
+            "0",
+            "null",
+            "[]",
+            "{}",
+            r#"{"success":true,"err":""}"#,
+            r#"{"success":true,"err":"","result":null}"#,
+            r#"{"success":true,"err":"","result":"0"}"#,
+            r#"{"success":true,"err":"","result":-1}"#,
+            r#"{"success":true,"err":"","result":0.5}"#,
+            r#"{"success":true,"err":"","result":0,"more":1}"#,
+            r#"{"success":true,"err":"","result":0}{}"#,
+            r#"{"success":true,"err":"but","result":0}"#,
+            r#"{"success":false,"err":"","result":0}"#,
+            r#"{"success":"true","err":"","result":0}"#,
+            // An exit code and a signal at once, no such signal, stopped, too large.
+            r#"{"success":true,"err":"","result":1801}"#,
+            r#"{"success":true,"err":"","result":65}"#,
+            r#"{"success":true,"err":"","result":128}"#,
+            r#"{"success":true,"err":"","result":127}"#,
+            r#"{"success":true,"err":"","result":65536}"#,
+            REFUSED,
+            &long,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let answer = answer(&format!("else-{n}"), said);
+            assert!(matches!(answer, Answer::Unknown(_)), "{n}: {answer:?}");
+        }
+    }
+
+    #[test]
+    fn silence_ends_at_the_deadline() {
+        let (path, _) = sentry("silent", &[REFUSED], Duration::from_secs(60));
+        let mut question = Question::open(&path, "abc", soon()).unwrap();
+        let begin = Instant::now();
+        let answer = question.status(begin + Duration::from_millis(200));
+        assert_eq!(answer, Answer::TooLate);
+        assert!(begin.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn only_the_expected_refusal_opens_it() {
+        for (n, said) in [
+            r#"{"success":true,"err":"","result":0}"#,
+            r#"{"success":false,"err":"container \"abd\" not started","result":null}"#,
+            r#"{"success":false,"err":"unknown method","result":null}"#,
+            "",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (path, _) = sentry(&format!("open-{n}"), &[said], Duration::ZERO);
+            assert!(Question::open(&path, "abc", soon()).is_err(), "{said}");
+        }
+        assert!(Question::open(Path::new("/nonexistent"), "abc", soon()).is_err());
+    }
+}
