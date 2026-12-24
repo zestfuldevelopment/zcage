@@ -120,6 +120,10 @@ If no slot is free, the launch is refused with `no_identity`. All Sentries still
 
 `/var/lib/zcage/launches/<user>-<request ID>`, for root only. It starts with the version of its format. Each entry has its length and a SHA-256 and is synced before the step that it announces. A cut last entry is ignored, because its step was never taken. Everything else that is not as written is damage. Each sum also covers the one before. Otherwise a file without its `starting` entry would still read well, and would say that the task never ran.
 
+The version stands there twice, the second time with every bit turned. So a damaged version is damage of one file and not another version, which would stop everything. **Every later version has to keep this start of the file.**
+
+Each reason to end a task is written once at most: the time limit, a launcher that has gone, a stop. So a launch can never fill its file and leave no room for the last word.
+
 The file gets its name after its lock and its first entry. So nobody finds one that is empty, or unlocked while its helper lives.
 
 1. `opened`: the slot, user, request ID, the caller's session name, the unit, **the boot ID and the inode number of the unit's control group**
@@ -152,7 +156,7 @@ If a process survives, the outcome is `unresolved`, and that is said once. The p
 - It looks at each file that is not settled **or** not fully delivered.
 - The first look reads only the start of each file and takes no lock. A lock that is held only for a look could make a `settle` give up.
 - It skips a file whose lock is held, because that launch is running or being settled.
-- A damaged file is named and keeps its slot. The others go on.
+- A damaged file is named and keeps its slot. So is one that the system does not let it read, with the system's error and not as damage. The others go on.
 - A file of an unknown version stops everything. No file is changed, and no launch is accepted.
 
 ### It cannot touch what is not ours
@@ -321,3 +325,5 @@ The plan's text changes with the part that each of these belongs to.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
 - The numbers in the table of planned limits.
+
+**A limit of every such file:** after a failed sync, `settle` may read an entry from memory that never reached the disk. If the machine then dies too, the file can be damaged, or another last word can follow under the same number. Nothing can rule that out.

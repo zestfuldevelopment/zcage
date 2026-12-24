@@ -5,7 +5,9 @@
 //!
 //! The file is a header and then entries. All numbers have their highest byte first.
 //!
-//! - Header: 8 fixed bytes, and the version of the format (4).
+//! - Header: 8 fixed bytes, the version of the format (4), and the same with every
+//!   bit turned (4). **Every later version has to keep this header.** Otherwise one
+//!   damaged byte could look like another version, and that stops everything.
 //! - Entry: the length of its body (4), the same with every bit turned (4), the body,
 //!   and a SHA-256 (32). A body is one byte for its kind and the fields. The sum is
 //!   over the sum of the entry before, or 32 zeros, and the body. So an entry that is
@@ -34,12 +36,12 @@ const OPEN: &[u8; 8] = b"zcagerun";
 /// Differs from [`OPEN`] in many bits, so that no small change makes one the other.
 const OVER: &[u8; 8] = b"ZCAGE-OK";
 pub const VERSION: u32 = 1;
-const HEADER: usize = 12;
+const HEADER: usize = 16;
 const LENGTHS: usize = 8;
 const SUM: usize = 32;
 /// Room for a message with its own length, and for the fields before it.
 const BODY_MAX: usize = MESSAGE_MAX + 64;
-/// More than a launch can write. A longer file is not read.
+/// Far more than the longest launch that `State` allows. A longer file is not read.
 const FILE_MAX: u64 = 1 << 20;
 
 const OPENED: u8 = 1;
@@ -50,11 +52,13 @@ const REFUSED: u8 = 5;
 const SETTLED: u8 = 6;
 
 /// In the order of their codes, from 1.
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 9] = [
     Kind::SessionStarted,
     Kind::Intent,
     Kind::WorkloadStarted,
-    Kind::Cancellation,
+    Kind::TimeLimit,
+    Kind::LauncherGone,
+    Kind::Stop,
     Kind::Unresolved,
     Kind::Outcome,
     Kind::SessionClosed,
@@ -159,11 +163,16 @@ pub fn read(bytes: &[u8], name: Name) -> Result<Content, Fault> {
 fn is_over(bytes: &[u8]) -> Result<bool, Fault> {
     let damaged = |why| Fault::Damaged { at: 0, why };
     let (magic, rest) = bytes.split_first_chunk::<8>().ok_or(damaged("no header"))?;
-    let version = rest.first_chunk().ok_or(damaged("no header"))?;
+    let versions = rest.first_chunk().ok_or(damaged("no header"))?;
     if magic != OPEN && magic != OVER {
         return Err(damaged("not a launch's file"));
     }
-    match u32::from_be_bytes(*version) {
+    let versions = u64::from_be_bytes(*versions);
+    let (version, turned) = ((versions >> 32) as u32, versions as u32);
+    if version != !turned {
+        return Err(damaged("a wrong version"));
+    }
+    match version {
         VERSION => Ok(magic == OVER),
         other => Err(Fault::Version(other)),
     }
@@ -213,7 +222,12 @@ fn frame(entry: &Entry, before: &[u8; SUM]) -> io::Result<(Vec<u8>, [u8; SUM])> 
 }
 
 fn header(magic: &[u8; 8]) -> Vec<u8> {
-    [&magic[..], &VERSION.to_be_bytes()].concat()
+    [
+        &magic[..],
+        &VERSION.to_be_bytes(),
+        &(!VERSION).to_be_bytes(),
+    ]
+    .concat()
 }
 
 fn encode(entry: &Entry) -> io::Result<Vec<u8>> {
@@ -376,9 +390,6 @@ impl<D: Disk> LaunchFile<D> {
         state.add(entry).map_err(io::Error::other)?;
         let (bytes, sum) = frame(entry, &self.next.sum)?;
         let at = self.next.at + bytes.len() as u64;
-        if at > FILE_MAX {
-            return Err(io::Error::other("the launch's file is full"));
-        }
         self.even_out()?;
         self.ragged = true;
         self.disk.put(&bytes, self.next.at)?;
@@ -437,6 +448,9 @@ pub enum Taken {
     Open(Box<LaunchFile>),
     Over,
     Fault(Fault),
+    /// The system did not let it be read, or finished. **That says nothing about the
+    /// file,** which may be good, and nothing about any other.
+    Failed(io::Error),
 }
 
 /// Which files `recover` has to take, one by one.
@@ -500,16 +514,8 @@ impl Folder {
     ///
     /// The kernel frees the lock when the last handle is closed. No child gets one
     /// (`CLOEXEC`), so a child that survives never keeps the lock of a dead helper.
-    ///
-    /// A file that cannot be read is a fault of this file only.
     pub fn take(&self, name: Name) -> Taken {
-        let unreadable = |_| {
-            Taken::Fault(Fault::Damaged {
-                at: 0,
-                why: "unreadable",
-            })
-        };
-        self.try_take(name).unwrap_or_else(unreadable)
+        self.try_take(name).unwrap_or_else(Taken::Failed)
     }
 
     fn try_take(&self, name: Name) -> io::Result<Taken> {
@@ -543,6 +549,9 @@ impl Folder {
     /// Looks at the header of every file. It changes nothing and takes no lock, so it
     /// never keeps anybody from settling one. The version of a running launch's file
     /// counts too.
+    ///
+    /// A file that cannot be read now is among the work. If [`take`](Folder::take) then
+    /// finds another version, everything has to stop there.
     pub fn choose(&self) -> Result<Choice, Stopped> {
         let mut choice = Choice::default();
         for entry in Dir::read_from(&self.0).map_err(io::Error::from)? {

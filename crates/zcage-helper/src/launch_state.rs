@@ -38,13 +38,22 @@ pub enum Kind {
     SessionStarted,
     Intent,
     WorkloadStarted,
-    /// The time limit, a launcher that has gone, or a stop.
-    Cancellation,
+    /// The task is about to be ended for this reason, and so for the next two. Each
+    /// is said once at most, so that the file always has room for the last word.
+    TimeLimit,
+    LauncherGone,
+    Stop,
     /// The host cannot say whether the workload is gone. The true outcome may follow.
     Unresolved,
     /// The last word on the intent.
     Outcome,
     SessionClosed,
+}
+
+impl Kind {
+    fn is_cancellation(self) -> bool {
+        matches!(self, Kind::TimeLimit | Kind::LauncherGone | Kind::Stop)
+    }
 }
 
 /// A message to the collector, exactly as it is sent, now and each time again.
@@ -247,7 +256,9 @@ impl State {
                 running && !self.has(Kind::WorkloadStarted) && !self.has(Kind::Unresolved)
             }
             // A stop can also come before the start.
-            Kind::Cancellation => self.is_open() && !self.has(Kind::Unresolved),
+            Kind::TimeLimit | Kind::LauncherGone | Kind::Stop => {
+                self.is_open() && !self.has(Kind::Unresolved) && !self.has(kind)
+            }
             Kind::Unresolved => running && !self.has(Kind::Unresolved),
             Kind::Outcome => self.is_open(),
             Kind::SessionClosed => !self.is_open(),
@@ -256,7 +267,7 @@ impl State {
 
     /// What `settle` has to do, whoever died and whenever.
     pub fn to_do(&self) -> ToDo<'_> {
-        let cancelled = |m: &&Message| m.kind == Kind::Cancellation;
+        let cancelled = |m: &&Message| m.kind.is_cancellation();
         let missing = match self.starting {
             None => Missing::NotStarted,
             Some(started) => Missing::Ran {

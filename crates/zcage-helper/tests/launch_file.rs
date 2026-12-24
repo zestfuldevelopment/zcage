@@ -124,7 +124,9 @@ fn a_changed_byte_is_found_wherever_it_is() {
         for change in [1, 2, 4, 8, 16, 32, 64, 128, 0xff] {
             bytes[at] ^= change;
             let content = read(&bytes, NAME);
-            assert!(content.is_err(), "{at}, {change}: {content:?}");
+            // In the version too: another one would stop everything.
+            let found = matches!(content, Err(Fault::Damaged { .. }));
+            assert!(found, "{at}, {change}: {content:?}");
             bytes[at] ^= change;
         }
     }
@@ -153,7 +155,7 @@ fn entries_that_were_moved_lost_or_repeated_are_found() {
         ..NAME
     };
     let foreign = Fault::Damaged {
-        at: 12,
+        at: 16,
         why: "the file of another launch",
     };
     assert_eq!(read(&bytes, other), Err(foreign));
@@ -162,7 +164,11 @@ fn entries_that_were_moved_lost_or_repeated_are_found() {
 #[test]
 fn another_version_is_told_apart_from_damage() {
     let (mut bytes, _) = whole("version");
-    bytes[8..12].copy_from_slice(&(VERSION + 1).to_be_bytes());
+    let other = VERSION + 1;
+    bytes[8..12].copy_from_slice(&other.to_be_bytes());
+    let half = read(&bytes, NAME);
+    assert!(matches!(half, Err(Fault::Damaged { .. })), "{half:?}");
+    bytes[12..16].copy_from_slice(&(!other).to_be_bytes());
     // Nothing of the rest is looked at.
     bytes[20] ^= 1;
     assert_eq!(read(&bytes, NAME), Err(Fault::Version(VERSION + 1)));
@@ -214,7 +220,7 @@ fn a_launch_goes_from_one_holder_to_the_next() {
     // The helper has died in the middle of a write.
     let path = at.join(NAME.text());
     let good = fs::read(&path).unwrap();
-    fs::write(&path, [&good[..], &good[12..40]].concat()).unwrap();
+    fs::write(&path, [&good[..], &good[16..44]].concat()).unwrap();
     let mut file = open(folder.take(NAME));
     assert_eq!(file.state().next_sequence(), 3);
     for entry in second {
@@ -224,7 +230,7 @@ fn a_launch_goes_from_one_holder_to_the_next() {
     let file = open(folder.take(NAME));
     assert!(file.state().to_do().cut_down);
     file.cut_down().unwrap();
-    assert_eq!(fs::metadata(&path).unwrap().len(), 12);
+    assert_eq!(fs::metadata(&path).unwrap().len(), 16);
     assert!(matches!(folder.take(NAME), Taken::Over));
     // The name stays used.
     let again = folder.begin(opened(7)).unwrap_err();
@@ -232,7 +238,7 @@ fn a_launch_goes_from_one_holder_to_the_next() {
 
     // A death between the new header and the cut.
     let over = fs::read(&path).unwrap();
-    fs::write(&path, [&over[..], &good[12..]].concat()).unwrap();
+    fs::write(&path, [&over[..], &good[16..]].concat()).unwrap();
     assert_eq!(folder.choose().unwrap().work, [NAME]);
     assert!(matches!(folder.take(NAME), Taken::Over));
     assert_eq!(fs::read(&path).unwrap(), over);
@@ -251,7 +257,6 @@ fn a_message_of_any_length_that_the_collector_takes_fits() {
             bytes: vec![b'x'; length],
         })
     };
-    // Its own length comes before it.
     assert!(file.add(&message(MESSAGE_MAX + 65)).is_err());
     file.add(&message(MESSAGE_MAX + 4)).unwrap();
     let state = file.state().clone();
@@ -269,26 +274,52 @@ fn a_message_of_any_length_that_the_collector_takes_fits() {
     fs::remove_dir_all(at).unwrap();
 }
 
+/// The longest launch that `State` allows, with every message at its full length.
 #[test]
-fn a_full_file_takes_no_more_and_stays_readable() {
-    let (at, folder) = folder("full");
-    let mut file = folder.begin(opened(7)).unwrap();
-    for entry in &rest()[..5] {
-        file.add(entry).unwrap();
-    }
-    let stop = |sequence| {
+fn the_last_word_always_fits() {
+    let (at, folder) = folder("longest");
+    let mut first = opened(7);
+    first.session = Label::new(&"s".repeat(128)).unwrap();
+    first.group.unit = "u".repeat(255);
+    let mut file = folder.begin(first).unwrap();
+    let kinds = [
+        Kind::SessionStarted,
+        Kind::Intent,
+        Kind::WorkloadStarted,
+        Kind::TimeLimit,
+        Kind::LauncherGone,
+        Kind::Stop,
+        Kind::Unresolved,
+        Kind::Outcome,
+        Kind::SessionClosed,
+    ];
+    let message = |kind, sequence: u64| {
         Entry::Message(Message {
-            kind: Kind::Cancellation,
+            kind,
             sequence,
             event_id: sequence.into(),
-            bytes: vec![b'x'; MESSAGE_MAX],
+            // With its own length before it.
+            bytes: vec![b'x'; MESSAGE_MAX + 4],
         })
     };
-    let refused = (3..100).find(|n| file.add(&stop(*n)).is_err()).unwrap();
-    assert!(refused > 10, "{refused}");
-    let state = file.state().clone();
+    for (kind, sequence) in kinds.into_iter().zip(1..) {
+        file.add(&message(kind, sequence)).unwrap();
+        file.add(&Entry::Delivered(sequence)).unwrap();
+        if kind == Kind::Intent {
+            file.add(&Entry::Starting(Duration::MAX)).unwrap();
+        }
+    }
+    // There is no other one that it takes.
+    for kind in kinds {
+        assert!(file.add(&message(kind, 10)).is_err(), "{kind:?}");
+    }
+    file.add(&Entry::Settled).unwrap();
     drop(file);
-    assert_eq!(*open(folder.take(NAME)).state(), state);
+    let file = open(folder.take(NAME));
+    assert!(file.state().to_do().cut_down);
+    let length = fs::metadata(at.join(NAME.text())).unwrap().len();
+    assert!((500_000..600_000).contains(&length), "{length}");
+    file.cut_down().unwrap();
     fs::remove_dir_all(at).unwrap();
 }
 
@@ -308,7 +339,7 @@ fn only_one_way_to_write_an_entry_is_read() {
         read(&all, NAME)
     };
     let starting = |nanos: u32| [&[2][..], &5_u64.to_be_bytes(), &nanos.to_be_bytes()].concat();
-    let message = |kind| [&[3, kind][..], &3_u64.to_be_bytes(), &[9; 16]].concat();
+    let message = |kind: u8| [&[3, kind][..], &3_u64.to_be_bytes(), &[9; 16]].concat();
     assert!(with(&starting(999_999_999)).is_ok());
     assert!(with(&message(4)).is_ok());
     for body in [
@@ -316,7 +347,7 @@ fn only_one_way_to_write_an_entry_is_read() {
         [starting(6), vec![0]].concat(),
         starting(6)[..12].to_vec(),
         message(0),
-        message(8),
+        message(10),
         vec![0],
         vec![7],
         Vec::new(),
@@ -362,6 +393,11 @@ fn recover_finds_all_that_is_not_over_and_one_bad_file_blocks_no_other() {
     bytes[100] ^= 1;
     fs::write(path(5), bytes).unwrap();
     fs::write(path(6), "").unwrap();
+    // One bit of a version, which must not look like another version.
+    drop(make(10, 5));
+    let mut bytes = fs::read(path(10)).unwrap();
+    bytes[11] ^= 2;
+    fs::write(path(10), bytes).unwrap();
     fs::create_dir(path(7)).unwrap();
     // It leads to a good file of that very launch, in another folder.
     let elsewhere = at.join("elsewhere");
@@ -373,7 +409,7 @@ fn recover_finds_all_that_is_not_over_and_one_bad_file_blocks_no_other() {
     let before = picture(&at);
 
     let choice = folder.choose().unwrap();
-    let wanted: Vec<Name> = [1, 2, 4, 5, 6, 7, 8, 9].map(name).into();
+    let wanted: Vec<Name> = [1, 2, 4, 5, 6, 7, 8, 9, 10].map(name).into();
     assert_eq!(choice.work, wanted);
     assert_eq!(choice.strange, ["elsewhere", "notes.txt"]);
     let found: Vec<char> = choice
@@ -383,10 +419,11 @@ fn recover_finds_all_that_is_not_over_and_one_bad_file_blocks_no_other() {
             Taken::Open(_) => 'o',
             Taken::Running => 'r',
             Taken::Fault(Fault::Damaged { .. }) => 'd',
+            Taken::Failed(_) => 'f',
             other => panic!("{other:?}"),
         })
         .collect();
-    assert_eq!(found, ['o', 'o', 'r', 'd', 'd', 'd', 'd', 'd']);
+    assert_eq!(found, ['o', 'o', 'r', 'd', 'd', 'f', 'f', 'f', 'd']);
     drop(running);
     assert_eq!(picture(&at), before);
 
@@ -394,7 +431,8 @@ fn recover_finds_all_that_is_not_over_and_one_bad_file_blocks_no_other() {
     for (n, over) in [(1, false), (3, true)] {
         let good = fs::read(path(n)).unwrap();
         let mut other = good.clone();
-        other[11] += 1;
+        other[8..12].copy_from_slice(&2_u32.to_be_bytes());
+        other[12..16].copy_from_slice(&(!2_u32).to_be_bytes());
         fs::write(path(n), &other).unwrap();
         let _held = (!over).then(|| fs::File::open(path(n)).unwrap());
         if let Some(held) = &_held {

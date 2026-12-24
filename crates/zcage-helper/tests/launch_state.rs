@@ -94,7 +94,7 @@ fn whole() -> Vec<(char, Entry, &'static str)> {
             "end ran slot close send3",
         ),
         ('D', Entry::Delivered(3), "end ran slot close"),
-        ('D', says(4, Kind::Cancellation), "end ran slot close send4"),
+        ('D', says(4, Kind::TimeLimit), "end ran slot close send4"),
         ('D', Entry::Delivered(4), "end ran slot close"),
         ('E', says(5, Kind::Outcome), "end slot close send5"),
         ('E', Entry::Delivered(5), "end slot close"),
@@ -134,7 +134,7 @@ fn the_word_depends_on_the_start_and_on_what_survived() {
     // D, before and after there is a reason to end it.
     let started = STARTED;
     assert_eq!(word(6, true), Some(Word::Unknown { started }));
-    for (upto, cancellation) in [(8, None), (10, Some(400 + Kind::Cancellation as u128))] {
+    for (upto, cancellation) in [(8, None), (10, Some(400 + Kind::TimeLimit as u128))] {
         let wanted = Word::Unresolved {
             started,
             cancellation,
@@ -142,10 +142,10 @@ fn the_word_depends_on_the_start_and_on_what_survived() {
         assert_eq!(word(upto, false), Some(wanted));
     }
     // A second reason, such as a stop during the kill, does not replace the first.
-    let twice = [&all[..10], &[says(5, Kind::Cancellation)]].concat();
+    let twice = [&all[..10], &[says(5, Kind::Stop)]].concat();
     let twice = state(&twice);
     let missing = twice.to_do().outcome.unwrap();
-    let cancellation = Some(400 + Kind::Cancellation as u128);
+    let cancellation = Some(400 + Kind::TimeLimit as u128);
     let wanted = Word::Unresolved {
         started,
         cancellation,
@@ -197,6 +197,7 @@ fn what_no_helper_would_write_is_refused() {
     let unresolved = [first(8), vec![says(4, Kind::Unresolved)]].concat();
     let refused = [first(4), vec![Entry::Refused(2)]].concat();
     let settled = [first(3), vec![Entry::Settled]].concat();
+    let stopped = [first(5), vec![says(3, Kind::Stop)]].concat();
     // The intent is kept, and it was given up before the start.
     let never = [first(5), vec![says(3, Kind::Outcome)]].concat();
     let same_id = Entry::Message(Message {
@@ -214,7 +215,7 @@ fn what_no_helper_would_write_is_refused() {
         (first(3), says(3, Kind::Intent)),
         (first(3), same_id),
         (first(3), says(2, Kind::Outcome)),
-        (first(3), says(2, Kind::Cancellation)),
+        (first(3), says(2, Kind::Stop)),
         (first(3), Entry::Starting(STARTED)),
         (first(2), Entry::Refused(1)),
         // The intent is written, and not kept.
@@ -232,12 +233,15 @@ fn what_no_helper_would_write_is_refused() {
         (never, Entry::Starting(STARTED)),
         (first(8), says(4, Kind::WorkloadStarted)),
         (first(8), Entry::Settled),
+        // Each reason once, so that nobody can fill the file.
+        (first(10), says(5, Kind::TimeLimit)),
+        (stopped, says(4, Kind::Stop)),
         (unresolved.clone(), says(5, Kind::Unresolved)),
-        (unresolved.clone(), says(5, Kind::Cancellation)),
+        (unresolved.clone(), says(5, Kind::Stop)),
         (unresolved.clone(), says(5, Kind::SessionClosed)),
         (unresolved, Entry::Settled),
         (first(11), says(6, Kind::Outcome)),
-        (first(11), says(6, Kind::Cancellation)),
+        (first(11), says(6, Kind::Stop)),
         (first(13), says(7, Kind::SessionClosed)),
         (first(14), Entry::Settled),
         (refused, says(2, Kind::Intent)),
