@@ -2,10 +2,10 @@
 //! `fixtures/audit/accept`, and the audit check holds the fixtures against the
 //! schema.
 //!
-//! The `helper-*.json` fixtures are what the helper writes today, so for those
-//! only `ingestion`, the collector's own, differs.
+//! The `helper-*.json` fixtures are what the helper wrote itself before it sent
+//! messages here, so for those only `ingestion`, the collector's own, differs.
 //!
-//! After a change on purpose, write the collector's fixtures again with
+//! After a change on purpose, write the fixtures again with
 //! `WRITE_FIXTURES=1 cargo test -p zcage-audit-collector --test records`.
 
 use serde_json::{Value, json};
@@ -427,12 +427,20 @@ fn the_records_are_those_of_the_checked_fixtures() {
     let host = label("host-fixture");
     for (name, sent) in all() {
         let mut built = record(&sent, &from(0, &host)).unwrap();
-        // The helper writes no record of a workload's start yet.
+        // It never wrote one of a workload's start, so this one is the collector's.
         if name == "started" {
             check_own_fixture("helper-started", &built);
             continue;
         }
         let mut expected = fixture(name);
+        if std::env::var_os("WRITE_FIXTURES").is_some() {
+            // Each keeps the `ingestion` that it has.
+            let mut written = built.clone();
+            written["ingestion"] = expected["ingestion"].clone();
+            let path = format!("{FIXTURES}/helper-{name}.json");
+            fs::write(path, format!("{written:#}\n")).unwrap();
+            expected = written;
+        }
         let ingestion = json!({
             "collector_id": "zcage-collector",
             "ingested_at": "2026-01-01T00:00:30.250000000Z",

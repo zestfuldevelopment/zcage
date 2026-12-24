@@ -6,34 +6,38 @@
 //! so that [`Task::clean`] can remove it after any failure. If the helper itself
 //! dies, nothing is removed.
 
+use crate::audit::{self, Audit, fresh_id, now};
 use crate::channel::Channel;
+use crate::delivery::{Collector, NotSaid};
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
+use crate::launch_file::{Folder, LaunchFile};
+use crate::launch_state::{Opened, UnitGroup};
 use crate::question::{Answer, Question, Status};
-use crate::records::{Outcome, Producer, Records, Stamp, append};
 use crate::runsc::{Runsc, Streams};
 use crate::spec::{self, Ids, Place};
 use crate::{mount, order, release};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use serde_json::Value;
-use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{self, DirBuilder, Permissions};
 use std::io::{self, PipeReader, PipeWriter, Read};
 use std::os::fd::AsFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt, chown};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+use zcage_protocol::message::audit::Outcome;
 use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
-use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, QUESTION, READY};
+use zcage_protocol::time::{COPY, CREATE, DELETE, GONE, NOTE, QUESTION, READY, RECORD};
 
 /// Everything that root or the sandbox runs. Only root can change any of it.
 pub const INSTALLED: &str = "/opt/zcage";
 /// What exists only while a task runs.
 pub const RUNNING: &str = "/run/zcage";
-/// The audit records, one file for each run of the helper.
-pub const RECORDS: &str = "/var/lib/zcage/records";
+/// The launches' files, which only root can read.
+pub const LAUNCHES: &str = "/var/lib/zcage/launches";
 /// zcage's own control group, below the top.
 const GROUP: &str = "zcage";
 /// The first host user for tasks, and how many tasks may run at once.
@@ -76,33 +80,6 @@ fn host(what: &'static str) -> impl FnOnce(io::Error) -> Reason {
     }
 }
 
-fn fresh_id() -> io::Result<u128> {
-    let mut bytes = [0u8; 16];
-    let got = rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty())?;
-    if got == bytes.len() {
-        Ok(u128::from_ne_bytes(bytes))
-    } else {
-        Err(io::ErrorKind::UnexpectedEof.into())
-    }
-}
-
-/// The first of `ids` that is not `theirs`. A record that names itself as its
-/// cause is not valid.
-fn other_than(theirs: u128, mut ids: impl FnMut() -> io::Result<u128>) -> io::Result<u128> {
-    loop {
-        let id = ids()?;
-        if id != theirs {
-            return Ok(id);
-        }
-    }
-}
-
-fn now() -> io::Result<Duration> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)
-}
-
 fn now_ms() -> Result<u64, Reason> {
     let now = now().map_err(host("the time"))?;
     Ok(u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
@@ -127,6 +104,7 @@ struct Task {
     id: String,
     /// Holds the task's users for as long as it exists.
     users: PathBuf,
+    slot: u16,
     ids: Ids,
     folder: PathBuf,
     /// Where the helper was before, and goes back to.
@@ -140,33 +118,14 @@ struct Task {
     trial: Trial,
 }
 
-/// The records of this launch, and whether an intent is still open.
-struct Audit<'a> {
-    records: Records<'a>,
-    file: File,
-    intent: Option<u128>,
-    /// The launcher's own event ID, which no record made here may have.
-    theirs: u128,
-}
-
-impl Audit<'_> {
-    fn keep(&mut self, record: &Value) -> Result<(), Reason> {
-        append(&mut self.file, record).map_err(|e| {
-            note("a record was not kept", e);
-            Reason::AuditUnavailable
-        })
-    }
-
-    fn stamp(&self) -> Result<Stamp, Reason> {
-        Ok(Stamp {
-            event_id: other_than(self.theirs, fresh_id).map_err(host("an ID"))?,
-            at: now().map_err(host("the time"))?,
-        })
-    }
+/// A record that the launch cannot do without.
+fn unrecorded(why: NotSaid) -> Reason {
+    note("the records", format!("{why:?}"));
+    Reason::AuditUnavailable
 }
 
 /// Serves one launcher and removes everything. `Err` means that something may be
-/// left on this machine, or that a record was not kept.
+/// left on this machine, or that the collector does not have all the records.
 pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     let caller = channel.caller()?;
     // Nothing exists yet, so nothing is left if this ends here.
@@ -202,9 +161,7 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
     task.trial = trial;
 
     let mut audit = None;
-    let result = task
-        .open_records(&launch, caller)
-        .and_then(|opened| task.run(&mut channel, &launch, audit.insert(opened)));
+    let result = task.run(&mut channel, &launch, caller, &mut audit);
     let mut left = task.clean();
     let gone = !task.sandbox.exists();
     let result = match result {
@@ -212,19 +169,15 @@ pub fn serve(mut channel: Channel, trial: Trial) -> io::Result<()> {
         Ok(outcome) if !gone => Ok(unresolved(outcome)),
         other => other,
     };
-    if let Some(audit) = &mut audit
-        && let Some(intent) = audit.intent
-    {
-        let outcome = result.unwrap_or(Outcome::NotStarted);
-        let stamp = audit.stamp();
-        let kept = stamp.and_then(|stamp| {
-            let record = audit.records.outcome(stamp, intent, outcome);
-            audit.keep(&record)?;
-            let record = audit.records.epoch_closed(audit.stamp()?);
-            audit.keep(&record)
-        });
-        if kept.is_err() {
-            note("the outcome", "is not in the records");
+    if let Some(mut audit) = audit {
+        // Of the machine, whatever becomes of the records.
+        let clean = left == Left::NOTHING;
+        if let Err(why) = audit.end(result.unwrap_or(Outcome::NotStarted)) {
+            note("the collector does not have all", format!("{why:?}"));
+            left = left.and(Left::RECORDS);
+        }
+        if clean && let Err(e) = audit.settle() {
+            note("the launch's file", e);
             left = left.and(Left::RECORDS);
         }
     }
@@ -331,6 +284,7 @@ impl Task {
                     return Ok(Task {
                         folder: running.join("tasks").join(&id),
                         users,
+                        slot: u16::try_from(slot).map_err(|_| Reason::HostFailure)?,
                         ids: Ids {
                             writer: user,
                             files: user + 1,
@@ -356,59 +310,74 @@ impl Task {
         self.folder.join("copies")
     }
 
-    fn open_records<'a>(&self, launch: &'a Launch, caller: u32) -> Result<Audit<'a>, Reason> {
+    /// Makes the launch's file. **The test-only mode has no unit,** so it names
+    /// the task's own group, which has to be there.
+    fn open_launch(&self, launch: &Launch, caller: u32) -> Result<LaunchFile, Reason> {
         let unavailable = |e| {
-            note("the records", e);
+            note("the launch's file", e);
             Reason::AuditUnavailable
         };
-        let mut folder = DirBuilder::new();
-        folder.recursive(true).mode(0o755);
-        folder.create(RECORDS).map_err(unavailable)?;
-        let epoch = fresh_id().map_err(unavailable)?;
-        let path = Path::new(RECORDS).join(format!("{epoch:032x}.jsonl"));
-        let mut new = OpenOptions::new();
-        let file = new.append(true).create_new(true).open(&path);
-        let file = file.map_err(unavailable)?;
-        // The file's name has to be on disk too.
-        File::open(RECORDS)
-            .and_then(|folder| folder.sync_all())
-            .map_err(unavailable)?;
-        note("records", path.display());
-        let producer = Producer {
-            epoch,
-            host: Label::new("github-hosted").ok_or(Reason::AuditUnavailable)?,
-            caller,
-            gvisor: release::GVISOR,
+        let folder = Path::new(LAUNCHES);
+        if let Some(above) = folder.parent() {
+            // The collector's user has to get through here to its own folder.
+            let mut made = DirBuilder::new();
+            made.recursive(true).mode(0o755);
+            made.create(above).map_err(unavailable)?;
+        }
+        let mut made = DirBuilder::new();
+        made.recursive(true).mode(0o700);
+        made.create(folder).map_err(unavailable)?;
+        release::only_root_can_replace(folder)?;
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").map_err(unavailable)?;
+        let boot_id = u128::from_str_radix(&boot.trim_end().replace('-', ""), 16);
+        let group = self.parent.path().metadata().map_err(unavailable)?;
+        let opened = Opened {
+            user: caller,
+            request_id: launch.request_id,
+            // The order does not name the caller's session yet.
+            session: Label::new("unnamed").ok_or(Reason::HostFailure)?,
+            slot: self.slot,
+            group: UnitGroup {
+                unit: format!("{GROUP}/{}", self.id),
+                boot_id: boot_id.map_err(|e| unavailable(io::Error::other(e)))?,
+                inode: group.ino(),
+            },
         };
-        Ok(Audit {
-            records: Records::new(producer, launch),
-            file,
-            intent: None,
-            theirs: launch.granted.event_id,
+        let begun = Folder::open(folder).and_then(|folder| folder.begin(opened));
+        begun.map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => {
+                note("refused", "this request ID was used before");
+                Reason::InvalidOrder
+            }
+            _ => unavailable(e),
         })
     }
 
-    fn run(
+    fn run<'a>(
         &mut self,
         channel: &mut Channel,
-        launch: &Launch,
-        audit: &mut Audit,
+        launch: &'a Launch,
+        caller: u32,
+        audit: &mut Option<Audit<'a>>,
     ) -> Result<Outcome, Reason> {
         self.make_groups()?;
+        let file = self.open_launch(launch, caller)?;
+        // Its answer counts, so only root may be able to put a socket there.
+        let socket = Path::new(audit::SOCKET);
+        let collector = Collector {
+            socket,
+            within: RECORD,
+        };
+        let opened = Audit::new(collector, file, launch, caller, release::GVISOR);
+        let audit = audit.insert(opened.map_err(host("the records"))?);
         self.copy(channel, launch)?;
 
-        let started = audit.records.epoch_started(audit.stamp()?);
-        audit.keep(&started)?;
-        let decision = audit.records.decision(now().map_err(host("the time"))?);
-        audit.keep(&decision)?;
-        let stamp = audit.stamp()?;
-        let intent = audit.records.intent(stamp);
-        audit.keep(&intent)?;
-        audit.intent = Some(stamp.event_id);
+        release::only_root_can_replace(socket.parent().unwrap_or(socket))?;
+        audit.intend().map_err(unrecorded)?;
 
         let output = self.create(launch)?;
         self.read_back(launch)?;
-        self.start(channel, launch, output, audit, stamp.event_id)
+        self.start(channel, launch, output, audit)
     }
 
     /// Step 4: the control groups. From here on the helper and every `runsc` it
@@ -627,7 +596,6 @@ impl Task {
         launch: &Launch,
         [output, errors]: [PipeReader; 2],
         audit: &mut Audit,
-        intent: u128,
     ) -> Result<Outcome, Reason> {
         // Before the task can run, so that the Sentry cannot end unasked (GV12).
         let socket = self.runsc().control_socket(&self.id);
@@ -653,6 +621,7 @@ impl Task {
         order::check(launch, now_ms()?)?;
 
         let started = now().map_err(host("the time"))?;
+        audit.starting(started).map_err(unrecorded)?;
         let begin = Instant::now();
         let deadline = begin + Duration::from_millis(launch.limits.wall_ms.into());
         // From here on the workload may have run, so nothing is "refused". The
@@ -660,6 +629,12 @@ impl Task {
         let start = step(self.runsc().start(&self.id), deadline, "runsc start");
         let done = matches!(start, Some((true, _))) && !self.trial.start_fails;
         note("start", if done { "done" } else { "failed" });
+        // Briefly, and never past the middle of the time that is left, because
+        // the question for the end comes after it.
+        let spare = deadline.saturating_duration_since(Instant::now()) / 2;
+        if done && let Err(why) = audit.started(started, NOTE.min(spare)) {
+            note("the start is not with the collector", format!("{why:?}"));
+        }
         sleep(self.trial.late);
         let answer = match &mut question {
             Some(question) => question.status(deadline),
@@ -677,13 +652,11 @@ impl Task {
             Answer::Status(status) => status,
             Answer::Unknown(_) => return Ok(Outcome::Unknown { started, ended }),
             Answer::TooLate => {
-                let stamp = audit.stamp();
-                let cancellation = stamp.and_then(|stamp| {
-                    let record = audit.records.time_limit(stamp, intent);
-                    audit.keep(&record)?;
-                    Ok(stamp.event_id)
-                });
-                // It is ended even if the record could not be kept.
+                let cancellation = audit.time_limit();
+                if let Err(why) = &cancellation {
+                    note("the time limit is not written", format!("{why:?}"));
+                }
+                // It is ended even if the record could not be written.
                 if let Err(e) = self.sandbox.end_all() {
                     note("the sandbox was not ended", e);
                 }
@@ -1029,6 +1002,7 @@ mod tests {
         let task = Task {
             id: "a-test".to_owned(),
             users: users.clone(),
+            slot: 0,
             ids: Ids {
                 writer: 1,
                 files: 2,
@@ -1049,15 +1023,6 @@ mod tests {
         assert!(!left.has(Left::PROCESSES), "{left:?}");
         assert!(users.exists(), "another task could get the users");
         fs::remove_dir_all(&base).unwrap();
-    }
-
-    #[test]
-    fn no_event_gets_the_launchers_id() {
-        let mut ids = [7, 7, 8].into_iter();
-        let next = || ids.next().ok_or_else(|| io::ErrorKind::Other.into());
-        assert_eq!(other_than(7, next).unwrap(), 8);
-        let none = || Err(io::ErrorKind::Other.into());
-        assert!(other_than(7, none).is_err());
     }
 
     #[test]

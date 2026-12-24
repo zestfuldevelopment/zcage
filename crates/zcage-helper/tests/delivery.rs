@@ -5,151 +5,32 @@
 //! here runs as root: the collector is told that its helper's peer is.
 #![cfg(target_os = "linux")]
 
+mod collector;
+
+use collector::{DECISION, Ground, PATIENT, REQUEST, USER, now};
+
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, connect, listen, socket};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
-use zcage_audit_store::{Report, Store, check};
+use std::time::{Duration, Instant};
 use zcage_helper::delivery::{Collector, NotSaid};
-use zcage_helper::launch_file::{Disk, Folder, LaunchFile};
-use zcage_helper::launch_state::{Entry, Opened, UnitGroup};
+use zcage_helper::launch_file::{Disk, LaunchFile};
+use zcage_helper::launch_state::Entry;
 use zcage_protocol::message::audit::{
-    Answer, Connection, Correlation, Decision, Event, Launched, Outcome, Said, Verdict, Why,
-    encode_answer,
+    Answer, Correlation, Event, Launched, Outcome, Why, encode_answer,
 };
-use zcage_protocol::message::{Command, Holder, Label, Rights, read_greeting, write_greeting};
+use zcage_protocol::message::{Command, Label, read_greeting, write_greeting};
 
-const USER: u32 = 1001;
-const REQUEST: u128 = 0x100;
 const EPOCH: u128 = 0x900;
-const DECISION: u128 = 0x101;
 const INTENT: u128 = 0x102;
-/// Long enough for a busy runner, where the collector answers.
-const PATIENT: Duration = Duration::from_secs(30);
 /// And short enough to wait for, where nobody does.
 const SHORT: Duration = Duration::from_millis(400);
-
-/// A new folder for one test, short, as a socket's path is.
-struct Ground(PathBuf);
-
-impl Ground {
-    fn new() -> Ground {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("zc-d-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir(&path).unwrap();
-        fs::create_dir(path.join("launches")).unwrap();
-        Store::init(&path.join("s")).unwrap();
-        Ground(path)
-    }
-
-    fn file(&self) -> LaunchFile {
-        let folder = Folder::open(&self.0.join("launches")).unwrap();
-        folder
-            .begin(Opened {
-                user: USER,
-                request_id: REQUEST,
-                session: Label::new("a-session").unwrap(),
-                slot: 0,
-                group: UnitGroup {
-                    unit: "a.service".to_owned(),
-                    boot_id: 1,
-                    inode: 2,
-                },
-            })
-            .unwrap()
-    }
-
-    fn helper(&self) -> PathBuf {
-        self.0.join("h")
-    }
-
-    fn collector(&self) -> Running {
-        let bound = |name| {
-            let path = self.0.join(name);
-            let _ = fs::remove_file(&path);
-            UnixListener::bind(path).unwrap()
-        };
-        let sockets = Sockets {
-            helper: bound("h"),
-            launcher: bound("l"),
-        };
-        let helper = self.helper();
-        let user_of: UserOf = Box::new(move |peer| {
-            let at = peer.local_addr()?;
-            let root = at.as_pathname() == Some(helper.as_path());
-            Ok(if root { 0 } else { USER })
-        });
-        let host = Label::new("host-fixture").unwrap();
-        start(&self.0.join("s"), sockets, host, user_of, Limits::default()).unwrap()
-    }
-
-    /// The launcher's record of the grant that the intent names.
-    fn decide(&self) {
-        let stream = UnixStream::connect(self.0.join("l")).unwrap();
-        let mut launcher = Connection::open(stream).unwrap();
-        let holder = |subject| Holder {
-            subject,
-            sandbox: subject + 1,
-        };
-        let read = Rights {
-            read: true,
-            write: false,
-        };
-        let decision = Decision {
-            request_id: REQUEST,
-            input: Label::new("source").unwrap(),
-            requester: holder(0x201),
-            recipient: holder(0x203),
-            parent: 0x301,
-            grant_id: 0x302,
-            resource: Some(0x401),
-            requested: read,
-            requested_delegable: Rights::default(),
-            requested_expires_at_ms: u64::MAX,
-            decided_at_ms: Some(1),
-            generation: 1,
-            policy_revision: Some([0xa1; 32]),
-            rules: vec![Label::new("rule-read").unwrap()],
-            correlation: Correlation::NotSupplied,
-            verdict: Verdict::Granted {
-                held: read,
-                expires_at_ms: u64::MAX,
-                committed: true,
-            },
-        };
-        let said = Said {
-            event_id: DECISION,
-            epoch: 0x700,
-            sequence: 2,
-            at: now(),
-            event: Event::Decision(Box::new(decision)),
-        };
-        assert_eq!(launcher.tell(&said).unwrap(), Answer::Kept);
-    }
-
-    fn report(&self) -> Report {
-        check(&self.0.join("s")).unwrap()
-    }
-}
-
-impl Drop for Ground {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-fn now() -> Duration {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap()
-}
 
 fn launched() -> Launched {
     Launched {

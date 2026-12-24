@@ -15,10 +15,19 @@ fn each_limit_is_longer_than_everything_inside_it() {
             "TO_READY",
             TO_READY,
             // The writer's group is ended before the copies are sealed.
-            &[COPY, EMPTY, CREATE, READY, QUESTION, OTHER, CLEAN],
+            // And three waits for the collector: for the start of the session,
+            // the intent, and the last words if it is refused after them.
+            &[
+                COPY, EMPTY, CREATE, READY, QUESTION, OTHER, CLEAN, RECORD, RECORD, RECORD,
+            ],
         ),
         // One of the first two: it ends by itself, or is ended at its limit.
-        ("AFTER_TASK", AFTER_TASK, &[GONE, EMPTY, OTHER, CLEAN]),
+        // With the word of the start and the last words.
+        (
+            "AFTER_TASK",
+            AFTER_TASK,
+            &[NOTE, GONE, EMPTY, OTHER, CLEAN, RECORD],
+        ),
     ];
     for (name, outer, inside) in table {
         let sum: Duration = inside.iter().sum();
