@@ -63,13 +63,28 @@ The real command still reaches the sandbox. Its specification holds it, in the t
 
 **What is withheld.** A whole argument, with `withheld_reason` `suspected_credential`. Its position and the count survive, and its length and digest are not recorded. It is withheld when one of these holds:
 
-1. It contains a known shape: the header of a private key; a GitHub token (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`); `sk-`; a Slack token (`xoxa-`, `xoxb-`, `xoxp-`); `AKIA` or `ASIA` and 16 capitals or digits; a JSON web token; `Authorization:`; `Bearer` and a value; or a URL with a password in it.
+1. It contains a known shape. A **word** here starts at the start of the argument, or after a character that is not a letter or a digit, so `task-runner` and `disk-usage` don't start an `sk-`. Each prefix must start a word and be followed by enough:
+
+   | Shape | Needs after it |
+   | --- | --- |
+   | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_` | 20 letters, digits or `_` |
+   | `sk-` | 20 letters, digits, `-` or `_` |
+   | `xoxa-`, `xoxb-`, `xoxp-` | 10 letters, digits or `-` |
+   | `AKIA`, `ASIA` | Exactly 16 capitals or digits |
+   | `eyJ`, a JSON web token | Two more parts after dots, each part 10 characters at least |
+   | `Bearer` and a space | 8 characters without a space |
+   | `Authorization:` | Any value |
+   | The header of a private key | Nothing |
+
+   It also contains a shape if it holds a URL with a password before the `@`, or a URL with anything before the `@` whose scheme is `http` or `https` or ends in one of them, as in `https://TOKEN@host/repository` and `git+https://TOKEN@host/repository`.
 2. It gives a value to a secret's name, as `name=value` or `name: value`. After case, `-` and `_` are ignored, the name ends in `password`, `passwd`, `secret`, `secretkey`, `token`, `apikey`, `accesskey`, `privatekey`, `credential`, `credentials` or `authorization`.
 3. It follows an option whose name ends in one of these, such as `--token`.
 
-The exact patterns and their made-up examples are a list in the tests.
+The exact patterns are a list in the tests, with made-up secrets and with ordinary arguments that must stay, such as `task-runner`, `disk-usage`, `--token-file` and `--max-tokens`.
 
-**Published limit.** This finds some secrets and not all. It does not find `-p secret`, `-u user:password`, a secret with no known shape, one split over two arguments or one that is encoded. That is why the rest is encrypted too. A command line is also shown to other local users in the process list while `zcage` runs, and is kept in the shell's history, so it is no place for a secret.
+**Published limit: some arguments are withheld without need.** `max_token=100`, `--page-token 3` and `http://name@host` hold no secret and are withheld, because a name or a shape is all that the helper can judge. That is the right side to err on, and the record says that something was withheld.
+
+**Published limit:** this finds some secrets and not all. It does not find `-p secret`, `-u user:password`, a secret with no known shape, one split over two arguments or one that is encoded. That is why the rest is encrypted too. A command line is also shown to other local users in the process list while `zcage` runs, and is kept in the shell's history, so it is no place for a secret.
 
 **Left out.** Redacting in the collector: the helper's file would already hold the secret. Withholding part of an argument: the schema replaces a whole one, and a part shows the secret's shape. Patterns that the owner adds: more for root to read, and it can come later.
 
@@ -86,7 +101,11 @@ The exact patterns and their made-up examples are a list in the tests.
 | Advisories | RustSec, read on 24 December 2026: none against this package. Three of those it brings have had one, for older versions than these: `chacha20` (RUSTSEC-2019-0029), `cmov` (RUSTSEC-2026-0003) and `ctutils` (RUSTSEC-2026-0385) |
 | Reviews | One, by NCC Group in February 2020, [five person-days](https://www.nccgroup.com/research/public-report-rustcrypto-aesgcm-and-chacha20pluspoly1305-implementation-review/). The package's notes say it found nothing significant |
 
-**What is not known about the review.** Only NCC Group's summary could be read, because the link to the full report no longer works. So whether XChaCha20 was in its scope is not checked. The package has had releases since, which that review did not see. XChaCha20-Poly1305 has no published standard, and the package says so. Its code for particular processors uses `unsafe`. zcage's own code stays without it.
+**What this design relies on without having read it.** The full report of the review: its link no longer works, so only NCC Group's summary could be read. That the review found nothing significant is the package's statement. Which version was reviewed, and whether XChaCha20 was in its scope, is not checked. The package has had releases since, which that review did not see.
+
+**So zcage tests the cipher itself.** XChaCha20-Poly1305 has no published standard, only an [IETF draft that expired in 2020](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha-03), and the package says so. P12b runs that draft's test vector for the whole cipher (appendix A.1) against the package, so that an update which changes the cipher fails a test. The package's own tests also run Project Wycheproof's vectors for it. Vectors show that the output is right for those inputs, not that the code takes constant time or has no other flaw.
+
+The package's code for particular processors uses `unsafe`. zcage's own code stays without it.
 
 **A nonce is never used twice.** Each evidence file gets 24 new random bytes from the kernel. There is no counter and no saved state, so a crash, a restored backup or a copied disk cannot repeat one. That two of a billion files under one key get the same nonce has a chance of about 1 in 10^40. Without random bytes nothing is encrypted.
 
@@ -143,6 +162,8 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 
 **Expiry.** At its start and once an hour, the collector takes each file whose intent it got longer ago than the retention time, by its own clock. It writes `evidence.expired`, with the evidence ID, the intent's event ID and the retention time in days. When that is on disk, it deletes the file and syncs the folder. After a crash between the two, the next round deletes it. A file that no record names is deleted once it is older than the retention time. It is not deleted sooner, because after an old copy of the store was put back, it may be newer evidence.
 
+**A wrong clock.** A clock that jumped forward would make everything old at once. So before each later round the collector compares how far its own clock has moved since the last round with the clock that nobody sets and that runs during sleep (`CLOCK_BOOTTIME`, as for grants). If its clock has gained more than an hour on that one, it expires nothing until its next start, and writes a line in the log. So a computer that only slept is not mistaken for one whose clock jumped. **Published limit:** at its start the collector has nothing to compare with, so a clock that is far ahead then deletes evidence that is not old. A step of an hour or less between two rounds is not noticed.
+
 **Expired or lost.** The collector checks this at its start, and `zcage audit check` does it for a copy when it is given the evidence folder.
 
 | File | Expiry record | Verdict |
@@ -158,7 +179,7 @@ An expiry record for evidence younger than the time that it states is reported t
 
 **The setting.** One for the computer, `evidence_days` in `/etc/zcage/audit.json`, which only root can write: 1 to 3650, and 30 if there is no such file. A file that cannot be read or understood stops new evidence and all expiry, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). It applies by age to all evidence, so a shorter time removes older evidence in the next round. **It is not the user's to set:** a program running as the user could shorten it and erase what it ran.
 
-**Published limits.** Deleting a file does not scrub the disk. A backup made earlier still holds it. Root can set the clock. Only the content expires: the records stay, so the store still grows and still takes longer to open ([store](../../crates/zcage-audit-store/README.md#opening-takes-longer-as-the-store-grows)).
+**Published limits.** Deleting a file does not scrub the disk. A backup made earlier still holds it. Root can set the clock, and a clock that is wrong at the collector's start decides what is expired. Only the content expires: the records stay, so the store still grows and still takes longer to open ([store](../../crates/zcage-audit-store/README.md#opening-takes-longer-as-the-store-grows)).
 
 **Left out.** A key for each file, deleted while the encrypted text stays in the record: twice the files, the store grows with dead content, and a backup of the keys keeps them. Removing segments of the store: a removal as planned would look like a cut. Writing the store anew: it is append-only.
 
@@ -202,19 +223,19 @@ All secrets and source text in them are made up.
 | Encryption | A marker is in no byte of the store or evidence. A file moved to another record, store or user, or with a changed byte, does not open | Without root |
 | Key | Missing, open to others, damaged and replaced. Intents are refused; `result` and `check` work; `new-key` reads old evidence | Without root |
 | Reads | Allowed and denied, each with its record on disk before the answer. Another user's ID and an unused one look the same. No content when the record cannot be written | Without root, with a made-up sender |
-| Expiry | With a clock that the test sets: kept, expired, lost, damaged, and a crash after the expiry record | Without root |
+| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, and a jump forward between two rounds, after which nothing expires | Without root |
 | Only the collector reads the key | A second ordinary user cannot open the key, the evidence or the store | GitHub machine |
 | Source text | A marker in an input file is in no file of the store, the evidence or the launch files after a real launch | GitHub machine |
 | Telemetry | The journal holds no argument | GitHub machine, once the project owner has decided on reading it as root |
 
-**What no test shows:** that redaction finds every secret; anything against root; that deleted bytes are gone; what old backups hold; that a nonce cannot repeat, which is a matter of chance; and that the cipher is right, which rests on the package.
+**What no test shows:** that redaction finds every secret; anything against root; that deleted bytes are gone; what old backups hold; that a nonce cannot repeat, which is a matter of chance; and that the cipher is safe, which rests on the package.
 
 ## Pull requests
 
 | | Content | Proof files | After |
 | --- | --- | --- | --- |
 | P12a | Redaction: the function, the intent's message and the helper | None | Approval of this page |
-| P12b | Evidence: the key folder, the file, encrypt and decrypt, `init` and `new-key`. The service does not use it yet | `Cargo.lock` | Approval of this page |
+| P12b | Evidence: the key folder, the file, encrypt and decrypt, the draft's test vector, `init` and `new-key`. The service does not use it yet | `Cargo.lock` | Approval of this page |
 | P12c | Version 1: all of [the schema changes](#7-the-audit-schema). The collector keeps the command as evidence, refuses an intent without it, and checks evidence | Schema and fixtures | P12a, P12b |
 | P12d | `read`, its records and `zcage audit read` | None | P12c |
 | P12e | Retention: the setting, the hourly round and the expiry record | None | P12c |
