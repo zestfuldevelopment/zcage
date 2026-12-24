@@ -8,7 +8,7 @@
 //! twice.** So `settle` can die anywhere, and the next one goes on from there.
 //!
 //! All rules are here. What touches the machine is behind [`Host`], so a test can take
-//! its place. **`settle` and `recover` are not used yet.** The end of the records is
+//! its place. The real one is [`machine`](crate::machine). The end of the records is
 //! also the end of the helper's own launch ([`audit`](crate::audit)).
 
 use crate::delivery::NotSaid;
@@ -129,13 +129,18 @@ impl<H: Host> Settler<'_, H> {
     /// cannot be settled do not always take the places of all others. After an
     /// error it changes nothing more, and says what it had changed before.
     ///
+    /// `before` is called before each. A helper reports to its watchdog there.
+    ///
     /// Then, **only if it looked at every launch and each one from before this start
-    /// of the machine is over,** it says so to the collector (SEC-RES-004).
+    /// of the machine is over,** it says so to the collector (SEC-RES-004). That is
+    /// for `recover`, which has no `from`. The run before a launch has no time for
+    /// it, and `recover` comes again at every start of the collector.
     pub fn recover(
         &self,
         from: Option<Name>,
         most: usize,
         until: Instant,
+        mut before: impl FnMut(),
     ) -> Result<Recovered, Box<Halted>> {
         let mut all = Recovered::default();
         let choice = match self.launches.choose() {
@@ -154,6 +159,7 @@ impl<H: Host> Settler<'_, H> {
         let mut running = Vec::new();
         while all.done.len() < most && Instant::now() < until {
             let Some(name) = names.next() else { break };
+            before();
             let end = self.take(name, &mut within, &mut all.log);
             match end {
                 End::Version(other) => {
@@ -170,9 +176,11 @@ impl<H: Host> Settler<'_, H> {
             all.done.push((name, end));
         }
         all.left = names.collect();
-        match self.free_rooms(&all, &running, until) {
-            Ok(()) => all.rooms_freed = true,
-            Err(why) => all.log.push(format!("the old rooms stay taken: {why}")),
+        if from.is_none() {
+            match self.free_rooms(&all, &running, until) {
+                Ok(()) => all.rooms_freed = true,
+                Err(why) => all.log.push(format!("the old rooms stay taken: {why}")),
+            }
         }
         Ok(all)
     }

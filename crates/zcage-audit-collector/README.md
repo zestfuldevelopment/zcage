@@ -92,7 +92,7 @@ back. The units in [`packaging/units`](../../packaging/units) do that:
 | --- | --- |
 | `zcage-audit.service` | `Restart=no`. It requires both sockets, so it does not run with one. It alone is started at boot. It can write the store and the evidence, not the keys, and dumps no core |
 | `zcage-audit-helper.socket` | `/run/zcage/audit/helper.sock`, root's, mode 0600. It stops with the service |
-| `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. It stops with the service |
+| `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. An access list names each member who has a socket at the helper. It stops with the service |
 
 **Starting a socket starts the collector,** so no other unit may pull one in.
 `tests/units.rs` holds the files to this, without running systemd.

@@ -1,16 +1,17 @@
 //! Control groups (SEC-RES-001, SEC-RES-002).
 
+use crate::watchdog::Watchdog;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_protocol::time::EMPTY;
 
 /// Where the control groups are mounted.
 pub const ROOT: &str = "/sys/fs/cgroup";
-/// `runsc` needs `io`, although no I/O limit is set yet.
-const CONTROLLERS: &str = "+cpu +memory +pids +io";
+/// What the helper's unit is given and hands on to the groups below it. `runsc` does not
+/// start without `cpuset` and `io`, although neither has a value here.
+pub const CONTROLLERS: [&str; 5] = ["cpu", "cpuset", "io", "memory", "pids"];
 
 /// One control group that this helper made, or that `runsc` made for it.
 #[derive(Debug)]
@@ -39,7 +40,8 @@ impl Group {
 
     /// Lets the groups below this one have limits.
     pub fn share_controllers(&self) -> io::Result<()> {
-        fs::write(self.0.join("cgroup.subtree_control"), CONTROLLERS)
+        let all = CONTROLLERS.map(|name| format!("+{name}")).join(" ");
+        fs::write(self.0.join("cgroup.subtree_control"), all)
     }
 
     /// Sets each limit and reads it back.
@@ -72,7 +74,7 @@ impl Group {
     }
 
     /// Ends everything in the group and below it, and waits until it is gone.
-    pub fn end_all(&self) -> io::Result<()> {
+    pub fn end_all(&self, watch: &mut Watchdog) -> io::Result<()> {
         if !self.exists() {
             return Ok(());
         }
@@ -83,7 +85,7 @@ impl Group {
         // No test has shown it.
         loop {
             fs::write(self.0.join("cgroup.kill"), "1")?;
-            if self.empties(Duration::from_millis(5))? {
+            if self.empties(Duration::from_millis(5), watch)? {
                 return Ok(());
             }
             if Instant::now() > deadline {
@@ -93,18 +95,15 @@ impl Group {
     }
 
     /// Waits until nothing is left in the group and below it, and ends nothing.
-    pub fn empties(&self, within: Duration) -> io::Result<bool> {
-        let deadline = Instant::now() + within;
-        loop {
+    pub fn empties(&self, within: Duration, watch: &mut Watchdog) -> io::Result<bool> {
+        let empty = watch.until(Instant::now() + within, || {
             let events = fs::read_to_string(self.0.join("cgroup.events"))?;
-            if events.lines().any(|line| line == "populated 0") {
-                return Ok(true);
-            }
-            if Instant::now() > deadline {
-                return Ok(false);
-            }
-            sleep(Duration::from_millis(5));
-        }
+            Ok(events
+                .lines()
+                .any(|line| line == "populated 0")
+                .then_some(()))
+        })?;
+        Ok(empty.is_some())
     }
 
     /// Removes the group, which must be empty. One that is gone is no error.

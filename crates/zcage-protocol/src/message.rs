@@ -374,10 +374,13 @@ reasons! {
     NoMemoryLeft = 31 "no_memory_left",
     /// Others are in the way. It can be tried again.
     Busy = 32 "busy",
+    /// The file with the limits is missing or cannot be used. Only an administrator can
+    /// change that, and the helper's log says what is wrong.
+    SettingsUnusable = 33 "settings_unusable",
     /// The user's allowance has no room for a launch now (SEC-RES-004).
-    OverLimit = 33 "over_limit",
+    OverLimit = 34 "over_limit",
     /// The audit store has no more for this user, or for anybody (SEC-RES-004).
-    StorePartFull = 34 "store_part_full",
+    StorePartFull = 35 "store_part_full",
 }
 
 /// Why no message was read.

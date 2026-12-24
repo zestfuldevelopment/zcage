@@ -7,6 +7,7 @@
 //! file, and the crate decides nothing. It is outside the proof.
 #![forbid(unsafe_code)]
 
+pub mod members;
 pub mod message;
 pub mod setting;
 pub mod stream;

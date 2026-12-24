@@ -768,7 +768,9 @@ impl All {
             let limits = trial.caller;
             asked.several = Some((&store, Wanted { limits, ..EVERY }));
             let seen = RefCell::new(Err("nobody looked".to_owned()));
-            let ran = self.launch(&asked, || *seen.borrow_mut() = host("sandbox"))?;
+            let root = self.machine.another();
+            let look = || *seen.borrow_mut() = host(&root, "sandbox");
+            let ran = self.launch(&asked, look)?;
             let Host {
                 limits: seen,
                 mount,
