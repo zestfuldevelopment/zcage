@@ -1,0 +1,37 @@
+# Listing trial. Copy to .github/workflows/listing-trial.yml with listing.py and
+# listing_trial.py in listing-trial/, on a branch, open a draft pull request to
+# run it, and do not merge it.
+#
+# It measures what a listing of a whole runner takes and what changes there on
+# its own. As root it lists and hashes every file, closes to others the folders
+# above one made-up path, adds two accounts, and installs and removes one
+# made-up folder, file and account, on a machine GitHub discards after the job.
+# The log holds times, sizes and counts. It does not run on self-hosted runners.
+name: listing-trial
+
+on:
+  pull_request:
+    paths: [.github/workflows/listing-trial.yml, listing-trial/**]
+
+permissions:
+  contents: read
+
+jobs:
+  listing-trial:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Measure
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            /usr/bin/python3 -I -B listing-trial/listing_trial.py
