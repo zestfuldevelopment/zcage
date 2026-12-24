@@ -6,10 +6,11 @@
 
 use crate::group::ROOT;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 /// The slice of all launches, as the kernel names it.
 pub const SLICE: &str = "/zcage.slice";
-/// How the name of each instance starts. The rest is a counter, a process and a user.
+/// How the name of each instance starts. The rest comes from systemd and ends in the user.
 pub const INSTANCE: &str = "zcage-helper@";
 
 /// What each group is for.
@@ -91,14 +92,38 @@ impl Unit {
     }
 }
 
-/// The user in `<counter>-<process>-<user>`. Each is a number as systemd writes it.
+/// The user at the end of what `instance_from_socket` in systemd makes of a connection.
+/// Read in v252, v255 to v263 and the newest stable releases of v257 to v262:
+///
+/// - up to v257: `<counter>-<process>-<user>`
+/// - from v258: `<counter>-<socket>-<process>-<user>`, and `<process>_<handle>` in
+///   place of the process if the kernel can tell that number
+///
+/// Without credentials it ends in `unknown`, which is refused here.
 fn user_of(instance: &str) -> Option<u32> {
-    let numbers: Option<Vec<u32>> = instance
-        .split('-')
-        .map(|n| n.parse().ok().filter(|v: &u32| v.to_string() == n))
-        .collect();
-    match numbers?[..] {
-        [_, _, user] => Some(user),
-        _ => None,
+    let parts: Vec<&str> = instance.split('-').collect();
+    let (counter, socket, process, user) = match parts[..] {
+        [counter, process, user] => (counter, None, process, user),
+        [counter, socket, process, user] => (counter, Some(socket), process, user),
+        _ => return None,
+    };
+    number::<u32>(counter)?;
+    if let Some(socket) = socket {
+        number::<u64>(socket)?;
     }
+    match process.split_once('_') {
+        Some((process, handle)) if socket.is_some() => {
+            number::<u32>(process)?;
+            number::<u64>(handle)?;
+        }
+        _ => {
+            number::<u32>(process)?;
+        }
+    }
+    number(user)
+}
+
+/// Only as systemd writes it, so without a sign or a zero in front.
+fn number<T: FromStr + ToString>(text: &str) -> Option<T> {
+    text.parse().ok().filter(|n: &T| n.to_string() == text)
 }

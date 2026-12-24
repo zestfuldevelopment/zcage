@@ -21,6 +21,24 @@ fn the_groups_are_below_its_own_unit() {
     assert!(groups.iter().all(|g| g.parent() == Some(unit.path())));
 }
 
+/// From the source of v252 and v255 to v263. The large ones are as large as they get.
+#[test]
+fn each_form_of_the_name_that_systemd_makes_is_taken() {
+    for instance in [
+        "7-4242-1000",
+        "4294967295-4194304-1000",
+        "7-99-4242-1000",
+        "7-99-4242_5-1000",
+        "0-18446744073709551615-4194304_18446744073709551615-1000",
+    ] {
+        let path = format!("/zcage.slice/zcage-helper@{instance}.service");
+        let wanted = PathBuf::from(format!("/sys/fs/cgroup{path}"));
+        assert_eq!(found(&format!("0::{path}\n")), Ok(wanted));
+        let other = Unit::find(&format!("0::{path}\n"), SLICE, 1001).unwrap_err();
+        assert_eq!(other.name(), "unit_of_another_user");
+    }
+}
+
 #[test]
 fn everything_outside_is_refused() {
     let other = "not_in_its_unit";
@@ -51,7 +69,29 @@ fn everything_outside_is_refused() {
         // Names that systemd would not make.
         ("/zcage.slice/zcage-helper@.service", other),
         ("/zcage.slice/zcage-helper@7-4242.service", other),
-        ("/zcage.slice/zcage-helper@7-4242-1000-1000.service", other),
+        ("/zcage.slice/zcage-helper@7-unknown.service", other),
+        ("/zcage.slice/zcage-helper@7-99-unknown.service", other),
+        ("/zcage.slice/zcage-helper@7-4242_5-1000.service", other),
+        ("/zcage.slice/zcage-helper@7-99-4242_-1000.service", other),
+        ("/zcage.slice/zcage-helper@7-99-_5-1000.service", other),
+        (
+            "/zcage.slice/zcage-helper@7-99-4242_5_6-1000.service",
+            other,
+        ),
+        ("/zcage.slice/zcage-helper@7-99-4242_05-1000.service", other),
+        ("/zcage.slice/zcage-helper@7-99_5-4242-1000.service", other),
+        ("/zcage.slice/zcage-helper@7-099-4242-1000.service", other),
+        ("/zcage.slice/zcage-helper@07-99-4242-1000.service", other),
+        ("/zcage.slice/zcage-helper@7-99-04242-1000.service", other),
+        ("/zcage.slice/zcage-helper@7-99-4242-5-1000.service", other),
+        (
+            "/zcage.slice/zcage-helper@7-99-4242_5-1000_5.service",
+            other,
+        ),
+        (
+            "/zcage.slice/zcage-helper@7-18446744073709551616-4242-1000.service",
+            other,
+        ),
         ("/zcage.slice/zcage-helper@7-x-1000.service", other),
         ("/zcage.slice/zcage-helper@7-4242-01000.service", other),
         ("/zcage.slice/zcage-helper@7-4242-+1000.service", other),
