@@ -2,7 +2,7 @@
 
 zcage's audit store: append-only files that one user owns, and the check that says what is missing from them ([SEC-AUD-004](../../docs/requirements.md#sec-aud-004), [SEC-AUD-008](../../docs/requirements.md#sec-aud-008), [SEC-CFG-002](../../docs/requirements.md#sec-cfg-002)). It is the first part of P4 in the [build plan](../../docs/design/zb-m1-plan.md#4-the-audit-store).
 
-**There is no collector yet, so nothing writes a store in use.** This crate takes records that its caller built and names a sending user for each. It does not ask the kernel who that is, and it does not judge a record against the [audit schema](../../docs/design/audit-schema.md). No matrix row is met by it.
+**The [collector](../zcage-audit-collector/README.md) writes it.** This crate takes records that its caller built and names a sending user for each. It does not ask the kernel who that is, and it does not judge a record against the [audit schema](../../docs/design/audit-schema.md). No matrix row is met by it.
 
 ## Format 1
 
@@ -60,7 +60,7 @@ The writer takes space on the disk before it writes into it (SEC-RES-004). This 
 - **The segment that is written to and the next one are allocated whole**, 64 MiB each. So an open store takes up to 128 MiB, also while it holds little. A store that is closed keeps what it took.
 - **When a segment is left, what was taken behind its end is given back**, and no byte changes. Opening does it again for every segment but the last.
 - **A caller can set bytes aside** (`set_aside`). Then `append` writes into a segment only while they still fit behind the record. `append_end` may use them.
-- **On a full disk or a quota** there is no next segment, and `room` says so. With bytes set aside, `append` then refuses a record that would use them, also after a write that failed, and `append_end` still has its place. Any other failure to allocate counts as a full disk. Part of an allocation that failed is given back with its file.
+- **On a full disk or a quota** there is no next segment, and `room` says so. With bytes set aside, `append` then refuses a record that would use them, also after a write that failed, and `append_end` may still use them. It has its place in the segment that is there or in the next one. **After a write that failed with no next segment ready, no space is kept for it,** and a full disk can refuse it. Any other failure to allocate counts as a full disk. Part of an allocation that failed is given back with its file.
 - **A next segment that could not be had is tried for again** when `room` is asked or a segment is begun, and else after 256 records. On a disk that is nearly full, one try can take all that is left for a moment, from other programs too. So `room` and the beginning of a segment try at most once in 5 seconds after a try that failed, and until then the answer stays.
 - **A segment that isn't allocated**, such as one from before or one made while the disk was full, is left as soon as there is one that is.
 - **Published limit:** some filesystems can't allocate in advance. The store works there without this promise, and `room` says yes. On a copy-on-write filesystem, such as btrfs, the allocation can succeed and still promise less, because a block that is written again may need new space. We haven't tested one. Nothing tells the user yet.
