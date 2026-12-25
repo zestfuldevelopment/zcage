@@ -95,7 +95,7 @@ The files were in memory for this. A disk adds the time to read them. **This is 
 | The collector, for a question | The asker |
 | The collector's own session, and the counts | The collector's own 64 MiB |
 
-**A session's end is paid with its start.** So a member whose allowance runs out in the middle still ends the session properly.
+**A session's end is paid with its start.** So a member whose allowance runs out in the middle still ends the session properly. It pays no space on a full disk: a member can leave many sessions open, so the end of a launcher's session uses nothing of what is [set aside](#room-that-is-really-there) for launches. There it can be refused as not kept, and the session then stays without an end.
 
 Nothing is given back when evidence expires. That keeps the sum simple and on the safe side.
 
@@ -103,12 +103,26 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 
 **The helper asks for room before it makes the launch's file.** This is a new message, `Room`, with the user and the session. The collector sets aside **108 KiB** and answers, or says that there is none. Then nothing was made and nothing is left over. 96 KiB are for the records and 12 KiB for the launch's file, its evidence and the later record that this expired.
 
-- **96 KiB are more than a launch can write.** Each kind of record is written once at most. With the longest names and 64 rules each, a start, an intent, the workload's start, the time limit, a lost launcher, a stop, an unresolved and a final outcome, and the end come to 87 KB.
+- **96 KiB are more than a launch can write.** Each kind of record is written once at most. With the longest names and 64 rules each, a start, an intent, the workload's start, the time limit, a lost launcher, a stop, an unresolved and a final outcome, and the end come to 87 KB. A lost launcher and a stop are not built; each may have 12 KiB and is written once.
+- **40 KiB of the 96 are kept for what ends the launch:** the time limit, an unresolved and a final outcome, each under 12 KiB, and the end of the session, 4 KiB. The other records may use 56 KiB, and more never takes the space of an end.
+- **The 96 KiB for records and the 12 KiB beside them are counted apart.** So long evidence takes none of the records' room.
 - **Evidence over 4 KiB** is charged with the intent, by its real size. If there is no room for it, the intent is refused with `OverLimit`. **The collector checks that before it writes the evidence,** at the same place as the grants. So `OverLimit` always means that nothing was written, and the sequence number stays free. Nothing starts.
 - What was not used is free again when the session ends.
 - **Once the collector has the intent, it refuses no record of that launch because of a limit.** After a restart it finds the open intents in the store and sets their room aside again. A launch that had room and no intent yet has to ask again.
-- The 96 KiB are also the **audit quota of one task**, which SEC-RES-004 wants. No task can reach it in ZB-M1, because a task causes no records itself. A test does it with a made-up producer, and the launch ends with `audit_quota`.
+- The 96 KiB are also the **audit quota of one task**, which SEC-RES-004 wants. No task can reach it in ZB-M1, because a task causes no records itself. A test does it with a made-up producer: the record is refused with `audit_quota`, and the launch is to end with that.
 - **The start of the session is recorded right after the file is made,** and no longer after the copies. So each file belongs to a record that somebody paid for.
+
+**Built:** `Room` and its answer, in the collector. It keeps the rules above, and these:
+
+- **Until the session has started, the room belongs to the connection that asked** and ends with it, also when the collector closes it after refusing something. So a helper keeps that connection until it has recorded the start. After that the room ends with the session, also one that another run of the helper closes. A restart of the collector keeps room only for a session whose intent is stored.
+- **64 sessions at most have room at once.** Another gets `busy`. So does one for which there is room only once an open launch has ended. `StorePartFull` means that the records alone leave no space.
+- **An intent without room counts like a `Room`,** and needs the 96 KiB plus its own evidence and the later record. This is also so for one whose event ID and command are stored already. Where that would be `busy`, the intent gets `OverLimit` with 60 seconds. Nothing is written and the helper gives the launch up: it would send a `busy` one again, and the launch would start later.
+- **A session that never gets its end keeps its room until the computer's next start,** also after a restart of the collector. Only a launch file that is lost or damaged leads to that. After a start, no launch of an earlier one can still run. So once the helper has written the ends that it can, it says `Recovered`, and the collector gives back the room of every launch from before that start. Its records stay as they are: a missing end stays missing. Only the helper's socket is believed. It is answered once the file of usage has it, and is refused as not kept if that can't be written. A session whose room was given back gets no new one: it is refused as `invalid`. The collector tells the starts apart by the boot ID in its file of usage, and keeps there where in the log this start began. **With a lost or damaged file of usage** it doesn't know that: a `Recovered` frees nothing until the computer has started once more, and rooms that were given back before are set aside again. **One limit:** if that can't be written at the start and the collector then crashes, the next start puts it later. A `Recovered` in the same start of the computer can then free the room of a launch that is still running.
+- A helper's session start names nobody. With room, it is charged to the launch's user and waits in that user's turn.
+- The launcher can ask whether there is room, with a message of its own that records nothing and sets nothing aside. It asks for what `Room` needs. A yes promises nothing: `Room` decides.
+- The audit quota refuses a record of a launch with room that would take its records past 96 KiB, with what is kept for the ends counted as used. It never refuses the time limit, an outcome or the end of the session.
+
+**Not built:** the helper doesn't ask for room or say `Recovered` yet, so **until it does, lost rooms add up.** Until it asks for room, the start and end of its session are also charged to nobody, and wait their turn in one line for all members. Its intent gets its room with it, if the part has that much (108 KiB, or more with long evidence). Nothing calls the launcher's question yet. **`audit_quota` doesn't end a launch yet:** the collector refuses the record, and the helper takes that for "not yet" and sends nothing behind it, so not the outcome either (ZCAG-89). **The file of usage doesn't name the member of a launch that has no intent** ([below](#restarts-and-the-clock)). After a restart of the collector, the start, decisions, refusal and end of such a launch are in no member's part and not in the total. The records stay in the store. So over many restarts, **one member can fill more than their part with launches that are refused, until the store is full and nobody can start one.** The daily allowance only limits how fast. **This has to be built before the limits are switched on** (ZCAG-101). And **the collector's program has no allowances yet** ([below](#restarts-and-the-clock)), so it grants every room and sets nothing aside.
 
 ### Room that is really there
 
@@ -122,7 +136,7 @@ A number in the program is no space on a disk that somebody else fills. So the s
 - **When a segment is left, the space behind its end is given back.** Cutting it to the length that it has does that and changes no byte (tried on ext4: 64 MiB became 3). At the start, the collector does it again for older segments.
 - **Published limit:** some filesystems can't allocate in advance. zcage works there without this promise, and `check` says so. On a copy-on-write filesystem, such as btrfs, the allocation can succeed and still promise less, because a block that is written again may need new space. We haven't tested one.
 
-**Built:** the [store](../../crates/zcage-audit-store/README.md#space) does the segments, which the collector's program writes with already, so it takes up to 128 MiB of disk. A segment gets its name with its first record in it. **Nothing is set aside yet:** that comes with `Room`. The 256 KiB of the launch's file and what `check` says are not built.
+**Built:** the [store](../../crates/zcage-audit-store/README.md#space) does the segments, which the collector's program writes with already, so it takes up to 128 MiB of disk. A segment gets its name with its first record in it. It keeps the room of the launches free, once the program has allowances. If no next segment can be had, `Room`, the launcher's question and anything that begins something new are refused as not kept. The 256 KiB of the launch's file and what `check` says are not built.
 
 ## 4. The allowance
 
@@ -163,16 +177,16 @@ A refused request keeps its connection for 100 ms, as today.
 - The file also holds the allowances, with the boot ID and the last record that they include. After a restart of the collector it adds the records that came later. **So a crash gives nobody a new allowance.**
 - **After a restart of the machine, the time it was off doesn't count,** because only the date could tell how long that was. A limit can last longer because of that, and never shorter. The time it was on counts. After a crash, up to 10 minutes of it can be lost.
 - If the file is missing or damaged, every allowance starts empty, and the log says so. The next launch then waits a minute or a few.
-- The part of the store is worked out from the records themselves at each start. For the records that name no user, the file has the member. If it is lost, they count as the collector's own.
+- The part of the store is worked out from the records themselves at each start. A launch that has no intent has records that name no user. The file is to name the member for them, and if it is lost they are to count in the total as the collector's own. **Neither is built** (ZCAG-101, [above](#room-for-the-end-of-a-launch)).
 
 **Built and not used yet:** the collector's [`allowance.rs`](../../crates/zcage-audit-collector/src/allowance.rs) and [`usage.rs`](../../crates/zcage-audit-collector/src/usage.rs) have the two allowances, the file, the counts and `requests.counted`, for a caller of `start_limited`. **The program calls `start`, which has no allowances, so nothing is limited yet.** For that it needs the size of the store and the number of members (ZCAG-84), the boot ID, and the folder `usage` with a first file in it: **the collector's unit must be allowed to write that folder, and the installer's list must have it.** Without the first file every allowance would start empty.
 
 What is built differs from the above in this:
 
-- A launch over the limit is refused at its first record. The question before the policy comes with `Room`.
+- The collector can be asked before the policy whether there is room, and nothing asks it yet. So a launch over the limit is refused at its first record.
 - The collector's own 64 MiB are not counted, so `requests.counted` is always written.
-- The start and end of a helper's session are charged to nobody, and wait their turn in one line for all members, until `Room` names the member.
-- Not built: the member's part of the store and `store_part_full`, the helper's counts of unknown stops, and what `check` shows.
+- `store_part_full` doesn't say how much is used or what the part is.
+- Not built: the helper's counts of unknown stops, and what `check` shows.
 
 ## 5. The writer takes turns
 
@@ -285,7 +299,7 @@ The table is for a group that stays the same.
 | `too_many_launches` | How many are running and how many may | When one ends |
 | `no_memory_left` | What the launch needs and what is free of the part | When one ends |
 | `settings_unusable` | That an administrator has to look at `/etc/zcage/limits.json`. What is wrong with it is only in the helper's log | Not by itself |
-| `busy` | Try again. The launcher does that itself for up to 10 seconds | Soon |
+| `busy` | Try again. The launcher does that itself for up to 10 seconds | Soon, or when an open launch ends |
 
 - `check` shows the member's part and what is used of it, and warns from three quarters of the store on. The collector writes that to the log too, once a day, for the administrator.
 - **None of these says anything about another member,** as long as the parts add up. If they don't, `busy` shows that others are using zcage.

@@ -103,8 +103,8 @@ There are two sockets, and a role comes from the socket and the user together:
 
 | Socket | Who may use it | What it takes |
 | --- | --- | --- |
-| The helper's | Root only | Session start and end, intent, workload start, time limit, outcome |
-| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end, decision, refusal |
+| The helper's | Root only | Session start and end, intent, workload start, time limit, outcome, and `Room` |
+| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end, decision, refusal, and whether there is room |
 
 A producer sends a message of [`zcage_protocol::message::audit`](../zcage-protocol/src/message/audit.rs).
 It holds only what its sender may say. The collector adds the sender's role,
@@ -198,6 +198,18 @@ A session that is gone whole is not listed, an older copy of the store is not
 seen, and neither is a change to the files while the collector runs. The
 answers are built from what it read at its start and has stored since, and
 take memory for each session, request and event ID.
+
+## Room for a launch
+
+The helper sends `Room` with the user and its session, and is answered `Granted`
+or why not. The launcher can ask first whether there is room. Neither is a
+record. What room is, how long it lasts and what a full part refuses is in
+[the design](../../docs/design/zb-m1-users.md#room-for-the-end-of-a-launch).
+After a start of the computer, the helper sends `Recovered` once it has written
+the ends that it can. It then has back the room of every launch from before
+that start, whether or not its end is there.
+**It holds only for a collector with allowances, started with `start_limited`.**
+The program has none, so it grants all room.
 
 ## When an intent is taken
 

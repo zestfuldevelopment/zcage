@@ -7,7 +7,7 @@
 //! **A start never gives more than was there.** Without the file, or with one
 //! that is not understood, every allowance is empty.
 
-use crate::allowance::{Balance, Counted, Ledger, Member, Need, Sizes};
+use crate::allowance::{Balance, Counted, Ledger, Member, Need, Short, Sizes};
 use serde_json::{Value, json};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -45,7 +45,10 @@ pub struct Allowances {
 
 /// Writes a file of usage in which nothing is used, for a new installation.
 pub fn init(folder: &Path) -> io::Result<()> {
-    write(folder, &text(0, 0, Duration::ZERO, 0, None, Vec::new()))
+    write(
+        folder,
+        &text(0, 0, Duration::ZERO, 0, [0, 0], None, Vec::new()),
+    )
 }
 
 fn text(
@@ -53,6 +56,7 @@ fn text(
     store: u128,
     at: Duration,
     through: u64,
+    [booted, freed]: [u64; 2],
     unknown: Option<[i64; 2]>,
     members: Vec<Value>,
 ) -> Vec<u8> {
@@ -62,6 +66,8 @@ fn text(
         "store": format!("{store:032x}"),
         "at_ns": nanos(at),
         "through": through,
+        "booted": booted,
+        "freed": freed,
         "unknown": unknown.map(|[launches, questions]| {
             json!({ "launches": launches, "questions": questions })
         }),
@@ -94,6 +100,8 @@ struct Stored {
     store: u128,
     at: Duration,
     through: u64,
+    booted: u64,
+    freed: u64,
     unknown: Option<[Balance; 2]>,
     members: Vec<(u32, Member)>,
 }
@@ -132,6 +140,8 @@ fn parse(file: &Value) -> Option<Stored> {
             counted,
             since: (at, member["since_day"].as_u64()?),
             waited: time(&member["waited_ns"])?,
+            // Worked out from the store.
+            used: 0,
         };
         Some((user, member))
     };
@@ -140,6 +150,8 @@ fn parse(file: &Value) -> Option<Stored> {
         store: id(&file["store"])?,
         at,
         through: file["through"].as_u64()?,
+        booted: file["booted"].as_u64()?,
+        freed: file["freed"].as_u64()?,
         unknown: match &file["unknown"] {
             Value::Null => None,
             unknown => Some([
@@ -168,9 +180,16 @@ pub(crate) struct Account {
     allowances: Allowances,
     /// The store's ID.
     store: u128,
+    /// The computer has started since the file was written, and where in the
+    /// log is still to be noted.
+    new_boot: bool,
     /// When the last picture of the file was taken.
     written: Duration,
 }
+
+/// When an intent that found no room is told to come back, in seconds. A launch
+/// runs for 10 minutes at most, and of many one ends far sooner.
+const ANOTHER_ENDS: u32 = 60;
 
 impl Account {
     /// Reads the file. The position is that of the last record that the file
@@ -179,6 +198,7 @@ impl Account {
         let sizes = Sizes::of(allowances.audit_bytes, allowances.members);
         let mut ledger = Ledger::new(sizes);
         let now = (allowances.clock)();
+        let mut new_boot = false;
         let through = match read(&allowances.folder) {
             Ok(stored) => {
                 let same_boot = stored.boot == allowances.boot;
@@ -207,8 +227,13 @@ impl Account {
                     ledger.members.insert(user, member);
                 }
                 // Another store's positions say nothing about this one.
+                new_boot = !same_boot;
                 match stored.store == store {
-                    true => stored.through,
+                    true => {
+                        ledger.booted = stored.booted;
+                        ledger.freed = stored.freed;
+                        stored.through
+                    }
                     false => 0,
                 }
             }
@@ -224,9 +249,38 @@ impl Account {
             ledger,
             allowances,
             store,
+            new_boot,
             written: now,
         };
         (account, through)
+    }
+
+    /// The store is open, and its next record will stand at `position`. If the
+    /// computer has started since the file was written, all that is before it
+    /// is from an earlier start.
+    pub(crate) fn opened(&mut self, position: u64) {
+        if self.new_boot {
+            self.ledger.booted = position;
+        }
+    }
+
+    /// Like [`Account::room`], for an intent. A launch that has no room takes
+    /// one of the rooms with its intent. **It is never refused as busy:** the
+    /// helper sends such a message again, and nothing is to start later.
+    pub(crate) fn room_for_intent(&mut self, user: u32, need: Need) -> Result<(), Why> {
+        let none_left = matches!(need, Need::Intent { .. }) && self.ledger.no_more_rooms();
+        let room = match none_left {
+            true => Err(Why::Busy),
+            false => self.room(user, need),
+        };
+        room.map_err(|why| match why {
+            Why::Busy => Why::OverLimit(ANOTHER_ENDS),
+            why => why,
+        })
+    }
+
+    pub(crate) fn recovered(&mut self) {
+        self.ledger.recovered();
     }
 
     pub(crate) fn every(&self) -> Duration {
@@ -243,7 +297,23 @@ impl Account {
         let day = day.unwrap_or_default().as_secs();
         let now = self.now();
         let room = self.ledger.room(user, need, now, day);
-        room.map_err(Why::OverLimit)
+        room.map_err(|short| match short {
+            Short::Wait(seconds) => Why::OverLimit(seconds),
+            Short::Full => Why::StorePartFull,
+            Short::Busy => Why::Busy,
+        })
+    }
+
+    pub(crate) fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    pub(crate) fn set_room(&mut self, epoch: u128, user: u32, connection: u64) {
+        self.ledger.set_room(epoch, user, connection);
+    }
+
+    pub(crate) fn release(&mut self, connection: u64) {
+        self.ledger.release(connection);
     }
 
     /// Whether the end of this session is paid for.
@@ -319,6 +389,7 @@ impl Account {
             self.store,
             now,
             through,
+            [self.ledger.booted, self.ledger.freed],
             unknown,
             members,
         ))

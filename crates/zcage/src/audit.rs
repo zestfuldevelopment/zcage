@@ -98,6 +98,11 @@ fn ask(request: u128, around: &Around) -> Result<Vec<Argument>, Not> {
                  Try again in {seconds} seconds"
             ),
         )),
+        Err(Why::StorePartFull) => Err(not(
+            "store_part_full",
+            "your part of the audit store is full, so the read could not be recorded and \
+             nothing is shown. Waiting does not help: ask who runs zcage on this machine",
+        )),
         Err(why) => Err(not(
             "refused",
             format!("the audit collector refused the question: {why:?}"),

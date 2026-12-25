@@ -75,14 +75,22 @@ impl Collector<'_> {
                     return Err(NotSaid::Disputed);
                 }
                 // Each says that nothing of the intent was written.
-                Answer::Refused(Why::NotDecided | Why::EvidenceUnavailable | Why::OverLimit(_))
-                    if message.kind == Kind::Intent =>
-                {
+                Answer::Refused(
+                    Why::NotDecided
+                    | Why::EvidenceUnavailable
+                    | Why::OverLimit(_)
+                    | Why::StorePartFull,
+                ) if message.kind == Kind::Intent => {
                     add(file, &Entry::Refused(message.sequence))?;
                     return Err(NotSaid::Refused);
                 }
                 Answer::Refused(why) => {
                     let why = io::Error::other(format!("the collector refused: {why:?}"));
+                    return Err(NotSaid::NotYet(why));
+                }
+                // Of a message that asks for room, and none of these does.
+                Answer::Granted => {
+                    let why = io::Error::other("the collector answered something else");
                     return Err(NotSaid::NotYet(why));
                 }
             }

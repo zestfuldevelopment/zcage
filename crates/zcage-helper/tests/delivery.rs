@@ -221,7 +221,11 @@ fn an_intent_that_is_refused_for_good_is_dropped_and_frees_its_number() {
 /// evidence its user's allowance has no room for.
 #[test]
 fn an_intent_refused_for_evidence_or_allowance_is_dropped_too() {
-    for why in [Why::EvidenceUnavailable, Why::OverLimit(70)] {
+    for why in [
+        Why::EvidenceUnavailable,
+        Why::OverLimit(70),
+        Why::StorePartFull,
+    ] {
         let ground = Ground::new();
         let asked = AtomicUsize::new(0);
         let _messages = made_up(&ground, move |stream| {
@@ -297,6 +301,7 @@ fn no_refusal_but_of_an_intent_drops_anything() {
         Why::NotDecided,
         Why::EvidenceUnavailable,
         Why::OverLimit(70),
+        Why::StorePartFull,
         Why::Stopping,
         Why::NotKept,
         Why::Invalid,

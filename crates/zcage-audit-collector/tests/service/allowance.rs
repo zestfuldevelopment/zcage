@@ -1,12 +1,16 @@
-//! SEC-RES-004: what each member may still have recorded. The clock of the
+//! SEC-RES-004: what each member may still have recorded, what of the store is
+//! theirs, and the room that a launch has before it starts. The clock of the
 //! allowances is handed in, so nothing here waits for time to pass.
 
 use super::*;
+use std::fs::Permissions;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use zcage_audit_collector::service::start_limited;
 use zcage_audit_collector::usage::{Allowances, init};
-use zcage_protocol::message::audit::{encode_answer, encode_read};
+use zcage_protocol::message::audit::{
+    encode_answer, encode_read, encode_recovered, encode_room, encode_room_question,
+};
 
 /// A part of 800 KiB for each member, so an allowance of 100 KiB for launches
 /// and 12.5 KiB for questions.
@@ -27,6 +31,8 @@ const DAY: u64 = 86_400;
 /// How one collector of a test is started.
 struct Start {
     members: u32,
+    /// The size of the store, if it is not the one for this many members.
+    bytes: Option<u64>,
     boot: u128,
     clock: Arc<AtomicU64>,
     every: Duration,
@@ -36,6 +42,7 @@ impl Start {
     fn new(members: u32) -> Start {
         Start {
             members,
+            bytes: None,
             boot: 1,
             clock: Arc::new(AtomicU64::new(1000)),
             // The file is written at the stop only.
@@ -55,7 +62,7 @@ impl Start {
         let clock = self.clock.clone();
         let allowances = Allowances {
             folder: usage(folder),
-            audit_bytes: store_of(self.members),
+            audit_bytes: self.bytes.unwrap_or(store_of(self.members)),
             members: self.members,
             boot: self.boot,
             clock: Box::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
@@ -588,4 +595,973 @@ fn a_count_gets_its_record_where_the_computer_restarts_every_day() {
         .as_u64()
         .unwrap();
     assert_eq!(recorded.sum::<u64>() + left, refused);
+}
+
+/// Room for a launch of `user`'s, asked on a connection of the helper's, which
+/// holds it until the session starts.
+fn ask_for(helper: &mut UnixStream, user: u32, session: u128) -> Answer {
+    // One who is refused is answered without being read.
+    let _ = helper.write_all(&encode_room(user, session));
+    read_answer(helper).unwrap()
+}
+
+/// The same, for the session that `run` of the helper's has.
+fn room(collector: &Collector, user: u32, run: u64) -> (Producer, Answer) {
+    let mut helper = Producer::new(collector, ROOT, run);
+    let answer = ask_for(&mut helper.stream, user, helper.epoch);
+    (helper, answer)
+}
+
+/// How many more launches of `user`'s get room, on a connection that is closed
+/// afterwards. `run` and the ones after it name their sessions.
+fn rooms_left(collector: &Collector, user: u32, run: u64) -> (u64, Answer) {
+    let mut helper = collector.helper();
+    for n in 0..100 {
+        let session = id(ROOT, run + n) | 1 << 80;
+        let answer = ask_for(&mut helper, user, session);
+        if answer != Answer::Granted {
+            assert!(closed(&mut helper));
+            return (n, answer);
+        }
+    }
+    panic!("no limit");
+}
+
+/// The helper says that it has recovered from a start of the computer.
+fn say_recovered(stream: &mut UnixStream) -> Answer {
+    // One who is refused is answered without being read.
+    let _ = stream.write_all(&encode_recovered());
+    read_answer(stream).unwrap()
+}
+
+/// Waits until what the dropped connections held is free again.
+fn until_rooms(collector: &Collector, user: u32, run: u64, wanted: u64) {
+    let started = Instant::now();
+    loop {
+        let (left, _) = rooms_left(collector, user, run);
+        if left == wanted {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(30), "{left}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A part of 800 KiB holds 7 rooms of 108 KiB.
+const ROOMS: u64 = 7;
+/// The records leave no space.
+const FULL: Answer = Answer::Refused(Why::StorePartFull);
+/// Only what is set aside for open launches leaves none.
+const BUSY: Answer = Answer::Refused(Why::Busy);
+/// What an intent is told that finds no room. The helper gives it up.
+const LATER: Answer = Answer::Refused(Why::OverLimit(60));
+
+#[test]
+fn room_is_the_helpers_to_ask_and_a_session_has_one() {
+    let folder = installed();
+    // Parts large enough that the number of launches is the limit.
+    let start = Start {
+        bytes: Some((64 << 20) + (64 << 20)),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    let session = id(ROOT, 1) | 1 << 80;
+    let wrong = Answer::Refused(Why::WrongSocket);
+    collector.user.store(USER, Ordering::SeqCst);
+    let mut launcher = greeted(&collector.launcher);
+    assert_eq!(ask_for(&mut launcher, USER, session), wrong);
+    collector.user.store(USER, Ordering::SeqCst);
+    let mut other = greeted(&collector.helper);
+    let not_root = Answer::Refused(Why::NotRoot);
+    assert_eq!(ask_for(&mut other, USER, session), not_root);
+
+    let mut helper = collector.helper();
+    assert_eq!(ask_for(&mut helper, USER, session), Answer::Granted);
+    // Asked again, it is the one that there is, and not anybody else's.
+    assert_eq!(ask_for(&mut helper, USER, session), Answer::Granted);
+    for n in 2..=64 {
+        let another = id(ROOT, n) | 1 << 80;
+        assert_eq!(ask_for(&mut helper, USER, another), Answer::Granted, "{n}");
+    }
+    // 64 at once are as many as the store keeps a segment's end free for.
+    assert_eq!(ask_for(&mut helper, USER, session), Answer::Granted);
+    let busy = Answer::Refused(Why::Busy);
+    assert_eq!(rooms_left(&collector, OTHER, 100), (0, busy));
+    let mut third = collector.helper();
+    assert_eq!(
+        ask_for(&mut third, OTHER, session),
+        Answer::Refused(Why::Invalid)
+    );
+    // Nothing of it is a record.
+    let kinds: Vec<_> = folder.records();
+    assert_eq!(kinds.len(), 1, "{kinds:?}");
+    collector.stop();
+}
+
+#[test]
+fn room_ends_with_its_connection_until_the_session_starts_and_then_with_the_session() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    // Its open launches fill the part, and when one ends there is room again.
+    assert_eq!(rooms_left(&collector, USER, 100), (ROOMS, BUSY));
+    // The connection that had them is gone, and so is what it held.
+    until_rooms(&collector, USER, 200, ROOMS);
+    // An intent with no room needs one, although its records are small.
+    let mut launcher = Producer::start(&collector, USER, 10);
+    launcher.keep(2, decided());
+    let mut held = collector.helper();
+    for n in 0..ROOMS {
+        let session = id(ROOT, 20 + n) | 1 << 80;
+        assert_eq!(ask_for(&mut held, USER, session), Answer::Granted);
+    }
+    let mut without = Producer::new(&collector, ROOT, 11);
+    assert_eq!(without.send(2, intended(USER, launcher.event_id(2))), LATER);
+    // A launcher's records are told the same as a room, and end its connection
+    // as other refusals for space do.
+    let mut other = Producer::new(&collector, USER, 13);
+    assert_eq!(other.send(1, Event::SessionStarted), BUSY);
+    assert!(closed(&mut other.stream));
+    drop((held, launcher));
+    until_rooms(&collector, USER, 250, ROOMS);
+    // Asked again on another connection, the room is that one's.
+    let (mut first, answer) = room(&collector, USER, 12);
+    assert_eq!(answer, Answer::Granted);
+    let mut second = collector.helper();
+    assert_eq!(ask_for(&mut second, USER, first.epoch), Answer::Granted);
+    // A refusal ends the first one.
+    let refused = ask_for(&mut first.stream, OTHER, first.epoch);
+    assert_eq!(refused, Answer::Refused(Why::Invalid));
+    assert!(closed(&mut first.stream));
+    until_rooms(&collector, USER, 260, ROOMS - 1);
+    drop(second);
+    until_rooms(&collector, USER, 270, ROOMS);
+    // And each member has their own.
+    let (held, answer) = room(&collector, USER, 1);
+    assert_eq!(answer, Answer::Granted);
+    until_rooms(&collector, USER, 300, ROOMS - 1);
+    until_rooms(&collector, OTHER, 400, ROOMS);
+
+    let (mut started, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    started.keep(1, Event::SessionStarted);
+    let epoch = started.epoch;
+    drop((held, started));
+    // The one with a session stays, without its connection.
+    until_rooms(&collector, USER, 500, ROOMS - 1);
+    // Its end frees what it did not use. Its start and end stay.
+    let mut again = Producer::new(&collector, ROOT, 2);
+    assert_eq!(again.epoch, epoch);
+    again.keep(2, Event::SessionClosed);
+    until_rooms(&collector, USER, 600, ROOMS);
+    collector.stop();
+}
+
+/// A launch of `user`'s up to its intent, which keeps its room.
+fn with_intent(collector: &Collector, user: u32, run: u64) {
+    let mut launcher = Producer::start(collector, user, run);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(collector, user, run + 1);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(user, launcher.event_id(2)));
+}
+
+/// SEC-RES-004: an end that was lost with the start of the computer does not
+/// keep its room for ever.
+#[test]
+fn after_a_start_of_the_computer_the_helper_gives_old_room_back() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    // Its launch can still run.
+    let mut helper = collector.helper();
+    assert_eq!(say_recovered(&mut helper), Answer::Granted);
+    until_rooms(&collector, USER, 100, ROOMS - 1);
+    drop(helper);
+    collector.stop();
+
+    start.boot = 2;
+    let collector = start.on(&folder);
+    // What a kill would leave of the file from here on.
+    let file = usage(&folder).join("usage");
+    let early = fs::read(&file).unwrap();
+    with_intent(&collector, OTHER, 11);
+    // Not before the helper has written the ends that it can.
+    until_rooms(&collector, USER, 200, ROOMS - 1);
+    collector.user.store(USER, Ordering::SeqCst);
+    let mut launcher = greeted(&collector.launcher);
+    let wrong = Answer::Refused(Why::WrongSocket);
+    assert_eq!(say_recovered(&mut launcher), wrong);
+    until_rooms(&collector, USER, 300, ROOMS - 1);
+    collector.stop();
+    fs::write(&file, early).unwrap();
+
+    let collector = start.on(&folder);
+    let mut helper = collector.helper();
+    assert_eq!(say_recovered(&mut helper), Answer::Granted);
+    until_rooms(&collector, USER, 400, ROOMS);
+    // The launch of this start of the computer keeps its room.
+    until_rooms(&collector, OTHER, 500, ROOMS - 1);
+    drop(helper);
+    collector.stop();
+
+    let collector = start.on(&folder);
+    until_rooms(&collector, USER, 600, ROOMS);
+    until_rooms(&collector, OTHER, 700, ROOMS - 1);
+    collector.stop();
+}
+
+#[test]
+fn after_a_restart_an_intent_has_its_room_and_a_session_without_one_does_not() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    let (mut early, answer) = room(&collector, USER, 3);
+    assert_eq!(answer, Answer::Granted);
+    early.keep(1, Event::SessionStarted);
+    until_rooms(&collector, USER, 100, ROOMS - 2);
+    drop((helper, early, launcher));
+    collector.stop();
+
+    let collector = start.on(&folder);
+    until_rooms(&collector, USER, 200, ROOMS - 1);
+    // What ends the launch is taken, and frees it.
+    let mut helper = Producer::new(&collector, ROOT, 2);
+    helper.keep(3, exited(USER, helper.event_id(2), 0));
+    helper.keep(4, Event::SessionClosed);
+    until_rooms(&collector, USER, 300, ROOMS);
+    collector.stop();
+}
+
+/// SEC-RES-004: the room of a launch whose intent is stored does not end with a
+/// connection, also one asked again after a restart that forgot it.
+#[test]
+fn a_room_asked_again_after_a_restart_is_the_launchs_once_its_intent_is_in() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    drop(helper);
+    collector.stop();
+
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    // A refusal ends the connection, and what it holds is free when it has.
+    let refused = ask_for(&mut helper.stream, OTHER, helper.epoch);
+    assert_eq!(refused, Answer::Refused(Why::Invalid));
+    assert!(closed(&mut helper.stream));
+    until_rooms(&collector, USER, 100, ROOMS - 1);
+    collector.stop();
+}
+
+#[test]
+fn the_question_before_the_policy_records_and_holds_nothing() {
+    let folder = installed();
+    let collector = Start::new(2).on(&folder);
+    let asked = |user| {
+        collector.user.store(user, Ordering::SeqCst);
+        let mut stream = greeted(&collector.launcher);
+        stream.write_all(&encode_room_question()).unwrap();
+        read_answer(&mut stream).unwrap()
+    };
+    for _ in 0..20 {
+        assert_eq!(asked(USER), Answer::Granted);
+    }
+    assert_eq!(rooms_left(&collector, USER, 100).0, ROOMS);
+    assert_eq!(folder.records().len(), 1);
+    // It asks for what a room needs: with 7 held, a session's records would
+    // still fit, and a room does not.
+    until_rooms(&collector, USER, 150, ROOMS);
+    let mut held = collector.helper();
+    for n in 0..ROOMS {
+        let session = id(ROOT, 20 + n) | 1 << 80;
+        assert_eq!(ask_for(&mut held, USER, session), Answer::Granted);
+    }
+    assert_eq!(asked(USER), BUSY);
+    drop(held);
+    until_rooms(&collector, USER, 180, ROOMS);
+    assert_eq!(flood(&collector, USER, 1).0, DECISIONS);
+    assert_eq!(over(asked(USER)), LAUNCH_AGAIN);
+    // The helper is refused the room for the same reason.
+    until_rooms(&collector, USER, 200, 0);
+    assert_eq!(over(room(&collector, USER, 2).1), LAUNCH_AGAIN);
+    assert_eq!(asked(OTHER), Answer::Granted);
+    let mut helper = collector.helper();
+    helper.write_all(&encode_room_question()).unwrap();
+    assert_eq!(
+        read_answer(&mut helper).unwrap(),
+        Answer::Refused(Why::WrongSocket)
+    );
+    collector.stop();
+}
+
+/// An intent whose evidence is over 4 KiB.
+fn long(user: u32, decision: u128) -> Event {
+    let mut event = intended(user, decision);
+    let Event::Intent { command, .. } = &mut event else {
+        unreachable!()
+    };
+    let words = vec!["/probe".to_owned(), "word ".repeat(2000)];
+    *command = Redacted::of(&Command::new(words).unwrap());
+    event
+}
+
+#[test]
+fn a_launch_with_room_is_not_refused_for_a_limit_once_its_intent_is_in() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut first, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    let (mut second, answer) = room(&collector, USER, 3);
+    assert_eq!(answer, Answer::Granted);
+    // The allowance is used up.
+    assert!(flood(&collector, USER, 4).0 > 0);
+    used_up(&collector, USER, 5);
+
+    // Evidence that its room does not hold is asked for with the intent.
+    let evidence = || fs::read_dir(folder.0.join("ev")).unwrap().count();
+    let before = (evidence(), folder.records().len());
+    first.keep(1, Event::SessionStarted);
+    over(first.send(2, long(USER, launcher.event_id(2))));
+    assert_eq!(
+        (evidence(), folder.records().len()),
+        (before.0, before.1 + 1)
+    );
+
+    // And the ordinary one is in the room.
+    second.keep(1, Event::SessionStarted);
+    second.keep(2, intended(USER, launcher.event_id(2)));
+    let intent = second.event_id(2);
+    second.keep(
+        3,
+        Event::WorkloadStarted {
+            launch: launched(USER),
+            intent,
+            started: Duration::from_secs(1_767_225_600),
+        },
+    );
+    second.keep(4, exited(USER, intent, 0));
+    second.keep(5, Event::SessionClosed);
+    collector.stop();
+}
+
+/// SEC-RES-004: 64 launches at most have room, also one whose intent asks for
+/// it, and the question before the policy says the same.
+#[test]
+fn an_intent_without_room_is_not_the_65th_and_is_given_up() {
+    let folder = installed();
+    let start = Start {
+        bytes: Some((64 << 20) + (64 << 20)),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, OTHER, 1);
+    launcher.keep(2, decided());
+    let mut held = collector.helper();
+    for n in 1..=64 {
+        let session = id(ROOT, n) | 1 << 80;
+        assert_eq!(ask_for(&mut held, USER, session), Answer::Granted, "{n}");
+    }
+    collector.user.store(OTHER, Ordering::SeqCst);
+    let mut asker = greeted(&collector.launcher);
+    asker.write_all(&encode_room_question()).unwrap();
+    assert_eq!(read_answer(&mut asker).unwrap(), BUSY);
+    let evidence = || fs::read_dir(folder.0.join("ev")).unwrap().count();
+    let before = (evidence(), folder.records().len());
+    // A session that was given no room.
+    let mut without = Producer::new(&collector, ROOT, 200);
+    let intent = intended(OTHER, launcher.event_id(2));
+    assert_eq!(without.send(2, intent.clone()), LATER);
+    assert_eq!((evidence(), folder.records().len()), before);
+    // With a room free, the same message is taken.
+    drop(held);
+    until_rooms(&collector, USER, 100, 64);
+    let mut without = Producer::new(&collector, ROOT, 200);
+    without.keep(2, intent);
+    collector.stop();
+}
+
+/// SEC-RES-004: there is room again when an open launch ends, so a `busy` is no
+/// refusal by a limit and is counted for nobody.
+#[test]
+fn what_is_refused_as_busy_is_counted_for_nobody() {
+    let folder = installed();
+    let collector = Start::new(2).on(&folder);
+    assert_eq!(rooms_left(&collector, USER, 100), (ROOMS, BUSY));
+    collector.stop();
+    let file = on_file(&folder);
+    let members = file["members"].as_array().unwrap();
+    assert!(!members.is_empty());
+    for member in members {
+        assert_eq!(member["counted"]["launches"], 0, "{member}");
+    }
+}
+
+/// SEC-RES-004: a change that could not be written is in the next writing of the
+/// file of usage, also if nothing changes after it.
+#[test]
+fn a_change_that_could_not_be_written_is_written_later() {
+    let folder = installed();
+    let start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let file = usage(&folder).join("usage");
+    let in_the_way = usage(&folder).join("usage.new");
+    let collector = start.on(&folder);
+    fs::create_dir(&in_the_way).unwrap();
+    let before = fs::read(&file).unwrap();
+    send(&collector, USER, 1, 5);
+    // Many times over, each of which fails.
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(fs::read(&file).unwrap(), before);
+    fs::remove_dir(&in_the_way).unwrap();
+    until(|| fs::read(&file).unwrap() != before);
+    collector.stop();
+}
+
+/// An intent whose evidence is `bytes` long before it is encrypted.
+fn evidence_of(user: u32, decision: u128, bytes: usize) -> Event {
+    let mut event = intended(user, decision);
+    let Event::Intent { command, .. } = &mut event else {
+        unreachable!()
+    };
+    // What the evidence has besides the second word.
+    const AROUND: usize = 336;
+    let word = "word ".repeat(1000);
+    let words = vec!["/probe".to_owned(), word[..bytes - AROUND].to_owned()];
+    *command = Redacted::of(&Command::new(words).unwrap());
+    event
+}
+
+/// SEC-RES-004: a room holds evidence of 4 KiB, so such an intent asks for
+/// nothing, also with the allowance used up.
+#[test]
+fn evidence_that_its_room_holds_asks_for_nothing() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut first, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    let (mut second, answer) = room(&collector, USER, 3);
+    assert_eq!(answer, Answer::Granted);
+    assert!(flood(&collector, USER, 4).0 > 0);
+    first.keep(1, Event::SessionStarted);
+    over(first.send(2, evidence_of(USER, launcher.event_id(2), 4097)));
+    second.keep(1, Event::SessionStarted);
+    second.keep(2, evidence_of(USER, launcher.event_id(2), 4096));
+    let mut files = fs::read_dir(folder.0.join("ev")).unwrap();
+    let file = files.next().unwrap().unwrap();
+    // Encrypted, it is 68 bytes longer.
+    assert_eq!(file.metadata().unwrap().len(), 4096 + 68);
+    collector.stop();
+}
+
+/// SEC-RES-004: `Recovered` is said once, so it is on disk when it is answered,
+/// and refused so that it is said again when it is not.
+#[test]
+fn recovered_is_answered_when_it_is_on_disk() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    collector.stop();
+
+    start.boot = 2;
+    let collector = start.on(&folder);
+    // The file cannot be written.
+    let in_the_way = usage(&folder).join("usage.new");
+    fs::create_dir(&in_the_way).unwrap();
+    let mut helper = collector.helper();
+    let lost = Answer::Refused(Why::NotKept);
+    assert_eq!(say_recovered(&mut helper), lost);
+    fs::remove_dir(&in_the_way).unwrap();
+    let mut helper = collector.helper();
+    assert_eq!(say_recovered(&mut helper), Answer::Granted);
+    // What a kill would leave of the file now.
+    let file = usage(&folder).join("usage");
+    let now = fs::read(&file).unwrap();
+    drop(helper);
+    collector.stop();
+    fs::write(&file, now).unwrap();
+    let collector = start.on(&folder);
+    until_rooms(&collector, USER, 100, ROOMS);
+    collector.stop();
+}
+
+/// What the store's records of `user` are charged, without their evidence.
+fn charged(folder: &Folder, user: u32) -> u64 {
+    let id = format!("uid-{user}");
+    let records = folder.records();
+    let theirs = records.iter().filter(|r| {
+        let role = &r["producer"]["role"];
+        role == "launcher" && r["who"]["caller"]["value"]["id"] == id.as_str()
+    });
+    theirs.map(|r| r.to_string().len().max(4096) as u64).sum()
+}
+
+/// `user` sends until their part of the store is full, a day each time the
+/// allowance is used up.
+fn fill(start: &Start, collector: &Collector, user: u32, run: u64) {
+    for n in 0..40 {
+        let (_, answer) = flood(collector, user, run + n);
+        if answer == FULL {
+            return;
+        }
+        over(answer);
+        start.pass(DAY);
+    }
+    panic!("never full");
+}
+
+#[test]
+fn a_full_part_stays_full_whatever_time_passes_and_the_file_says() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    fill(&start, &collector, USER, 100);
+    let used = charged(&folder, USER);
+    assert!((700 << 10..=800 << 10).contains(&used), "{used}");
+    let full = |collector: &Collector, run| {
+        start.pass(DAY);
+        assert_eq!(flood(collector, USER, run), (0, FULL));
+        assert_eq!(room(collector, USER, run).1, FULL);
+        assert_eq!(collector.result(USER, UNUSED), Err(Why::StorePartFull));
+    };
+    full(&collector, 200);
+    assert_eq!(room(&collector, OTHER, 201).1, Answer::Granted);
+    collector.stop();
+    // The part is worked out from the records, with and without the file.
+    let collector = start.on(&folder);
+    full(&collector, 300);
+    collector.stop();
+    fs::remove_file(usage(&folder).join("usage")).unwrap();
+    let collector = start.on(&folder);
+    start.pass(DAY);
+    full(&collector, 400);
+    collector.stop();
+}
+
+#[test]
+fn the_total_is_never_passed_when_somebody_joins() {
+    let folder = installed();
+    let mut start = Start {
+        bytes: Some(store_of(2)),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    fill(&start, &collector, USER, 100);
+    fill(&start, &collector, OTHER, 200);
+    collector.stop();
+    // A third member has a part, and the store has no more.
+    start.members = 3;
+    let collector = start.on(&folder);
+    start.pass(DAY);
+    let third = OTHER + 1;
+    let (kept, answer) = flood(&collector, third, 300);
+    assert_eq!((kept, answer), (0, FULL));
+    collector.stop();
+}
+
+#[test]
+fn what_is_set_aside_for_everybody_stays_within_the_total() {
+    let folder = installed();
+    // One part is the whole total, and holds 14 rooms.
+    let start = Start {
+        bytes: Some(store_of(2)),
+        ..Start::new(1)
+    };
+    let collector = start.on(&folder);
+    let mut held = collector.helper();
+    for n in 0..2 * ROOMS {
+        let session = id(ROOT, 20 + n) | 1 << 80;
+        assert_eq!(ask_for(&mut held, USER, session), Answer::Granted);
+    }
+    assert_eq!(room(&collector, OTHER, 1).1, BUSY);
+    drop(held);
+    until_rooms(&collector, OTHER, 100, 2 * ROOMS);
+    collector.stop();
+}
+
+#[test]
+fn a_made_up_producer_ends_at_what_one_launch_may_record() {
+    let folder = installed();
+    let collector = Start {
+        bytes: Some((64 << 20) + (16 << 20)),
+        ..Start::new(2)
+    }
+    .on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    let intent = helper.event_id(2);
+    let started = || Event::WorkloadStarted {
+        launch: launched(USER),
+        intent,
+        started: Duration::from_secs(1_767_225_600),
+    };
+    // 96 KiB are 24 records of at least 4 KiB, and ten of those are kept for
+    // the ends.
+    for sequence in 3..=14 {
+        helper.keep(sequence, started());
+    }
+    let quota = Answer::Refused(Why::AuditQuota);
+    let records = folder.records().len();
+    assert_eq!(helper.send(15, started()), quota);
+    assert_eq!(folder.records().len(), records);
+    // What ends the launch is taken.
+    let mut helper = Producer::new(&collector, ROOT, 2);
+    helper.keep(15, exited(USER, intent, 0));
+    helper.keep(16, Event::SessionClosed);
+    // And another launch has its own.
+    let (mut other, answer) = room(&collector, USER, 3);
+    assert_eq!(answer, Answer::Granted);
+    other.keep(1, Event::SessionStarted);
+    collector.stop();
+}
+
+/// Makes the store's one segment as long as `length`, with records that are
+/// nobody's.
+fn lengthen(folder: &Folder, length: u64) {
+    let (mut store, _) = Store::open(&folder.store()).unwrap();
+    let segment = folder.store().join("segment-0000000000000001");
+    let mut n = 0;
+    loop {
+        let now = fs::metadata(&segment).unwrap().len();
+        // What a record takes besides its padding, about.
+        let pad = (length - now).saturating_sub(400).min(1_000_000);
+        if pad == 0 {
+            return;
+        }
+        n += 1;
+        let record = serde_json::json!({
+            "schema_version": "zcage.audit/v1",
+            "event_id": format!("padding-{n}"),
+            "event_type": "padding",
+            "producer": { "id": "padding", "role": "collector", "epoch": "padding", "sequence": n },
+            "ingestion": { "log_position": store.next_position() },
+            "padding": "x".repeat(pad as usize),
+        });
+        store.append(0, &record).unwrap();
+    }
+}
+
+#[test]
+fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let decision = launcher.event_id(2);
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, decision));
+    let intent = helper.event_id(2);
+    let (mut early, answer) = room(&collector, USER, 6);
+    assert_eq!(answer, Answer::Granted);
+    early.keep(1, Event::SessionStarted);
+    drop((helper, early, launcher));
+    collector.stop();
+
+    // Less is left in the segment than the launch has set aside, and no other
+    // can be made: the folder takes no new file, as a full disk gives no space.
+    lengthen(&folder, (64 << 20) - (40 << 10));
+    let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    // The collector's own start goes in, although less is left than the launch
+    // has set aside.
+    let collector = start.on(&folder);
+    let starts = of_type(&folder, "producer.epoch_started");
+    let own = starts
+        .iter()
+        .filter(|r| r["producer"]["role"] == "collector");
+    assert_eq!(own.count(), 2);
+    let lost = Answer::Refused(Why::NotKept);
+    assert_eq!(room(&collector, USER, 3).1, lost);
+    collector.user.store(USER, Ordering::SeqCst);
+    let mut asker = greeted(&collector.launcher);
+    asker.write_all(&encode_room_question()).unwrap();
+    assert_eq!(read_answer(&mut asker).unwrap(), lost);
+    assert_eq!(flood(&collector, OTHER, 4), (0, lost));
+    let mut without = Producer::new(&collector, ROOT, 5);
+    assert_eq!(without.send(2, intended(USER, decision)), lost);
+    // Nor has the start of a session that never asked for room.
+    let mut unasked = Producer::new(&collector, ROOT, 7);
+    assert_eq!(unasked.send(1, Event::SessionStarted), lost);
+    // Also a record of a session that is there stays out of what is set aside.
+    let mut launcher = Producer::new(&collector, USER, 1);
+    assert_eq!(launcher.send(3, decided()), lost);
+    // What is stored is acknowledged. The end of the launcher's session waits:
+    // a member can leave many open, and what is left is the launch's.
+    let mut launcher = Producer::new(&collector, USER, 1);
+    launcher.keep(1, Event::SessionStarted);
+    assert_eq!(launcher.send(3, Event::SessionClosed), lost);
+    let mut early = Producer::new(&collector, ROOT, 6);
+    early.keep(2, Event::SessionClosed);
+    // Everything of the launch that has room goes in.
+    let mut helper = Producer::new(&collector, ROOT, 2);
+    helper.keep(
+        3,
+        Event::WorkloadStarted {
+            launch: launched(USER),
+            intent,
+            started: Duration::from_secs(1_767_225_600),
+        },
+    );
+    helper.keep(4, exited(USER, intent, 0));
+    helper.keep(5, Event::SessionClosed);
+    // Nothing is set aside now, and there is still no next segment. The
+    // launcher's end fits behind, sent again.
+    let mut launcher = Producer::new(&collector, USER, 1);
+    launcher.keep(3, Event::SessionClosed);
+    assert_eq!(collector.result(OTHER, UNUSED), Err(Why::NotKept));
+    let read = collector.asker(OTHER).read(UNUSED).unwrap();
+    assert_eq!(read, Err(Why::NotKept));
+    collector.stop();
+    mode(0o700);
+}
+
+/// SEC-RES-004: a count of refused requests is the collector's own record, and
+/// it stays out of what is set aside for the open launches too.
+#[test]
+fn a_count_waits_while_only_what_is_set_aside_is_left() {
+    let folder = installed();
+    let start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    // One question more than a member may ask is counted.
+    for _ in 0..QUESTIONS {
+        assert_eq!(collector.result(OTHER, UNUSED), Err(Why::NoResult));
+    }
+    let asked = collector.result(OTHER, UNUSED);
+    assert!(matches!(asked, Err(Why::OverLimit(_))), "{asked:?}");
+    // A launch with an intent, left open.
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let decision = launcher.event_id(2);
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, decision));
+    let intent = helper.event_id(2);
+    drop((helper, launcher));
+    collector.stop();
+
+    // The disk is full, and the launch has more set aside than is left.
+    lengthen(&folder, (64 << 20) - (40 << 10));
+    let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let collector = start.on(&folder);
+    // The count is due now, and tried every 20 ms.
+    start.pass(DAY);
+    thread::sleep(Duration::from_millis(300));
+    assert!(of_type(&folder, "requests.counted").is_empty());
+    // With the launch ended, nothing is set aside.
+    let mut helper = Producer::new(&collector, ROOT, 2);
+    helper.keep(3, exited(USER, intent, 0));
+    helper.keep(4, Event::SessionClosed);
+    until(|| of_type(&folder, "requests.counted").len() == 1);
+    collector.stop();
+    mode(0o700);
+}
+
+/// SEC-RES-004: launches with long evidence each write all that they may, and
+/// their member everything else that is taken. The part holds it.
+#[test]
+fn long_evidence_takes_none_of_the_room_of_the_records() {
+    const PART: u64 = 800 << 10;
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let mut ended = Vec::new();
+    // As many as get room.
+    for run in (1..).step_by(10) {
+        start.pass(DAY);
+        let mut launcher = Producer::start(&collector, USER, run);
+        launcher.keep(2, decided());
+        let (mut helper, answer) = room(&collector, USER, run + 1);
+        if answer != Answer::Granted {
+            break;
+        }
+        helper.keep(1, Event::SessionStarted);
+        // A control character is six bytes in the evidence, which so comes to
+        // about 72 KB in a short message.
+        let mut intent = intended(USER, launcher.event_id(2));
+        let Event::Intent { command, .. } = &mut intent else {
+            unreachable!()
+        };
+        let words = vec!["/probe".to_owned(), "\u{1}".repeat(12_000)];
+        *command = Redacted::of(&Command::new(words).unwrap());
+        if helper.send(2, intent) != KEPT {
+            break;
+        }
+        ended.push((run + 1, helper.event_id(2)));
+    }
+    let launches = ended.len();
+    assert!(launches > 2, "{launches}");
+    // A day fills the allowance again, so in the end the store refuses: full,
+    // or busy where only what is set aside leaves no space.
+    let answer = (1000..1100).find_map(|run| {
+        start.pass(DAY);
+        let (_, answer) = flood(&collector, USER, run);
+        (answer == FULL || answer == BUSY).then_some(answer)
+    });
+    assert!(answer.is_some(), "the part never filled");
+    for (run, intent) in ended {
+        let mut helper = Producer::new(&collector, ROOT, run);
+        let started = || Event::WorkloadStarted {
+            launch: launched(USER),
+            intent,
+            started: Duration::from_secs(1_767_225_600),
+        };
+        let mut sequence = 3;
+        while helper.send(sequence, started()) == KEPT {
+            sequence += 1;
+        }
+        let mut helper = Producer::new(&collector, ROOT, run);
+        helper.keep(sequence, exited(USER, intent, 0));
+        helper.keep(sequence + 1, Event::SessionClosed);
+    }
+    collector.stop();
+    let long =
+        |record: &Value| record["body"]["command"]["value"]["size_bytes"].as_u64() > Some(70_000);
+    assert_eq!(
+        folder.records().iter().filter(|r| long(r)).count(),
+        launches
+    );
+    // Each record at its length or 4 KiB, and each intent with its evidence
+    // and 8 KiB besides.
+    let charged: u64 = folder
+        .records()
+        .iter()
+        .filter(|record| record["producer"]["role"] != "collector")
+        .map(|record| {
+            let evidence = &record["body"]["command"]["value"]["size_bytes"];
+            let intent = evidence.as_u64().map_or(0, |evidence| evidence + (8 << 10));
+            (record.to_string().len() as u64).max(4 << 10) + intent
+        })
+        .sum();
+    assert!(charged > PART / 2 && charged <= PART, "{charged}");
+}
+
+/// SEC-RES-004: at its quota a launch still has space kept for its end, when
+/// there is no next segment and others write.
+#[test]
+fn a_launch_at_its_quota_keeps_the_space_for_its_outcome() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    drop(Producer::start(&collector, OTHER, 1));
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    let mut deciding = Producer::start(&collector, USER, 3);
+    deciding.keep(2, decided());
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, deciding.event_id(2)));
+    let intent = helper.event_id(2);
+    let started = || Event::WorkloadStarted {
+        launch: launched(USER),
+        intent,
+        started: Duration::from_secs(1_767_225_600),
+    };
+    let mut sequence = 3;
+    while helper.send(sequence, started()) == KEPT {
+        sequence += 1;
+    }
+    collector.stop();
+    // Little is left in the segment, and no other can be made: the folder
+    // takes no new file.
+    lengthen(&folder, (64 << 20) - (60 << 10));
+    let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let collector = start.on(&folder);
+    let mut launcher = Producer::new(&collector, OTHER, 1);
+    let mut n = 2;
+    while launcher.send(n, decided()) == KEPT {
+        n += 1;
+    }
+    assert!(n > 2, "the others wrote nothing");
+    let mut helper = Producer::new(&collector, ROOT, 2);
+    helper.keep(sequence, exited(USER, intent, 0));
+    helper.keep(sequence + 1, Event::SessionClosed);
+    collector.stop();
+    mode(0o700);
+}
+
+/// SEC-RES-004: an intent whose event ID and command are stored already is
+/// asked the same question, and is not the 65th either.
+#[test]
+fn an_intent_whose_evidence_is_there_is_not_the_65th_either() {
+    let folder = installed();
+    let start = Start {
+        bytes: Some((64 << 20) + (64 << 20)),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, OTHER, 1);
+    launcher.keep(2, decided());
+    let intent = intended(OTHER, launcher.event_id(2));
+    let mut first = Producer::new(&collector, ROOT, 200);
+    first.keep(2, intent.clone());
+    // With the room of that one, 64.
+    let mut held = collector.helper();
+    for n in 1..64 {
+        let session = id(ROOT, n) | 1 << 80;
+        assert_eq!(ask_for(&mut held, USER, session), Answer::Granted, "{n}");
+    }
+    let records = folder.records().len();
+    let mut second = Producer::new(&collector, ROOT, 201);
+    assert_eq!(second.send_as(first.event_id(2), 2, intent), LATER);
+    assert_eq!(folder.records().len(), records);
+    collector.stop();
+}
+
+/// SEC-RES-004: a session whose room was given back gets no `Granted` with
+/// nothing set aside.
+#[test]
+fn a_room_that_was_given_back_is_not_granted_again() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    let session = helper.epoch;
+    drop((helper, launcher));
+    collector.stop();
+    start.boot = 2;
+    let collector = start.on(&folder);
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    let invalid = Answer::Refused(Why::Invalid);
+    assert_eq!(ask_for(&mut collector.helper(), USER, session), invalid);
+    collector.stop();
 }
