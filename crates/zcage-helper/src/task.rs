@@ -348,12 +348,7 @@ pub fn serve(
         &mut audit,
         watch,
     );
-    let (mut left, gone) = task.clean(&held.places, watch);
-    let result = match result {
-        // Without this, a sandbox that is still there would count as ended.
-        Ok(outcome) if !gone => Ok(unresolved(outcome)),
-        other => other,
-    };
+    let (mut left, result) = task.clean(&held.places, watch, result);
     // Kept until the launcher has its answer.
     let mut lock = None;
     if let Some(audit) = audit {
@@ -1064,16 +1059,38 @@ impl Task {
     }
 
     /// Step 14: ends and removes everything, in the opposite order. It goes on
-    /// after a failure, and says at the end what is left, and whether the sandbox's
-    /// group is gone.
-    fn clean(&self, places: &Places, watch: &mut Watchdog) -> (Left, bool) {
-        self.clean_then(places, watch, || self.view.leave())
+    /// after a failure, and says at the end what is left, and what `result` is now:
+    /// a task whose sandbox may still be there has not ended.
+    fn clean(
+        &self,
+        places: &Places,
+        watch: &mut Watchdog,
+        result: Result<Outcome, Reason>,
+    ) -> (Left, Result<Outcome, Reason>) {
+        self.clean_then(places, watch, result, || self.view.leave())
     }
 
-    /// [`clean`](Task::clean), with the step that leaves the helper's own view. **The
-    /// sandbox's group is asked for before it:** its path is one in that view, and
-    /// after it there is never anything there.
+    /// [`clean`](Task::clean), with the step that leaves the helper's own view.
     fn clean_then(
+        &self,
+        places: &Places,
+        watch: &mut Watchdog,
+        result: Result<Outcome, Reason>,
+        leave: impl FnOnce() -> io::Result<()>,
+    ) -> (Left, Result<Outcome, Reason>) {
+        let (left, gone) = self.remove_all(places, watch, leave);
+        let result = match result {
+            // Without this, a sandbox that is still there would count as ended.
+            Ok(outcome) if !gone => Ok(unresolved(outcome)),
+            other => other,
+        };
+        (left, result)
+    }
+
+    /// What is left, and whether the sandbox's group is gone. **That is asked before
+    /// the view is left:** its path is one in that view, and after it there is never
+    /// anything there.
+    fn remove_all(
         &self,
         places: &Places,
         watch: &mut Watchdog,
@@ -1429,9 +1446,20 @@ mod tests {
             let watch = &mut Watchdog::unheard();
             // As the real one: nothing of the view is at its place afterwards.
             let leave = || fs::rename(&view, &left);
-            let (kept, gone) = task.clean_then(&places, watch, leave);
+            let started = Duration::from_secs(1);
+            let exited = Outcome::Exited {
+                started,
+                ended: started,
+                code: 0,
+            };
+            let (kept, result) = task.clean_then(&places, watch, Ok(exited), leave);
             assert!(!task.sandbox.exists(), "the view was not left");
-            assert_eq!(gone, !there, "{kept:?}");
+            let unresolved = Outcome::Unresolved {
+                started,
+                cancellation: None,
+            };
+            let said = if there { unresolved } else { exited };
+            assert_eq!(result, Ok(said), "{kept:?}");
             assert!(!there || kept != Left::NOTHING);
             fs::remove_dir_all(&root).unwrap();
         }
@@ -1503,8 +1531,9 @@ mod tests {
             created: false,
             trial: Trial::default(),
         };
-        let (left, gone) = task.clean(&places, &mut Watchdog::unheard());
-        assert!(gone, "there was no sandbox");
+        let refused = Err(Reason::HostFailure);
+        let (left, result) = task.clean(&places, &mut Watchdog::unheard(), refused);
+        assert_eq!(result, refused);
         assert!(left.has(Left::FILES.and(Left::USERS)), "{left:?}");
         assert!(!left.has(Left::PROCESSES), "{left:?}");
         let there = fs::symlink_metadata(slots.join(slot.to_string()));
