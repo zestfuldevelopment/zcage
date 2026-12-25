@@ -1308,6 +1308,9 @@ fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
     assert_eq!(flood(&collector, OTHER, 4), (0, lost));
     let mut without = Producer::new(&collector, ROOT, 5);
     assert_eq!(without.send(2, intended(USER, decision)), lost);
+    // Nor has the start of a session that never asked for room.
+    let mut unasked = Producer::new(&collector, ROOT, 7);
+    assert_eq!(unasked.send(1, Event::SessionStarted), lost);
     // Also a record of a session that is there stays out of what is set aside.
     let mut launcher = Producer::new(&collector, USER, 1);
     assert_eq!(launcher.send(3, decided()), lost);
