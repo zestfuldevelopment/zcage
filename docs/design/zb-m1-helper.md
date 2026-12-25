@@ -146,7 +146,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 | `zcage-sockets.service` | 60 | Nothing of ours. systemd makes the sockets, and by default such a unit has no limit |
 | `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 17 minutes together |
 | `recover` at the start of the machine: beginning with one more launch | 120 | Nothing. After it, those that are left are named |
-| `TimeoutStartSec` of `zcage-recover.service` | 180 | The 120, and one launch that it began right before: ending the groups 10, delivery 10, small steps 30 |
+| `TimeoutStartSec` of `zcage-recover.service` | 200 | The 120, one launch that it began right before (ending the groups 10, delivery 10, small steps 30), and then the message to the collector 10 |
 | A new launch: beginning with one more launch of others | 10 | Nothing. The one that it has begun is finished, so all together take 30 at most, without small steps |
 | Looking for an answer about one's launches | 5 | Nothing. After it, a list says that it is not whole |
 | A caller that waits for such an answer | 20 | Message 10, looking for the answer 5 |
