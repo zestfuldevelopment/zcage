@@ -179,7 +179,9 @@ pub(crate) struct Room {
     /// The connection that asked, until the session has started: the room ends
     /// with it.
     held: Option<u64>,
-    /// Where its intent stands in the log, and `u64::MAX` before there is one.
+    /// Where its intent stands in the log, for a room made from the intent.
+    /// `u64::MAX` for one that was asked for: that was in this start of the
+    /// computer, so no recovery gives it back.
     at: u64,
     /// Given back, as nothing of it can run any more. It still says whose the
     /// session is.
@@ -482,7 +484,6 @@ impl Ledger {
                 });
                 room.records = room.records.saturating_add(before);
                 room.held = None;
-                room.at = at;
                 room.freed = at < self.freed;
             }
             if let Some(room) = epoch.and_then(|epoch| self.rooms.get_mut(&epoch)) {
@@ -866,11 +867,258 @@ mod tests {
         }
     }
 
+    /// SEC-RES-004.
+    #[test]
+    fn a_full_part_takes_no_record_of_a_launch_and_says_so_before_any_wait() {
+        let mut ledger = Ledger::new(SIZES);
+        ledger.member(1001, at(0)).used = SIZES.part - 100;
+        let need = Need::Launch(RECORD);
+        assert_eq!(ledger.room(1001, need, at(0), 0), Err(Short::Full));
+        // Waiting would not help, also with an allowance that has nothing left.
+        ledger.member(1001, at(0)).launches = Balance::of(0, at(0));
+        assert_eq!(ledger.room(1001, need, at(0), 0), Err(Short::Full));
+        assert_eq!(ledger.room(1002, need, at(0), 0), Ok(()));
+    }
+
+    #[test]
+    fn a_started_sessions_room_ends_with_no_connection() {
+        let mut ledger = Ledger::new(SIZES);
+        ledger.set_room(7, 1001, 1);
+        let started = record("helper", "producer.epoch_started", None);
+        ledger.note(HELPER, &started, 100, at(0), true);
+        // Asked again, by the helper that was started again.
+        ledger.set_room(7, 1001, 2);
+        ledger.release(2);
+        ledger.release(1);
+        assert!(ledger.has_room(7).is_some());
+    }
+
+    /// What one launch's session has in the log, counted again from the records.
+    #[derive(Default)]
+    struct Tally {
+        records: u64,
+        rest: u64,
+        intended: Option<(u32, u64)>,
+        closed: bool,
+    }
+
+    /// The log, and what a collector knows besides it while it runs.
+    #[derive(Default)]
+    struct World {
+        log: Vec<(u32, Value, usize)>,
+        /// Rooms asked for in this run: whose, and the connection that holds it
+        /// until the session starts.
+        asked: BTreeMap<u128, (u32, Option<u64>)>,
+        booted: u64,
+        freed: u64,
+    }
+
+    /// What the store holds that is each member's, what is still to come out of
+    /// their part, and what the store keeps free.
+    fn owed(world: &World) -> (BTreeMap<u32, u64>, BTreeMap<u32, u64>, u64) {
+        let mut sessions: BTreeMap<u128, Tally> = BTreeMap::new();
+        let (mut used, mut extra, mut aside) = (BTreeMap::new(), BTreeMap::new(), 0);
+        for (_, record, length) in &world.log {
+            let caller = |holder: &Value| holder["value"]["id"].as_str().and_then(uid);
+            if record["producer"]["role"] == "collector" {
+                let user = caller(&record["body"]["requester"]).unwrap();
+                *used.entry(user).or_default() += charge(*length);
+                continue;
+            }
+            let epoch = number(record["producer"]["epoch"].as_str().unwrap()).unwrap();
+            let session = sessions.entry(epoch).or_default();
+            session.records += charge(*length);
+            if record["event_type"] == "launch.intent" {
+                let user = caller(&record["who"]["caller"]).unwrap();
+                let size = record["body"]["command"]["value"]["size_bytes"].as_u64();
+                session.rest = intent(*length, size.unwrap()) - charge(*length);
+                let position = record["ingestion"]["log_position"].as_u64().unwrap();
+                session.intended = Some((user, position));
+            }
+            session.closed |= record["event_type"] == "producer.epoch_closed";
+        }
+        for &epoch in world.asked.keys() {
+            sessions.entry(epoch).or_default();
+        }
+        for (epoch, session) in sessions {
+            let asked = world.asked.get(&epoch).map(|&(user, _)| user);
+            // Without an intent and without a room it is nobody's.
+            let Some(user) = session.intended.map(|(user, _)| user).or(asked) else {
+                continue;
+            };
+            *used.entry(user).or_default() += session.records + session.rest;
+            let before = session.intended.is_some_and(|(_, at)| at < world.freed);
+            if !session.closed && !before {
+                let taken = session.records + session.rest;
+                *extra.entry(user).or_default() += ROOM.saturating_sub(taken);
+                aside += RECORDS.saturating_sub(session.records);
+            }
+        }
+        (used, extra, aside)
+    }
+
+    fn agrees(ledger: &mut Ledger, world: &World, step: usize) {
+        let (used, extra, aside) = owed(world);
+        assert_eq!(ledger.aside(), aside, "step {step}");
+        let of = |map: &BTreeMap<u32, u64>, user| map.get(&user).copied().unwrap_or(0);
+        let total = used.values().sum::<u64>() + extra.values().sum::<u64>();
+        assert_eq!(ledger.used, used.values().sum::<u64>(), "step {step}");
+        for user in [1001, 1002] {
+            let member = ledger.members.get(&user).map_or(0, |member| member.used);
+            assert_eq!(member, of(&used, user), "step {step}");
+            // To the byte, for the part and for the total.
+            let part = of(&used, user) + of(&extra, user);
+            for (part, total) in [(part, u64::MAX), (u64::MAX, total)] {
+                ledger.sizes.part = part;
+                ledger.sizes.total = total;
+                assert_eq!(ledger.space(user, 0), None, "step {step}");
+                assert!(ledger.space(user, 1).is_some(), "step {step}");
+            }
+            ledger.sizes = SIZES;
+        }
+    }
+
+    /// SEC-RES-004: what is set aside and what is taken are what a second count
+    /// from the records says, after every step of a long mixed order.
+    #[test]
+    fn nothing_is_counted_twice_or_left_out_in_any_order() {
+        // Xorshift: the same order every time.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut draw = move |most: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % most
+        };
+        let mut ledger = Ledger::new(SIZES);
+        let mut world = World::default();
+        // The sessions that can still be written to: whose, started, intended.
+        let mut open: BTreeMap<u128, (u32, bool, bool)> = BTreeMap::new();
+        let mut next = 0;
+        let mut given_back = 0;
+        for step in 0..3000 {
+            let pick = open
+                .keys()
+                .copied()
+                .nth(draw(open.len().max(1) as u64) as usize);
+            let session = pick.map(|epoch| (epoch, open[&epoch]));
+            let length = 1 + draw(12_000) as usize;
+            let position = world.log.len() as u64 + 1;
+            let helper = |kind: &str, epoch: u128, caller: Option<u32>| {
+                let mut record = record("helper", kind, caller);
+                record["producer"]["epoch"] = json!(format!("{epoch:032x}"));
+                record["ingestion"] = json!({ "log_position": position });
+                record
+            };
+            let mut said = None;
+            match (draw(40), session) {
+                (0..=5, _) if open.len() < 12 => {
+                    next += 1;
+                    let user = 1001 + draw(2) as u32;
+                    open.insert(next, (user, false, false));
+                    // Not every helper asks first.
+                    if draw(4) > 0 {
+                        let connection = draw(3);
+                        ledger.set_room(next, user, connection);
+                        world.asked.insert(next, (user, Some(connection)));
+                    }
+                }
+                (6..=8, Some((epoch, (user, ..)))) if world.asked.contains_key(&epoch) => {
+                    let connection = draw(3);
+                    ledger.set_room(epoch, user, connection);
+                    let held = &mut world.asked.get_mut(&epoch).unwrap().1;
+                    *held = held.map(|_| connection);
+                }
+                (9..=14, Some((epoch, (user, false, _)))) => {
+                    said = Some((HELPER, helper("producer.epoch_started", epoch, None)));
+                    open.insert(epoch, (user, true, false));
+                    if let Some(asked) = world.asked.get_mut(&epoch) {
+                        asked.1 = None;
+                    }
+                }
+                (15..=17, Some((epoch, (_, true, false)))) => {
+                    said = Some((HELPER, helper("authorization.decision", epoch, None)));
+                }
+                (18..=22, Some((epoch, (user, true, false)))) => {
+                    let mut intent = helper("launch.intent", epoch, Some(user));
+                    let most = if draw(8) == 0 { 200_000 } else { 6_000 };
+                    let evidence = draw(most);
+                    intent["body"]["command"] = json!({ "value": { "size_bytes": evidence } });
+                    said = Some((HELPER, intent));
+                    open.insert(epoch, (user, true, true));
+                }
+                (23..=28, Some((epoch, (user, true, true)))) => {
+                    said = Some((HELPER, helper("execution.outcome", epoch, Some(user))));
+                }
+                (29..=31, Some((epoch, (_, true, _)))) => {
+                    said = Some((HELPER, helper("producer.epoch_closed", epoch, None)));
+                    open.remove(&epoch);
+                }
+                (32..=33, _) => {
+                    let user = 1001 + draw(2) as u32;
+                    said = Some((0, record("collector", "audit.read", Some(user))));
+                }
+                (34, _) => {
+                    let connection = draw(3);
+                    ledger.release(connection);
+                    let lost = |held: &(u32, Option<u64>)| held.1 == Some(connection);
+                    open.retain(|epoch, _| !world.asked.get(epoch).is_some_and(lost));
+                    world.asked.retain(|_, held| !lost(held));
+                }
+                (35, _) => {
+                    // The collector starts again, and now and then the computer.
+                    if draw(2) == 0 {
+                        world.booted = position;
+                    }
+                    let mut after = Ledger::new(SIZES);
+                    after.booted = world.booted;
+                    after.freed = world.freed;
+                    // The allowances come from the file of usage.
+                    for (&user, member) in &ledger.members {
+                        let mut member = *member;
+                        member.used = 0;
+                        after.members.insert(user, member);
+                    }
+                    for (sender, record, length) in &world.log {
+                        after.note(*sender, record, *length, at(0), false);
+                    }
+                    for user in [1001, 1002] {
+                        assert_eq!(
+                            used(&mut after, user),
+                            used(&mut ledger, user),
+                            "step {step}"
+                        );
+                    }
+                    ledger = after;
+                    // Rooms that no intent holds are gone with the run.
+                    world.asked.clear();
+                    open.retain(|_, session| session.2);
+                }
+                (36, _) => {
+                    let before = ledger.aside();
+                    ledger.recovered();
+                    world.freed = world.booted;
+                    given_back += usize::from(ledger.aside() < before);
+                }
+                _ => {}
+            }
+            if let Some((sender, record)) = said {
+                ledger.note(sender, &record, length, at(0), true);
+                world.log.push((sender, record, length));
+            }
+            agrees(&mut ledger, &world, step);
+        }
+        // The order got everywhere.
+        assert!(next > 100 && given_back > 0, "{next} {given_back}");
+    }
+
     #[test]
     fn a_read_takes_of_the_askers_part() {
         let mut ledger = Ledger::new(SIZES);
         let read = record("collector", "audit.read", Some(1001));
         ledger.note(0, &read, 100, at(0), false);
         assert_eq!((ledger.members[&1001].used, ledger.used), (RECORD, RECORD));
+        // It was charged before the file of usage was written.
+        assert_eq!(self::used(&mut ledger, 1001), (0, 0));
     }
 }
