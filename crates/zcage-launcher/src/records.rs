@@ -232,7 +232,16 @@ impl Records {
             random().map_err(NotRecorded::NotKept)?,
             Event::SessionClosed,
         )?;
-        self.send()
+        let sent = self.send();
+        // A limit refused a record that still waited, so only the end is left.
+        let limit = matches!(
+            sent,
+            Err(NotRecorded::OverLimit(_) | NotRecorded::StorePartFull)
+        );
+        if limit && !self.waiting.is_empty() {
+            self.send()?;
+        }
+        sent
     }
 
     /// The reason of `launch.refused` and the decision that it follows, or `None`
@@ -394,17 +403,31 @@ impl Records {
     }
 
     /// Forgets what waits, none of which is stored. The session goes on with the
-    /// number after the last record that was kept, so it has no gap.
+    /// number after the last record that was kept, so it has no gap. **The
+    /// session's end stays** if it waits behind the refused record of a session
+    /// that has begun.
     fn drop_waiting(&mut self) {
         let Some(first) = self.waiting.front() else {
             return;
         };
-        self.sequence = first.sequence - 1;
+        let first = first.sequence;
+        self.sequence = first - 1;
         // Nothing may follow a decision that is not there.
         let dropped = &self.waiting;
         let gone = |after: &After| dropped.iter().any(|said| said.event_id == after.event_id);
         self.decided.retain(|(_, after)| !gone(after));
+        let last = self.waiting.pop_back();
         self.waiting.clear();
+        // The first record of all is the start.
+        if let Some(mut end) = last
+            && first > 1
+            && end.sequence > first
+            && matches!(end.event, Event::SessionClosed)
+        {
+            end.sequence = first;
+            self.sequence = first;
+            self.waiting.push_back(end);
+        }
     }
 
     fn on_one_connection(&mut self, deadline: Instant) -> Result<(), Failed> {

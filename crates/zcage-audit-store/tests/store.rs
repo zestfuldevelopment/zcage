@@ -87,6 +87,27 @@ fn what_is_written_is_the_documented_format() {
     assert!(check(&dir.0).unwrap().complete());
 }
 
+/// SEC-RES-004: the ID and the last position are read without opening the
+/// store, also while it is being written.
+#[test]
+fn the_last_position_is_the_last_that_was_given_out() {
+    let dir = made();
+    let position = || zcage_audit_store::position(&dir.0).unwrap();
+    let id = zcage_audit_store::identity(&dir.0).unwrap();
+    assert_eq!(position(), (id, 0));
+    let mut store = open(&dir);
+    keep(
+        &mut store,
+        &[
+            (OWNER, launcher(1, 1, 1, STARTED)),
+            (OWNER, launcher(2, 2, 1, STARTED)),
+        ],
+    );
+    assert_eq!(position(), (id, 2));
+    drop(store);
+    assert_eq!(position(), (id, 2));
+}
+
 #[test]
 fn a_record_sent_again_is_not_written_again() {
     let dir = made();

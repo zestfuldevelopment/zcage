@@ -525,10 +525,8 @@ mod tests {
         Account::open(allowances, u128::MAX).0
     }
 
-    /// SEC-RES-004: whatever is in the ledger, what is written is read back, and
-    /// who is left out gets no more than they had.
-    #[test]
-    fn the_longest_file_is_read_back() {
+    /// A new folder with a store and its first file of usage.
+    fn installed() -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = std::env::temp_dir().join(format!("zc-u-{}-{n}", std::process::id()));
@@ -537,6 +535,59 @@ mod tests {
         let store = folder.join("s");
         zcage_audit_store::Store::init(&store).unwrap();
         init(&folder, &store).unwrap();
+        folder
+    }
+
+    /// The users in the file after the account is written.
+    fn written(folder: &Path, account: &mut Account) -> Vec<u32> {
+        account.ledger.changed = true;
+        let picture = account.picture(u64::MAX).unwrap();
+        Account::save(folder, &picture).unwrap();
+        let stored = read(folder).unwrap();
+        stored.members.iter().map(|(user, _)| *user).collect()
+    }
+
+    /// SEC-RES-004: an entry leaves only if the member gets no less when read
+    /// back as not known, and no count is lost.
+    #[test]
+    fn only_an_entry_that_is_as_new_leaves() {
+        let folder = installed();
+        let mut account = account(&folder);
+        let now = account.now();
+        account.ledger.member(1, now);
+        account.ledger.member(2, now).counted.reads = 1;
+        assert_eq!(written(&folder, &mut account), [2]);
+        // While one who is not known has less than all, who has all stays.
+        account.ledger.unknown = Some([Balance::of(0, now); 2]);
+        assert_eq!(written(&folder, &mut account), [1, 2]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// SEC-RES-004: a full file keeps who has something counted, then who has the
+    /// least left. One who is not known gets the least of each of the others.
+    #[test]
+    fn who_is_left_out_of_a_full_file() {
+        // Nothing counted, what is left, who.
+        let mut entries = vec![
+            // Counted, and more left than the rest.
+            (false, [5, -5], 1),
+            // Little left, and nothing counted.
+            (true, [-100, -100], 2),
+        ];
+        entries.extend((1..MOST_IN_FILE).map(|_| (false, [-1000, -1000], 0)));
+        entries.push((false, [-5, 5], 3));
+        let unknown = keep_within(&mut entries, Some([-90, -200]));
+        assert_eq!(entries.len(), MOST_IN_FILE);
+        let kept = |who| entries.iter().any(|&(_, _, w)| w == who);
+        assert!(!kept(1) && !kept(2) && kept(3));
+        assert_eq!(unknown, Some([-100, -200]));
+    }
+
+    /// SEC-RES-004: whatever is in the ledger, what is written is read back, and
+    /// who is left out gets no more than they had.
+    #[test]
+    fn the_longest_file_is_read_back() {
+        let folder = installed();
         let mut account = account(&folder);
         let now = account.now();
         let most = MOST_IN_FILE + 50;

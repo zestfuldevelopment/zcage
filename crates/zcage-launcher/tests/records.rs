@@ -955,6 +955,67 @@ fn a_record_over_a_limit_is_dropped_and_no_other() {
     );
 }
 
+/// SEC-RES-004, SEC-AUD-004: a record that waited for another reason can be
+/// refused by a limit later. What waits behind it is dropped, the end is not.
+#[test]
+fn the_end_still_goes_when_a_waiting_record_is_over_a_limit() {
+    for why in [Why::OverLimit(70), Why::StorePartFull] {
+        let script = move |n| match n {
+            2 => Some(Answer::Refused(Why::NotKept)),
+            3 => Some(Answer::Refused(why)),
+            _ => Some(Answer::Kept),
+        };
+        let limit = |said: &Result<(), NotRecorded>| {
+            matches!(
+                said,
+                Err(NotRecorded::OverLimit(70) | NotRecorded::StorePartFull)
+            )
+        };
+
+        // The end is what waits behind it. The end takes its number.
+        let ground = Ground::new();
+        let messages = made_up(&ground, script);
+        let mut records = ground.records();
+        records.ordered(&ground.order()).unwrap_err();
+        let said = records.close();
+        assert!(limit(&said), "{why:?} {said:?}");
+        let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+        assert_eq!(
+            sent(&taken),
+            [(1, false), (2, false), (2, false), (2, true)],
+            "{why:?}"
+        );
+
+        // Another decision waits behind it, and goes with it.
+        let ground = Ground::new();
+        let messages = made_up(&ground, script);
+        let mut records = ground.records();
+        records.ordered(&ground.order()).unwrap_err();
+        let said = records.ordered(&ground.order()).map(drop);
+        assert!(limit(&said), "{why:?} {said:?}");
+        records.close().unwrap();
+        let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+        assert_eq!(
+            sent(&taken),
+            [(1, false), (2, false), (2, false), (2, true)],
+            "{why:?}"
+        );
+
+        // It is the start that waited: there is no session, and so no end.
+        let ground = Ground::new();
+        let messages = made_up(&ground, move |n| match n {
+            1 => Some(Answer::Refused(Why::NotKept)),
+            _ => Some(Answer::Refused(why)),
+        });
+        let mut records = ground.records();
+        records.ordered(&ground.order()).unwrap_err();
+        let said = records.close();
+        assert!(limit(&said), "{why:?} {said:?}");
+        let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+        assert_eq!(sent(&taken), [(1, false), (1, false)], "{why:?}");
+    }
+}
+
 /// SEC-RES-004: asked before the policy, and nothing is recorded.
 #[test]
 fn whether_there_is_room_is_asked_without_a_record() {
