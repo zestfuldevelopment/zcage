@@ -240,7 +240,7 @@ What isn't there can't be started. This is from reading, so the first run with f
 | `/var/lib/zcage` | Folder | root, 0755 |
 | `/var/lib/zcage/launches` | [Files of the launches](zb-m1-helper.md) | root, 0700 |
 | `/var/lib/zcage/audit`, `evidence`, `keys`, `usage` | Records, evidence, keys, and [how much each member used](zb-m1-users.md) | `zcage-audit`, 0700 |
-| `/var/lib/zcage/installed` | The number of the newest list that was ever installed here, and the numbers of the account and group that an uninstall keeps | root, 0644 |
+| `/var/lib/zcage/installed` | The number of the newest list that was ever installed here, the numbers of our accounts and groups, and [the steps of the installation](#if-the-installer-is-killed) | root, 0644 |
 
 | Account or group | For |
 | --- | --- |
@@ -265,11 +265,12 @@ What isn't there can't be started. This is from reading, so the first run with f
 
 ### Reading archives
 
-**Built** in [`unpack.rs`](../../crates/zcage-install/src/unpack.rs) (ZCAG-86), and not used by anything yet. Ubuntu's packages and gVisor's archive are compressed with Zstandard. The formats around and inside that, `ar` and `tar`, are read by our own code, which takes only regular files with listed names.
+**Built** in [`unpack.rs`](../../crates/zcage-install/src/unpack.rs) (ZCAG-86). The steps of an installation use it, and no program calls them yet. Ubuntu's packages and gVisor's archive are compressed with Zstandard. The formats around and inside that, `ar` and `tar`, are read by our own code, which takes only regular files with listed names.
 
 - **The digest comes first.** The download is opened once, without following a link, and copied. Only a copy with the listed digest is read. So whoever can change the downloads can only make an installation fail.
 - **Our own limits:** a window of 8 MiB for a package and 128 MiB for gVisor's archive, which is what these files need. At most 64 and 256 MiB may come out. More is an error, and never looks like the end.
 - **Nothing half-made stays.** A new folder gets the files, and each is compared with its digest. Then the whole folder has to pass the check of a launch. If anything fails, the folder and the copy are gone.
+- **A package ends with its third part.** One that is cut short, or that has anything behind it, is refused.
 - **It writes in small parts,** so the largest archive needs little more memory than its window.
 
 **The outside package is `ruzstd` 0.9.1,** and only the installer has it. A test refuses it in any other program, and any other version or option of it. What we know of it from reading its source:
@@ -288,6 +289,87 @@ All input has passed its digest before, so a mistake in these readers can't be u
 
 *Left out:* the system's `tar`, `zstd` and `dpkg-deb`, run as root. They aren't on every system, and each would be one more program that root starts. Unpacked files from the user: it works, but the user's folder would then have to match the list by hand.
 
+### If the installer is killed
+
+**The steps are built** in [`steps.rs`](../../crates/zcage-install/src/steps.rs) (ZCAG-86), **but no program calls them yet.** What would touch a real machine is still missing: the calls for accounts, owners, systemd and running launches. Only the tests have made-up ones.
+
+Without a trace, a killed `install` would leave files that the next one takes for somebody else's. So it says what it is about to make before it makes it.
+
+**The file `/var/lib/zcage/begun`** is only there while `install` or `uninstall` works, or after one was killed. It is root's, 0644, and holds no secret. `install` refuses while it is there and names `uninstall`, which works from every such state and can be repeated. The first line has the format, the number of the list, what is being done, one random number, the digest of `sums`, and the digest of the `installed` that the command found, or `none`. A line `never-run` can follow ([below](#kept-data)). Then comes one line for each step, synced before the step.
+
+1. **It only selects from the list that is compiled in.** A line with anything else is refused and named, and nothing is removed. A last line that was cut short is ignored, because its step was never taken.
+2. **Only what looks as we would have made it is removed:** the kind, the owner and the mode, for a file its digest, for an account or group its number. Everything else stays and is named. If one of our own folders is a link or a file by now, it is named, nothing is looked up through it, and the rest goes. That can also happen in the middle of a command. So each folder that something is read in or removed from is opened in one way only, from the top, and the kernel refuses a link at every part of the path. So a number is chosen and written down before the account is made. **The system's tools change several files one after another,** so each group, each account and each of the two ID ranges is a step of its own, and the clean-up looks at each by itself. A group stays as long as a user of that name does, because the system wouldn't remove it. **A setting in `/etc/zcage`** that somebody changed before a killed or failed `install` ended has another content than ours, so it stays too, also where no data does.
+3. <a id="kept-data"></a>**Without `--remove-data`, no command removes a store that this same process didn't make itself.** The stores are `launches`, `audit`, `evidence`, `keys` and `usage`. Nothing that is missing, changed or written down decides otherwise.
+   - **An `install` that fails** removes what it made in this run, which it knows from memory and not from the record, and only as long as it hasn't made a link for the boot. From then on a unit can have run, so the stores stay and are named.
+   - **After a kill,** `uninstall` leaves every store that is there and names it. `uninstall --remove-data` removes them. So a nearly empty store can stay. That is the price for never deciding about data from what is missing.
+   - **Where a store stays, its owners stay with it.** The unfinished installation then ends as an uninstall that keeps the data does: the settings and `zcage-audit` stay, and `installed` says so. A line of something that isn't there is dropped, or the next `install` would miss it: the last one, which a kill can leave so, and where this installation started nothing and no store holds anything, every one, also after a kill while a failing `install` cleaned up. **That is the price:** what is moved away while `uninstall` runs counts as somebody else's when it comes back. `install` then refuses, and `uninstall --remove-data` leaves it and names it. A line of something that is there stays. A beginning that was cut in its lines of kept things gets the missing ones from the record beside it, and keeps its own.
+   - **Half-made `.zcage-` names never held data,** and go.
+   - **`never-run`** is in the record of kept data as long as no installation here has made a link for the boot or started a unit. So nothing can have run on the data, and a later installation may begin it anew. Without the line, something can have run. A record can lose a line, so before a command keeps this one it also looks into the stores and asks the record that `begun` was written beside. Something in a store, or a store that nobody can look into, means that something ran. **Whoever reads the line: it counts only if all five stores are there and empty at that moment.** A record can be one that no command can correct, because what was begun beside it is gone. `install` takes the line over only then, and nothing else reads it yet: what begins a store is not built.
+
+**The order of removal.** The units are stopped. Then go the links in `multi-user.target.wants`, which start units at boot, so that a power cut in the middle doesn't leave a half removed installation to be started. Then the five stores, `launches` last of them, and then the rest. A link starts its unit whatever it points to. So with `--remove-data` no store goes while something is at the place of one of these links: the command stops and says to remove it. It looks for every such link of the list, whatever the record says, as a boot would, so also behind a link in place of the folder. If nobody can look, the link counts as there. **Every unit is stopped, with or without its file,** once a `/run` line or a line of a link is in the record.
+4. **Its own place comes first and goes last.** Both commands refuse a `/var/lib/zcage` that is a link or that somebody else owns or can change. `install` also refuses one with any other mode than the listed one. It sets that mode itself, whatever the `umask` is. If `/var/lib/zcage` wasn't there, making it is the first step. A kill right after it, or right before its removal, leaves an empty folder. `uninstall` removes that if owner and mode are ours, and an empty folder is all that this can remove.
+
+**Without a record nothing is said to be gone.** If neither `begun` nor `installed` is there, `uninstall` looks for everything on the list, for our group and accounts and for half-made names. That includes what is behind a link, because it only reads names. If any of it is there, it refuses, names each and changes nothing, and an empty `/var/lib/zcage` stays. A disk that isn't mounted looks like this. If nothing of ours is there but `/var/lib/zcage` isn't empty, which a removal with `--remove-data` can leave, the answer says to move away what is in it. `install` gives the same answer as `uninstall` here, so neither sends to the other in vain. After any other `uninstall`, whatever of ours is there and isn't kept data is named, on every run, so also on the one after a kill that came between the last step and the answer. `check` names it too.
+
+**The system's folders are looked at first.** These are the ones that were there before us, such as `/opt` and `/usr/local/bin`, and everything above them. If one that something of ours went into is a link, a file or a pipe by now, `uninstall` refuses before its first change: the units still run and the records are still there. It names each such folder and says to put it back. An administrator may have moved `/opt` to another disk, so our programs can still be behind the link, and without the record nobody would know of them. It is the same after a kill, and with `--remove-data` after an uninstall that kept the data. Another owner or mode, or a folder that is missing, is no reason to refuse. If we made `multi-user.target.wants` ourselves, it counts as one of our own folders. If a system's folder is swapped in the middle of a command, the command stops, names the folder and keeps `begun`. `uninstall` goes on from there when the folder is back.
+
+**A refusal means that nothing was changed.** Once a command has removed something, it names what stays and never says that it refused.
+
+**Nothing is ever half there under its real name.** A file or folder is made beside its place, as `.zcage-` with the random number, synced, and renamed only when it is whole. This rename never replaces anything. `/opt/zcage` is one such folder, so it appears as a whole. A kill can leave something half-made under that other name only, and nobody else has that name. The number has to be 32 hexadecimal digits before it becomes part of a path. Such a leftover is removed without following a link and without entering another mount.
+
+**The end is one step too:** `begun` is renamed to `installed`. It may replace an older `installed` of kept data. Killed right before it, both are there, and `uninstall` cleans up and leaves the older one. Killed right after it, the installation is complete. So `installed` has the same lines (the digest in its first line means nothing any more): the number of the newest list that was ever installed here, the numbers of the accounts, and whether we made `multi-user.target.wants`. Without that an uninstall couldn't know whose folder it is. An uninstall that keeps the data ends in the same way, and its `installed` says that only data is left. If the disk reports an error for just this step, `install` cleans nothing up, because it is all there. It fails and says to run `uninstall` and then install again, since a power cut could still undo the renaming.
+
+| Killed in | What the next command does |
+| --- | --- |
+| `install` | `uninstall` takes away what this run made, except the data |
+| `uninstall` | `uninstall` goes on |
+| `uninstall --remove-data` | Only `uninstall --remove-data` goes on. Everything else refuses, because half of the data could be gone |
+
+`uninstall --remove-data` after a killed `install` first cleans up as above. Then it begins as an ordinary one and says what will be lost.
+
+**Both records are looked at before the first change.** `uninstall` can replace or remove `installed` while it goes on with `begun`. So `begun` says which one it was written beside, by its SHA-256. That gives one rule: **`installed` has exactly that digest, or `begun` says `none` and there is none.** Anything else is refused, and both files are named. So a valid record that belongs to another moment is noticed too, whatever it says. A new `begun` that takes the place of an unfinished one keeps what it says there. That is always `none`, because it only happens to an installation that found no data. A command that starts from `installed` takes that file's own.
+
+**One exception:** beside the `begun` of a removal, `installed` may also be missing. `uninstall --remove-data` takes it away right before `begun`, so a kill between the two leaves that, and so does a surviving process that `begun` has to wait for. Nothing is left without a name, because this `begun` has every line of the other one.
+
+The answer says what to do, and it compares the records before it says anything about `--remove-data`. **If `installed` is a good record but not that one, nobody can tell which of the two doesn't belong there. Then `begun` has to be moved away,** because without it data goes only with `--remove-data`, whichever was wrong. If `installed` was the wrong one and says that only data is left, `uninstall` removes nothing of what the killed installation made, and names it. So does the next `install`, and `uninstall` cleans it up once `begun` is back and `installed` is away. The data stays all the same. If `installed` is no record that can be read, it has to be moved away if `begun` is of a removal or says `none`, because `begun` then has all that is needed. So the answer never says to delete a record, only to keep it somewhere else. In every other case the record that was there has to be put back. If it is lost, what `zcage-install list` names has to be removed by hand, because no program can tell any more whether all of it is ours. The answer names `begun` for that, which lists what was there with the numbers of its owners. The answer says to leave the data: `/etc/zcage`, `/var/lib/zcage` with all that is in them, and the account `zcage-audit`, which owns records. The list marks the data and names what we make besides. If `begun` itself is odd, or the only record is, the record has to be put back: without it nobody can say what is ours, and what `zcage-install list` names has to be removed by hand. An odd `.begun` has to be moved away. A kill can leave half of it, also before its group is set. So any content is fine, but it has to be a plain file of root's that nobody else can write, and with another group only root may read it.
+
+**`installed` gets its name only when it is whole.** So unlike in `begun`, a cut last line there is damage, and so is a missing line of an entry or account where it says that the installation is complete. Such a record is refused. `install` also refuses a path or account of the kept kind that is there and that the record of kept data doesn't list: it isn't known to be ours. And what is in the way of a rename, which replaces nothing, is never taken away by the cleaning up.
+
+**Each record is looked at again right before it is changed, replaced or removed.** `begun` has to be, line for line, what the command knows of it, and `installed` has to have its digest. If one was swapped by then, also for another valid record, the command stops and names it. If `begun` disappears during `install`, that cleans up what it made. If `installed` disappears after the cleaning up, `uninstall` says that the data stays without a record, also with `--remove-data`. The lock is on the folder `/var/lib/zcage` itself, so there is no file for it.
+
+**Two renames may replace something,** both inside `/var/lib/zcage` and both only a record of ours: this one, and a new beginning of `begun`. That one is written as `.begun` first. It replaces `begun` when the cleaning up leaves a store, and so goes on as an uninstall that keeps the data.
+
+**Only a program with the same list goes on with `begun`.** Another one refuses and names the list that is needed. Its digests are others, so it would take our own programs for somebody else's. Data that an uninstall kept has no digests, so any program can remove it.
+
+**If a process of a launch survived,** `zcage-tasks` and its ranges stay, or somebody else could get numbers that are in use. The record has the first of these numbers, so the processes are found even when the account was removed by hand. `begun` stays with them, and the answer says to run the same command again when the process has ended, or `uninstall` after a failed `install`. An uninstall that keeps the data writes them into `installed` instead. **`install` refuses while such a process is alive** and names it. The slot that keeps its number from a second launch is in `/run/zcage`, which an uninstall removes, so a new installation would give the number out again.
+
+**The record of kept data speaks only for the data and the accounts.** Its lines for programs and units are of an installation that was taken away. So `uninstall --remove-data` beside kept data stops no unit and removes no folder that somebody else has made since.
+
+**Two at once:** `/var/lib/zcage` is locked while a command works. A killed command loses the lock by itself, and a second one refuses and changes nothing. `install` also ends only when `zcage-recover.service` has finished and every entry of the list is there.
+
+**Built, without root:** the steps run against [real files in an ordinary folder](../../crates/zcage-install/tests/steps.rs). Each kill is a process of its own that ends at one step, so nothing of it can clean up.
+
+- **`install` and `uninstall`, with and without `--remove-data`, are ended at every step.** Afterwards everything is as it was before, or that and the kept data. For every seventh step of `install`, the cleaning up is ended at each of its own steps too.
+- **Kept data has a test of its own.** It ends `install` at every step, and then `uninstall` at one more, and compares every byte, owner and mode.
+- **The rule for data has one test of its own.** After each step of `install`, also beside kept data, of `uninstall` and of `uninstall --remove-data`, with and without a boot after it, each line of either record is cut or taken away, and each store is moved away, replaced by a link or given to somebody else. Then an `install` that fails before the links, `install`, `uninstall` and an `install` that fails after them run, with an `uninstall` again at the end, all without `--remove-data`. No folder or file of a store that was there is gone.
+- **`never-run` is tried against a damaged `begun`.** Installations are killed once their links are there, on a new machine and beside kept data, and the machine boots. Then each line of `begun` is cut or taken away, and `uninstall` runs. Kept data never says `never-run` then.
+- **A failing `install` is killed at every step,** also while it cleans up, on a new machine and on kept data that lacks stores and holds nothing. What it leaves can be installed on.
+- **One test is for the whole kind of mistake.** After each step of `install`, `uninstall` and `uninstall --remove-data`, and for a finished installation, each path of ours is taken away, and once more an empty folder of another owner is put in its place. Then `uninstall` and `install` run while a process of a launch is alive. No file of the data changes, whatever is left is named or kept, and no `install` succeeds.
+- **One rule is checked in every case, also after each kill.** After a refusal no file or folder has changed, not even back and forth. After an uninstall, whatever is still there of ours is named or is kept data. If a command can't go on, `begun` is still there. What isn't on the list is as it was.
+- **A wrong `installed`** beside each unfinished command, in 14 forms, is refused while the units still run: other kinds of files, valid records of another command, one with a single other number, and none at all. A swap before each step is tried with a link, a file, another valid record and none.
+- **Links, files and pipes** in place of our folders are named, and nothing behind them changes. An uninstall is also repeated with a folder that becomes a link right before each of its steps.
+- **The same in place of each of the system's folders** is refused while the units still run, for a whole installation, after a kill and beside kept data. With the folder back, an uninstall leaves nothing. `install` and `uninstall` are also repeated with each of these folders swapped right before each step.
+- **A disk that reports an error** is tried at every sync of `install` and `uninstall`, also beside kept data and after a kill. The next `uninstall` then does its work, and no kept data is gone that wasn't asked for.
+- **Things of somebody else** under each of our names, before and during an installation, stay as they are and are named.
+
+**What this can't show:** a real power cut, because no test here takes the power away. The tests check only that each line is synced before its step. Also not shown: the system's own tools for accounts and systemd, and a second command that starts in the moment between opening `/var/lib/zcage` and locking it. The code looks for that, but no test can hit the moment. A disk that fails a second time, while `install` cleans up after the first error, isn't tried either.
+
+**Three limits stay:**
+
+- **Without a record nobody can say whether `multi-user.target.wants` is ours,** so an empty one that we made can stay without being named. And nothing is seen behind a link that leads nowhere, such as to a disk that isn't there. The accounts and units usually still show that zcage is there.
+- `install` makes new files by their path, in folders that it has checked or just made. Only the rename into place goes through the open folder. All these folders are root's, so only root could swap one.
+- Nothing closes the short moment between comparing a file's digest and removing it. Whoever can change our files then is root too.
+
 ### Update, uninstall and what is kept
 
 | | An ordinary uninstall | `--remove-data` |
@@ -305,13 +387,13 @@ All input has passed its digest before, so a mistake in these readers can't be u
 - **An older zcage is not installed over a newer one's data.** The installer compares its list's number with `/var/lib/zcage/installed` and refuses a smaller one. Otherwise going back would bring back a withdrawn gVisor. Whoever really wants to go back has to remove the data.
 - After `--remove-data` nothing on the list is left, and no process, mount or control group of ours. No file that was there before has changed, except for those that the system's account tools write.
 - **Published limit:** those tools keep a copy of each file from before their last change, such as `/etc/passwd-`, and lock files. These may still name our accounts. The account files themselves may not.
-- If `multi-user.target.wants` was not there before, the installer makes it and removes it when it is empty.
+- If `multi-user.target.wants` was not there before, the installer makes it, writes that down, and removes it when it is empty. If somebody else uses it by then, it stays and is named.
 
 *Left out:* an update in place. It would need two versions side by side and a way back, and an uninstall that keeps the data does the same with parts that are tested anyway.
 
 ### The installation's own list
 
-**Built** in [`zcage-install`](../../crates/zcage-install/src/lib.rs) (ZCAG-86). It installs nothing yet.
+**Built** in [`zcage-install`](../../crates/zcage-install/src/lib.rs) (ZCAG-86). The program installs nothing yet.
 
 - **[`entries.rs`](../../crates/zcage-install/src/entries.rs) is our own part:** each path of the tables above with its kind, owner and mode, and whether an ordinary uninstall keeps it. It holds data only, like the [list of files](#3-the-list-of-files), and will be compiled into the installer.
 - **gVisor's files and the image's come from the list of files.** Each is an entry of its own. So an installation and a launch can't differ.
@@ -385,7 +467,7 @@ The [helper's design](zb-m1-helper.md) changes with the part that each of these 
 | P6-2 | Preflight: the conditions, the list in a refusal, the profile's `backend`. **Built** (ZCAG-78). The facts of the real machine and `check` follow | The mount and the group that `check` tries. The helper does both today for a launch |
 | P6-3 | Programs from their handles, the image in memory, four files of gVisor | Mounts in the helper's own mount namespace. The new word of the tests' helper |
 | P6-4 | `preview-1` and its cases. **Built** (ZCAG-79): its files as data, and the builder. The installed image and its cases follow | A second image in `/opt/zcage` |
-| P5-6 | The installer, with the tables of part 6. **Its list is built** (ZCAG-86) | All of it, as the helper's design says |
+| P5-6 | The installer, with the tables of part 6. **Its list, the reading of archives and the steps are built** (ZCAG-86) | All of it, as the helper's design says |
 
 P6-1 and the first halves of P6-2 and P6-4 need only `main`. The others wait for the helper in its unit (P5-2b and P5-3b).
 
