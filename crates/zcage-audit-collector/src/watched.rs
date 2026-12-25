@@ -26,14 +26,20 @@ impl Watched {
 
     /// [`Store::append_if`], or [`Store::append_end_if`] for a record that
     /// `ends` something.
+    ///
+    /// `aside` is what the launches with room may still write. It is handed to
+    /// the store here, where it counts, so that no change to a room can be
+    /// left out.
     pub(crate) fn append_if(
         &mut self,
         stopped: &AtomicBool,
         ends: bool,
+        aside: u64,
         sender: u32,
         record: &Value,
         allowed: impl FnOnce(&Store) -> bool,
     ) -> Result<Appended, Error> {
+        self.0.set_aside(aside);
         let appended = match ends {
             true => self.0.append_end_if(sender, record, allowed),
             false => self.0.append_if(sender, record, allowed),
@@ -47,10 +53,6 @@ impl Watched {
         let room = self.0.room();
         self.note(stopped);
         room
-    }
-
-    pub(crate) fn set_aside(&mut self, bytes: u64) {
-        self.0.set_aside(bytes);
     }
 
     fn note(&self, stopped: &AtomicBool) {

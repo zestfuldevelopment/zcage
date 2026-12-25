@@ -241,8 +241,6 @@ pub fn start_limited(
                 let epoch = u128::from_str_radix(&s.epoch.replace('-', ""), 16).ok()?;
                 Some((epoch, NonZeroU64::new(s.last)?))
             });
-            // Written before anything is set aside. A restart on a full disk
-            // must not fail on what is kept for the ends of open launches.
             writer.own(&stopped, |own| own.started(previous))?;
             // Where this start of the computer began is on file before anybody
             // is served. Otherwise a crash would put it later than it was.
@@ -380,22 +378,25 @@ impl Writer {
         };
         let record = build(&own);
         let ends = record["event_type"] == "producer.epoch_closed";
+        // Its start counts nothing as set aside: a restart on a full disk must
+        // not fail on what is kept for the ends of open launches.
+        let aside = match record["event_type"] == "producer.epoch_started" {
+            true => 0,
+            false => aside(self.account.as_ref()),
+        };
         self.store
-            .append_if(stopped, ends, self.user, &record, |_| true)?;
+            .append_if(stopped, ends, aside, self.user, &record, |_| true)?;
         self.sequence += 1;
         if let Some(account) = &mut self.account {
             account.note(self.user, &record, true);
         }
-        self.set_aside();
         Ok(())
     }
+}
 
-    /// Has the store keep free what the launches with room may still write.
-    fn set_aside(&mut self) {
-        if let Some(account) = &self.account {
-            self.store.set_aside(account.ledger().aside());
-        }
-    }
+/// What the launches with room may still write, which the store keeps free.
+fn aside(account: Option<&Account>) -> u64 {
+    account.map_or(0, |account| account.ledger().aside())
 }
 
 /// Compares the files that were listed at the start with the intents that were
@@ -795,11 +796,8 @@ impl<'a> Asking<'a> {
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
         let mut turn = self.shared.writer.take(Who::End);
-        if let Some(writer) = turn.as_mut() {
-            if let Some(account) = &mut writer.account {
-                account.release(self.connection);
-            }
-            writer.set_aside();
+        if let Some(account) = turn.as_mut().and_then(|writer| writer.account.as_mut()) {
+            account.release(self.connection);
         }
     }
 }
@@ -839,7 +837,6 @@ fn room(shared: &Shared, socket: Socket, caller: u32, session: u128, connection:
         }
     }
     account.set_room(session, caller, connection);
-    writer.set_aside();
     Answer::Granted
 }
 
@@ -861,7 +858,6 @@ fn recovered(shared: &Shared, socket: Socket) -> Answer {
     };
     account.recovered();
     let folder = account.folder();
-    writer.set_aside();
     drop(turn);
     // The helper says it once. So it is on disk before it is answered, and it
     // is said again if it is not.
@@ -1045,6 +1041,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         };
         record["body"]["command"] = member;
     }
+    let aside = aside(account.as_ref());
     let allowed = |store: &Store| {
         if !allows(grants, store) {
             return false;
@@ -1056,12 +1053,11 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         }
         over.is_none()
     };
-    let appended = store.append_if(&shared.stopped, ends, sender, &record, allowed);
+    let appended = store.append_if(&shared.stopped, ends, aside, sender, &record, allowed);
     if let Ok(Appended::Stored(_) | Appended::Conflicting(_)) = appended
         && let Some(account) = account
     {
         account.note(sender, &record, true);
-        store.set_aside(account.ledger().aside());
     }
     match appended {
         Ok(Appended::Stored(_)) => {
