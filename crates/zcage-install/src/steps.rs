@@ -1373,23 +1373,27 @@ impl<S: System> Installer<'_, S> {
                 let known = mine.contains(&line.0) || record.kept.contains(&Thing::Path(line.0));
                 leaves |= !known && self.facts(line.0)?.is_some();
             }
-            if leaves {
+            // A first `begun` that couldn't be written has nothing of this run to keep.
+            if leaves && !(record.made.is_empty() && self.facts(BEGUN)?.is_none()) {
                 let before = record.clone();
                 // The digest stays. It is `none`, or that of the record of kept data.
                 record.doing = Doing::Uninstall;
                 record.never_ran &= !ran;
                 // It can also have been cut in its lines of what is kept.
                 if let Some(older) = &older {
+                    // Its own lines stay, also one of an owner that was removed by hand:
+                    // only that line still has the number.
                     let mut kept = self.kept(older)?;
-                    kept.retain(|thing| !record.made.iter().any(|made| same(made, thing)));
-                    record.kept = kept;
+                    kept.retain(|thing| !record.all().any(|known| same(&known, thing)));
+                    record.kept.extend(kept);
                 }
                 // The next installation would miss what a line names and isn't there. A kill
-                // leaves the last line so. Where nothing can have run, a clean-up that was
-                // killed leaves more, and all of them go.
-                let first = match record.never_ran {
-                    true => 0,
-                    false => record.made.len().saturating_sub(1),
+                // leaves the last line so. Where this installation started nothing and no
+                // store holds anything, a clean-up that was killed leaves more, and all of
+                // them go.
+                let first = match ran {
+                    false => 0,
+                    true => record.made.len().saturating_sub(1),
                 };
                 for at in (first..record.made.len()).rev() {
                     if let Thing::Path(path) = record.made[at]

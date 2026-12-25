@@ -4289,31 +4289,146 @@ fn a_store_that_cannot_be_looked_into_counts_as_used() {
 }
 
 /// An installation that fails can be killed while it cleans up. What it leaves can be
-/// installed on.
+/// installed on, on a new machine and on kept data that lacks a store.
 #[test]
 fn a_failing_installation_can_be_killed_while_it_cleans_up() {
     let good = fetched("cleaned");
     let bad = fetched("cleaned-bad");
     fs::write(bad.folder.join("units/zcage-helper@.service"), "bad").unwrap();
-    let mut kills = 0;
-    for step in 0.. {
-        let (machine, at) = Machine::new("cleaned");
-        let before = machine.picture();
-        if !killed(&at, &bad, "failing install", step) {
-            break;
+    // The stores that an earlier installation made before it was killed.
+    for first in [None, Some("launches"), Some("audit")] {
+        let at_first = first.map(|store| first_with(&good, &format!("/var/lib/zcage/{store}")));
+        let mut kills = 0;
+        for step in 0.. {
+            let (machine, at) = Machine::new("cleaned");
+            let before = machine.picture();
+            let installer = machine.installer(&good.list);
+            if let Some(at_first) = at_first {
+                assert!(killed(&at, &good, "install", at_first));
+                installer.uninstall(false, false).unwrap();
+            }
+            let kept = machine.picture();
+            if !killed(&at, &bad, "failing install", step) {
+                break;
+            }
+            if machine.picture() == kept {
+                continue;
+            }
+            installer.uninstall(false, false).unwrap();
+            let again = installer.install(&good.sources());
+            again.unwrap_or_else(|stop| panic!("{first:?} {step}: {stop:?}"));
+            installer.uninstall(true, false).unwrap();
+            assert_eq!(machine.picture(), before, "{first:?} {step}");
+            kills += 1;
         }
-        if machine.picture() == before {
-            continue;
-        }
-        let installer = machine.installer(&good.list);
-        installer.uninstall(false, false).unwrap();
-        let again = installer.install(&good.sources());
-        again.unwrap_or_else(|stop| panic!("{step}: {stop:?}"));
-        installer.uninstall(true, false).unwrap();
-        assert_eq!(machine.picture(), before, "{step}");
-        kills += 1;
+        assert!(kills > 80, "{first:?}: {kills}");
     }
-    assert!(kills > 100, "{kills}");
+}
+
+/// Used data, and on it a killed installation whose new store somebody removed by hand. A
+/// clean-up takes no line for that where a store holds something, so `install` is no more
+/// willing than with the record as it was.
+#[test]
+fn beside_used_data_a_clean_up_takes_only_the_last_line() {
+    let fetched = fetched("used-lacks");
+    let (machine, at) = Machine::new("used-lacks");
+    let before = machine.picture();
+    let installer = machine.installer(&fetched.list);
+    let audit = first_with(&fetched, "/var/lib/zcage/audit");
+    assert!(killed(&at, &fetched, "install", audit));
+    installer.uninstall(false, false).unwrap();
+    let data = machine.at("/var/lib/zcage/audit/store");
+    fs::write(&data, "many records").unwrap();
+    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-used-lacks-case");
+    let made_all = |step| {
+        let copy = duplicate(&machine, &case);
+        assert!(killed(&case, &fetched, "install", step));
+        copy.at("/var/lib/zcage/usage").exists()
+    };
+    let step = (0..).find(|&step| made_all(step)).unwrap();
+    assert!(killed(&at, &fetched, "install", step));
+    fs::remove_dir(machine.at("/var/lib/zcage/evidence")).unwrap();
+    installer.uninstall(false, false).unwrap();
+    assert_eq!(fs::read(&data).unwrap(), b"many records");
+    let seen = installer.install(&fetched.sources());
+    let Err(Stop::Refused(why)) = seen else {
+        panic!("{seen:?}");
+    };
+    let why = why.join("\n");
+    assert!(
+        why.contains("evidence is missing beside kept data"),
+        "{why}"
+    );
+    installer.uninstall(true, false).unwrap();
+    assert_eq!(machine.picture(), before);
+}
+
+/// Kept data that says `never-run`, and on it an installation that was killed with its boot
+/// links made. The machine boots.
+#[test]
+fn an_owner_removed_by_hand_keeps_its_number_in_the_kept_record() {
+    let fetched = fetched("by-hand");
+    let (machine, at) = Machine::new("by-hand");
+    let before = machine.picture();
+    let installer = machine.installer(&fetched.list);
+    let step = first_with(&fetched, "/var/lib/zcage/usage");
+    assert!(killed(&at, &fetched, "install", step));
+    installer.uninstall(false, false).unwrap();
+    let link = format!("{WANTS}/zcage-audit.service");
+    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-by-hand-case");
+    let linked = |step| {
+        let copy = duplicate(&machine, &case);
+        assert!(killed(&case, &fetched, "install", step));
+        fs::symlink_metadata(copy.at(&link)).is_ok()
+    };
+    let step = (0..).find(|&step| linked(step)).unwrap();
+    assert!(killed(&at, &fetched, "install", step));
+    boot(&machine);
+    machine.remove(Id::User, ACCOUNTS[0]).unwrap();
+    machine.remove(Id::Group, ACCOUNTS[0]).unwrap();
+    if let Ok(begun) = File::open(machine.at(BEGUN)) {
+        machine.is_synced(&begun);
+    }
+    let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+    machine
+        .installer(&fetched.list)
+        .0
+        .uninstall(false, false)
+        .unwrap();
+    let left = machine
+        .installer(&fetched.list)
+        .0
+        .uninstall(true, false)
+        .unwrap();
+    drop(works);
+    assert_eq!(left, Left::default());
+    assert_eq!(machine.picture(), before);
+}
+
+/// Kept data that wrongly says `never-run`, and an installation whose first sync fails. It
+/// has written nothing, so it fails and isn't stuck.
+#[test]
+fn a_failed_first_sync_beside_used_kept_data_is_a_plain_failure() {
+    let fetched = fetched("first-sync");
+    for sync in 0..3 {
+        let (machine, at) = Machine::new("first-sync");
+        let step = first_with(&fetched, "/var/lib/zcage/usage");
+        assert!(killed(&at, &fetched, "install", step));
+        let installer = machine.installer(&fetched.list);
+        installer.uninstall(false, false).unwrap();
+        use_it(&machine);
+        let bad = Machine {
+            bad: Some(sync),
+            ..Machine::open(&at, None)
+        };
+        let seen = bad.installer(&fetched.list).0.install(&fetched.sources());
+        let Err(Stop::Failed(why, _)) = seen else {
+            panic!("{sync}: {seen:?}");
+        };
+        assert!(why.contains("a bad disk"), "{sync}: {why}");
+        installer.uninstall(false, false).unwrap();
+        installer.install(&fetched.sources()).unwrap();
+    }
 }
 
 /// No store goes while a boot can still start a unit, also where the record has lost the
