@@ -19,9 +19,15 @@
 //! When all is settled and delivered, the header changes to that of a launch that is
 //! over, how it ended (2) and a SHA-256 (32) over the file's name and that. All of this
 //! is one write. Then the rest is cut off. The name stays, so that nobody uses it again.
+//!
+//! **A launch gets all the disk that its file may need before anything runs**
+//! ([`RESERVE`]), so that a disk that fills up meanwhile does not keep its end from
+//! being written (SEC-RES-004). The file's length says nothing of it.
 
 use crate::launch_state::{Entry, Kind, Message, Misplaced, Opened, State, UnitGroup};
-use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, linkat, openat, statat};
+use rustix::fs::{
+    AtFlags, CWD, Dir, FallocateFlags, Mode, OFlags, fallocate, linkat, openat, statat,
+};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 use std::fs::{File, TryLockError};
@@ -44,6 +50,9 @@ const SUM: usize = 32;
 const OVER_LENGTH: usize = HEADER + 2 + SUM;
 /// Room for a message with its own length, and for the fields before it.
 const BODY_MAX: usize = MESSAGE_MAX + 64;
+/// Set aside for the file of one launch: more than its messages take, of which the
+/// intent is the only long one.
+pub const RESERVE: u64 = 256 * 1024;
 /// Far more than the longest launch that `State` allows. A longer file is not read.
 const FILE_MAX: u64 = 1 << 20;
 
@@ -357,6 +366,10 @@ pub trait Disk {
     fn cut(&self, length: u64) -> io::Result<()>;
     /// Everything before is on disk when this returns.
     fn sync(&self) -> io::Result<()>;
+    /// Sets [`RESERVE`] aside again, after a cut has given some of it back.
+    fn reserve(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Disk for File {
@@ -365,11 +378,28 @@ impl Disk for File {
     }
 
     fn cut(&self, length: u64) -> io::Result<()> {
-        self.set_len(length)
+        // Setting the length that it has would give back what was set aside.
+        match self.metadata()?.len() == length {
+            true => Ok(()),
+            false => self.set_len(length),
+        }
     }
 
     fn sync(&self) -> io::Result<()> {
         self.sync_all()
+    }
+
+    fn reserve(&self) -> io::Result<()> {
+        set_aside(self, RESERVE)
+    }
+}
+
+/// A filesystem that cannot do this goes without.
+fn set_aside(file: &File, bytes: u64) -> io::Result<()> {
+    let flags = FallocateFlags::KEEP_SIZE;
+    match rustix::io::retry_on_intr(|| fallocate(file, flags, 0, bytes)) {
+        Err(Errno::OPNOTSUPP | Errno::NOSYS) => Ok(()),
+        other => Ok(other?),
     }
 }
 
@@ -427,6 +457,9 @@ impl<D: Disk> LaunchFile<D> {
         }
         if self.ragged {
             self.disk.cut(self.next.at)?;
+            // What it has of it is still there. Without the rest, the write that
+            // follows says whether there is room.
+            let _ = self.disk.reserve();
             self.sync()?;
             self.ragged = false;
         }
@@ -466,7 +499,7 @@ fn cut_down(disk: &impl Disk, name: Name, fate: Fate) -> io::Result<()> {
 
 /// The folder of all launch files, held open. Only root can write in it.
 #[derive(Debug)]
-pub struct Folder(OwnedFd);
+pub struct Folder(OwnedFd, u64);
 
 /// What [`Folder::take`] finds.
 #[derive(Debug)]
@@ -541,7 +574,13 @@ impl From<io::Error> for Stopped {
 impl Folder {
     pub fn open(path: &Path) -> io::Result<Folder> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(Folder(openat(CWD, path, flags, Mode::empty())?))
+        Ok(Folder(openat(CWD, path, flags, Mode::empty())?, RESERVE))
+    }
+
+    /// Sets this much aside for a new file in place of [`RESERVE`], so that a test
+    /// can ask for more than any disk has.
+    pub fn reserving(self, bytes: u64) -> Folder {
+        Folder(self.0, bytes)
     }
 
     /// Makes the file of a new launch, with its first entry and its lock.
@@ -555,6 +594,8 @@ impl Folder {
         let (first, sum) = frame(&Entry::Opened(opened.clone()), &[0; SUM])?;
         let bytes = [header(OPEN), first].concat();
         file.put(&bytes, 0)?;
+        // Before it has a name, so a disk without this much room starts nothing.
+        set_aside(&file, self.1)?;
         file.sync()?;
         let name = Name::from(&opened).text();
         // The other way to give it a name needs `CAP_DAC_READ_SEARCH`.

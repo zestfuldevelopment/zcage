@@ -26,7 +26,7 @@ const RECOVERY: &[(&str, &str, &str)] = &[
     ("Service", "Type", "oneshot"),
     ("Service", "ExecStart", "/opt/zcage/zcage-helper recover"),
     ("Service", "Slice", "zcage.slice"),
-    ("Service", "TimeoutStartSec", "180"),
+    ("Service", "TimeoutStartSec", "200"),
 ];
 const SOCKETS: &[(&str, &str, &str)] = &[
     ("Unit", "Description", "A socket for each member of zcage"),

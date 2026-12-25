@@ -592,6 +592,8 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::TimeLimit { .. } => seen("wall_ms"),
         Outcome::Exited { .. } | Outcome::Signalled { .. } => unused(),
         Outcome::Unknown { .. } | Outcome::Unresolved { .. } => lost(),
+        // The limit that ended it.
+        Outcome::AuditQuota { .. } => seen("audit_quota"),
     };
     let (result, status, cause, cancellation) = match outcome {
         Outcome::NotStarted(_) => ("not_started", unused(), seen("setup_failed"), unused()),
@@ -618,6 +620,7 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::Unresolved { cancellation, .. } => {
             ("unresolved", lost(), lost(), link(cancellation))
         }
+        Outcome::AuditQuota { .. } => ("terminated", lost(), seen("resource_limit_kill"), unused()),
     };
     let (started_at, ended_at, elapsed_us) = match outcome {
         Outcome::NotStarted(_) => (unused(), unused(), unused()),
@@ -625,7 +628,8 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::Exited { started, ended, .. }
         | Outcome::Signalled { started, ended, .. }
         | Outcome::TimeLimit { started, ended, .. }
-        | Outcome::Unknown { started, ended } => {
+        | Outcome::Unknown { started, ended }
+        | Outcome::AuditQuota { started, ended } => {
             // The clock may have been set back in between.
             let elapsed = ended.checked_sub(started).map(|e| e.as_micros());
             let elapsed = elapsed.and_then(|e| u64::try_from(e).ok());

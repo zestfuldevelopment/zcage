@@ -5,16 +5,24 @@
 
 use crate::cases::All;
 use crate::machine::{Asked, GROUPS, INSTALLED, MEETING, Machine, Outcome, RECOVERY, at, hosted};
-use crate::machine::{group, host, launchers_socket, snapshot, unit_ended, unit_logs, want};
+use crate::machine::{fresh_id, group, host, launchers_socket, snapshot, unit_ended};
+use crate::machine::{unit_logs, want};
+use crate::peers::uuid;
 use crate::several::{Owner, STORE};
+use crate::stores::ran_well;
 use rustix::fs::lgetxattr;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::Duration;
 use zcage_helper::group::CONTROLLERS;
+use zcage_helper::settle::OLD_ROOMS_FREE;
 use zcage_helper::sockets;
+use zcage_protocol::message::audit::{Connection, Found, Standing, Why, encode_reply};
 
 const MEMBER: &str = "zcage-test-in";
 const OTHER: &str = "zcage-test-out";
@@ -60,6 +68,22 @@ fn group_number(name: &str) -> Outcome<u32> {
 
 fn number_of(name: &str) -> Outcome<u32> {
     number_in("/etc/passwd", name)
+}
+
+/// What the collector says to this process, the owner, of one of its requests.
+fn result_of(request: u128) -> Outcome<Result<Found, Why>> {
+    let stream = at("the collector", UnixStream::connect(launchers_socket()))?;
+    let limit = Some(Duration::from_secs(20));
+    at("a time limit", stream.set_read_timeout(limit))?;
+    let collector = Connection::open(stream).map_err(|why| format!("{why:?}"));
+    at("the collector", at("the greeting", collector)?.ask(request))
+}
+
+/// The owner is told that their request ran and ended with 0.
+fn still_the_owners(request: u128) -> Outcome<()> {
+    let found = result_of(request)?;
+    let ended = found.is_ok_and(|found| found.standing == Standing::Exited(0));
+    want(ended, format!("the owner: {found:?}"))
 }
 
 /// What the test program says as `user`. Without `groups`, a member is one who has not
@@ -129,6 +153,8 @@ impl All {
         self.case("user.root-refused", seen);
         let seen = self.stores_of_another();
         self.case("user.stores-of-another", seen);
+        let seen = self.result_of_another();
+        self.case("user.result-of-another", seen);
         let seen = self.own_mounts();
         self.case("unit.own-mounts", seen);
         Ok(())
@@ -138,6 +164,8 @@ impl All {
     pub fn units(&mut self) {
         let recovered = self.recoveries();
         self.case("unit.recovery-runs", recovered);
+        let told = self.recoveries_tell();
+        self.case("unit.recovery-tells-the-collector", told);
         let ends = self.ends();
         self.case("unit.gone-in-time", ends);
     }
@@ -158,6 +186,17 @@ impl All {
             "{ran} times: at each of {} starts of the collector and once with the sockets",
             starts + 1
         ))
+    }
+
+    /// The recovery says it only after the collector has answered that it has it. No room
+    /// is given back by that as long as the collector gives no allowances.
+    fn recoveries_tell(&self) -> Outcome<String> {
+        let read = |name: &str| fs::read_to_string(Path::new(MEETING).join(name));
+        let ran = at("the recovery", read("recovered"))?.lines().count();
+        let log = at("the recovery's messages", read("recovery.log"))?;
+        let told = log.lines().filter(|&line| line == OLD_ROOMS_FREE).count();
+        want(ran > 0 && told == ran, format!("{told} of {ran}: {log}"))?;
+        Ok(format!("at each of its {ran} runs"))
     }
 
     fn sockets_shown(&mut self) -> Outcome<String> {
@@ -310,6 +349,53 @@ impl All {
         want(status == "exited 0", &status)?;
         want(!log.contains("ready after"), "it went on")?;
         Ok(format!("{reason}, and not one byte came back"))
+    }
+
+    /// Another member asks for one of the owner's requests, and for one that nobody has
+    /// made. Nothing tells them which is which, and the owner's stays the owner's.
+    fn result_of_another(&mut self) -> Outcome<String> {
+        let folder = self.folder("result-of-another")?;
+        let ran = self.launch(&Asked::new(&folder, &["/probe"]), || ())?;
+        ran_well(&ran)?;
+        let request = ran.order.request_id;
+        still_the_owners(request)?;
+        let member = number_of(MEMBER)?;
+        let both = [request, fresh_id()?];
+        let mark = self.machine.mark()?;
+        let ids = both.map(|id| format!("{id:032x}"));
+        let words = ["ask", launchers_socket(), &ids[0], &ids[1]];
+        let said = as_user(&self.machine, member, NO_GROUP, &words)?;
+        let none = encode_reply(Err(Why::NoResult));
+        let none: String = none.iter().map(|byte| format!("{byte:02x}")).collect();
+        want(said == format!("{none}\n{none}\n"), &said)?;
+        still_the_owners(request)?;
+
+        let records = self.machine.since(&mark)?;
+        let reads = records.iter().filter(|r| r["event_type"] == "audit.read");
+        let reads: Vec<Value> = reads
+            .map(|r| {
+                let body = |name: &str| &r["body"][name]["value"];
+                json!([
+                    body("requester")["id"],
+                    body("operation"),
+                    body("decision"),
+                    body("target")["request_id"],
+                ])
+            })
+            .collect();
+        let wanted = both.map(|id| json!([format!("uid-{member}"), "result", "denied", uuid(id)]));
+        want(reads == wanted, format!("{reads:?}, not {wanted:?}"))?;
+
+        let words = ["journalctl", "-u", "zcage-audit.service", "--no-pager"];
+        let log = self.machine.root(words.into_iter().chain(["-o", "cat"]))?;
+        // Or an empty answer would pass.
+        want(log.contains("zcage"), "the service log was not read")?;
+        let named = both.iter().zip(&ids);
+        let named = named
+            .into_iter()
+            .any(|(&id, hex)| log.contains(hex) || log.contains(&uuid(id)));
+        want(!named, "the service log names a request that was asked for")?;
+        Ok("the same bytes for both, both recorded as refused to that member, the owner still gets the result, and the collector's log names neither".to_owned())
     }
 
     /// Two users who are not the owner try to change the owner's four files.

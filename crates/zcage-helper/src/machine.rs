@@ -27,6 +27,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+use zcage_protocol::time::RECORD;
 
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 /// The kernel's number for its newer kind of control groups (`CGROUP2_SUPER_MAGIC`).
@@ -232,6 +233,14 @@ impl Host for Machine<'_> {
             ..self.collector
         };
         collector.send(file)
+    }
+
+    fn recovered(&self) -> Result<(), NotSaid> {
+        let collector = Collector {
+            within: RECORD,
+            ..self.collector
+        };
+        collector.recovered()
     }
 }
 
@@ -921,7 +930,12 @@ mod tests {
         make_folders(&made.at).unwrap();
         for wanted in [&names[2..], &[]] {
             let rest = held.recover(Path::new("/nonexistent"), None, 9, until, || ());
-            let rest = rest.unwrap().done;
+            let rest = rest.unwrap();
+            // Everything is over, so the real host tries to tell the collector.
+            let log = rest.log.join("\n");
+            assert!(!rest.rooms_freed, "{log}");
+            assert!(log.contains("the collector was not told"), "{log}");
+            let rest = rest.done;
             assert_eq!(rest.iter().map(|d| d.0).collect::<Vec<_>>(), wanted);
             assert_eq!(made.slots(), 0);
         }

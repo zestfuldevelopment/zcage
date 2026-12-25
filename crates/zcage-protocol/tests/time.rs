@@ -4,15 +4,17 @@
 use std::time::Duration;
 use zcage_protocol::time::*;
 
-/// What a helper does from the order to its request for the input.
-const INPUT: &[Duration] = &[MESSAGE, OTHER];
-/// From there until everything is ready. The first three are for launches of others that
-/// nobody has settled. The writer's group is ended before the copies are sealed. And three
-/// waits for the collector: for the start of the session, the
-/// intent, and the last words if it is refused after them.
-const PREPARE: &[Duration] = &[
-    OTHERS, EMPTY, RECORD, COPY, EMPTY, CREATE, READY, QUESTION, OTHER, RECORD, RECORD, RECORD,
+/// What a helper does from the order to its request for the input. First the launches
+/// of others that nobody has settled, then the lock of the slots. Then two or three waits
+/// for the collector: for the room, and for the start of the session, a second room
+/// included if it restarted.
+const INPUT: &[Duration] = &[
+    MESSAGE, OTHERS, EMPTY, RECORD, MESSAGE, RECORD, OTHER, RECORD, RECORD,
 ];
+/// From there until everything is ready. The writer's group is ended before the copies
+/// are sealed. And two waits for the collector: for the intent, and the last words if it
+/// is refused after them.
+const PREPARE: &[Duration] = &[COPY, EMPTY, CREATE, READY, QUESTION, OTHER, RECORD, RECORD];
 /// After the task. One of the first two: it ends by itself, or is ended at its limit.
 /// With the word of the start and the last words.
 const FINISH: &[Duration] = &[NOTE, GONE, EMPTY, OTHER, RECORD];
@@ -34,13 +36,20 @@ fn each_limit_is_longer_than_everything_inside_it() {
         ("WATCHDOG", WATCHDOG, &[REPORT, GREETING, MESSAGE]),
         // The last words, and then the answer to the launcher.
         ("WATCHDOG", WATCHDOG, &[REPORT, RECORD, MESSAGE]),
+        // The start of the session, with a second room after a restart of the collector.
+        ("WATCHDOG", WATCHDOG, &[REPORT, RECORD, RECORD]),
         // One launch of others. It has to report before each.
         ("WATCHDOG", WATCHDOG, &[REPORT, EMPTY, RECORD]),
         ("TO_ANSWER", TO_ANSWER, &[MESSAGE, ANSWER]),
         // `settle` ends the groups and hands over the last record.
         ("STOP", STOP, &[EMPTY, RECORD, OTHER]),
         // The last launch that `recover` begins has all of that too.
-        ("RECOVERED", RECOVERED, &[RECOVER, EMPTY, RECORD, OTHER]),
+        // And then tells the collector that the old rooms are free.
+        (
+            "RECOVERED",
+            RECOVERED,
+            &[RECOVER, EMPTY, RECORD, OTHER, RECORD],
+        ),
         (
             "RUN",
             RUN,

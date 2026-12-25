@@ -6,7 +6,7 @@ use crate::caller::{self, Accounts, COLLECTOR};
 use crate::channel::Channel;
 use crate::connection;
 use crate::machine::{Groups, Held, make_folders};
-use crate::settle::{End, Log};
+use crate::settle::{End, Log, OLD_ROOMS_FREE};
 use crate::task::{self, RUNNING, Trial};
 use crate::unit_group::{SLICE, Unit, stopped_by};
 use crate::watchdog::Watchdog;
@@ -156,6 +156,9 @@ fn recover() -> io::Result<()> {
     }
     for name in done.left {
         eprintln!("helper: recover: {}: not looked at", name.text());
+    }
+    if done.rooms_freed {
+        eprintln!("{OLD_ROOMS_FREE}");
     }
     match halted {
         None => Ok(()),

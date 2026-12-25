@@ -7,4 +7,4 @@ After=zcage-audit.service
 Type=oneshot
 ExecStart=/opt/zcage/zcage-helper recover
 Slice=zcage.slice
-TimeoutStartSec=180
+TimeoutStartSec=200

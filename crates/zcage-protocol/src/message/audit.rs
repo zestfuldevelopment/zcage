@@ -152,6 +152,9 @@ pub enum Outcome {
         /// The record of the time limit, if there is one.
         cancellation: Option<u128>,
     },
+    /// A record of it was refused over the audit quota of one launch, and it
+    /// was ended (SEC-RES-004).
+    AuditQuota { started: Duration, ended: Duration },
 }
 
 impl Said {
@@ -201,7 +204,10 @@ impl Said {
                     Outcome::NotStarted(_) => ([None, None], None),
                     Outcome::Exited { started, ended, .. }
                     | Outcome::Signalled { started, ended, .. }
-                    | Outcome::Unknown { started, ended } => ([Some(started), Some(ended)], None),
+                    | Outcome::Unknown { started, ended }
+                    | Outcome::AuditQuota { started, ended } => {
+                        ([Some(started), Some(ended)], None)
+                    }
                     Outcome::TimeLimit {
                         started,
                         ended,
@@ -858,6 +864,11 @@ pub fn read_answer(from: &mut impl Read) -> Result<Answer, Unread> {
 pub struct Connection<S>(Option<S>);
 
 impl<S: Read + Write> Connection<S> {
+    /// The stream, unless the connection was given up.
+    pub fn stream(&mut self) -> Option<&mut S> {
+        self.0.as_mut()
+    }
+
     /// Greets the collector, which has to speak the same version. Set the
     /// stream's time limits first.
     pub fn open(mut stream: S) -> Result<Self, Unread> {
@@ -1072,6 +1083,11 @@ impl Out {
                 self.0.push(signal);
                 self.0.push(u8::from(core_dumped));
             }
+            Outcome::AuditQuota { started, ended } => {
+                self.0.push(6);
+                self.time(started);
+                self.time(ended);
+            }
         }
     }
 }
@@ -1140,6 +1156,10 @@ impl Fields<'_> {
                     1 => true,
                     _ => return None,
                 },
+            },
+            6 => Outcome::AuditQuota {
+                started: self.time()?,
+                ended: self.time()?,
             },
             _ => return None,
         })

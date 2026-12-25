@@ -8,7 +8,7 @@
 //! What the launch acts on comes from the launcher. The collector takes the intent
 //! only for a decision that it has kept from the same user.
 
-use crate::delivery::{Collector, NotSaid, write};
+use crate::delivery::{Collector, NotSaid, Room, write};
 use crate::launch_file::{Disk, LaunchFile};
 use crate::launch_state::Entry;
 use crate::release;
@@ -16,9 +16,10 @@ use crate::settle::{Log, hand_over, write_outcome};
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_protocol::message::audit::{Event, Launched, Outcome, Redacted};
 use zcage_protocol::message::{Label, Launch, Reason};
+use zcage_protocol::time::left;
 
 /// The collector's socket for the helper, as its unit makes it.
 pub const SOCKET: &str = "/run/zcage/audit/helper.sock";
@@ -116,12 +117,29 @@ impl<'a, D: Disk> Audit<'a, D> {
         &self.file
     }
 
-    /// Says that the session starts and what is about to run. **No sandbox may
+    /// Says that the session starts, on the connection that holds the launch's
+    /// room, so that the launch's user pays for it. A collector that has
+    /// restarted has forgotten the room, and is asked for it again. **Nothing of
+    /// the launch may go on unless this is `Ok`.**
+    pub fn begin(&mut self, mut room: Room) -> Result<(), NotSaid> {
+        self.epoch = room.epoch();
+        let (id, at) = self.stamp()?;
+        let event = Event::SessionStarted;
+        write(&mut self.file, id, self.epoch, at, event)?;
+        match room.start(&mut self.file, self.collector.within) {
+            Err(NotSaid::NotYet(_)) => {
+                let deadline = Instant::now() + self.collector.within;
+                let user = self.launch.caller;
+                let mut again = self.collector.room_for(user, self.epoch, deadline)?;
+                again.start(&mut self.file, left(deadline).unwrap_or_default())
+            }
+            other => other,
+        }
+    }
+
+    /// Says what is about to run, after [`begin`](Audit::begin). **No sandbox may
     /// be created unless this is `Ok`.**
     pub fn intend(&mut self) -> Result<(), NotSaid> {
-        let (id, at) = self.stamp()?;
-        self.collector
-            .say(&mut self.file, id, self.epoch, at, Event::SessionStarted)?;
         let event = Event::Intent {
             launch: self.launch.clone(),
             profile: self.order.profile.clone(),
@@ -142,7 +160,8 @@ impl<'a, D: Disk> Audit<'a, D> {
     }
 
     /// Says that the workload runs, and waits `within` at most. What does not
-    /// arrive by then goes out with the next word.
+    /// arrive by then goes out with the next word. After
+    /// [`NotSaid::OverQuota`] the launch is ended.
     pub fn started(&mut self, at: Duration, within: Duration) -> Result<(), NotSaid> {
         let (id, said) = self.stamp()?;
         let event = Event::WorkloadStarted {

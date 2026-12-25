@@ -18,7 +18,7 @@ use zcage_helper::launch_file::{
 use zcage_helper::launch_state::{Entry, Kind, Message, Opened, UnitGroup};
 use zcage_helper::settle::{End, Halted, Host, Recovered, Settler};
 use zcage_helper::stops::Stops;
-use zcage_protocol::message::audit::{self, Event, Launched, Outcome, Redacted, Said};
+use zcage_protocol::message::audit::{self, Event, Launched, Outcome, Redacted, Said, Why};
 use zcage_protocol::message::own::Fate;
 use zcage_protocol::message::{Command, Ending, Label};
 use zcage_protocol::time::RECORD;
@@ -187,6 +187,8 @@ struct World {
     asked: RefCell<Vec<Duration>>,
     /// What the collector has of each launch.
     records: RefCell<BTreeMap<u128, Vec<Said>>>,
+    /// How often the collector was told that the old rooms are free.
+    freed: Cell<usize>,
 }
 
 impl World {
@@ -210,6 +212,7 @@ impl World {
             collector: Cell::new(Collector::Keeps),
             asked: RefCell::new(Vec::new()),
             records: RefCell::new(BTreeMap::new()),
+            freed: Cell::new(0),
         }
     }
 
@@ -441,7 +444,7 @@ impl Host for World {
                 Collector::TakesNoIntent if message.kind == Kind::Intent => {
                     let refused = Entry::Refused(message.sequence);
                     file.add(&refused).map_err(NotSaid::File)?;
-                    return Err(NotSaid::Refused);
+                    return Err(NotSaid::Refused(Why::NotDecided));
                 }
                 Collector::LosesAnswer => {
                     self.keep(id, &message.bytes);
@@ -460,6 +463,17 @@ impl Host for World {
             }
         }
         Ok(())
+    }
+
+    fn recovered(&self) -> Result<(), NotSaid> {
+        self.step();
+        match self.collector.get() {
+            Collector::Away => Err(NotSaid::NotYet(io::ErrorKind::TimedOut.into())),
+            _ => {
+                self.freed.set(self.freed.get() + 1);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -791,6 +805,83 @@ fn recover_leaves_out_what_runs_and_goes_past_what_is_damaged() {
     assert_eq!(w.settle(77), End::Unusable);
 }
 
+/// SEC-RES-004: the collector keeps the rooms of launches from before a start
+/// of the computer until it is told. It is told only when every launch was
+/// looked at and each of those is over, so that no end is left without room.
+#[test]
+fn the_old_rooms_are_freed_only_when_every_old_launch_is_over() {
+    let later = || Instant::now() + Duration::from_secs(20);
+    let recover = |w: &World, most| w.settler().recover(None, most, later(), || ()).unwrap();
+    let case = |test: &str, boot| {
+        let w = World::new(test);
+        w.group.set(boot);
+        w
+    };
+    let freed = |w: &World, recovered: Recovered, told: bool, why: &str| {
+        let log = recovered.log.join("\n");
+        assert_eq!(recovered.rooms_freed, told, "{log}");
+        assert_eq!(w.freed.get() > 0, told, "{log}");
+        assert_eq!(told, !log.contains("the old rooms stay taken"), "{log}");
+        assert!(log.contains(why), "{log}");
+    };
+
+    let w = case("free-none", Group::AfterRestart);
+    freed(&w, recover(&w, usize::MAX), true, "");
+
+    // The run before a launch goes round from its own name, and says nothing.
+    let w = case("free-before", Group::AfterRestart);
+    let before = w
+        .settler()
+        .recover(Some(name(9)), usize::MAX, later(), || ())
+        .unwrap();
+    assert!(!before.rooms_freed && w.freed.get() == 0, "{before:?}");
+
+    let w = case("free-away", Group::AfterRestart);
+    w.collector.set(Collector::Away);
+    freed(&w, recover(&w, usize::MAX), false, "was not told");
+
+    // An end waits. Freed once it is delivered.
+    for (test, boot, told) in [
+        ("free-waits", Group::AfterRestart, false),
+        ("free-waits-now", Group::Ours, true),
+    ] {
+        let w = case(test, boot);
+        w.launch(1, INTENT_WRITTEN);
+        w.collector.set(Collector::LosesAnswer);
+        let why = if told { "" } else { "is not over" };
+        freed(&w, recover(&w, usize::MAX), told, why);
+        freed(&w, recover(&w, usize::MAX), true, "");
+    }
+
+    // One that nobody looked at.
+    let w = case("free-left", Group::AfterRestart);
+    w.launch(1, 1);
+    freed(&w, recover(&w, 0), false, "was not looked at");
+
+    for (test, boot, told) in [
+        ("free-runs", Group::AfterRestart, false),
+        ("free-runs-now", Group::Ours, true),
+    ] {
+        let w = case(test, boot);
+        w.launch(1, 1);
+        let running = w.launches.take(name(1));
+        assert!(matches!(running, Taken::Open(_)));
+        let why = if told { "" } else { "is not over" };
+        freed(&w, recover(&w, usize::MAX), told, why);
+    }
+
+    // A damaged file never gets an end. One that cannot be read may.
+    let w = case("free-damaged", Group::AfterRestart);
+    w.launch(1, 1);
+    fs::write(w.path(1), "").unwrap();
+    freed(&w, recover(&w, usize::MAX), true, "damaged");
+    let w = case("free-unread", Group::AfterRestart);
+    w.launch(1, 1);
+    fs::remove_file(w.path(1)).unwrap();
+    fs::create_dir(w.path(1)).unwrap();
+    freed(&w, recover(&w, usize::MAX), false, "is not over");
+}
+
 /// It is found before anything is changed, wherever in the folder it is.
 #[test]
 fn a_file_of_another_version_stops_recover_before_it_changes_anything() {
@@ -967,7 +1058,12 @@ fn only_one_can_settle_at_a_time() {
     assert_eq!(w.settle(1), End::Running);
     let until = Instant::now() + Duration::from_secs(20);
     let recovered = w.settler().recover(None, usize::MAX, until, || ()).unwrap();
-    assert_eq!(recovered, Recovered::default());
+    // It runs since this start, so it holds up no old room.
+    let nothing = Recovered {
+        rooms_freed: true,
+        ..Recovered::default()
+    };
+    assert_eq!(recovered, nothing);
     assert_eq!((fs::read(&path).unwrap(), w.ended.get()), (before, 0));
     drop(held);
     assert_eq!(w.settle(1), End::Over);

@@ -123,8 +123,8 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | Built in P5-1 | Seconds | Inside it |
 | --- | --- | --- |
 | Launcher: the helper's greeting | 15 | The greeting (5) |
-| Launcher: from the order to the request for the input | 210 | Message 10, small steps 30, cleanup 60, a helper that hangs 90 |
-| Launcher: until everything is ready | 420 | Settling launches of others 30 (10 to begin with one, 10 to end it, 10 for the collector), copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, three records at 10 each, cleanup 60, a helper that hangs 90 |
+| Launcher: from the order to the request for the input | 270 | Message 10, settling launches of others 30 (10 to begin with one, 10 to end it, 10 for the collector), the lock of the slots 10, the room 10, the start of the session 20, small steps 30, cleanup 60, a helper that hangs 90 |
+| Launcher: until everything is ready | 420 | Copies 60, end of the writer 10, `create` 60, giving up rights 20, first answer of the Sentry 20, small steps 30, two records at 10 each, cleanup 60, a helper that hangs 90 |
 | Launcher: after the task's own time | 240 | The word of the start 1, end of the sandbox 5, or ending it 10, small steps 30, the last records 10, cleanup 60, a helper that hangs 90 |
 | Launcher: rest of the output after the answer or a loss | 5 | Nothing |
 | Cleanup | 60 | Ending the sandbox 10, `delete` 30, ending the writer 10, two unmounts of 1 |
@@ -236,7 +236,7 @@ If a process survives, or the group cannot be looked at, the outcome is `unresol
 - A file of an unknown version stops everything. No file is changed, and no launch is accepted. If one appears while others are being settled, it stops there and says what it had done before.
 - The next launch begins after its own name in the order of the names and goes round. Otherwise four launches that cannot be settled would always take the four places.
 - A collector that did not answer once is not asked again for the other launches. Their records wait.
-- At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 180 seconds.
+- At the start of the machine it begins no further launch after 120 seconds and names those that are left. The unit has 200 seconds.
 - A new launch settles 4 of others at most, and begins with none after 10 seconds. So one that cannot be ended costs each new launch 10 seconds, and all together 30 at most. **It reports to the watchdog before each of them.** It does this while it still sees the whole machine, and before anything of its own launch exists. If a file has another version, or the folder cannot be read, the launch is refused with `host_failure`.
 - The boot unit also makes `/run/zcage/ids`, `stop`, `work` and `helper`. If it fails, no member gets a socket. It does not fail because of one launch that cannot be ended: that one is named, and keeps its slot.
 

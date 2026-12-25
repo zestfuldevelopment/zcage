@@ -9,7 +9,7 @@
 
 use crate::audit::{self, Audit, LAUNCHES, fresh_id, now};
 use crate::channel::Channel;
-use crate::delivery::{Collector, NotSaid};
+use crate::delivery::{Collector, NotSaid, Room};
 use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
@@ -194,7 +194,7 @@ pub fn last_check<D: Disk>(order: &Launch, audit: &mut Audit<'_, D>) -> Result<T
 /// A record that the launch cannot do without.
 fn unrecorded(why: NotSaid) -> Reason {
     note("the records", format!("{why:?}"));
-    Reason::AuditUnavailable
+    why.reason()
 }
 
 /// Serves one launcher and removes everything. `Err` means that something may be
@@ -256,10 +256,38 @@ pub fn serve(
         Ok(held) => held,
         Err(reason) => return refuse(&channel, reason),
     };
+    // **The settings, the slot and the room come before anything is made.** A no
+    // at any of them leaves nothing, and gives back what was taken before.
     let free = match find_place(&mut held.places, name, &launch, members) {
         Ok(free) => free,
         Err(reason) => return refuse(&channel, reason),
     };
+    // The waits for the slot, the room and the session's start are each shorter than
+    // the watchdog's time, and all of them together are not.
+    report(watch);
+    // The collector's answer counts, so only root may be able to put a socket
+    // there.
+    let socket = Path::new(audit::SOCKET);
+    if let Err(reason) = audit::only_roots(socket) {
+        note("refused", "the collector's socket is not there to use");
+        drop(free);
+        return refuse(&channel, reason);
+    }
+    let collector = Collector {
+        socket,
+        within: RECORD,
+    };
+    // Room for the launch in what its user may have recorded (SEC-RES-004). The
+    // slot's lock is held for the answer, so other launches wait that long.
+    let room = match collector.room(caller) {
+        Ok(room) => room,
+        Err(why) => {
+            note("no room", format!("{why:?}"));
+            drop(free);
+            return refuse(&channel, why.reason());
+        }
+    };
+    report(watch);
     let mut task = match Task::prepare(unit, name, free.number()) {
         Ok(task) => task,
         Err(reason) => {
@@ -271,7 +299,13 @@ pub fn serve(
     task.trial = trial;
 
     let mut audit = None;
-    let result = task.run(&mut channel, &launch, free, &mut audit, watch);
+    let result = task.run(
+        &mut channel,
+        &launch,
+        (free, collector, room),
+        &mut audit,
+        watch,
+    );
     let (mut left, gone) = task.clean(&held.places, watch);
     let result = match result {
         // Without this, a sandbox that is still there would count as ended.
@@ -324,6 +358,7 @@ fn reply_for(outcome: Outcome, left: Left) -> Reply {
         Outcome::TimeLimit { .. } => Ending::TimeLimit,
         Outcome::Unknown { .. } => Ending::Unknown,
         Outcome::Unresolved { .. } => Ending::Unresolved,
+        Outcome::AuditQuota { .. } => Ending::AuditQuota,
     };
     Reply::Ended(ending, left)
 }
@@ -338,12 +373,10 @@ fn settle_others(own: Name, watch: &mut Watchdog) -> Result<Held, Reason> {
         .and_then(|groups| Held::open(groups, Path::new(RUNNING), launches))
         .map_err(host("the launches of others"))?;
     let until = Instant::now() + OTHERS;
-    let report = || {
-        // Every wait of one launch is shorter than the watchdog's time after this.
-        let _ = watch.until(Instant::now(), || Ok(Some(())));
-    };
     let socket = Path::new(audit::SOCKET);
-    let done = held.recover(socket, Some(own), BEFORE_A_LAUNCH, until, report);
+    // Every wait of one launch is shorter than the watchdog's time after a report.
+    let before = || report(watch);
+    let done = held.recover(socket, Some(own), BEFORE_A_LAUNCH, until, before);
     let (done, halted) = match done {
         Ok(done) => (done, None),
         Err(halted) => (halted.before, Some(halted.why)),
@@ -361,6 +394,11 @@ fn settle_others(own: Name, watch: &mut Watchdog) -> Result<Held, Reason> {
             Err(Reason::HostFailure)
         }
     }
+}
+
+/// To systemd, between two waits that have no look of their own at what they wait for.
+fn report(watch: &mut Watchdog) {
+    let _ = watch.until(Instant::now(), || Ok(Some(())));
 }
 
 /// A place for this launch among those of all members. It is not made yet.
@@ -385,7 +423,8 @@ fn unresolved(outcome: Outcome) -> Outcome {
         Outcome::NotStarted(_) => return outcome,
         Outcome::Exited { started, .. }
         | Outcome::Signalled { started, .. }
-        | Outcome::Unknown { started, .. } => (started, None),
+        | Outcome::Unknown { started, .. }
+        | Outcome::AuditQuota { started, .. } => (started, None),
         Outcome::TimeLimit {
             started,
             cancellation,
@@ -493,27 +532,23 @@ impl Task {
         &mut self,
         channel: &mut Channel,
         launch: &'a Launch,
-        free: Free,
+        (free, collector, room): (Free, Collector<'a>, Room),
         audit: &mut Option<Audit<'a>>,
         watch: &mut Watchdog,
     ) -> Result<Outcome, Reason> {
-        // The collector's answer counts, so only root may be able to put a socket
-        // there. Looked at first, so that nothing is copied for a collector that
-        // is not there.
-        let socket = Path::new(audit::SOCKET);
-        audit::only_roots(socket)
-            .inspect_err(|_| note("refused", "the collector's socket is not there to use"))?;
         self.make_groups()?;
         // With the slot's number, so that whoever settles this knows it before it is taken.
         let file = self.open_launch()?;
         free.take().map_err(host("a slot"))?;
         self.taken = true;
-        let collector = Collector {
-            socket,
-            within: RECORD,
-        };
         let opened = Audit::new(collector, file, launch, self.name.user, GVISOR);
         let audit = audit.insert(opened.map_err(host("the records"))?);
+        // The groups, the launch's file and the slot wait for a disk, and the two records
+        // below can take most of the watchdog's time.
+        report(watch);
+        // Before the copies, so that the room is not held over them.
+        audit.begin(room).map_err(unrecorded)?;
+        report(watch);
         self.copy(channel, launch, watch)?;
 
         audit.intend().map_err(unrecorded)?;
@@ -841,6 +876,15 @@ impl Task {
         let spare = deadline.saturating_duration_since(Instant::now()) / 2;
         if done && let Err(why) = audit.started(started, NOTE.min(spare)) {
             note("the start is not with the collector", format!("{why:?}"));
+            // It would run without a record that it did.
+            if matches!(why, NotSaid::OverQuota) {
+                drop(question.take());
+                if let Err(e) = self.sandbox.end_all(watch) {
+                    note("the sandbox was not ended", e);
+                }
+                let ended = started + begin.elapsed();
+                return Ok(Outcome::AuditQuota { started, ended });
+            }
         }
         let late = Instant::now() + self.trial.late;
         let nothing = watch.until::<()>(late, || Ok(None));

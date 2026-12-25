@@ -139,7 +139,7 @@ jobs:
           ZCAGE_USER_UNITS=yes timeout --kill-after=30 600 cargo test --locked \
             -p zcage-helper --features test-only --test facts 2>&1 \
             | tee "$EVIDENCE/user-facts.txt"
-          if grep -q '^NOT RUN' "$EVIDENCE/user-facts.txt"; then exit 1; fi
+          if grep -q 'NOT RUN' "$EVIDENCE/user-facts.txt"; then exit 1; fi
           for name in real_groups_take_every_limit_and_none_is_left \
             a_controller_that_the_parent_does_not_get_is_named; do
             grep -q "^test $name \.\.\. ok$" "$EVIDENCE/user-facts.txt"

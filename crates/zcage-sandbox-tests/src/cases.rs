@@ -840,7 +840,7 @@ impl All {
         let folder = self.machine.base.join("denied");
         let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
-        // The input is asked for, and nothing is said to the collector yet.
+        // The input is asked for. The collector has the session's start and no more.
         let input = helper.ask(order)?;
         let seen = self
             .machine
@@ -867,7 +867,11 @@ impl All {
             format!("{reply:?}"),
         )?;
         want(status != Some(0), "the helper ended well")?;
-        want(records.is_empty(), "records arrived")?;
+        let arrived = kinds(&records);
+        want(
+            arrived == ["producer.epoch_started"],
+            format!("{arrived:?}"),
+        )?;
         nothing_started(&log, &records)?;
         Ok("audit_unavailable, and only records are left".to_owned())
     }

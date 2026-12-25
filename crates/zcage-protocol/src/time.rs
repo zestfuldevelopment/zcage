@@ -57,7 +57,7 @@ pub const STOPPED: Duration = Duration::from_secs(5 * STOP.as_secs());
 /// How long a `recover` at the start of the machine goes on to the next launch.
 pub const RECOVER: Duration = Duration::from_secs(120);
 /// How long systemd lets it run. It can have begun one more right before its time.
-pub const RECOVERED: Duration = Duration::from_secs(180);
+pub const RECOVERED: Duration = Duration::from_secs(200);
 /// How long systemd lets the sockets of all members be made, or follow the group.
 pub const SOCKETS: Duration = Duration::from_secs(60);
 /// How long a helper goes on to the next launch of others before its own. It settles the
@@ -79,8 +79,10 @@ pub const TO_ANSWER: Duration = Duration::from_secs(20);
 
 /// How long the launcher waits for the helper's greeting.
 pub const TO_GREETING: Duration = Duration::from_secs(15);
-/// From the order to the request for the input, or to a refusal.
-pub const TO_INPUT: Duration = Duration::from_secs(210);
+/// From the order to the request for the input, or to a refusal. Launches of
+/// others are settled in it, the room for this one is asked for and its
+/// session's start recorded.
+pub const TO_INPUT: Duration = Duration::from_secs(270);
 /// From there until everything is ready, or to a refusal. The input is sent in it.
 pub const TO_READY: Duration = Duration::from_secs(420);
 /// From the end of the task's own time to the answer.
