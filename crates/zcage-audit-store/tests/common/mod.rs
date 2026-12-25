@@ -41,8 +41,7 @@ impl Drop for Folder {
     }
 }
 
-/// Every file in a folder, with its bytes. An empty `new-file` is the next
-/// segment that waits, and is left out.
+/// Every file in a folder, with its bytes.
 pub fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let entry = |e: fs::DirEntry| {
         let name = e.file_name().into_string().unwrap();
@@ -51,7 +50,6 @@ pub fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     fs::read_dir(dir)
         .unwrap()
         .map(|e| entry(e.unwrap()))
-        .filter(|(name, content)| name != "new-file" || !content.is_empty())
         .collect()
 }
 
