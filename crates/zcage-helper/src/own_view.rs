@@ -21,6 +21,7 @@ use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
+use zcage_protocol::text;
 
 /// The files of one launch. Outside of it, this folder is empty.
 pub const WORK: &str = "/run/zcage/work";
@@ -57,8 +58,10 @@ fn numbers(mountinfo: &str) -> Vec<String> {
     at_our_places(mountinfo).into_iter().map(number).collect()
 }
 
-fn mountinfo() -> io::Result<String> {
-    fs::read_to_string("/proc/self/mountinfo")
+/// The mounts as this process sees them. A user can mount at a path of their own with
+/// any bytes in it, and the unit's mounts are a copy of the machine's.
+pub(crate) fn mountinfo() -> io::Result<String> {
+    text::read(Path::new("/proc/self/mountinfo"))
 }
 
 /// `what` failed, and what is at the two places now.

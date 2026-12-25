@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use zcage_audit_collector::evidence::{Bound, Evidence};
 use zcage_helper::audit::{Audit, SOCKET, only_roots};
 use zcage_helper::delivery::{Collector, NotSaid};
-use zcage_helper::launch_file::{Folder, Look, Name};
+use zcage_helper::launch_file::{Disk, Folder, Look, Name};
 use zcage_helper::launch_state::State;
 use zcage_protocol::message::audit::{
     Answer, Event, Outcome, Said, Sent, Why, encode_answer, read_sent,
@@ -71,7 +71,7 @@ impl Launching {
     }
 
     /// As the helper does: the room, the start of the session, the intent.
-    fn intend(&self, audit: &mut Audit<'_>) -> Result<(), NotSaid> {
+    fn intend<D: Disk>(&self, audit: &mut Audit<'_, D>) -> Result<(), NotSaid> {
         audit.begin(self.collector().room(USER)?)?;
         audit.intend()
     }
@@ -196,6 +196,27 @@ fn an_intent_for_several_inputs_needs_every_decision() {
         assert_eq!(intent["who"]["parent"], none);
         assert_eq!(intent["why"]["delegation_chain"], none);
     }
+}
+
+/// SEC-AUD-002: an authority that is behind all of the inputs is named.
+#[test]
+fn the_intent_names_a_parent_that_all_inputs_share() {
+    let mut launch = Launching::new();
+    launch.order = two_inputs();
+    launch.order.granted[1].parent = launch.order.granted[0].parent;
+    let running = launch.ground.collector();
+    launch.ground.decide();
+    let notes = [0x301, 0x304, 0x402];
+    launch
+        .ground
+        .decide_as(3, 0x106, "notes", notes, "rule-notes");
+    let mut audit = launch.audit(PATIENT);
+    launch.intend(&mut audit).unwrap();
+    running.stop().unwrap();
+
+    let intent = launch.ground.stored().remove(1);
+    let parent = format!("{:0>32}", "301");
+    assert_eq!(intent["who"]["parent"]["value"], parent, "{intent}");
 }
 
 /// The order gives the record what the fixture of the helper's intent has.
@@ -363,6 +384,165 @@ fn an_unresolved_launch_keeps_its_session_and_is_not_settled() {
     assert!(launch.state().to_do().slot.is_some());
     running.stop().unwrap();
     assert_eq!(launch.kinds().last().unwrap(), "execution.outcome");
+}
+
+/// SEC-RES-002: a task that exited and left something on the machine, such as a
+/// mount or a group. It is for a later `settle`, which needs the file.
+#[test]
+fn a_launch_of_which_something_is_left_is_not_settled() {
+    let launch = Launching::new();
+    let running = launch.ground.collector();
+    launch.ground.decide();
+    let mut audit = launch.audit(PATIENT);
+    launch.intend(&mut audit).unwrap();
+    let started = now();
+    audit.starting(started).unwrap();
+    audit.started(started, PATIENT).unwrap();
+    assert!(audit.end(exited(), false, &mut Vec::new()).unwrap());
+    running.stop().unwrap();
+
+    assert!(!launch.cut_down());
+    assert!(launch.state().to_do().slot.is_some());
+    assert_eq!(launch.kinds().last().unwrap(), "producer.epoch_closed");
+}
+
+/// Only with `test-only`, as `task` is.
+#[cfg(feature = "test-only")]
+mod at_the_last_check {
+    use super::*;
+    use std::fs::File;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64};
+    use std::thread;
+    use zcage_helper::launch_file::{LaunchFile, Place};
+    use zcage_helper::launch_state::Missing;
+    use zcage_helper::task::last_check;
+
+    /// A launch's file whose every sync waits as long as `slow` says, in
+    /// milliseconds. It notes that the file was cut down.
+    struct Slow {
+        file: File,
+        slow: Arc<AtomicU64>,
+        cut: Arc<AtomicBool>,
+    }
+
+    impl Disk for Slow {
+        fn put(&self, bytes: &[u8], at: u64) -> io::Result<()> {
+            self.file.put(bytes, at)
+        }
+
+        fn cut(&self, length: u64) -> io::Result<()> {
+            self.cut.store(true, Ordering::SeqCst);
+            self.file.cut(length)
+        }
+
+        fn sync(&self) -> io::Result<()> {
+            thread::sleep(Duration::from_millis(self.slow.load(Ordering::SeqCst)));
+            Disk::sync(&self.file)
+        }
+    }
+
+    /// SEC-AUTH-004: the task's time is counted from before the last check of its
+    /// grant, so a disk that is slow at the note of the start takes from it. If that
+    /// takes all of it, nothing is started.
+    #[test]
+    fn a_slow_note_of_the_start_uses_up_the_tasks_own_time() {
+        for (wall_ms, sync_ms) in [(20_000, 300), (100, 300)] {
+            let mut launch = Launching::new();
+            let now_ms = u64::try_from(now().as_millis()).unwrap();
+            let granted = &mut launch.order.granted[0];
+            granted.decided_at_ms = now_ms;
+            granted.requested_expires_at_ms = now_ms + 60_000;
+            granted.expires_at_ms = now_ms + 60_000;
+            launch.order.limits.wall_ms = wall_ms;
+            let running = launch.ground.collector();
+            launch.ground.decide();
+
+            let (slow, cut) = (
+                Arc::new(AtomicU64::new(0)),
+                Arc::new(AtomicBool::new(false)),
+            );
+            let disk = Slow {
+                file: File::create(launch.ground.0.join("slow")).unwrap(),
+                slow: slow.clone(),
+                cut: cut.clone(),
+            };
+            let state = launch.ground.file().state().clone();
+            let place = Place {
+                at: 0,
+                sum: [0; 32],
+            };
+            let collector = Collector {
+                socket: &launch.socket,
+                within: PATIENT,
+            };
+            let file = LaunchFile::new(disk, state, place);
+            let mut audit =
+                Audit::new(collector, file, &launch.order, USER, "release-20261222.0").unwrap();
+            launch.intend(&mut audit).unwrap();
+            slow.store(sync_ms, Ordering::SeqCst);
+            let before = Instant::now();
+            let checked = last_check(&launch.order, &mut audit);
+            let after = Instant::now();
+            slow.store(0, Ordering::SeqCst);
+            let wall = Duration::from_millis(wall_ms.into());
+            if sync_ms < u64::from(wall_ms) {
+                let timing = checked.ok().unwrap();
+                let note = Duration::from_millis(sync_ms);
+                assert!(timing.deadline >= before + wall);
+                assert!(timing.deadline <= after + wall - note);
+                assert!(timing.begin <= after - note);
+                audit.started(timing.started, PATIENT).unwrap();
+                // As `start` counts the end: not before the real one, so not
+                // before the record of the start either, and not much after it.
+                let real = now();
+                let ended = timing.ended();
+                assert!(ended >= real, "{:?} early", real - ended);
+                assert!(ended < real + note / 2, "{:?} late", ended - real);
+                running.stop().unwrap();
+                continue;
+            }
+            assert_eq!(checked.err(), Some(Reason::HostFailure));
+            // As `serve` ends it.
+            let outcome = Outcome::NotStarted(Some(Reason::HostFailure));
+            // A file is also cut before its first entry.
+            cut.store(false, Ordering::SeqCst);
+            assert!(audit.end(outcome, true, &mut Vec::new()).unwrap());
+            running.stop().unwrap();
+
+            // Settled, or the file would not be cut down.
+            assert!(cut.load(Ordering::SeqCst));
+            let records = launch.ground.stored();
+            let outcome = records
+                .iter()
+                .find(|r| r["event_type"] == "execution.outcome");
+            let body = &outcome.unwrap()["body"];
+            assert_eq!(body["result"]["value"], "not_started", "{body}");
+            assert!(launch.ground.report().open_intents.is_empty());
+        }
+    }
+
+    /// SEC-AUTH-004: a grant that has expired since the order was taken stops the
+    /// start.
+    #[test]
+    fn a_grant_that_has_expired_by_the_last_check_starts_nothing() {
+        let mut launch = Launching::new();
+        let now_ms = u64::try_from(now().as_millis()).unwrap();
+        let granted = &mut launch.order.granted[0];
+        granted.decided_at_ms = now_ms - 2000;
+        granted.requested_expires_at_ms = now_ms - 1;
+        granted.expires_at_ms = now_ms - 1;
+        let running = launch.ground.collector();
+        launch.ground.decide();
+        let mut audit = launch.audit(PATIENT);
+        launch.intend(&mut audit).unwrap();
+        let checked = last_check(&launch.order, &mut audit);
+        assert_eq!(checked.err(), Some(Reason::Expired));
+        // Nothing notes a start, so nothing is started.
+        let to_do = audit.file().state().to_do().outcome;
+        assert!(matches!(to_do, Some(Missing::NotStarted)), "{to_do:?}");
+        running.stop().unwrap();
+    }
 }
 
 /// The order of [`settle`](zcage_helper::settle): a collector that does not answer

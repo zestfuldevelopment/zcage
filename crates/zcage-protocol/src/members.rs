@@ -82,7 +82,8 @@ pub fn members(accounts: &Accounts) -> Result<Members, Refused> {
     let mut found = Members::default();
     for name in names(accounts)?.split(',').filter(|name| !name.is_empty()) {
         let mut known = false;
-        for line in lines::<7>(accounts.users).filter(|line| line[0] == name) {
+        let named = lines::<7>(accounts.users).filter(|line| line[0] == name && !broken(name));
+        for line in named {
             let (Ok(user), Ok(group)) = (line[2].parse(), line[3].parse()) else {
                 continue;
             };
@@ -127,8 +128,17 @@ pub fn may_ask(caller: Caller, accounts: &Accounts) -> Result<(), Refused> {
     // name:password:number:group:about:home:shell
     let named = lines::<7>(accounts.users).filter(|line| line[2].parse() == Ok(caller.user));
     let [name, ..] = only(named).ok_or(Refused::UnknownUser)?;
+    if broken(name) {
+        return Err(Refused::UnknownUser);
+    }
     let member = names(accounts)?.split(',').any(|member| member == name);
     member.then_some(()).ok_or(Refused::NotAMember)
+}
+
+/// Whether a name holds what [`text::read`](crate::text::read) puts for a byte that is
+/// no text. Such a name is nobody's: two different names would else be the same one.
+fn broken(name: &str) -> bool {
+    name.contains(char::REPLACEMENT_CHARACTER)
 }
 
 /// The lines with exactly `N` parts and a name. The system skips the others too.

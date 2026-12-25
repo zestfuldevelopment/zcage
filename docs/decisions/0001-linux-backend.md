@@ -40,6 +40,8 @@ On 23 December 2026 the project owner gave a standing permission to run ZB-M1's 
 
 The number of runs has no limit. Anything beyond these limits goes to the owner first. The permission covers tests only. It evaluates no configuration and meets no requirement.
 
+The owner has extended the permission since. The extensions are on the ticket ZCAG-47: installing zcage with its group, system account and services on those machines, and reading its records and its service log as root.
+
 ## Criteria
 
 | ID | Criterion |

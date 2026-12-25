@@ -1448,6 +1448,9 @@ fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
     assert_eq!(flood(&collector, OTHER, 4), (0, lost));
     let mut without = Producer::new(&collector, ROOT, 5);
     assert_eq!(without.send(2, intended(USER, decision)), lost);
+    // Nor has the start of a session that never asked for room.
+    let mut unasked = Producer::new(&collector, ROOT, 7);
+    assert_eq!(unasked.send(1, Event::SessionStarted), lost);
     // Also a record of a session that is there stays out of what is set aside.
     let mut launcher = Producer::new(&collector, USER, 1);
     assert_eq!(launcher.send(3, decided()), lost);
@@ -1475,6 +1478,54 @@ fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
     let mut launcher = Producer::new(&collector, USER, 1);
     launcher.keep(3, Event::SessionClosed);
     assert_eq!(collector.result(OTHER, UNUSED), Err(Why::NotKept));
+    let read = collector.asker(OTHER).read(UNUSED).unwrap();
+    assert_eq!(read, Err(Why::NotKept));
+    collector.stop();
+    mode(0o700);
+}
+
+/// SEC-RES-004: a count of refused requests is the collector's own record, and
+/// it stays out of what is set aside for the open launches too.
+#[test]
+fn a_count_waits_while_only_what_is_set_aside_is_left() {
+    let folder = installed();
+    let start = Start {
+        every: Duration::from_millis(20),
+        ..Start::new(2)
+    };
+    let collector = start.on(&folder);
+    // One question more than a member may ask is counted.
+    for _ in 0..QUESTIONS {
+        assert_eq!(collector.result(OTHER, UNUSED), Err(Why::NoResult));
+    }
+    let asked = collector.result(OTHER, UNUSED);
+    assert!(matches!(asked, Err(Why::OverLimit(_))), "{asked:?}");
+    // A launch with an intent, left open.
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let decision = launcher.event_id(2);
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, decision));
+    let intent = helper.event_id(2);
+    drop((helper, launcher));
+    collector.stop();
+
+    // The disk is full, and the launch has more set aside than is left.
+    lengthen(&folder, (64 << 20) - (40 << 10));
+    let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let collector = start.on(&folder);
+    // The count is due now, and tried every 20 ms.
+    start.pass(DAY);
+    thread::sleep(Duration::from_millis(300));
+    assert!(of_type(&folder, "requests.counted").is_empty());
+    // With the launch ended, nothing is set aside.
+    let mut helper = Producer::new(&collector, ROOT, 2);
+    helper.keep(3, exited(USER, intent, 0));
+    helper.keep(4, Event::SessionClosed);
+    until(|| of_type(&folder, "requests.counted").len() == 1);
     collector.stop();
     mode(0o700);
 }

@@ -29,3 +29,5 @@ pub mod setting;
 mod turns;
 #[cfg(unix)]
 pub mod usage;
+#[cfg(unix)]
+mod watched;
