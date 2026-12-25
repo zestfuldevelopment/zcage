@@ -354,7 +354,16 @@ pub fn serve(
         Ok(outcome) if !gone => Ok(unresolved(outcome)),
         other => other,
     };
+    // Kept until the launcher has its answer.
+    let mut lock = None;
     if let Some(audit) = audit {
+        // Without it, a launch of which something is left could be settled by another
+        // one, which ends this helper, before the launcher has been told.
+        lock = audit
+            .file()
+            .keep_lock()
+            .inspect_err(|e| note("the launch's lock is not kept", e))
+            .ok();
         // Of the machine, whatever becomes of the records.
         let gone = left == Left::NOTHING;
         // This helper does not open [`Stops`](crate::stops), so nobody can ask to
@@ -391,6 +400,7 @@ pub fn serve(
     if let Err(e) = channel.reply(reply, &[]) {
         note("the launcher was not told", e);
     }
+    drop(lock);
     (left == Left::NOTHING)
         .then_some(())
         .ok_or_else(|| io::Error::other(format!("left behind: {}", left.names().join(", "))))

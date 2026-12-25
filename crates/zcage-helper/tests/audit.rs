@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use zcage_audit_collector::evidence::{Bound, Evidence};
 use zcage_helper::audit::{Audit, SOCKET, only_roots};
 use zcage_helper::delivery::{Collector, NotSaid};
-use zcage_helper::launch_file::{Folder, Look, Name};
+use zcage_helper::launch_file::{Folder, Look, Name, Taken};
 use zcage_helper::launch_state::State;
 use zcage_protocol::message::audit::{
     Answer, Event, Outcome, Said, Sent, Why, encode_answer, read_sent,
@@ -440,6 +440,36 @@ fn a_launch_of_which_something_is_left_is_not_settled() {
     assert!(!launch.cut_down());
     assert!(launch.state().to_do().slot.is_some());
     assert_eq!(launch.kinds().last().unwrap(), "producer.epoch_closed");
+}
+
+/// SEC-RES-002: the helper keeps the lock of a launch's file until the launcher has
+/// its answer, also of one that is not settled, so that no other launch takes it.
+#[test]
+fn a_kept_lock_outlives_the_end_of_a_launch() {
+    let launch = Launching::new();
+    let running = launch.ground.collector();
+    launch.ground.decide();
+    let mut audit = launch.audit(PATIENT);
+    launch.intend(&mut audit).unwrap();
+    let started = now();
+    audit.starting(started).unwrap();
+    audit.started(started, PATIENT).unwrap();
+    let lock = audit.file().keep_lock().unwrap();
+    assert!(
+        audit
+            .end(exited(), false, PATIENT, &mut Vec::new())
+            .unwrap()
+    );
+    running.stop().unwrap();
+
+    let folder = Folder::open(&launch.ground.0.join("launches")).unwrap();
+    let name = Name {
+        user: USER,
+        request_id: launch.order.request_id,
+    };
+    assert!(matches!(folder.take(name), Taken::Running));
+    drop(lock);
+    assert!(matches!(folder.take(name), Taken::Open(_)));
 }
 
 /// Only with `test-only`, as `task` is.
