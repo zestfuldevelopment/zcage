@@ -297,7 +297,7 @@ A Rust program of its own, `zcage-install`, with `install`, `uninstall` and `che
 
 No program is ever in a data folder. If a path on the list already exists, the installer refuses and names it, except for kept records (below). If others can write to a folder above one of ours, it refuses and does not repair it.
 
-**From a user's folder to root's.** It makes a new folder that only root can enter. It opens each source without following links and copies its bytes once. It compares the SHA-256 of the copy, sets owner and mode, syncs, and renames the folder into place. The source is not read again. Units come last. A failure undoes what this run made, in reverse order.
+**From a user's folder to root's.** It makes a new folder that only root can enter. It opens each source without following links and copies its bytes once. It compares the SHA-256 of the copy, sets owner and mode, syncs, and renames the folder into place. The source is not read again. Units come last. A failure undoes what this run made, in reverse order, and [so does an uninstall after a kill](zb-m1-artifacts.md#if-the-installer-is-killed).
 
 gVisor's digests are compiled in. zcage's own are in a file `sums`, and the administrator gives its digest as an argument until P6 can check the publisher. **The digest must come from another place than the download,** for example the release page, and not from a file in the same folder. Whoever can change the installer that an administrator runs has already won. This cannot be closed here.
 

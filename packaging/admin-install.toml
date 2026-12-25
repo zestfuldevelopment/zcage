@@ -3,6 +3,17 @@
 #
 # A proof file: every change needs the proof owner's approval (SEC-GOV-004).
 #
+# A path with the comment `# data` behind it is data. An uninstall leaves it there
+# unless it is told to remove the data, so never remove it by hand.
+#
+# `image = true` is on the folder of the unpacked image. A file that is listed there
+# has to have the listed bytes, and whoever reads this refuses one that differs.
+#
+# Besides what is listed here, the installer makes these:
+#   /var/lib/zcage/begun and .begun, while a command works
+#   .zcage-<random> beside a path, while that path is half made
+#   /etc/systemd/system/multi-user.target.wants, if the machine does not have it
+#
 # Written by `cargo run -p zcage-install -- list`. Do not change it by hand: a test
 # compares it with the lists that it is written from.
 
@@ -25,32 +36,32 @@ path = "/opt/zcage/zcage-install"
 path = "/opt/zcage/sums"
 
 [[path]]
-path = "/etc/zcage/limits.json"
+path = "/etc/zcage/limits.json"  # data
 
 [[path]]
-path = "/etc/zcage/audit.json"
+path = "/etc/zcage/audit.json"  # data
 
 [[path]]
-path = "/var/lib/zcage/installed"
+path = "/var/lib/zcage/installed"  # data
 
 [[path]]
-path = "/var/lib/zcage/launches"
+path = "/var/lib/zcage/launches"  # data
 directory = true
 
 [[path]]
-path = "/var/lib/zcage/audit"
+path = "/var/lib/zcage/audit"  # data
 directory = true
 
 [[path]]
-path = "/var/lib/zcage/evidence"
+path = "/var/lib/zcage/evidence"  # data
 directory = true
 
 [[path]]
-path = "/var/lib/zcage/keys"
+path = "/var/lib/zcage/keys"  # data
 directory = true
 
 [[path]]
-path = "/var/lib/zcage/usage"
+path = "/var/lib/zcage/usage"  # data
 directory = true
 
 [[path]]
@@ -94,7 +105,7 @@ path = "/etc/systemd/system/zcage-helper@.socket"
 path = "/etc/systemd/system/zcage-helper@.service"
 
 [[folder]]
-path = "/etc/zcage"
+path = "/etc/zcage"  # data
 
 [[folder]]
 path = "/opt/zcage"
@@ -110,6 +121,7 @@ path = "/opt/zcage/image"
 
 [[folder]]
 path = "/opt/zcage/image/preview-1"
+image = true
 
 [[folder]]
 path = "/opt/zcage/image/preview-1/bin"
@@ -161,7 +173,7 @@ path = "/run/zcage"
 path = "/run/zcage/audit"
 
 [[folder]]
-path = "/var/lib/zcage"
+path = "/var/lib/zcage"  # data
 
 [[link]]
 path = "/usr/local/bin/zcage"
