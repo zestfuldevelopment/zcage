@@ -365,6 +365,7 @@ fn from<'a>(sender: u32, host: &'a Label) -> Received<'a> {
         log_position: 77,
         host,
         arch: "x86_64",
+        member: None,
     }
 }
 
