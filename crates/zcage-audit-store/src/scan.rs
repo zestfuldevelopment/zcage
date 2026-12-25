@@ -53,6 +53,9 @@ pub(crate) struct Scanned {
     pub empty: Vec<u64>,
     /// Segment numbers that no file has, though a later one is there.
     pub missing_segments: Vec<(u64, u64)>,
+    /// The numbers of the segments that are there, in order.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub segments: Vec<u64>,
     pub last: Option<Last>,
 }
 
@@ -113,6 +116,7 @@ pub(crate) fn scan_with(dir: &Path, visit: &mut Visit) -> Result<Scanned, Error>
         short: Vec::new(),
         empty: Vec::new(),
         missing_segments: Vec::new(),
+        segments: Vec::new(),
         last: None,
     };
     // Segments are numbered from 1 without a gap, and none is ever removed.
@@ -140,6 +144,7 @@ pub(crate) fn scan_with(dir: &Path, visit: &mut Visit) -> Result<Scanned, Error>
             .filter(|next| next.number == number + 1);
         scanned.records_of(&header, &data, next, visit)?;
     }
+    scanned.segments = numbers;
     Ok(scanned)
 }
 
