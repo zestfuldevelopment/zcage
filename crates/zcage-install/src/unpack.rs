@@ -116,6 +116,28 @@ pub fn artifact(
     made
 }
 
+/// Copies the file `source` to the new file `to`, which stays only if it has the listed
+/// digest. Its mode is 0600.
+pub fn listed(source: &Path, to: &Path, digest: &str) -> Result<(), Wrong> {
+    let mut copy = Copy::of(source, to, digest)?;
+    // Otherwise it would go away here.
+    copy.stays = true;
+    Ok(())
+}
+
+/// Opens a file in a folder that isn't root's. A pipe in its place would otherwise wait
+/// for somebody who writes to it.
+pub fn plain(source: &Path) -> io::Result<File> {
+    let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let mut old = OpenOptions::new();
+    let old = old.read(true).custom_flags(flags.bits().cast_signed());
+    let file = old.open(source)?;
+    match file.metadata()?.is_file() {
+        true => Ok(file),
+        false => Err(io::Error::other("it is no plain file")),
+    }
+}
+
 /// Every mode is set as it has to be, whatever the caller's `umask` is.
 fn mode(path: &Path, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, Permissions::from_mode(mode))
@@ -207,6 +229,7 @@ fn write<'a>(
 struct Copy {
     file: File,
     path: PathBuf,
+    stays: bool,
 }
 
 impl Copy {
@@ -215,14 +238,7 @@ impl Copy {
         let name = source.file_name().unwrap_or_default().to_string_lossy();
         let missing = |e| Wrong::Missing(name.clone().into_owned(), e);
         let failed = |e| Wrong::Write(path.to_owned(), e);
-        // A pipe in its place would otherwise wait for somebody who writes to it.
-        let flags = OFlags::NOFOLLOW | OFlags::NONBLOCK;
-        let mut old = OpenOptions::new();
-        let old = old.read(true).custom_flags(flags.bits().cast_signed());
-        let from = old.open(source).map_err(missing)?;
-        if !from.metadata().map_err(missing)?.is_file() {
-            return Err(missing(io::Error::other("it is no plain file")));
-        }
+        let from = plain(source).map_err(missing)?;
         let mut new = OpenOptions::new();
         let new = new.read(true).write(true).create_new(true).mode(0o600);
         let file = new.open(path).map_err(failed)?;
@@ -230,6 +246,7 @@ impl Copy {
         let mut copy = Copy {
             file,
             path: path.to_owned(),
+            stays: false,
         };
         let mut sum = Sha256::new();
         let mut part = vec![0; 1 << 16];
@@ -253,12 +270,14 @@ impl Copy {
 
 impl Drop for Copy {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        if !self.stays {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
 /// The files of a package, still compressed. A package has exactly three parts, and this
-/// is the last.
+/// is the last. **If it is cut short or something follows it, its end is an error.**
 pub fn data(mut from: impl Read) -> io::Result<impl Read> {
     let odd = || io::Error::new(ErrorKind::InvalidData, "no package of a known form");
     let mut start = [0; 8];
@@ -278,7 +297,11 @@ pub fn data(mut from: impl Read) -> io::Result<impl Read> {
             return Err(odd());
         }
         if name == "data.tar.zst" {
-            return Ok(from.take(size));
+            return Ok(Last {
+                from,
+                left: size,
+                padded: size % 2 == 1,
+            });
         }
         // Each part begins at an even place.
         let mut part = Vec::new();
@@ -289,6 +312,41 @@ pub fn data(mut from: impl Read) -> io::Result<impl Read> {
         }
     }
     Err(odd())
+}
+
+/// The last part of a package.
+struct Last<R> {
+    from: R,
+    left: u64,
+    /// An odd part has one more byte behind it, which is not looked at yet.
+    padded: bool,
+}
+
+impl<R: Read> Read for Last<R> {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        if to.is_empty() {
+            return Ok(0);
+        }
+        if self.left > 0 {
+            let read = self.from.by_ref().take(self.left).read(to)?;
+            self.left -= read as u64;
+            return match read {
+                0 => Err(ErrorKind::UnexpectedEof.into()),
+                read => Ok(read),
+            };
+        }
+        let mut behind = Vec::new();
+        self.from.by_ref().take(2).read_to_end(&mut behind)?;
+        let right: &[u8] = if self.padded { b"\n" } else { b"" };
+        if behind != right {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "not the end of the package",
+            ));
+        }
+        self.padded = false;
+        Ok(0)
+    }
 }
 
 /// What is in one Zstandard frame. **More than `most` is an error, and not an end,** and so
@@ -325,6 +383,18 @@ impl<R: Read> Read for Decoded<R> {
             ));
         }
         Ok(read)
+    }
+}
+
+/// The SHA-256 of everything in `from`.
+pub(crate) fn digest(mut from: impl Read) -> io::Result<String> {
+    let mut sum = Sha256::new();
+    let mut part = vec![0; 1 << 16];
+    loop {
+        match from.read(&mut part)? {
+            0 => return Ok(hex(sum)),
+            read => sum.update(&part[..read]),
+        }
     }
 }
 
