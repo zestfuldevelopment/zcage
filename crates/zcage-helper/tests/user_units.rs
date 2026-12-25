@@ -5,8 +5,9 @@
 //! **It starts no sandbox.** A stand-in takes the helper's place. It uses the helper's
 //! own code for the connection, the caller, the groups and the watchdog, and starts one
 //! `sleep` where the sandbox would be. The units are the caller's own, and are removed
-//! afterwards. `sandbox.yml` runs it so on both CPUs. Without the variable, it only tests what needs no systemd: the list of
-//! open handles, and that a helper that dies ends its connection.
+//! afterwards. `sandbox.yml` runs it so on both CPUs. Without the variable, it only
+//! tests what needs no systemd: the list of open handles, and that a helper that dies
+//! ends its connection.
 //!
 //! What a user cannot have is taken out: the socket's group, and `sysinit.target`. The
 //! one member is the caller, or nobody. The collector's socket is only a file.
