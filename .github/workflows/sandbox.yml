@@ -113,6 +113,40 @@ jobs:
           cargo test --locked -p zcage-protocol -p zcage-launcher
           cargo test --locked -p zcage-sandbox-tests --features test-only
 
+      # With the ordinary user's own systemd: the unit files with a stand-in for the
+      # helper, and what the preflight reads of real control groups. No sandbox, and
+      # nothing as root (SEC-RES-002, SEC-AUTH-002, SEC-PLAT-002). These units are
+      # the user's, and are gone before ours are installed below.
+      - name: Unit files with the user's own systemd
+        if: ${{ !inputs.short_tasks }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(id -u)" != 0
+          # Named, because the runner's process is in no login session. A systemd for
+          # this user may be there without it.
+          loginctl enable-linger "$(id -un)" || echo "lingering was refused"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in $(seq 100); do
+            systemctl --user show-environment > /dev/null 2>&1 && break
+            sleep 0.1
+          done
+          systemctl --user show-environment > /dev/null
+          ZCAGE_USER_UNITS=yes timeout --kill-after=30 600 cargo test --locked \
+            -p zcage-helper --features test-only --test user_units 2>&1 \
+            | tee "$EVIDENCE/user-units.txt"
+          # A test that tried less than every step has not run.
+          test "$(grep -c '^ok: ' "$EVIDENCE/user-units.txt")" = 9
+          ZCAGE_USER_UNITS=yes timeout --kill-after=30 600 cargo test --locked \
+            -p zcage-helper --features test-only --test facts 2>&1 \
+            | tee "$EVIDENCE/user-facts.txt"
+          if grep -q '^NOT RUN' "$EVIDENCE/user-facts.txt"; then exit 1; fi
+          for name in real_groups_take_every_limit_and_none_is_left \
+            a_controller_that_the_parent_does_not_get_is_named; do
+            grep -q "^test $name \.\.\. ok$" "$EVIDENCE/user-facts.txt"
+          done
+          left=$(systemctl --user list-units --all --plain --no-legend 'zcage*')
+          test -z "$left"
+
       - name: Get gVisor and check its digest
         run: |
           cd "$WORK"
