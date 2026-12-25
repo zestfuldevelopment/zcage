@@ -88,6 +88,10 @@ pub struct Record {
     /// **No installation here has made a link for the boot or started a unit,** so
     /// nothing can have run on the data. It is read in a record of kept data: a later
     /// installation may begin such data anew. Without the line, something can have run.
+    ///
+    /// **Whoever reads it: it counts only if all five stores are there and empty at that
+    /// moment.** A record can be one that no command can correct, because what was begun
+    /// beside it is gone.
     pub never_ran: bool,
     /// What was there before, from an earlier installation.
     pub kept: Vec<Thing>,
@@ -206,7 +210,8 @@ fn thing(text: &str) -> Option<Thing> {
     Some(Thing::Account(kind, known.1, id))
 }
 
-fn same(one: &Thing, other: &Thing) -> bool {
+/// Whether both lines are for one thing.
+pub(crate) fn same(one: &Thing, other: &Thing) -> bool {
     match (one, other) {
         (Thing::Path(one), Thing::Path(other)) => one == other,
         (Thing::Account(a, b, _), Thing::Account(c, d, _)) => (a, b) == (c, d),

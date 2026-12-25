@@ -8,6 +8,7 @@
 use crate::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, NUMBER, THERE_BEFORE};
 use crate::record::{
     self, BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, PROGRAMS, Record, TASKS, Thing, WANTS,
+    same,
 };
 use crate::system::System;
 use crate::{Kept, Kind, Line, What, all, tree, unpack};
@@ -269,7 +270,9 @@ impl<S: System> Installer<'_, S> {
                 Some(old) => self.kept(&old.0).or_else(refused)?,
                 None => Vec::new(),
             },
-            never_ran: old.as_ref().is_none_or(|old| old.0.never_ran),
+            never_ran: old
+                .as_ref()
+                .is_none_or(|old| old.0.never_ran && self.stores_are_empty()),
             over: old.map(|(_, digest)| digest),
             made: Vec::new(),
         };
@@ -1359,8 +1362,13 @@ impl<S: System> Installer<'_, S> {
         // An installation that leaves a store ends as an uninstall does, so that its
         // owners stay with it.
         if record.doing == Doing::Install {
+            // **A record can have lost a line.** So the stores are looked at, and the record
+            // that this one was begun beside is asked too.
+            let ran = started || self.stores_are_used();
+            let older = self.older(record)?;
+            let says = record.never_ran || older.as_ref().is_some_and(|older| older.never_ran);
             // The record of kept data also has to say that something can have run now.
-            let mut leaves = started && record.never_ran && !record.kept.is_empty();
+            let mut leaves = ran && says && !record.kept.is_empty();
             for line in ENTRIES.iter().filter(|line| is_store(line)) {
                 let known = mine.contains(&line.0) || record.kept.contains(&Thing::Path(line.0));
                 leaves |= !known && self.facts(line.0)?.is_some();
@@ -1369,14 +1377,27 @@ impl<S: System> Installer<'_, S> {
                 let before = record.clone();
                 // The digest stays. It is `none`, or that of the record of kept data.
                 record.doing = Doing::Uninstall;
-                record.never_ran &= !started;
-                // A kill can leave the line of what was not made yet. It is the last one,
-                // and the next installation would miss what it names.
-                if let Some(&Thing::Path(path)) = record.made.last()
-                    && line_of(path).is_some_and(|line| line.4 == Kept::Yes)
-                    && self.facts(path)?.is_none()
-                {
-                    record.made.pop();
+                record.never_ran &= !ran;
+                // It can also have been cut in its lines of what is kept.
+                if let Some(older) = &older {
+                    let mut kept = self.kept(older)?;
+                    kept.retain(|thing| !record.made.iter().any(|made| same(made, thing)));
+                    record.kept = kept;
+                }
+                // The next installation would miss what a line names and isn't there. A kill
+                // leaves the last line so. Where nothing can have run, a clean-up that was
+                // killed leaves more, and all of them go.
+                let first = match record.never_ran {
+                    true => 0,
+                    false => record.made.len().saturating_sub(1),
+                };
+                for at in (first..record.made.len()).rev() {
+                    if let Thing::Path(path) = record.made[at]
+                        && line_of(path).is_some_and(|line| line.4 == Kept::Yes)
+                        && self.facts(path)?.is_none()
+                    {
+                        record.made.remove(at);
+                    }
                 }
                 self.begin(record, Some(&before))?;
             }
@@ -1411,14 +1432,18 @@ impl<S: System> Installer<'_, S> {
             }
             // Also a link with another target starts its unit at the next boot.
             if record.doing == Doing::Remove && is_store(line) && self.facts(path)?.is_some() {
-                let mut links = going.iter().filter_map(|thing| match *thing {
-                    Thing::Path(link) if below(link, WANTS) => Some(link),
-                    _ => None,
-                });
-                let stays = links.find(|link| matches!(self.facts(link), Ok(Some(_))));
-                if let Some(link) = stays {
+                // Every one of the list: a record can have lost the line of a link that is
+                // there. It is looked for as a boot would, also behind a link above it, and
+                // **if nobody can look, it is there.**
+                let links = ENTRIES.iter().map(|line| line.0);
+                for link in links.filter(|link| below(link, WANTS)) {
+                    let stays = match self.seen(link) {
+                        Ok(false) => continue,
+                        Ok(true) => format!("{link} stays"),
+                        Err(why) => why,
+                    };
                     return Err(format!(
-                        "{link} stays, so a boot could start its unit while the data goes. \
+                        "{stays}, so a boot could start its unit while the data goes. \
                          Remove it, and then run uninstall --remove-data again"
                     ));
                 }
@@ -1486,6 +1511,22 @@ impl<S: System> Installer<'_, S> {
             self.last(&mut left)?;
         }
         Ok(left)
+    }
+
+    /// Whether every store is there and empty. **Only then does `never-run` count.**
+    fn stores_are_empty(&self) -> bool {
+        let mut stores = ENTRIES.iter().filter(|line| is_store(line));
+        stores.all(|line| matches!(self.has_more(line.0, &[]), Ok(false)))
+    }
+
+    /// Whether something is in a store. One that nobody can look into counts as one with
+    /// something in it, and one that isn't there doesn't.
+    fn stores_are_used(&self) -> bool {
+        let mut stores = ENTRIES.iter().filter(|line| is_store(line));
+        stores.any(|line| match self.has_more(line.0, &[]) {
+            Ok(more) => more,
+            Err(e) => e.kind() != ErrorKind::NotFound,
+        })
     }
 
     /// Whatever has the random name was never finished, so it can have any content.
@@ -1600,7 +1641,11 @@ impl<S: System> Installer<'_, S> {
                 let mut why = format!("{name} is still used by {}", survivors.join(", "));
                 if record.doing != Doing::Uninstall {
                     waits = true;
-                    why += ". Run the same command again when that has ended";
+                    // After a failed `install`, a second one would be refused.
+                    why += match record.doing {
+                        Doing::Install => ". Run uninstall when that has ended",
+                        _ => ". Run the same command again when that has ended",
+                    };
                 }
                 // Once is enough for the account, its group and both ranges.
                 if !left.other.contains(&why) {

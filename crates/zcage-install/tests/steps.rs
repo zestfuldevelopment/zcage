@@ -342,10 +342,7 @@ fn all_is_named(there: &BTreeSet<String>, made: &[Record], left: &Left, uninstal
         let half = format!("/.zcage-{}", record.random);
         assert!(!there.iter().any(|path| path.contains(&half)), "{there:?}");
     }
-    let waits = left
-        .other
-        .iter()
-        .any(|l| l.contains("Run the same command again"));
+    let waits = left.other.iter().any(|l| l.contains("when that has ended"));
     assert_eq!(there.contains(BEGUN), waits, "{left:?}");
 }
 
@@ -575,6 +572,10 @@ impl System for Machine {
                 continue;
             }
             if path.ends_with("helper.sock") {
+                // A process of a task that is there by the time of the clean-up.
+                if self.has("late survivor") {
+                    self.set("survivors", "4711\n");
+                }
                 self.fails("start")?;
             }
             let (user, group) = owner.split_once(':').unwrap();
@@ -603,8 +604,25 @@ impl System for Machine {
     fn stop(&self, units: &[&str]) -> io::Result<()> {
         assert!(!units.is_empty());
         self.set("stopped", &units.join("\n"));
-        let _ = fs::remove_file(self.state.join("active"));
-        let _ = fs::remove_file(self.state.join("running"));
+        // Only what is named ends. A template's name means each of its instances.
+        let named = |running: &str| {
+            units.iter().any(|unit| match unit.split_once('@') {
+                Some((name, kind)) => {
+                    running.starts_with(&format!("{name}@")) && running.ends_with(kind)
+                }
+                None => *unit == running,
+            })
+        };
+        let active = self.read("active");
+        let still: Vec<&str> = active.lines().filter(|unit| !named(unit)).collect();
+        match still.is_empty() {
+            true => drop(fs::remove_file(self.state.join("active"))),
+            false => self.set("active", &still.join("\n")),
+        }
+        // The launches that run are instances of the helper's template.
+        if units.contains(&"zcage-helper@.service") {
+            let _ = fs::remove_file(self.state.join("running"));
+        }
         for line in ENTRIES.iter().filter(|line| line.1 == Kind::Socket) {
             self.before();
             // Like systemd, it leaves a folder that is in the place of a socket.
@@ -725,7 +743,7 @@ fn child() {
     let machine = Machine::open(Path::new(at), end.parse().ok());
     let installer = machine.installer(&fetched.list);
     let done = match command {
-        "install" => installer
+        "install" | "failing install" => installer
             .install(&fetched.sources())
             .map(|()| Left::default()),
         "uninstall" => installer.uninstall(false, false),
@@ -767,6 +785,7 @@ fn killed_as(mut child: Command, at: &Path, fetched: &Fetched, command: &str, st
     match output.status.code() {
         Some(KILLED) => true,
         Some(0) => false,
+        Some(4) if command == "failing install" => false,
         other => panic!(
             "{command} at {step}: {other:?} {:?} {}",
             fs::read_to_string(at.join("said")),
@@ -1409,7 +1428,7 @@ fn a_running_launch_or_a_process_that_survives_is_named() {
 /// Its numbers can't go to somebody else. Nothing but these and the record is left.
 fn only_the_tasks_are_left(machine: &Machine, before: &BTreeMap<String, String>, left: &Left) {
     assert!(left.data.is_empty() && left.other.len() == 1, "{left:?}");
-    let said = |l: &String| l.contains("4711") && l.contains("again");
+    let said = |l: &String| l.contains("4711") && l.ends_with("when that has ended");
     assert!(left.other.iter().all(said), "{left:?}");
     let mut after = machine.picture();
     assert!(after.remove(PLACE).is_some() && after.remove(BEGUN).is_some());
@@ -2121,6 +2140,16 @@ fn what_took_the_place_of_a_folder_is_named_and_the_rest_goes() {
         let (there, now) = (count(), machine.picture()[path].clone());
 
         let left = machine.installer(&fetched.list).uninstall(true, false);
+        // Behind a link, a boot finds our links as before. So no data goes.
+        if (path, what) == (WANTS, "a link") {
+            let seen = format!("{left:?}");
+            assert!(matches!(left, Err(Stop::Stuck(_))), "{seen}");
+            assert!(seen.contains("stays, so a boot"), "{seen}");
+            for store in stores() {
+                assert!(machine.at(store).is_dir(), "{store}");
+            }
+            continue;
+        }
         let left = left.unwrap_or_else(|stop| panic!("{path} {what}: {stop:?}"));
         let named = format!("{path} is something else");
         assert!(left.other.contains(&named), "{path} {what}: {left:?}");
@@ -3110,8 +3139,20 @@ fn a_folder_that_is_swapped_at_any_step_is_not_followed() {
                         ..Machine::open(&at, None)
                     };
                     let left = machine.installer(&fetched.list).uninstall(true, false);
-                    let left = left.unwrap_or_else(|stop| panic!("{path} {step}: {stop:?}"));
                     assert_eq!(there(), before, "{path} {step}");
+                    // What is behind the link can start a unit at a boot, so no data goes.
+                    if path == WANTS
+                        && let Err(Stop::Stuck(why)) = &left
+                    {
+                        assert!(why.contains("stays, so a boot"), "{step}: {why}");
+                        assert!(machine.at("/var/lib/zcage/launches").is_dir(), "{step}");
+                        named += 1;
+                        if step >= machine.step.get() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let left = left.unwrap_or_else(|stop| panic!("{path} {step}: {stop:?}"));
                     if machine.state.join("away").exists() {
                         // The link isn't ours either.
                         assert!(machine.at(path).is_symlink(), "{path} {step}");
@@ -3892,6 +3933,9 @@ fn bytes_of_stores(machine: &Machine, away: &Path) -> BTreeMap<PathBuf, Vec<u8>>
 #[test]
 fn without_the_removal_of_data_no_byte_of_a_store_goes() {
     let fetched = fetched("rule");
+    let spoiled = crate::fetched("rule-spoiled");
+    // The last unit is wrong, so this fails with every store made and no link yet.
+    fs::write(spoiled.folder.join("units/zcage-helper@.service"), "bad").unwrap();
     let tried = std::sync::Mutex::new(BTreeSet::new());
     let cases = AtomicUsize::new(0);
     // Kills after which the last line is of a store that is there.
@@ -3917,7 +3961,13 @@ fn without_the_removal_of_data_no_byte_of_a_store_goes() {
             // Without the checks of [`Commands`]: they take the records to be whole.
             let installer = machine.installer(&fetched.list).0;
             let mut were = bytes_of_stores(&machine, &away);
-            for command in ["install", "uninstall", "a failing install", "uninstall"] {
+            for command in [
+                "a failing install before the links",
+                "install",
+                "uninstall",
+                "a failing install",
+                "uninstall",
+            ] {
                 let fails = match command {
                     "a failing install" => "start",
                     _ => "",
@@ -3930,6 +3980,9 @@ fn without_the_removal_of_data_no_byte_of_a_store_goes() {
                 let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
                 let said = match command {
                     "uninstall" => format!("{:?}", installer.uninstall(false, false)),
+                    "a failing install before the links" => {
+                        format!("{:?}", installer.install(&spoiled.sources()))
+                    }
                     _ => format!("{:?}", installer.install(&fetched.sources())),
                 };
                 let are = bytes_of_stores(&machine, &away);
@@ -4074,6 +4127,297 @@ fn kept_data_says_that_nothing_ran_only_where_nothing_can_have() {
     let seen = machine.installer(&fetched.list).install(&fetched.sources());
     assert!(matches!(seen, Err(Stop::Failed(..))), "{seen:?}");
     assert!(!never(&machine));
+}
+
+/// `begun` can have lost any line or be gone: kept data never says that nothing ran beside
+/// what was recorded.
+#[test]
+fn a_damaged_beginning_never_makes_kept_data_say_that_nothing_ran() {
+    let fetched = fetched("lie");
+    let link = format!("{WANTS}/zcage-audit.service");
+    let cases = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        // On a new machine, and on kept data that rightly says that nothing ran.
+        for on_top in [false, true] {
+            let (fetched, link, cases) = (&fetched, &link, &cases);
+            s.spawn(move || {
+                let name = format!("lie-{on_top}");
+                let (base, at) = Machine::new(&name);
+                if on_top {
+                    let step = first_with(fetched, "/var/lib/zcage/usage");
+                    assert!(killed(&at, fetched, "install", step));
+                    base.installer(&fetched.list)
+                        .uninstall(false, false)
+                        .unwrap();
+                }
+                let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+                let state = tmp.join(format!("steps-{name}-state"));
+                let case = tmp.join(format!("steps-{name}-case"));
+                for step in 0.. {
+                    let machine = duplicate(&base, &state);
+                    if !killed(&state, fetched, "install", step) {
+                        break;
+                    }
+                    let linked = fs::symlink_metadata(machine.at(link)).is_ok();
+                    if !linked || !machine.at(BEGUN).exists() {
+                        continue;
+                    }
+                    boot(&machine);
+                    for what in damages(&machine) {
+                        let gone = matches!(what, Damage::Nothing);
+                        if !matches!(
+                            what,
+                            Damage::Nothing | Damage::Lacks(BEGUN, _) | Damage::Cut(BEGUN, _)
+                        ) {
+                            continue;
+                        }
+                        // Once as it is, and once with `begun` moved away.
+                        for moved in [false, true] {
+                            if moved && !gone {
+                                continue;
+                            }
+                            let copy = duplicate(&machine, &case);
+                            damage(&copy, &case.join("away"), what);
+                            if moved {
+                                fs::rename(copy.at(BEGUN), case.join("moved")).unwrap();
+                            }
+                            if let Ok(begun) = File::open(copy.at(BEGUN)) {
+                                copy.is_synced(&begun);
+                            }
+                            let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+                            let said = copy.installer(&fetched.list).0.uninstall(false, false);
+                            drop(works);
+                            let kept = fs::read(copy.at(INSTALLED)).ok();
+                            let kept = kept.and_then(|text| Record::parse(&text).ok());
+                            let Some(kept) = kept.filter(|_| !copy.at(BEGUN).exists()) else {
+                                continue;
+                            };
+                            // What a reader takes it for: the line counts only if every
+                            // store is there and empty.
+                            let empty = stores().iter().all(|store| {
+                                fs::read_dir(copy.at(store))
+                                    .is_ok_and(|mut all| all.next().is_none())
+                            });
+                            let read = kept.never_ran && empty;
+                            assert!(!read, "{step} {what:?} {moved}: {said:?}");
+                            // And the line itself is right wherever a command could know.
+                            if !moved {
+                                assert!(!kept.never_ran, "{step} {what:?}: {said:?}");
+                            }
+                            cases.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let cases = cases.into_inner();
+    assert!(cases > 500, "{cases}");
+}
+
+/// `install` reads `never-run` only beside five stores that are there and empty.
+#[test]
+fn never_run_counts_only_beside_empty_stores() {
+    let fetched = fetched("read-never");
+    let usage = "/var/lib/zcage/usage";
+    for used in [true, false] {
+        let (machine, at) = Machine::new("read-never");
+        assert!(killed(
+            &at,
+            &fetched,
+            "install",
+            first_with(&fetched, usage)
+        ));
+        let installer = machine.installer(&fetched.list);
+        installer.uninstall(false, false).unwrap();
+        let never = || {
+            let text = fs::read(machine.at(INSTALLED)).unwrap();
+            Record::parse(&text).unwrap().never_ran
+        };
+        assert!(never());
+        if used {
+            fs::write(machine.at("/var/lib/zcage/audit/store"), "a record").unwrap();
+        } else {
+            // A store that isn't there, and whose line the record has lost.
+            fs::remove_dir(machine.at(usage)).unwrap();
+            let text = fs::read_to_string(machine.at(INSTALLED)).unwrap();
+            let without: String = text
+                .split_inclusive('\n')
+                .filter(|line| !line.trim_end().ends_with(usage))
+                .collect();
+            assert_ne!(without, text);
+            machine.put_right(INSTALLED, &without);
+        }
+        installer.install(&fetched.sources()).unwrap();
+        assert!(!never(), "{used}");
+    }
+}
+
+/// A store that nobody can look into counts as one with something in it. So the kept data
+/// stops saying `never-run`, although no link was made and nothing else is used.
+#[test]
+fn a_store_that_cannot_be_looked_into_counts_as_used() {
+    let fetched = fetched("unread");
+    let usage = "/var/lib/zcage/usage";
+    let (machine, at) = Machine::new("unread");
+    assert!(killed(
+        &at,
+        &fetched,
+        "install",
+        first_with(&fetched, usage)
+    ));
+    let installer = machine.installer(&fetched.list);
+    installer.uninstall(false, false).unwrap();
+    let never = || {
+        let text = fs::read(machine.at(INSTALLED)).unwrap();
+        Record::parse(&text).unwrap().never_ran
+    };
+    assert!(never());
+    // An installation on it, killed when it has only begun.
+    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-unread-case");
+    let begun_at = |step| {
+        let copy = duplicate(&machine, &case);
+        assert!(killed(&case, &fetched, "install", step));
+        copy.at(BEGUN).exists()
+    };
+    let step = (0..).find(|&step| begun_at(step)).unwrap();
+    assert!(killed(&at, &fetched, "install", step));
+    fs::rename(machine.at(usage), at.join("away")).unwrap();
+    symlink(at.join("away"), machine.at(usage)).unwrap();
+    installer.uninstall(false, false).unwrap();
+    assert!(!never());
+}
+
+/// An installation that fails can be killed while it cleans up. What it leaves can be
+/// installed on.
+#[test]
+fn a_failing_installation_can_be_killed_while_it_cleans_up() {
+    let good = fetched("cleaned");
+    let bad = fetched("cleaned-bad");
+    fs::write(bad.folder.join("units/zcage-helper@.service"), "bad").unwrap();
+    let mut kills = 0;
+    for step in 0.. {
+        let (machine, at) = Machine::new("cleaned");
+        let before = machine.picture();
+        if !killed(&at, &bad, "failing install", step) {
+            break;
+        }
+        if machine.picture() == before {
+            continue;
+        }
+        let installer = machine.installer(&good.list);
+        installer.uninstall(false, false).unwrap();
+        let again = installer.install(&good.sources());
+        again.unwrap_or_else(|stop| panic!("{step}: {stop:?}"));
+        installer.uninstall(true, false).unwrap();
+        assert_eq!(machine.picture(), before, "{step}");
+        kills += 1;
+    }
+    assert!(kills > 100, "{kills}");
+}
+
+/// No store goes while a boot can still start a unit, also where the record has lost the
+/// line of the link, and where nobody can look.
+#[test]
+fn no_data_goes_while_a_boot_could_start_a_unit() {
+    let fetched = fetched("could-start");
+    let link = format!("{WANTS}/zcage-audit.service");
+    let kept = |machine: &Machine, about: &str| {
+        let seen = machine.installer(&fetched.list).0.uninstall(true, false);
+        let Err(Stop::Stuck(why)) = seen else {
+            panic!("{about}: {seen:?}");
+        };
+        assert!(why.contains("so a boot could start"), "{about}: {why}");
+        for store in stores() {
+            assert!(machine.at(store).is_dir(), "{about}: {store}");
+        }
+    };
+    // Killed before its end, with a link to another target and a unit that was changed.
+    let (machine, _) = nearly_installed("could-start", &fetched);
+    use_it(&machine);
+    fs::remove_file(machine.at(&link)).unwrap();
+    symlink("../zcage-audit.service", machine.at(&link)).unwrap();
+    fs::write(machine.at(AUDIT_UNIT), "changed").unwrap();
+    if let Ok(begun) = File::open(machine.at(BEGUN)) {
+        machine.is_synced(&begun);
+    }
+    let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+    kept(&machine, "another target");
+    drop(works);
+    // The folder of the links is a link that leads to itself.
+    let (machine, at) = Machine::new("could-not-look");
+    machine
+        .installer(&fetched.list)
+        .install(&fetched.sources())
+        .unwrap();
+    use_it(&machine);
+    fs::rename(machine.at(WANTS), at.join("away")).unwrap();
+    symlink("multi-user.target.wants", machine.at(WANTS)).unwrap();
+    let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+    kept(&machine, "nobody can look");
+    drop(works);
+}
+
+/// A beginning can have been cut in its lines of what is kept. The record beside it has
+/// them all, and it isn't replaced by a shorter one.
+#[test]
+fn a_beginning_that_was_cut_takes_no_line_from_the_kept_record() {
+    let fetched = fetched("cut-kept");
+    let (machine, at) = Machine::new("cut-kept");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    use_it(&machine);
+    installer.uninstall(false, false).unwrap();
+    let good = fs::read_to_string(machine.at(INSTALLED)).unwrap();
+    let kept = |text: &str| -> BTreeSet<String> {
+        let kept = text.lines().filter_map(|line| line.strip_prefix("kept "));
+        kept.map(str::to_owned).collect()
+    };
+    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-cut-kept-case");
+    let begun_at = |step| {
+        let copy = duplicate(&machine, &case);
+        assert!(killed(&case, &fetched, "install", step));
+        copy.at(BEGUN).exists()
+    };
+    let step = (0..).find(|&step| begun_at(step)).unwrap();
+    assert!(killed(&at, &fetched, "install", step));
+    let begun = fs::read_to_string(machine.at(BEGUN)).unwrap();
+    let cut: String = begun.split_inclusive('\n').take(9).collect();
+    machine.put_right(BEGUN, &cut);
+    if let Ok(begun) = File::open(machine.at(BEGUN)) {
+        machine.is_synced(&begun);
+    }
+    let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+    machine
+        .installer(&fetched.list)
+        .0
+        .uninstall(false, false)
+        .unwrap();
+    drop(works);
+    let now = fs::read_to_string(machine.at(INSTALLED)).unwrap();
+    assert!(kept(&now).is_superset(&kept(&good)), "{now}");
+    installer.install(&fetched.sources()).unwrap();
+}
+
+/// After a failed `install`, a second one would be refused. So what waits for a process
+/// names `uninstall`.
+#[test]
+fn what_a_failed_installation_leaves_to_wait_is_named_with_uninstall() {
+    let fetched = fetched("late");
+    let (machine, _) = Machine::new("late");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    installer.uninstall(false, false).unwrap();
+    machine.set("fails", "start");
+    machine.set("late survivor", "");
+    let seen = installer.install(&fetched.sources());
+    let Err(Stop::Failed(_, left)) = seen else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(
+        left.other,
+        ["zcage-tasks is still used by 4711. Run uninstall when that has ended"]
+    );
 }
 
 /// A link for the boot starts its unit whatever it points to.
