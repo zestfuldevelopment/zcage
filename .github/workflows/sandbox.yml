@@ -120,12 +120,15 @@ jobs:
         if: ${{ !inputs.short_tasks }}
         run: |
           test "$(id -u)" != 0
-          loginctl enable-linger
+          # Named, because the runner's process is in no login session. A systemd for
+          # this user may be there without it.
+          loginctl enable-linger "$(id -u)" || echo "lingering was refused"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           for _ in $(seq 100); do
             systemctl --user show-environment > /dev/null 2>&1 && break
             sleep 0.1
           done
+          systemctl --user show-environment > /dev/null
           ZCAGE_USER_UNITS=yes timeout --kill-after=30 600 cargo test --locked \
             -p zcage-helper --features test-only --test user_units 2>&1 \
             | tee "$EVIDENCE/user-units.txt"
