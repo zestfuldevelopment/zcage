@@ -38,6 +38,12 @@ impl Group {
         self.0.exists()
     }
 
+    /// Whether it is known that there is no such group. **If nobody can look, it may
+    /// be there,** which [`exists`](Group::exists) does not tell apart.
+    pub fn is_gone(&self) -> bool {
+        matches!(self.0.try_exists(), Ok(false))
+    }
+
     /// Lets the groups below this one have limits.
     pub fn share_controllers(&self) -> io::Result<()> {
         let all = CONTROLLERS.map(|name| format!("+{name}")).join(" ");
