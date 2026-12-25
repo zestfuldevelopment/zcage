@@ -1547,6 +1547,56 @@ fn a_reading_of_the_clock_that_a_full_disk_refuses_stops_no_round() {
     mode(0o700);
 }
 
+/// SEC-AUD-006: a jump of the clock that a full disk keeps out of the log. **No
+/// round runs until it is stored.** The clock is set back, which by itself stops
+/// no round.
+#[test]
+fn no_round_runs_while_a_jump_of_the_clock_is_not_recorded() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    // As in the test above: a start that is behind the log, with a launch open.
+    start.hands = Some(Hands::after(365));
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    drop((helper, launcher));
+    collector.stop();
+
+    lengthen(&folder, (64 << 20) - (40 << 10));
+    let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let now = std::time::SystemTime::now();
+    let today = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let hands = Hands::at(2, today);
+    start.hands = Some(hands);
+    let collector = start.on(&folder);
+    hands.pass(0);
+    let readings = || of_type(&folder, "clock.read").len();
+    assert_eq!(readings(), 2);
+
+    hands.set(-2 * 86_400, 0);
+    // A file that no record names, and old.
+    let old = folder.0.join("ev").join(format!("{:032x}", 7));
+    fs::write(&old, "made up").unwrap();
+    let file = fs::File::options().write(true).open(&old).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    hands.pass(0);
+    hands.pass(0);
+    assert!(old.exists(), "a round ran");
+    assert_eq!(readings(), 2);
+    // With room again the jump is stored, and the next round runs.
+    mode(0o700);
+    until(|| !old.exists());
+    collector.stop();
+    // There was no room in the first segment, so the reading is in the second.
+    let next = fs::read(folder.store().join("segment-0000000000000002")).unwrap();
+    assert!(next.windows(12).any(|bytes| bytes == b"\"clock.read\""));
+}
+
 /// SEC-RES-004: a count of refused requests is the collector's own record, and
 /// it stays out of what is set aside for the open launches too.
 #[test]

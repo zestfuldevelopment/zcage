@@ -59,7 +59,7 @@ impl Hands {
 
     /// The first by `day`, the second by `uptime`. A round reads the clocks when
     /// it begins, so the second reading from now follows a whole round.
-    fn set(&self, day: i64, uptime: u64) {
+    pub(crate) fn set(&self, day: i64, uptime: u64) {
         let before = {
             let mut hands = self.0.lock().unwrap();
             hands.0 = hands.0.checked_add_signed(day).unwrap();

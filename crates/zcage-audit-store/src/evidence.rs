@@ -475,7 +475,7 @@ mod tests {
     /// gone before is lost only as long as the folder is there.
     #[test]
     fn a_folder_that_goes_away_fails_the_check_and_loses_no_file() {
-        let top = std::env::temp_dir().join(format!("zc-g-{}", std::process::id()));
+        let top = std::env::temp_dir().join(format!("zc-w-{}", std::process::id()));
         let _ = fs::remove_dir_all(&top);
         let [folder, moved] = ["ev", "moved"].map(|name| top.join(name));
         fs::create_dir_all(&folder).unwrap();
@@ -557,6 +557,29 @@ mod tests {
                 "retention_days": { "value": days },
             },
         })
+    }
+
+    /// SEC-AUD-006: two records name one file. An expiry was too early unless
+    /// both were due, in whichever order the log has them.
+    #[test]
+    fn an_expiry_of_a_file_that_two_intents_name_waits_for_both() {
+        let id = "0".repeat(32);
+        let digest = format!("sha256:{}", "a0".repeat(32));
+        let early = |days: [u8; 2], at: &str| {
+            let mut expiries = Expiries::default();
+            for day in days {
+                let mut record = intent(&id, &digest);
+                let got = format!("2026-01-{day:02}T00:00:00Z");
+                record["ingestion"] = json!({ "ingested_at": got });
+                expiries.note(&record);
+            }
+            expiries.note(&expiry(&id, at, 1));
+            expiries.stated[&id]
+        };
+        for days in [[1, 3], [3, 1]] {
+            assert!(early(days, "2026-01-02T12:00:00Z"), "{days:?}");
+            assert!(!early(days, "2026-01-04T00:00:00Z"), "{days:?}");
+        }
     }
 
     /// What a correction of the clock makes younger is due later, and an expiry
