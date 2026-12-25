@@ -1338,6 +1338,8 @@ fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
     let mut launcher = Producer::new(&collector, USER, 1);
     launcher.keep(3, Event::SessionClosed);
     assert_eq!(collector.result(OTHER, UNUSED), Err(Why::NotKept));
+    let read = collector.asker(OTHER).read(UNUSED).unwrap();
+    assert_eq!(read, Err(Why::NotKept));
     collector.stop();
     mode(0o700);
 }
