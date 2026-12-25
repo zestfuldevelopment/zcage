@@ -10,6 +10,9 @@ use crate::Kept::{No, Yes};
 use crate::Kind::{Data, Folder, Link, Program, Socket, Text, Unit};
 use crate::Line;
 
+/// The number of this list. It grows with each release whose list differs.
+pub const NUMBER: u32 = 1;
+
 /// Folders that belong to the system. They are never on the list, and an installation
 /// adds nothing anywhere else.
 pub const THERE_BEFORE: &[&str] = &[
@@ -80,8 +83,12 @@ pub const ENTRIES: &[Line] = &[
 /// above it, and whether its version is a folder of its own.
 pub const FROM_OTHERS: &[(&str, &str, bool)] = &[
     ("gvisor", "/opt/zcage/gvisor", false),
-    ("image", "/opt/zcage/image", true),
+    (IMAGE, "/opt/zcage/image", true),
 ];
+
+/// The name of the one whose folder, the one of its version, is the unpacked image
+/// itself. The list of the installation marks it.
+pub const IMAGE: &str = "image";
 
 /// Nobody can log in as one of these. Each has a group of the same name.
 pub const ACCOUNTS: &[&str] = &["zcage-audit", "zcage-tasks"];
