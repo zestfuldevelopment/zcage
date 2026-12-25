@@ -819,6 +819,11 @@ fn room(shared: &Shared, socket: Socket, caller: u32, session: u128, connection:
     let Some(account) = &mut writer.account else {
         return Answer::Granted;
     };
+    // A launch whose room was given back is from before the computer's start,
+    // and nothing of it can run.
+    if account.ledger().given_back(session) {
+        return Answer::Refused(Why::Invalid);
+    }
     // The same session asking again has the one that it has.
     match account.ledger().has_room(session) {
         Some(room) if room.user != caller => return Answer::Refused(Why::Invalid),
@@ -986,7 +991,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
     let over_quota =
         !end && launch.is_some_and(|account| account.ledger().over_quota(said.epoch, length));
     // Something new needs a next segment to be had.
-    let new = matches!(unasked, Some((_, Need::Session | Need::Intent(_))));
+    let new = matches!(unasked, Some((_, Need::Session | Need::Intent { .. })));
     if new && !store.holds(sender, &record) && !store.room(&shared.stopped) {
         return Answer::Refused(Why::NotKept);
     }
@@ -1049,7 +1054,13 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         if over_quota {
             over = Some(Why::AuditQuota);
         } else if let (Some(account), Some((user, need))) = (account.as_mut(), unasked) {
-            over = account.room(user, need).err();
+            // An intent that has its command's evidence already is asked here,
+            // by the same question as any other.
+            let asked = match said.event {
+                Event::Intent { .. } => account.room_for_intent(user, need),
+                _ => account.room(user, need),
+            };
+            over = asked.err();
         }
         over.is_none()
     };
@@ -1105,7 +1116,7 @@ fn asks(
                     let over = evidence.checked_sub(allowance::charge(0));
                     Need::Launch(over.filter(|&over| over > 0)?)
                 }
-                None => Need::Intent(allowance::intent(length, evidence)),
+                None => allowance::intent_need(length, evidence),
             };
             Some((launch.caller, need))
         }
