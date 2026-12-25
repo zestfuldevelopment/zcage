@@ -1043,7 +1043,9 @@ mod tests {
     /// the part and the total hold it. Nothing here works out what is set aside.
     #[test]
     fn launches_with_room_cannot_pass_the_part_or_the_total() {
-        const MOST: u64 = 1 << 20;
+        // Not a whole number of launches, so that a sum that asks for too
+        // little lets one more in.
+        const MOST: u64 = 1_200_000;
         const EVIDENCE: u64 = 200_000;
         let said = |kind: &str, epoch: u128, caller: Option<u32>| {
             let mut record = record("helper", kind, caller);
