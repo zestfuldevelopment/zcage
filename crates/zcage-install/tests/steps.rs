@@ -4035,10 +4035,32 @@ fn kept_data_says_that_nothing_ran_only_where_nothing_can_have() {
     installer.install(&fetched.sources()).unwrap();
     installer.uninstall(false, false).unwrap();
     assert!(!never(&machine));
-    // And it stays so through an installation that was killed before its links.
-    assert!(killed(&at, &fetched, "install", 20));
-    installer.uninstall(false, false).unwrap();
-    assert!(!never(&machine));
+    // And it stays so through an installation that is killed at any step before its links,
+    // also one that makes a store anew: here the record lacks its line, and it is gone.
+    let store = "/var/lib/zcage/usage";
+    fs::remove_dir_all(machine.at(store)).unwrap();
+    let text = fs::read_to_string(machine.at(INSTALLED)).unwrap();
+    let without: String = text
+        .split_inclusive('\n')
+        .filter(|line| !line.trim_end().ends_with(store))
+        .collect();
+    assert_ne!(without, text);
+    fs::write(machine.at(INSTALLED), without).unwrap();
+    let before_the_links = (0..)
+        .take_while(|&step| {
+            let copy = duplicate(&machine, &case);
+            assert!(killed(&case, &fetched, "install", step));
+            let linked = fs::symlink_metadata(copy.at(&link)).is_ok();
+            if !linked {
+                copy.installer(&fetched.list)
+                    .uninstall(false, false)
+                    .unwrap();
+                assert!(!never(&copy), "{step}");
+            }
+            !linked
+        })
+        .count();
+    assert!(before_the_links > 20, "{before_the_links}");
     // A killed one with its links.
     let (machine, _) = nearly_installed("never-linked", &fetched);
     machine
