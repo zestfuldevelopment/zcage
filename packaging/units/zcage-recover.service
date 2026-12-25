@@ -1,0 +1,10 @@
+[Unit]
+Description=Settles the launches of zcage that were interrupted
+# Only an order. Asking for the collector would start one that an administrator stopped.
+After=zcage-audit.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/zcage/zcage-helper recover
+Slice=zcage.slice
+TimeoutStartSec=200

@@ -30,6 +30,8 @@ use zcage_protocol::time::{Until, left};
 
 /// How long it waits before it asks a busy or broken collector again.
 const PAUSE: Duration = Duration::from_millis(50);
+/// The collector's socket for the launcher, as its unit makes it.
+pub const SOCKET: &str = "/run/zcage/audit/launcher.sock";
 
 /// Why the collector may not have a record. Nothing may start after it.
 #[derive(Debug)]
@@ -115,17 +117,24 @@ impl Records {
     /// Asks whether there is room for a launch, before the policy is asked, so
     /// that nothing is read or decided for one that could not be recorded. A yes
     /// promises nothing: the helper asks for the room itself. Nothing is
-    /// recorded.
+    /// recorded. A busy collector is asked again until the deadline.
     pub fn room(&self) -> Result<(), NotRecorded> {
         let deadline = Instant::now() + self.within;
+        loop {
+            match (self.ask_room(deadline)?, left(deadline)) {
+                (Ok(()), _) => return Ok(()),
+                (Err(Why::Busy), Some(left)) => sleep(left.min(PAUSE)),
+                (Err(why), _) => return Err(refused_for_good(why)),
+            }
+        }
+    }
+
+    fn ask_room(&self, deadline: Instant) -> Result<Result<(), Why>, NotRecorded> {
         let not_kept = |e| NotRecorded::NotKept(e);
         let stream = connect(&self.socket, deadline).map_err(not_kept)?;
         let unread = |why| not_kept(io::Error::other(format!("{why:?}")));
         let mut connection = Connection::open(Until::new(&stream, deadline)).map_err(unread)?;
-        match connection.room_for_launch().map_err(not_kept)? {
-            Ok(()) => Ok(()),
-            Err(why) => Err(refused_for_good(why)),
-        }
+        connection.room_for_launch().map_err(not_kept)
     }
 
     /// Records each decision of an order, and gives their event IDs, in the order

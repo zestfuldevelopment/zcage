@@ -60,7 +60,7 @@ The schema also calls requesters, the caller and requested rights `protected`. T
 
 **Who and when.** The helper, when it builds the intent's message, before it writes the message into the [launch's file](zb-m1-helper.md). So a withheld argument is in no launch file, message, record or evidence. The message's arguments get a type of their own that only the redaction function and the message decoder make, so the real command cannot be put there by mistake. It is one pure function in `zcage-protocol`, tested without root.
 
-The real command still reaches the sandbox. Its specification holds it, in the task's folder under `/run/zcage/tasks`, which only root and the task's file server can enter, until the task's cleanup removes it.
+The real command still reaches the sandbox. Its specification holds it, in the task's folder under `/run/zcage/work`, which only root and the task's file server can enter, until the task's cleanup removes it.
 
 **What is withheld.** A whole argument, with `withheld_reason` `suspected_credential`. Its position and the count survive, and its length and digest are not recorded. It is withheld when one of these holds:
 

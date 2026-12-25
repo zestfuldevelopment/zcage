@@ -1,108 +1,26 @@
-//! Who may ask the helper (SEC-AUTH-002).
-//!
-//! The kernel says who connected. Whether that user may ask is decided by the list
-//! of members as it is now, because an old session keeps a group that its user has
-//! been taken out of.
-//!
-//! **Only the files of this computer count.** A user that only a company directory
-//! knows is refused as unknown.
+//! Who asks the helper (SEC-AUTH-002). Whether they may is decided in
+//! [`zcage_protocol::members`], as for the collector.
 
 use rustix::net::sockopt::socket_peercred;
 use std::io;
-use std::ops::RangeInclusive;
 use std::os::unix::net::UnixStream;
+pub use zcage_protocol::members::*;
 
-/// The group whose members may ask.
-pub const GROUP: &str = "zcage";
-/// The kernel shows this number for a user that it cannot name here. All Sentries
-/// run as it too.
-const NOBODY: u32 = 65534;
-
-/// Who connected, as the kernel saw it at that moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Caller {
-    pub user: u32,
-    pub group: u32,
+/// Who connected, from the kernel.
+pub fn of(connection: &UnixStream) -> io::Result<Caller> {
+    let seen = socket_peercred(connection)?;
+    Ok(Caller {
+        user: seen.uid.as_raw(),
+        group: seen.gid.as_raw(),
+    })
 }
 
-impl Caller {
-    pub fn of(connection: &UnixStream) -> io::Result<Caller> {
-        let seen = socket_peercred(connection)?;
-        Ok(Caller {
-            user: seen.uid.as_raw(),
-            group: seen.gid.as_raw(),
-        })
+/// Whether `caller` may ask on the socket of `owner`, or the name of the reason.
+pub fn may_ask_at(owner: u32, caller: Caller, accounts: &Accounts) -> Result<(), &'static str> {
+    may_ask(caller, accounts).map_err(|why| why.name())?;
+    // The kernel lets only root and the owner connect, so this is a second look.
+    if caller.user != owner {
+        return Err("socket_of_another_user");
     }
-}
-
-/// What this computer says about its users.
-pub struct Accounts<'a> {
-    /// The text of `/etc/passwd`.
-    pub users: &'a str,
-    /// The text of `/etc/group`.
-    pub groups: &'a str,
-    /// The numbers of zcage's own accounts, and all that tasks run as.
-    pub reserved: &'a [RangeInclusive<u32>],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refused {
-    /// zcage would read a task's files with root's rights.
-    Root,
-    /// One of zcage's own numbers, whatever the group says.
-    Reserved,
-    /// This number has no name here, or more than one.
-    UnknownUser,
-    /// The group is not here, or is here more than once.
-    UnknownGroup,
-    NotAMember,
-}
-
-impl Refused {
-    pub fn name(self) -> &'static str {
-        match self {
-            Refused::Root => "caller_is_root",
-            Refused::Reserved => "caller_is_reserved",
-            Refused::UnknownUser => "caller_unknown",
-            Refused::UnknownGroup => "group_unknown",
-            Refused::NotAMember => "caller_not_a_member",
-        }
-    }
-}
-
-/// Whether `caller` may ask. Only the group's own list of members counts, and not
-/// that somebody has it as their first group.
-pub fn may_ask(caller: Caller, accounts: &Accounts) -> Result<(), Refused> {
-    if caller.user == 0 {
-        return Err(Refused::Root);
-    }
-    let reserved = |number| {
-        number == NOBODY
-            || number == u32::MAX
-            || accounts.reserved.iter().any(|r| r.contains(&number))
-    };
-    if reserved(caller.user) || reserved(caller.group) {
-        return Err(Refused::Reserved);
-    }
-    // name:password:number:group:about:home:shell
-    let named = lines::<7>(accounts.users).filter(|line| line[2].parse() == Ok(caller.user));
-    let [name, ..] = only(named).ok_or(Refused::UnknownUser)?;
-    // name:password:number:members
-    let group = lines::<4>(accounts.groups).filter(|line| line[0] == GROUP);
-    let [.., members] = only(group).ok_or(Refused::UnknownGroup)?;
-    let member = members.split(',').any(|member| member == name);
-    member.then_some(()).ok_or(Refused::NotAMember)
-}
-
-/// The lines with exactly `N` parts and a name. The system skips the others too.
-fn lines<const N: usize>(text: &str) -> impl Iterator<Item = [&str; N]> {
-    text.lines()
-        .filter_map(|line| line.split(':').collect::<Vec<_>>().try_into().ok())
-        .filter(|parts: &[&str; N]| !parts[0].is_empty() && !parts[0].starts_with(['#', '+', '-']))
-}
-
-/// The one thing in `all`, if there is exactly one.
-fn only<T>(mut all: impl Iterator<Item = T>) -> Option<T> {
-    let first = all.next()?;
-    all.next().is_none().then_some(first)
+    Ok(())
 }

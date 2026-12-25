@@ -23,15 +23,18 @@ mod program {
     use signal_hook::consts::{SIGINT, SIGTERM};
     use std::ffi::OsString;
     use std::io::{self, Write};
+    use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
     use zcage_audit_collector::evidence::{Evidence, Files, Keys, unused};
-    use zcage_audit_collector::service::{Compared, Limits, start, user_of};
+    use zcage_audit_collector::launchers::Launchers;
+    use zcage_audit_collector::service::{Compared, Limits, start};
     use zcage_audit_collector::setting;
     use zcage_audit_store::{Held, Named, Store};
+    use zcage_protocol::members::Caller;
     use zcage_protocol::message::Label;
 
     pub fn run(arguments: &[OsString]) -> Result<(), String> {
@@ -160,6 +163,16 @@ mod program {
         let name = rustix::system::uname();
         let host = name.nodename().to_str().ok().and_then(Label::new);
         let host = host.ok_or("the host's name cannot go into a record")?;
+        let own = rustix::process::geteuid().as_raw();
+        let launchers = Launchers::new("/etc/passwd".into(), "/etc/group".into(), own);
+        let warn = |why: &str| eprintln!("{why}");
+        // Said at the start as well, and not only when the first launcher comes.
+        let _ = launchers.lists(warn);
+        let user_of = move |peer: &UnixStream| {
+            let seen = rustix::net::sockopt::socket_peercred(peer)?;
+            let (user, group) = (seen.uid.as_raw(), seen.gid.as_raw());
+            launchers.user(Caller { user, group }, warn)
+        };
         let limits = Limits::default();
         let running = start(store, evidence, sockets, host, Box::new(user_of), limits)
             .map_err(|e| format!("the store: {e}"))?;

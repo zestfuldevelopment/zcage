@@ -1,6 +1,7 @@
 //! zcage's audit collector (SEC-AUD-002).
 //!
-//! [`records`] builds records from messages. [`service`] takes them from two
+//! [`records`] builds records from messages. [`launchers`] says who may send any as a
+//! launcher. [`service`] takes them from two
 //! sockets and writes the store, and the program in `main.rs` runs it on the
 //! sockets that systemd passes. **Unfinished:** nothing installs it.
 
@@ -18,6 +19,7 @@ pub mod evidence;
 pub mod expiry;
 #[cfg(unix)]
 mod grants;
+pub mod launchers;
 #[cfg(unix)]
 mod random;
 pub mod records;
@@ -29,3 +31,5 @@ pub mod setting;
 mod turns;
 #[cfg(unix)]
 pub mod usage;
+#[cfg(unix)]
+mod watched;

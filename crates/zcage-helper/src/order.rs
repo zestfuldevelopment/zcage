@@ -21,8 +21,10 @@ pub const CAPS: Limits = Limits {
 const LEAST_CPU: u32 = 10;
 
 /// Checks everything the helper can judge. Call it again just before the start,
-/// because time has passed by then. A task that starts right after it ends by
-/// its time limit before its grant does (SEC-AUTH-004).
+/// because time has passed by then. A task whose time is counted from this check
+/// is over by its time limit before its grant is (SEC-AUTH-004). **What the helper
+/// writes while the task runs can make its end late, and so can a computer that
+/// sleeps:** published limits, under "Time limits" in `docs/design/zb-m1-helper.md`.
 pub fn check(order: &Launch, now_ms: u64) -> Result<(), Reason> {
     let l = &order.limits;
     let sizes = [

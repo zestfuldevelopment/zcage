@@ -23,6 +23,8 @@ mod network;
 #[cfg(target_os = "linux")]
 mod peers;
 #[cfg(target_os = "linux")]
+mod settling;
+#[cfg(target_os = "linux")]
 mod several;
 #[cfg(target_os = "linux")]
 mod statuses;
@@ -32,6 +34,8 @@ mod stores;
 mod system;
 #[cfg(target_os = "linux")]
 mod tools;
+#[cfg(target_os = "linux")]
+mod users;
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

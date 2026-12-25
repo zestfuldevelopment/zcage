@@ -24,7 +24,7 @@ mod redact;
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 12;
+pub const VERSION: u16 = 13;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
@@ -258,6 +258,9 @@ pub enum Ending {
     Unknown,
     /// The host cannot say whether it is gone. Never a success.
     Unresolved,
+    /// It had as much recorded as one launch may, and was stopped
+    /// (SEC-RES-004).
+    AuditQuota,
 }
 
 impl Ending {
@@ -268,6 +271,7 @@ impl Ending {
             Ending::Unknown => [2, 0],
             Ending::Unresolved => [3, 0],
             Ending::Signalled(signal) => [4, signal],
+            Ending::AuditQuota => [5, 0],
         }
     }
 
@@ -278,6 +282,7 @@ impl Ending {
             [2, 0] => Some(Ending::Unknown),
             [3, 0] => Some(Ending::Unresolved),
             [4, signal @ 1..=64] => Some(Ending::Signalled(signal)),
+            [5, 0] => Some(Ending::AuditQuota),
             _ => None,
         }
     }
@@ -369,6 +374,13 @@ reasons! {
     NoMemoryLeft = 31 "no_memory_left",
     /// Others are in the way. It can be tried again.
     Busy = 32 "busy",
+    /// The file with the limits is missing or cannot be used. Only an administrator can
+    /// change that, and the helper's log says what is wrong.
+    SettingsUnusable = 33 "settings_unusable",
+    /// The user's allowance has no room for a launch now (SEC-RES-004).
+    OverLimit = 34 "over_limit",
+    /// The audit store has no more for this user, or for anybody (SEC-RES-004).
+    StorePartFull = 35 "store_part_full",
 }
 
 /// Why no message was read.
