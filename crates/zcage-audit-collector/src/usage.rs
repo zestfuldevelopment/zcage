@@ -344,7 +344,7 @@ impl Account {
     /// one of the rooms with its intent. **It is never refused as busy:** the
     /// helper sends such a message again, and nothing is to start later.
     pub(crate) fn room_for_intent(&mut self, user: u32, need: Need) -> Result<(), Why> {
-        let none_left = matches!(need, Need::Intent(_)) && self.ledger.no_more_rooms();
+        let none_left = matches!(need, Need::Intent { .. }) && self.ledger.no_more_rooms();
         let room = match none_left {
             true => Err(Why::Busy),
             false => self.room(user, need),
