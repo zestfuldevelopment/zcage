@@ -331,6 +331,10 @@ mod linux {
             ("SocketGroup=root\n", String::new()),
             ("=/run/zcage/helper/%i.sock\n", format!("={at}/h/%i.sock\n")),
             (
+                "ExecStart=/opt/zcage/zcage-helper recover\n",
+                format!("ExecStart={me} recover {at}\n"),
+            ),
+            (
                 "ExecStart=/opt/zcage/zcage-helper\n",
                 format!("ExecStart={me} helper {at} {top}/zcage.slice\n"),
             ),
@@ -362,9 +366,6 @@ mod linux {
         for (name, text) in texts {
             fs::write(installed.units.join(name), text).unwrap();
         }
-        // After them, because the real unit of this name is among them.
-        let recover = format!("[Service]\nType=oneshot\nExecStart={me} recover {at}\n");
-        fs::write(installed.units.join(RECOVER), recover).unwrap();
         systemctl(&["daemon-reload"]);
         // The collector's is there first, as at boot.
         drop(UnixListener::bind(installed.folder.join("c")).unwrap());
