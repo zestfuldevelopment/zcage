@@ -18,6 +18,7 @@ use crate::random;
 use crate::records::{self, Own, Received, Socket, admit, record, uuid};
 use crate::turns::{Turn, Turns, Who};
 use crate::usage::{Account, Allowances};
+use crate::watched::Watched;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -150,7 +151,7 @@ struct Shared {
 }
 
 struct Writer {
-    store: Store,
+    store: Watched,
     /// The collector's own session.
     epoch: u128,
     sequence: u64,
@@ -219,6 +220,7 @@ pub fn start_limited(
     };
     let mut to_compare = None;
     let mut unplaced = false;
+    let stopped = AtomicBool::new(false);
     let (writer, found) = match Store::open_with(store, note) {
         Ok((store, found)) => {
             answers.lost = found.may_have_lost();
@@ -226,7 +228,7 @@ pub fn start_limited(
             // is among them.
             to_compare = Some((zcage_audit_store::names(evidence.files.folder()), intents));
             let mut writer = Writer {
-                store,
+                store: Watched::new(store),
                 epoch: random()?,
                 sequence: 0,
                 user: rustix::process::geteuid().as_raw(),
@@ -243,9 +245,7 @@ pub fn start_limited(
                 let epoch = u128::from_str_radix(&s.epoch.replace('-', ""), 16).ok()?;
                 Some((epoch, NonZeroU64::new(s.last)?))
             });
-            // Written before anything is set aside. A restart on a full disk
-            // must not fail on what is kept for the ends of open launches.
-            writer.own(|own| own.started(previous))?;
+            writer.own(&stopped, |own| own.started(previous))?;
             // Where this start of the computer began is on file before anybody
             // is served. Otherwise a crash would put it later than it was.
             let through = writer.store.next_position().saturating_sub(1);
@@ -279,7 +279,7 @@ pub fn start_limited(
     let shared = Arc::new(Shared {
         writer: Turns::new(writer),
         stopping: AtomicBool::new(false),
-        stopped: AtomicBool::new(false),
+        stopped,
         asking: AtomicU64::new(0),
         filing: Mutex::new(()),
         unplaced: AtomicBool::new(unplaced),
@@ -351,7 +351,7 @@ impl Running {
         // Every connection has ended, so nobody waits.
         let mut writer = self.shared.writer.take(Who::End);
         let closed = match writer.as_mut() {
-            Some(writer) => writer.own(|own| own.closed()),
+            Some(writer) => writer.own(&self.shared.stopped, |own| own.closed()),
             None => Ok(()),
         };
         let account = writer.as_mut().and_then(|w| w.account.as_mut());
@@ -380,7 +380,11 @@ impl Shared {
 
 impl Writer {
     /// Writes the next record of the collector's session.
-    fn own(&mut self, build: impl FnOnce(&Own) -> serde_json::Value) -> Result<(), Error> {
+    fn own(
+        &mut self,
+        stopped: &AtomicBool,
+        build: impl FnOnce(&Own) -> serde_json::Value,
+    ) -> Result<(), Error> {
         let own = Own {
             event_id: random()?,
             epoch: self.epoch,
@@ -389,24 +393,26 @@ impl Writer {
             log_position: self.store.next_position(),
         };
         let record = build(&own);
-        match record["event_type"] == "producer.epoch_closed" {
-            true => self.store.append_end(self.user, &record)?,
-            false => self.store.append(self.user, &record)?,
+        let ends = record["event_type"] == "producer.epoch_closed";
+        // Its start counts nothing as set aside: a restart on a full disk must
+        // not fail on what is kept for the ends of open launches.
+        let aside = match record["event_type"] == "producer.epoch_started" {
+            true => 0,
+            false => aside(self.account.as_ref()),
         };
+        self.store
+            .append_if(stopped, ends, aside, self.user, &record, |_| true)?;
         self.sequence += 1;
         if let Some(account) = &mut self.account {
             account.note(self.user, &record, true);
         }
-        self.set_aside();
         Ok(())
     }
+}
 
-    /// Has the store keep free what the launches with room may still write.
-    fn set_aside(&mut self) {
-        if let Some(account) = &self.account {
-            self.store.set_aside(account.ledger().aside());
-        }
-    }
+/// What the launches with room may still write, which the store keeps free.
+fn aside(account: Option<&Account>) -> u64 {
+    account.map_or(0, |account| account.ledger().aside())
 }
 
 /// Compares the files that were listed at the start with the intents that were
@@ -499,10 +505,11 @@ fn write_counts(shared: &Shared) {
             reads,
         } = counted;
         // It stays in the file until a record has it.
-        if let Err(e) = writer.own(|own| own.counted(user, since, launches, results, reads)) {
+        let said = writer.own(&shared.stopped, |own| {
+            own.counted(user, since, launches, results, reads)
+        });
+        if let Err(e) = said {
             eprintln!("a count of refused requests was not recorded: {e}");
-            let stopped = writer.store.stopped();
-            shared.stopped.store(stopped, Ordering::SeqCst);
             return;
         }
         from = user.checked_add(1);
@@ -809,11 +816,8 @@ impl<'a> Asking<'a> {
 impl Drop for Asking<'_> {
     fn drop(&mut self) {
         let mut turn = self.shared.writer.take(Who::End);
-        if let Some(writer) = turn.as_mut() {
-            if let Some(account) = &mut writer.account {
-                account.release(self.connection);
-            }
-            writer.set_aside();
+        if let Some(account) = turn.as_mut().and_then(|writer| writer.account.as_mut()) {
+            account.release(self.connection);
         }
     }
 }
@@ -847,7 +851,7 @@ fn room(shared: &Shared, socket: Socket, caller: u32, session: u128, connection:
             if account.ledger().no_more_rooms() {
                 return Answer::Refused(Why::Busy);
             }
-            if !writer.store.room() {
+            if !writer.store.room(&shared.stopped) {
                 return Answer::Refused(Why::NotKept);
             }
             if let Err(why) = account.room(caller, Need::Room) {
@@ -856,7 +860,6 @@ fn room(shared: &Shared, socket: Socket, caller: u32, session: u128, connection:
         }
     }
     account.set_room(session, caller, connection);
-    writer.set_aside();
     Answer::Granted
 }
 
@@ -878,7 +881,6 @@ fn recovered(shared: &Shared, socket: Socket) -> Answer {
     };
     account.recovered();
     let folder = account.folder();
-    writer.set_aside();
     drop(turn);
     // The helper says it once. So it is on disk before it is answered, and it
     // is said again if it is not.
@@ -909,7 +911,7 @@ fn ask_room(shared: &Shared, socket: Socket, user: u32) -> Answer {
         if account.ledger().no_more_rooms() {
             return Answer::Refused(Why::Busy);
         }
-        if !writer.store.room() {
+        if !writer.store.room(&shared.stopped) {
             return Answer::Refused(Why::NotKept);
         }
         if let Err(why) = account.room(user, Need::Room) {
@@ -1014,7 +1016,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
     let waits = shared.unplaced.load(Ordering::SeqCst) && begins(&said.event);
     // Something new needs a next segment to be had.
     let new = matches!(unasked, Some((_, Need::Session | Need::Intent(_))));
-    if new && !store.holds(sender, &record) && !store.room() {
+    if new && !store.holds(sender, &record) && !store.room(&shared.stopped) {
         return Answer::Refused(Why::NotKept);
     }
     // The record of an intent names its evidence, which is on disk first.
@@ -1068,6 +1070,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         };
         record["body"]["command"] = member;
     }
+    let aside = aside(account.as_ref());
     let allowed = |store: &Store| {
         if waits {
             over = Some(Why::NotKept);
@@ -1083,15 +1086,11 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         }
         over.is_none()
     };
-    let appended = match ends {
-        true => store.append_end_if(sender, &record, allowed),
-        false => store.append_if(sender, &record, allowed),
-    };
+    let appended = store.append_if(&shared.stopped, ends, aside, sender, &record, allowed);
     if let Ok(Appended::Stored(_) | Appended::Conflicting(_)) = appended
         && let Some(account) = account
     {
         account.note(sender, &record, true);
-        store.set_aside(account.ledger().aside());
     }
     match appended {
         Ok(Appended::Stored(_)) => {
@@ -1110,10 +1109,7 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
             Answer::Conflicting
         }
         Ok(Appended::Refused) => Answer::Refused(over.unwrap_or(Why::NotDecided)),
-        Err(_) => {
-            shared.stopped.store(store.stopped(), Ordering::SeqCst);
-            Answer::Refused(Why::NotKept)
-        }
+        Err(_) => Answer::Refused(Why::NotKept),
     }
 }
 
@@ -1239,18 +1235,14 @@ fn result(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<F
     }
     // Another's ID and an unused one alike.
     if let Some(account) = &mut writer.account {
-        if !writer.store.room() {
+        if !writer.store.room(&shared.stopped) {
             return Err(Why::NotKept);
         }
         account.room(user, Need::Result)?;
     }
-    match writer.own(|own| own.read_refused(user, request)) {
+    match writer.own(&shared.stopped, |own| own.read_refused(user, request)) {
         Ok(()) => Err(Why::NoResult),
-        Err(_) => {
-            let stopped = writer.store.stopped();
-            shared.stopped.store(stopped, Ordering::SeqCst);
-            Err(Why::NotKept)
-        }
+        Err(_) => Err(Why::NotKept),
     }
 }
 
@@ -1262,7 +1254,7 @@ fn read(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Con
     let writer = asked(shared, socket, &mut writer)?;
     // Before anything is looked up: nothing is shown without a record.
     if let Some(account) = &mut writer.account {
-        if !writer.store.room() {
+        if !writer.store.room(&shared.stopped) {
             return Err(Why::NotKept);
         }
         account.room(user, Need::Read)?;
@@ -1277,11 +1269,9 @@ fn read(shared: &Shared, socket: Socket, user: u32, request: u128) -> Result<Con
             (Some(content), what)
         }
     };
-    match writer.own(|own| own.read(user, request, what)) {
+    match writer.own(&shared.stopped, |own| own.read(user, request, what)) {
         Ok(()) => content.ok_or(Why::NoResult),
         Err(_) => {
-            let stopped = writer.store.stopped();
-            shared.stopped.store(stopped, Ordering::SeqCst);
             if let Some(content) = content {
                 wipe(content);
             }
@@ -1746,7 +1736,7 @@ mod tests {
         }
         clock.store(86_400, Ordering::SeqCst);
         let writer = Writer {
-            store,
+            store: Watched::new(store),
             epoch: 1,
             sequence: 0,
             user: 0,
@@ -1810,7 +1800,7 @@ mod tests {
             every: Duration::from_secs(1),
         };
         let writer = Writer {
-            store,
+            store: Watched::new(store),
             epoch: 1,
             sequence: 0,
             user: 0,

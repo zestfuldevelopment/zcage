@@ -302,6 +302,7 @@ fn no_refusal_but_of_an_intent_drops_anything() {
         Why::NotDecided,
         Why::EvidenceUnavailable,
         Why::OverLimit(70),
+        Why::StorePartFull,
         Why::Stopping,
         Why::NotKept,
         Why::Invalid,
