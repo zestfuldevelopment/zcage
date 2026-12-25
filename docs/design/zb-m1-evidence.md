@@ -225,7 +225,7 @@ The records stay with their store, so the check of a copy counts ages the same w
 | There, digest differs | Either | **Damaged** |
 | Named by no record | | Reported |
 
-An expiry record for evidence younger than the time that it states is reported too. Lost or damaged evidence is reported beside the sessions. It does not make a session incomplete, so `result` is as before.
+An expiry record for evidence younger than the time that it states is reported too. **A folder that goes away during the check fails the check,** and none of its files is called lost. Lost or damaged evidence is reported beside the sessions. It does not make a session incomplete, so `result` is as before.
 
 **The setting.** One for the computer, `/etc/zcage/audit.json`, which only root can write: `{"format": 1, "evidence_days": 30}`, with 1 to 3650 days. Without the file it is 30 days. The file is read as [every setting of the computer](zb-m1-users.md) is: it and its folder belong to root, nobody else can write to either, and it is a regular file of at most 4096 bytes. A file that cannot be read or understood, or that names another format, stops new evidence, all expiry and all reading of evidence, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). The collector reads it for each new evidence, round and read, so a change needs no restart. It applies by age to all evidence, so a shorter time removes older evidence in the next round. **It is not the user's to set:** a program running as the user could shorten it and erase what it ran.
 

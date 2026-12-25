@@ -104,7 +104,9 @@ mod program {
             Compared::Stopped => eprintln!(
                 "the check of the evidence was not finished, because the collector was stopped"
             ),
-            Compared::Failed(e) => eprintln!("the folder of evidence cannot be read: {e}"),
+            Compared::Failed(e) => eprintln!(
+                "the check of the folder of evidence failed, so nothing is said about its files: {e}"
+            ),
         }
     }
 

@@ -216,7 +216,8 @@ pub fn compare(
 /// Like [`compare`], for a folder that is written to meanwhile: only the files
 /// in `listed` can be unnamed, so list them before anybody can add one, and
 /// after `intents` are all read. Asks `go_on` before each file that it reads,
-/// and gives `None` if that says no.
+/// and gives `None` if that says no. **A folder that goes away meanwhile is an
+/// error:** its files are not called lost.
 pub fn compare_listed(
     folder: &Path,
     listed: Vec<String>,
@@ -247,6 +248,12 @@ pub fn compare_listed(
         // An error with one file never ends the check.
         let found = digest(&folder.join(&object));
         let expired = expiries.stated.get(&object);
+        // Looked at after the file, so that a file is called lost only while its
+        // folder is still there.
+        if matches!(found, Ok(None)) && expired.is_none() && !folder.is_dir() {
+            let why = "the folder of evidence went away during the check";
+            return Err(io::Error::new(io::ErrorKind::NotFound, why));
+        }
         for (sender, event_id, says) in intents {
             let of = Named {
                 sender,
@@ -462,6 +469,49 @@ mod tests {
         });
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!((held.unwrap(), asked), (None, 2));
+    }
+
+    /// SEC-AUD-006: it was moved in the middle of the check. A file that was
+    /// gone before is lost only as long as the folder is there.
+    #[test]
+    fn a_folder_that_goes_away_fails_the_check_and_loses_no_file() {
+        let top = std::env::temp_dir().join(format!("zc-g-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        let [folder, moved] = ["ev", "moved"].map(|name| top.join(name));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("b"), "abc").unwrap();
+        fs::write(folder.join("c"), "abc").unwrap();
+        let named = |object: &str| {
+            let says = Referred {
+                object: object.to_owned(),
+                digest: Sha256::digest(b"abc").into(),
+                size: 3,
+            };
+            (0, object.to_owned(), says)
+        };
+        // "a" is gone from the start.
+        let all = ["a", "b", "c"].map(named);
+        let check = |move_at: u32| {
+            let mut asked = 0;
+            let listed = names(&folder).unwrap();
+            compare_listed(&folder, listed, all.clone(), &Expiries::default(), || {
+                asked += 1;
+                if asked == move_at {
+                    fs::rename(&folder, &moved).unwrap();
+                }
+                true
+            })
+        };
+        // All there is: one file is lost.
+        let held = check(0).unwrap().unwrap();
+        assert_eq!((held.lost.len(), held.kept), (1, 2), "{held:?}");
+        let failed = check(3);
+        fs::remove_dir_all(&top).unwrap();
+        let why = failed.as_ref().err().map(ToString::to_string);
+        assert!(
+            why.is_some_and(|why| why.contains("went away")),
+            "{failed:?}"
+        );
     }
 
     #[test]
