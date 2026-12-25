@@ -113,6 +113,27 @@ jobs:
           cargo test --locked -p zcage-protocol -p zcage-launcher
           cargo test --locked -p zcage-sandbox-tests --features test-only
 
+      # The unit files with the ordinary user's own systemd and a stand-in for the
+      # helper: no sandbox, and nothing as root (SEC-RES-002, SEC-AUTH-002). These
+      # units are the user's, and are gone before ours are installed below.
+      - name: Unit files with the user's own systemd
+        if: ${{ !inputs.short_tasks }}
+        run: |
+          test "$(id -u)" != 0
+          loginctl enable-linger
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          for _ in $(seq 100); do
+            systemctl --user show-environment > /dev/null 2>&1 && break
+            sleep 0.1
+          done
+          ZCAGE_USER_UNITS=yes timeout --kill-after=30 600 cargo test --locked \
+            -p zcage-helper --features test-only --test user_units 2>&1 \
+            | tee "$EVIDENCE/user-units.txt"
+          # A test that tried less than every step has not run.
+          test "$(grep -c '^ok: ' "$EVIDENCE/user-units.txt")" = 9
+          left=$(systemctl --user list-units --all --plain --no-legend 'zcage*')
+          test -z "$left"
+
       - name: Get gVisor and check its digest
         run: |
           cd "$WORK"
