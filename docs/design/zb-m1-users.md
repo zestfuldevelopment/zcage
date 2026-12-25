@@ -132,7 +132,7 @@ A number in the program is no space on a disk that somebody else fills. So the s
 - If a next one can't be allocated, no room is given: launches and questions are refused. What ends a launch goes on in the segment that is there, or in the one that is ready.
 - If a second segment breaks while the disk is full, the ends wait in the launch files.
 - **When a segment is left, the space behind its end is given back.** Cutting it to the length that it has does that and changes no byte (tried on ext4: 64 MiB became 3). At the start, the collector does it again for older segments.
-- **Published limit:** some filesystems can't allocate in advance. zcage works there without this promise, and `check` says so.
+- **Published limit:** some filesystems can't allocate in advance. zcage works there without this promise, and `check` says so. On a copy-on-write filesystem, such as btrfs, the allocation can succeed and still promise less, because a block that is written again may need new space. We haven't tested one.
 
 **Built:** the [store](../../crates/zcage-audit-store/README.md#space) does the segments, which the collector's program writes with already, so it takes up to 128 MiB of disk. A segment gets its name with its first record in it. It keeps the room of the launches free, once the program has allowances. If no next segment can be had, `Room`, the launcher's question and anything that begins something new are refused as not kept. The 256 KiB of the launch's file and what `check` says are not built.
 
