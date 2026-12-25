@@ -25,6 +25,14 @@ const RECORDS: u64 = 96 << 10;
 /// What is set aside in a member's part for one launch: its records, its file,
 /// its evidence and the record that this expired.
 pub(crate) const ROOM: u64 = 108 << 10;
+/// What of a room is not for records: the file, the evidence and the later
+/// record. The two are counted apart, so long evidence takes none of the
+/// records' room.
+const BESIDE: u64 = ROOM - RECORDS;
+/// What of [`RECORDS`] is kept for what ends a launch: the time limit, an
+/// unresolved and a final outcome, each under 12 KiB with the longest names and
+/// 64 rules, and the end of the session.
+const ENDS: u64 = 3 * (12 << 10) + RECORD;
 /// As many launches as have room at once: 6 MiB of a segment.
 pub(crate) const ROOMS: usize = 64;
 /// The collector's own part of the store.
@@ -38,11 +46,22 @@ pub(crate) fn charge(bytes: usize) -> u64 {
     u64::try_from(bytes).unwrap_or(u64::MAX).max(RECORD)
 }
 
+/// What an intent of a launch without room asks for. `record` and `evidence`
+/// are their lengths.
+pub(crate) fn intent_need(record: usize, evidence: u64) -> Need {
+    Need::Intent {
+        cost: intent(record, evidence),
+        beside: beside(evidence),
+    }
+}
+
 /// What an intent is charged with, its evidence included.
-pub(crate) fn intent(record: usize, evidence: u64) -> u64 {
-    charge(record)
-        .saturating_add(evidence.max(RECORD))
-        .saturating_add(LATER)
+fn intent(record: usize, evidence: u64) -> u64 {
+    charge(record).saturating_add(beside(evidence))
+}
+
+fn beside(evidence: u64) -> u64 {
+    evidence.max(RECORD).saturating_add(LATER)
 }
 
 /// The size of each member's two allowances.
@@ -149,8 +168,9 @@ pub(crate) enum Need {
     Read,
     /// Room for a launch, before there is a record of it.
     Room,
-    /// An intent with no room, of this charge, which gets its room with it.
-    Intent(u64),
+    /// An intent with no room, which gets its room with it: what it is charged
+    /// with, and what of that is besides the record.
+    Intent { cost: u64, beside: u64 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -176,6 +196,8 @@ pub(crate) struct Room {
     records: u64,
     /// And what else was charged with its intent.
     rest: u64,
+    /// What of `records` is the time limit and the outcomes.
+    ends: u64,
     /// The connection that asked, until the session has started: the room ends
     /// with it.
     held: Option<u64>,
@@ -283,13 +305,14 @@ impl Ledger {
             Need::Launch(bytes) => bytes,
             Need::Result | Need::Read => RECORD,
             Need::Room => ROOM,
-            Need::Intent(bytes) => bytes.max(ROOM),
+            // The records' room, and besides it what this one needs.
+            Need::Intent { beside, .. } => RECORDS.saturating_add(beside.max(BESIDE)),
         };
         let space = self.space(user, stored);
         let member = self.member(user, now);
         let (balance, size, needed, next) = match need {
             Need::Session | Need::Room => (&mut member.launches, sizes.launches, LAUNCH, LAUNCH),
-            Need::Launch(bytes) | Need::Intent(bytes) => {
+            Need::Launch(bytes) | Need::Intent { cost: bytes, .. } => {
                 (&mut member.launches, sizes.launches, bytes, LAUNCH)
             }
             Need::Result | Need::Read => (&mut member.questions, sizes.questions, RECORD, RECORD),
@@ -321,7 +344,8 @@ impl Ledger {
     /// with what is set aside counted as used. `None` if they fit. Waiting does
     /// not help where the records alone leave no space.
     fn space(&self, user: u32, bytes: u64) -> Option<Short> {
-        let aside = |room: &Room| ROOM.saturating_sub(room.records.saturating_add(room.rest));
+        let aside =
+            |room: &Room| RECORDS.saturating_sub(room.records) + BESIDE.saturating_sub(room.rest);
         let used = self.members.get(&user).map_or(0, |member| member.used);
         let rooms = self.held_rooms();
         let mine = rooms.clone().filter(|room| room.user == user);
@@ -368,6 +392,7 @@ impl Ledger {
             user,
             records: 0,
             rest: 0,
+            ends: 0,
             held: Some(connection),
             at: u64::MAX,
             freed: false,
@@ -395,10 +420,20 @@ impl Ledger {
         self.rooms.retain(|_, room| room.held != Some(connection));
     }
 
-    /// Whether a record of `length` bytes is more than the launch of `epoch` may
-    /// have recorded.
+    /// Whether the launch of `epoch` had its room given back.
+    pub(crate) fn given_back(&self, epoch: u128) -> bool {
+        self.rooms.get(&epoch).is_some_and(|room| room.freed)
+    }
+
+    /// Whether a record of `length` bytes that ends nothing is more than the
+    /// launch of `epoch` may have recorded. What its ends can still need is kept
+    /// for them.
     pub(crate) fn over_quota(&self, epoch: u128, length: usize) -> bool {
-        let over = |room: &Room| room.records.saturating_add(charge(length)) > RECORDS;
+        let over = |room: &Room| {
+            let kept = ENDS.saturating_sub(room.ends);
+            let with = room.records.saturating_add(charge(length));
+            with.saturating_add(kept) > RECORDS
+        };
         self.rooms.get(&epoch).is_some_and(over)
     }
 
@@ -478,6 +513,7 @@ impl Ledger {
                     user,
                     records: 0,
                     rest: 0,
+                    ends: 0,
                     held: None,
                     at,
                     freed: false,
@@ -489,6 +525,11 @@ impl Ledger {
             if let Some(room) = epoch.and_then(|epoch| self.rooms.get_mut(&epoch)) {
                 room.records = room.records.saturating_add(charge(length));
                 room.rest = room.rest.saturating_add(cost - charge(length));
+                let time_limit = kind == "cancellation.request"
+                    && record["body"]["trigger"]["value"] == "wall_time_limit";
+                if time_limit || kind == "execution.outcome" {
+                    room.ends = room.ends.saturating_add(charge(length));
+                }
             }
             (user, cost)
         } else {
@@ -577,7 +618,10 @@ fn uid(id: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::records::{self, Received, Socket};
     use serde_json::json;
+    use zcage_protocol::message::audit::{Event, Launched, Outcome, Redacted, Said};
+    use zcage_protocol::message::{Command, Label, Limits};
 
     const SIZE: u64 = 128 << 20;
     const SIZES: Sizes = Sizes {
@@ -838,8 +882,201 @@ mod tests {
         record
     }
 
-    /// The helper's records that name nobody are the member's whose launch it
-    /// is, also when they were read before the intent.
+    /// SEC-RES-004: the largest launch that can be recorded gets everything in,
+    /// in any order, and each of its ends is as small as [`ENDS`] counts on.
+    #[test]
+    fn the_largest_launch_gets_everything_in_in_any_order() {
+        let long = |n: u32| Label::new(&format!("{n:0>128}")).unwrap();
+        let launch = || Launched {
+            request_id: u128::MAX,
+            caller: u32::MAX - 2,
+            parent: Some(u128::MAX - 1),
+            workload: u128::MAX - 3,
+            sandbox: u128::MAX - 4,
+            gvisor: long(1),
+            policy_revision: [255; 32],
+            rules: (0..64).map(long).collect(),
+        };
+        let host = long(2);
+        let time = Duration::from_millis(4_000_000_000_999);
+        let built = |sequence: u64, event: Event| {
+            let from = Received {
+                socket: Socket::Helper,
+                sender: HELPER,
+                at: time,
+                log_position: 9_007_199_254_740_990,
+                host: &host,
+                arch: "aarch64",
+            };
+            let said = Said {
+                event_id: u128::MAX - 9,
+                epoch: 7,
+                sequence,
+                at: time,
+                event,
+            };
+            let record = records::record(&said, &from).unwrap();
+            let length = record.to_string().len();
+            (record, length)
+        };
+        let later = 9_007_199_254_740_990;
+        let (intent, launched) = (9, launch);
+        let command = Command::new(vec!["/probe".to_owned()]).unwrap();
+        let command = Redacted::of(&command);
+        let mut first = built(
+            later,
+            Event::Intent {
+                launch: launched(),
+                profile: long(3),
+                decisions: (1..=64).map(|n| u128::MAX - 100 - n).collect(),
+                command: command.clone(),
+                limits: Limits {
+                    cpu_thousandths: u32::MAX,
+                    memory_bytes: later,
+                    processes: u32::MAX,
+                    scratch_bytes: later,
+                    wall_ms: u32::MAX,
+                    input_bytes: later,
+                    input_entries: u32::MAX,
+                },
+            },
+        );
+        first.0["body"]["command"] =
+            records::reference(u128::MAX, u128::MAX, &[255; 32], later, &command);
+        first.1 = first.0.to_string().len();
+        let started = built(
+            later,
+            Event::WorkloadStarted {
+                launch: launched(),
+                intent,
+                started: time,
+            },
+        );
+        let outcome = |outcome| {
+            let event = Event::Outcome {
+                launch: launched(),
+                intent,
+                outcome,
+            };
+            built(later, event)
+        };
+        let cancellation = Some(8);
+        let ends = [
+            built(
+                later,
+                Event::TimeLimit {
+                    launch: launched(),
+                    intent,
+                },
+            ),
+            outcome(Outcome::Unresolved {
+                started: time,
+                cancellation,
+            }),
+            outcome(Outcome::TimeLimit {
+                started: time,
+                ended: time,
+                cancellation,
+            }),
+        ];
+        for (_, length) in &ends {
+            assert!(*length < 12 << 10, "{length}");
+        }
+        // A lost launcher and a stop are not built. Each is taken to be as long
+        // as an end may be.
+        let other = (started.0.clone(), 12 << 10);
+        let rest = [&started, &other, &other, &ends[0], &ends[1], &ends[2]];
+        let start = built(1, Event::SessionStarted);
+        let closed = built(later, Event::SessionClosed);
+        for n in 0..720 {
+            // The order number `n` of the six.
+            let (mut left, mut n) = (rest.to_vec(), n);
+            let mut ledger = Ledger::new(SIZES);
+            ledger.set_room(7, u32::MAX - 2, 1);
+            for (record, length) in [&start, &first] {
+                ledger.note(HELPER, record, *length, at(0), true);
+            }
+            while !left.is_empty() {
+                let next = left.remove(n % left.len());
+                n /= left.len() + 1;
+                let (record, length) = next;
+                let is_end = ends.iter().any(|end| std::ptr::eq(end, next));
+                assert!(is_end || !ledger.over_quota(7, *length), "{length}");
+                ledger.note(HELPER, record, *length, at(0), true);
+            }
+            ledger.note(HELPER, &closed.0, closed.1, at(0), true);
+        }
+    }
+
+    /// SEC-RES-004: whatever launches with long evidence write of what they may,
+    /// the part and the total hold it. Nothing here works out what is set aside.
+    #[test]
+    fn launches_with_room_cannot_pass_the_part_or_the_total() {
+        const MOST: u64 = 1 << 20;
+        const EVIDENCE: u64 = 200_000;
+        let said = |kind: &str, epoch: u128, caller: Option<u32>| {
+            let mut record = record("helper", kind, caller);
+            record["producer"]["epoch"] = json!(format!("{epoch:032x}"));
+            record["body"]["command"]["value"]["size_bytes"] = json!(EVIDENCE);
+            record
+        };
+        for (part, total) in [(MOST, u64::MAX), (u64::MAX, MOST)] {
+            for with_room in [true, false] {
+                let launches = 1 << 40;
+                let mut ledger = Ledger::new(Sizes {
+                    launches,
+                    part,
+                    total,
+                    ..SIZES
+                });
+                let mut granted = 0;
+                for epoch in 100.. {
+                    let need = match with_room {
+                        true => Need::Room,
+                        false => intent_need(100, EVIDENCE),
+                    };
+                    if ledger.room(1001, need, at(0), 0).is_err() {
+                        break;
+                    }
+                    if with_room {
+                        ledger.set_room(epoch, 1001, 1);
+                        let start = said("producer.epoch_started", epoch, None);
+                        ledger.note(HELPER, &start, 100, at(0), true);
+                        let over = Need::Launch(EVIDENCE - RECORD);
+                        if ledger.room(1001, over, at(0), 0).is_err() {
+                            break;
+                        }
+                    }
+                    let intent = said("launch.intent", epoch, Some(1001));
+                    ledger.note(HELPER, &intent, 100, at(0), true);
+                    granted += 1;
+                }
+                // Something of their own, for as long as it is taken.
+                let own = record("launcher", "authorization.decision", Some(1001));
+                while ledger.room(1001, Need::Launch(RECORD), at(0), 0).is_ok() {
+                    ledger.note(1001, &own, 100, at(0), true);
+                }
+                for epoch in 100..100 + granted {
+                    let more = said("execution.started", epoch, Some(1001));
+                    while !ledger.over_quota(epoch, 100) {
+                        ledger.note(HELPER, &more, 100, at(0), true);
+                    }
+                    let end = said("execution.outcome", epoch, Some(1001));
+                    for _ in 0..3 {
+                        ledger.note(HELPER, &end, 12 << 10, at(0), true);
+                    }
+                    let closed = said("producer.epoch_closed", epoch, None);
+                    ledger.note(HELPER, &closed, 100, at(0), true);
+                }
+                assert!(granted > 2, "{granted}");
+                let used = ledger.members[&1001].used;
+                assert!(used <= MOST && ledger.used <= MOST, "{used} {with_room}");
+            }
+        }
+    }
+
+    /// SEC-RES-004: the helper's records that name nobody are the member's whose
+    /// launch it is, also when they were read before the intent.
     #[test]
     fn a_launch_counts_the_same_to_the_part_before_and_after_a_restart() {
         let records = [
@@ -949,9 +1186,10 @@ mod tests {
             *used.entry(user).or_default() += session.records + session.rest;
             let before = session.intended.is_some_and(|(_, at)| at < world.freed);
             if !session.closed && !before {
-                let taken = session.records + session.rest;
-                *extra.entry(user).or_default() += ROOM.saturating_sub(taken);
-                aside += RECORDS.saturating_sub(session.records);
+                let records = RECORDS.saturating_sub(session.records);
+                let beside = (ROOM - RECORDS).saturating_sub(session.rest);
+                *extra.entry(user).or_default() += records + beside;
+                aside += records;
             }
         }
         (used, extra, aside)
