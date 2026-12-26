@@ -31,7 +31,7 @@ install.not-twice           a second one is refused, and `check` still finds eve
 
 # An uninstall. Root compares names, owners, modes and sizes, and opens no record, key or evidence
 uninstall.keeps-data        the settings are the same, and each record, key and piece of evidence is there
-install.takes-kept-data     the next installation uses them. No key is new, and a changed setting is the same
+install.takes-kept-data     the next installation uses them: `check` agrees and the units run. No key is new, and a changed setting is the same
 uninstall.removes-all       with `--remove-data` nothing of the list, no account, unit or group is left
 
 # With a member

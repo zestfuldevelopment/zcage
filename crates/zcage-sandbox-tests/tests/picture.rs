@@ -911,15 +911,14 @@ fn a_place_that_changes_by_itself_excuses_no_more_than_it_has_to() {
             );
         }
     }
-    assert!(
-        excused(&|old, new| {
-            put(old, path, file(0o664));
-            let mut other = file(0o664);
-            other.stamp = "2".to_owned();
-            put(new, path, other);
-        }),
-        "content"
-    );
+    // Nor in one that others can write to.
+    for (mode, expected) in [(0o755, true), (0o664, false), (0o646, false)] {
+        let found = excused(&|old, new| {
+            put(old, path, file(mode));
+            put(new, path, other(file(mode)));
+        });
+        assert_eq!(found, expected, "content {mode:o}");
+    }
     for mode in [0o4755, 0o2755, 0o646, 0o664, 0o1777] {
         assert!(!excused(&|_, new| put(new, path, file(mode))), "{mode:o}");
     }
@@ -2019,4 +2018,103 @@ fn the_line_of_a_picture_says_whether_it_is_whole() {
         assert!(!says_whole(line(torn).trim()), "{torn}");
     }
     assert!(!says_whole("") && !says_whole("picture 3: 10 things, walk 7.2 s"));
+}
+
+/// One rule says what gives rights or can be written by others, for the places that change
+/// by themselves and for what the system's tools leave.
+#[test]
+fn nothing_that_gives_rights_is_left_to_the_tools_or_to_a_place() {
+    let places: [Place; 1] = [("/var/cache/man", ANY)];
+    let capable = Thing {
+        caps: Some("01".to_owned()),
+        ..thing('-', 0, 0, 0o640)
+    };
+    let rights = [
+        thing('-', 0, 0, 0o4640),
+        thing('-', 0, 0, 0o2640),
+        thing('-', 0, 0, 0o660),
+        thing('-', 0, 0, 0o642),
+        capable,
+    ];
+    let paths = [
+        "/etc/passwd-",
+        "/var/log/journal/1/system@2.journal",
+        "/var/log/syslog",
+        "/var/cache/man/a",
+    ];
+    for path in paths {
+        for gives in &rights {
+            // Added, and other content before or after.
+            let added = (None, Some(gives.clone()));
+            let with = |thing: &Thing, digest: &str| Thing {
+                digest: Some(digest.to_owned()),
+                ..thing.clone()
+            };
+            let content = (Some(with(gives, "1")), Some(with(gives, "2")));
+            let cases = match path {
+                // The log service adds no such file there.
+                "/var/log/syslog" => vec![content],
+                _ => vec![added, content],
+            };
+            for (first, second) in cases {
+                let (mut old, mut new) = (before(), before());
+                new.taken = 2;
+                old.things.remove(path);
+                new.things.remove(path);
+                old.things
+                    .extend(first.map(|thing| (path.to_owned(), thing)));
+                new.things
+                    .extend(second.map(|thing| (path.to_owned(), thing)));
+                let found = judged(&old, &new, Stage::Same, &places, (&LIST, Cpu::HERE)).unwrap();
+                assert_eq!(found.odd.len(), 1, "{path} {gives:?}: {:?}", found.odd);
+                assert!(found.passed.is_empty(), "{path}: {:?}", found.passed);
+            }
+        }
+    }
+    // Nor a link where the tools make files.
+    for path in ["/etc/passwd-", "/var/log/journal/1/system@2.journal"] {
+        let (mut old, mut new) = (before(), before());
+        new.taken = 2;
+        old.things.remove(path);
+        new.things.insert(path.to_owned(), thing('l', 0, 0, 0o777));
+        let found = judged(&old, &new, Stage::Same, &places, (&LIST, Cpu::HERE)).unwrap();
+        assert_eq!(found.odd, [format!("{path}: Added")]);
+    }
+}
+
+/// systemd's note about a unit that runs is a link of root's, and only a unit that the
+/// installation put there is excused.
+#[test]
+fn only_the_note_about_a_unit_of_the_installation_is_passed_over() {
+    let note = |unit: &str, thing: Thing| {
+        let path = format!("/run/systemd/units/invocation:{unit}");
+        let mut new = after(Stage::Installed);
+        new.things.insert(path, thing);
+        found(&new, Stage::Installed).len()
+    };
+    let link = || thing('l', 0, 0, 0o777);
+    for unit in [
+        "zcage.slice",
+        "zcage-audit.service",
+        "zcage-audit-helper.socket",
+    ] {
+        assert_eq!(note(unit, link()), 0, "{unit}");
+    }
+    for other in ["zcage-other.service", "zcage-helper@1001.service", "zcage"] {
+        assert_eq!(note(other, link()), 1, "{other}");
+    }
+    let capable = Thing {
+        caps: Some("01".to_owned()),
+        ..link()
+    };
+    for odd in [
+        thing('-', 0, 0, 0o644),
+        thing('-', 0, 0, 0o4755),
+        thing('d', 0, 0, 0o755),
+        thing('l', 1001, 0, 0o777),
+        thing('l', 0, 1001, 0o777),
+        capable,
+    ] {
+        assert_eq!(note("zcage-audit.service", odd.clone()), 1, "{odd:?}");
+    }
 }

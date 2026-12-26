@@ -622,11 +622,13 @@ mod linux {
             let before = self.data()?;
             let kept = self.keeps_data(&before);
             self.case("uninstall.keeps-data", kept);
-            let again = self.install()?.well().and_then(|_| {
-                let after = self.data()?;
-                same(&before, &after)?;
-                Ok(format!("{} files and folders", after.len()))
-            });
+            let again = takes_kept(
+                &before,
+                || self.install()?.well(),
+                || self.installed("check")?.well(),
+                units_run,
+                || self.data(),
+            );
             self.case("install.takes-kept-data", again);
             let removed = self.remove_all();
             self.case("uninstall.removes-all", removed);
@@ -1108,6 +1110,24 @@ mod linux {
         digits.parse().ok()
     }
 
+    /// Whether an installation took up kept data. Data that nobody touched is as it was
+    /// before also after an installer that did nothing and ended with 0. So `check` has to
+    /// agree and the units have to run, with the settings that were there.
+    fn takes_kept(
+        before: &BTreeMap<String, String>,
+        install: impl FnOnce() -> Outcome,
+        check: impl FnOnce() -> Outcome,
+        units: impl FnOnce() -> Outcome,
+        data: impl FnOnce() -> Outcome<BTreeMap<String, String>>,
+    ) -> Outcome {
+        install()?;
+        let check = check()?;
+        units()?;
+        let after = data()?;
+        same(before, &after)?;
+        Ok(format!("{check} {} files and folders", after.len()))
+    }
+
     /// The settings are the same, and so are the names, owners, modes and sizes of the keys. A
     /// new key has another name. Every other file is still there with its owner and mode. The
     /// collector goes on writing its records, so their sizes may have changed.
@@ -1228,6 +1248,40 @@ mod linux {
                 "2 listed, 1 ran, 2 faults\n",
             ] {
                 assert!(said.contains(line), "{line:?} in {said:?}");
+            }
+        }
+
+        #[test]
+        fn kept_data_is_taken_up_only_by_an_installation_that_is_there() {
+            let data = || {
+                let lines = [
+                    ("/etc/zcage/audit.json", "root:root 644 31"),
+                    ("/var/lib/zcage/keys/1", "zcage-audit:zcage-audit 600 32"),
+                ];
+                lines.map(|(path, facts)| (path.to_owned(), facts.to_owned()))
+            };
+            let well = || Ok("well".to_owned());
+            let not = || Err("not installed".to_owned());
+            let taken = |install: Outcome, check: Outcome, units: Outcome| {
+                takes_kept(
+                    &data().into(),
+                    || install,
+                    || check,
+                    || units,
+                    || Ok(data().into()),
+                )
+            };
+            assert_eq!(
+                taken(well(), well(), well()),
+                Ok("well 2 files and folders".to_owned())
+            );
+            // An installer that did nothing and ended with 0 leaves the data as it was.
+            for (install, check, units) in [
+                (well(), not(), well()),
+                (well(), well(), not()),
+                (not(), well(), well()),
+            ] {
+                assert_eq!(taken(install, check, units), not());
             }
         }
 

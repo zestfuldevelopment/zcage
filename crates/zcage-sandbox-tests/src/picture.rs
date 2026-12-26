@@ -9,8 +9,8 @@
 //! What was added has to be the list in both directions. Everything else has to be as it
 //! was, except for [what the system's own tools write](left_by_tools).
 //!
-//! **What stays unseen:** outside `/etc`, `/opt/zcage` and `/var/lib/zcage`, a change that
-//! leaves a file's size and times as they were.
+//! **What stays unseen:** outside what is [read](READ), a change that leaves a file's size
+//! and times as they were.
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -1067,9 +1067,15 @@ fn account_lines(before: &Picture, after: &Picture) -> Vec<(&'static str, &'stat
     all
 }
 
+/// Whether it gives away rights: it runs as another user or group, has capabilities, or
+/// others than its owner can write to it. The mode of a link means nothing.
+fn gives_rights(thing: &Thing) -> bool {
+    thing.caps.is_some() || thing.kind != 'l' && thing.mode & 0o6022 != 0
+}
+
 /// The place that changes by itself and excuses this, if one does. None excuses another
-/// owner, mode, target or capability, nor a new file that gives away rights, nor other
-/// content in a file that has them.
+/// owner, mode, target or capability, nor a new file that [gives away
+/// rights](gives_rights), nor other content in one that does.
 fn listed(
     places: &[Place],
     path: &str,
@@ -1077,14 +1083,10 @@ fn listed(
     old: Option<&Thing>,
     now: Option<&Thing>,
 ) -> Option<&'static str> {
-    let privileged = |thing: &Thing| thing.caps.is_some() || thing.mode & 0o6000 != 0;
     let allowed = match change {
         Change::Removed => true,
-        Change::Content => ![old, now].into_iter().flatten().any(privileged),
-        // The mode of a link means nothing.
-        Change::Added => now.is_some_and(|thing| {
-            thing.caps.is_none() && (thing.kind == 'l' || thing.mode & 0o6022 == 0)
-        }),
+        Change::Content => ![old, now].into_iter().flatten().any(gives_rights),
+        Change::Added => now.is_some_and(|thing| !gives_rights(thing)),
         Change::Facts => false,
     };
     let at = |&(place, kinds): &Place| covers(place, path).filter(|_| kinds.contains(change));
@@ -1261,12 +1263,17 @@ pub fn judged(
             Some(thing) if path == WANTS && stage == Stage::Installed => {
                 (thing.kind, thing.user, thing.group, thing.mode) == ('d', 0, 0, 0o755)
             }
-            // systemd's own note about a unit that runs.
-            Some(_) if path.starts_with("/run/systemd/units/invocation:zcage") => {
+            // systemd's own note about a unit that runs: a link of root's, for a unit
+            // that the installation put there.
+            Some(thing) if path.starts_with("/run/systemd/units/invocation:zcage") => {
+                let unit = path.trim_start_matches("/run/systemd/units/invocation:");
                 stage == Stage::Installed
+                    && (thing.kind, thing.user, thing.group) == ('l', 0, 0)
+                    && thing.caps.is_none()
+                    && expected.contains_key(&format!("/etc/systemd/system/{unit}"))
             }
             Some(thing) if path == PROPAGATE && stage == Stage::Installed => {
-                (thing.kind, thing.user, thing.group) == ('d', 0, 0) && thing.mode & 0o022 == 0
+                (thing.kind, thing.user, thing.group) == ('d', 0, 0) && !gives_rights(thing)
             }
             Some(thing) if streams > 0 && stream(&path, thing) => {
                 streams -= 1;
@@ -1277,14 +1284,16 @@ pub fn judged(
             // A copy of passwords is for root alone, and none is for others to change.
             Some(thing) if left_by_tools(&path, &change) => {
                 let secret = path.contains("shadow") && thing.mode & 0o007 != 0;
-                let right =
-                    thing.user == 0 && thing.mode & 0o022 == 0 && !secret && thing.caps.is_none();
+                // They make files and folders, and no links.
+                let theirs = matches!(thing.kind, '-' | 'd') && thing.user == 0;
+                let right = theirs && !gives_rights(thing) && !secret;
                 over = right.then_some(tools_place(&path));
                 right
             }
             _ => {
+                let mut both = [old, now].into_iter().flatten();
                 over = match left_by_tools(&path, &change) {
-                    true => Some(tools_place(&path)),
+                    true => (!both.any(gives_rights)).then_some(tools_place(&path)),
                     false => listed(by_itself, &path, &change, old, now),
                 };
                 over.is_some()
