@@ -521,6 +521,24 @@ fn replaced(folder: &Folder) -> String {
     line
 }
 
+/// SEC-AUD-004: in a new store an ID of the old one is like one that never was,
+/// for its own user too.
+#[test]
+fn a_request_of_an_old_store_is_like_an_unused_id() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    collector.stop();
+    replaced(&folder);
+    // Asked only here, as each question costs of the allowance for them.
+    let collector = start.on(&folder);
+    let other = as_unused(&collector, OTHER, REQUEST);
+    assert_eq!(as_unused(&collector, USER, REQUEST), other);
+    assert_eq!(collector.result(OTHER, UNUSED), Err(Why::NoResult));
+    collector.stop();
+}
+
 /// SEC-RES-004: a new store is no way to a new allowance. The collector starts
 /// on it, and each member has what they had.
 #[test]

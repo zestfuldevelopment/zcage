@@ -4,7 +4,7 @@
 
 A program that starts zcage has four questions. Can this computer do it? Was my launch refused, or did it run? How did it end? What of mine is still running, and can I stop it? This page defines the answers: one message channel and four commands (SEC-PLAT-002, SEC-PLAT-006, SEC-PLAT-007, SEC-AUD-003, SEC-CFG-002).
 
-**Nothing of it is built as a command yet.** The documents, [the table](#one-table-for-ended-and-result), [the samples](#sample-files) and `texts.json` are in the code (P8a), and no command uses them. The formats are agreed with callers before they count as version 1. Until then they can change.
+**Of the four commands, only [`zcage result`](#zcage-result) is built,** with `--json` and `--wait`. The other three and the report channel aren't. The documents, [the table](#one-table-for-ended-and-result), [the samples](#sample-files) and `texts.json` have been in the code since P8a, and `zcage result` is the one command that uses them. The formats are agreed with callers before they count as version 1. Until then they can change.
 
 | | Built, tested without root | Missing |
 | --- | --- | --- |
@@ -208,7 +208,7 @@ Both take their words from the audit's `execution.outcome`. The code gets one fu
 
 - **`busy` doesn't end a wait.** It says that all places are taken at this moment, and nothing about the launch. If the last question gets it too, the answer is `not_reached`.
 - **Anything else that is no answer ends it at once,** with `not_reached`. The `open` of an earlier question is never the answer.
-- **A wait ends at most 20 seconds after the time that was asked for,** because one question has 20 seconds at most. A caller that sets a limit of its own puts it above that.
+- **A wait ends at most 20 seconds after the time that was asked for,** because one question has 20 seconds at most for what it sends and reads. `connect` isn't part of them, and takes time only while the collector's queue of connections is full. A caller that sets a limit of its own puts it above that.
 
 **After `not_reached`, a caller waits 5 seconds before it asks again.** Such an answer gets no record, so it uses up nothing of the user's allowance.
 
