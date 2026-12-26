@@ -159,7 +159,7 @@ mod tests {
     /// from reading the other lines.
     #[test]
     fn a_mount_with_any_bytes_in_its_path_hides_no_line() {
-        let file = std::env::temp_dir().join(format!("zc-mounts-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("zc-mountinfo-{}", std::process::id()));
         let bytes = b"1 1 0:1 / /a\xff rw - t t rw\n2 1 0:2 / /run/zcage/work rw - t t rw\n";
         std::fs::write(&file, bytes).unwrap();
         let text = mountinfo_in(&file).unwrap();
