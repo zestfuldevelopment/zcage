@@ -20,6 +20,10 @@ rustix = { version = "1.1", features = ["termios"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 zcage-launcher = { path = "../zcage-launcher" }
 
+# The strict reader of the samples refuses a name that is there twice.
+[dev-dependencies]
+serde = "1"
+
 # `fixtures` lets a test make up the owner's machine. Never on in a release build.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zcage-authorize = { path = "../zcage-authorize", features = ["fixtures"] }
