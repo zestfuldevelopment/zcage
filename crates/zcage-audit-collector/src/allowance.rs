@@ -668,6 +668,51 @@ mod tests {
         Duration::from_secs(seconds)
     }
 
+    /// The intent has paid for the record that its evidence expired. So that
+    /// record takes nothing from anybody, neither now nor after a restart.
+    #[test]
+    fn the_record_that_evidence_expired_was_paid_for_by_its_intent() {
+        let mut ledger = Ledger::new(SIZES);
+        let of = json!({ "value": { "id": "uid-1001" } });
+        let intent = json!({
+            "event_type": "launch.intent",
+            "producer": { "role": "supervisor" },
+            "who": { "caller": of },
+            "body": { "command": { "value": { "size_bytes": 100 } } },
+        });
+        ledger.note(HELPER, &intent, 2000, at(0), true);
+        // Itself, its evidence, the later record and the launch's file.
+        assert_eq!(ledger.used, 4 * RECORD);
+        let own = crate::records::Own {
+            event_id: 1,
+            epoch: 2,
+            sequence: 3,
+            at: at(5),
+            log_position: 4,
+        };
+        let expired = own.expired(6, 7, 8, 30);
+        let length = expired.to_string().len();
+        assert!(charge(length) == RECORD, "it is longer than was paid for");
+        let left = |ledger: &mut Ledger| {
+            let used = ledger.members[&1001].used;
+            let member = ledger.member(1001, at(0));
+            let launches = member.launches.left(SIZES.launches, at(0));
+            (
+                used,
+                launches,
+                member.questions.left(SIZES.questions, at(0)),
+            )
+        };
+        let before = left(&mut ledger);
+        ledger.changed = false;
+        for charged in [true, false] {
+            ledger.note(995, &expired, length, at(0), charged);
+            assert_eq!(left(&mut ledger), before);
+            assert_eq!((ledger.used, ledger.changed), (4 * RECORD, false));
+            assert_eq!(ledger.members.len(), 1);
+        }
+    }
+
     #[test]
     fn the_sizes_are_those_of_the_design() {
         const GIB: u64 = 1 << 30;

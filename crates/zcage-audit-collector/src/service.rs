@@ -11,11 +11,13 @@
 
 use crate::allowance::{self, Counted, Need};
 use crate::answers::Answers;
-use crate::commands::{Commands, Intent, evidence_text, number};
+use crate::commands::{self, Commands, Intent, evidence_text, number};
 use crate::evidence::{Bound, Evidence};
+use crate::expiry::{self, Book, Clocks, Due, Piece, Watch};
 use crate::grants::Grants;
 use crate::random;
 use crate::records::{self, Own, Received, Socket, admit, record, uuid};
+use crate::setting;
 use crate::turns::{Turn, Turns, Who};
 use crate::usage::{Account, Allowances};
 use crate::watched::Watched;
@@ -31,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use zcage_audit_store::{Appended, Error, Held, Referred, Report, Store};
+use zcage_audit_store::{Appended, Error, Expiries, Held, Reading, Referred, Report, Store};
 use zcage_protocol::message::audit::{
     Answer, Argument, Checked, Content, Event, Found, Said, Sent, Why, encode_answer,
     encode_checked, encode_reply, encode_shown, read_sent,
@@ -72,6 +74,11 @@ pub struct Limits {
     /// The start's check of the evidence reads no file while this says true,
     /// so that a test decides when it goes on. `None` but in tests.
     pub check_waits: Option<&'static AtomicBool>,
+    /// The time from one round of expiry to the next. The first one follows the
+    /// check of the evidence.
+    pub round: Duration,
+    /// Where a round reads the time. `None` but in tests: the computer's.
+    pub clocks: Option<&'static dyn Clocks>,
 }
 
 impl Default for Limits {
@@ -87,6 +94,8 @@ impl Default for Limits {
             refused: Duration::from_millis(100),
             turn: time::RECORD,
             check_waits: None,
+            round: Duration::from_secs(3600),
+            clocks: None,
         }
     }
 }
@@ -109,7 +118,7 @@ pub fn user_of(peer: &UnixStream) -> io::Result<u32> {
 pub struct Running {
     shared: Arc<Shared>,
     accepting: JoinHandle<()>,
-    /// Compares the evidence with the records.
+    /// Compares the evidence with the records, and then lets it expire.
     comparing: Option<JoinHandle<()>>,
     /// Writes the file of usage and the daily counts, if there are allowances.
     keeping: Option<JoinHandle<()>>,
@@ -126,11 +135,7 @@ pub struct Running {
 #[derive(Debug)]
 pub enum Compared {
     /// Each file that an intent of the start names was looked at.
-    Done {
-        held: Held,
-        /// Files that are gone, and whose expiry is recorded.
-        expired: u64,
-    },
+    Done(Held),
     /// The collector was stopped first.
     Stopped,
     Failed(io::Error),
@@ -153,6 +158,8 @@ struct Shared {
     evidence: Evidence,
     host: Label,
     limits: Limits,
+    /// Which start of the computer it is.
+    boot: u128,
 }
 
 struct Writer {
@@ -169,9 +176,10 @@ struct Writer {
     account: Option<Account>,
 }
 
-/// Opens the store, writes the start of the collector's session and takes
-/// messages until [`stop`](Running::stop). The evidence is checked against the
-/// store first. A folder or key that cannot be used does not stop the start: it
+/// Opens the store, writes the start of the collector's session and what its
+/// clocks are, and takes messages until [`stop`](Running::stop). The evidence is
+/// checked against the store while connections are taken, and after that it
+/// expires. A folder or key that cannot be used does not stop the start: it
 /// refuses the intents that would need it.
 ///
 /// A store that is missing or not understood is left as it is, and the collector
@@ -208,11 +216,13 @@ pub fn start_limited(
     let mut answers = Answers::default();
     let mut commands = Commands::default();
     let mut intents = Vec::new();
+    let mut expiries = Expiries::default();
     let note = |sender, record: &[u8]| {
         // The store took it as a record, so it reads as JSON.
         if let Ok(record) = serde_json::from_slice::<Value>(record) {
             answers.note(sender, &record);
             commands.note(sender, &record);
+            expiries.note(&record);
             if let Some((account, through)) = &mut account {
                 let position = record["ingestion"]["log_position"].as_u64();
                 let charged = position.is_none_or(|position| position > *through);
@@ -225,6 +235,11 @@ pub fn start_limited(
         }
     };
     let mut to_compare = None;
+    let boot = match limits.clocks {
+        Some(clocks) => clocks.boot(),
+        None => boot_id()?,
+    };
+    let mut followed = Followed::default();
     let mut unplaced = false;
     let stopped = AtomicBool::new(false);
     let (writer, found) = match Store::open_with(store, note) {
@@ -233,7 +248,8 @@ pub fn start_limited(
             answers.lost = found.may_have_lost();
             // Before any connection is taken, so that no file of a new intent
             // is among them.
-            to_compare = Some((zcage_audit_store::names(evidence.files.folder()), intents));
+            let listed = zcage_audit_store::names(evidence.files.folder());
+            to_compare = Some((listed, intents, expiries));
             let mut writer = Writer {
                 store: Watched::new(store),
                 epoch: random()?,
@@ -252,7 +268,16 @@ pub fn start_limited(
                 let epoch = u128::from_str_radix(&s.epoch.replace('-', ""), 16).ok()?;
                 Some((epoch, NonZeroU64::new(s.last)?))
             });
-            writer.own(&stopped, |own| own.started(previous))?;
+            // Neither counts anything as set aside. A restart on a full disk
+            // must not fail on what is kept for the ends of open launches.
+            writer.write(&stopped, 0, now(), |own| own.started(previous))?;
+            // By this a wrong time of day is corrected later (SEC-AUD-006). It
+            // is stored before anybody is served.
+            let (time, since_boot) = look(&limits);
+            writer.write(&stopped, 0, time, |own| own.clock_read(boot, since_boot))?;
+            // Handed over, so that nobody takes a turn to learn it.
+            followed.reference = writer.commands.ages.reference();
+            followed.next = writer.commands.ages.next_reading();
             // Where this start of the computer began is on file before anybody
             // is served. Otherwise a crash would put it later than it was.
             let through = writer.store.next_position().saturating_sub(1);
@@ -293,6 +318,7 @@ pub fn start_limited(
         evidence,
         host,
         limits,
+        boot,
     });
     let keeping = keeps
         .map(|(folder, every)| {
@@ -305,14 +331,22 @@ pub fn start_limited(
     let compared = to_compare.as_ref().map(|_| Arc::default());
     let comparing = to_compare
         .zip(compared.clone())
-        .map(|((listed, intents), compared): (_, Arc<OnceLock<_>>)| {
-            let shared = shared.clone();
-            thread::Builder::new()
-                .name("evidence".into())
-                .spawn(move || {
-                    let _ = compared.set(compare(&shared, listed, intents));
-                })
-        })
+        .map(
+            |((listed, intents, expiries), compared): (_, Arc<OnceLock<_>>)| {
+                let shared = shared.clone();
+                thread::Builder::new()
+                    .name("evidence".into())
+                    .spawn(move || {
+                        let mut followed = followed;
+                        let found = compare(&shared, listed, intents, &expiries, &mut followed);
+                        drop(expiries);
+                        let _ = compared.set(found);
+                        // Only now, so that the check meets no file that is about
+                        // to go.
+                        expire(&shared, &mut followed);
+                    })
+            },
+        )
         .transpose()?;
     let accepting = thread::Builder::new().name("accept".into()).spawn({
         let shared = shared.clone();
@@ -330,12 +364,15 @@ pub fn start_limited(
 
 impl Running {
     /// Whether it can do no more: the store failed to sync, or the thread that
-    /// takes connections or the one that writes the file of usage has ended.
+    /// takes connections, the one that writes the file of usage or the one that
+    /// checks the evidence and lets it expire has ended.
     pub fn failed(&self) -> bool {
         let keeping = self.keeping.as_ref();
+        let comparing = self.comparing.as_ref();
         self.shared.stopped.load(Ordering::SeqCst)
             || self.accepting.is_finished()
             || keeping.is_some_and(JoinHandle::is_finished)
+            || comparing.is_some_and(JoinHandle::is_finished)
     }
 
     /// Takes no more messages, lets a record that is being written finish and
@@ -350,6 +387,7 @@ impl Running {
             sound &= keeping.join().is_ok();
         }
         if let Some(comparing) = self.comparing {
+            comparing.thread().unpark();
             sound &= comparing.join().is_ok();
         }
         // Every connection has ended, so nobody waits.
@@ -393,24 +431,41 @@ impl Writer {
         stopped: &AtomicBool,
         build: impl FnOnce(&Own) -> serde_json::Value,
     ) -> Result<(), Error> {
+        self.own_at(stopped, now(), build)
+    }
+
+    /// As [`own`](Self::own), with a time that was read before.
+    fn own_at(
+        &mut self,
+        stopped: &AtomicBool,
+        at: Duration,
+        build: impl FnOnce(&Own) -> serde_json::Value,
+    ) -> Result<(), Error> {
+        let aside = aside(self.account.as_ref());
+        self.write(stopped, aside, at, build)
+    }
+
+    /// As [`own_at`](Self::own_at), with what is to stay free besides.
+    fn write(
+        &mut self,
+        stopped: &AtomicBool,
+        aside: u64,
+        at: Duration,
+        build: impl FnOnce(&Own) -> serde_json::Value,
+    ) -> Result<(), Error> {
         let own = Own {
             event_id: random()?,
             epoch: self.epoch,
             sequence: self.sequence + 1,
-            at: now(),
+            at,
             log_position: self.store.next_position(),
         };
         let record = build(&own);
         let ends = record["event_type"] == "producer.epoch_closed";
-        // Its start counts nothing as set aside: a restart on a full disk must
-        // not fail on what is kept for the ends of open launches.
-        let aside = match record["event_type"] == "producer.epoch_started" {
-            true => 0,
-            false => aside(self.account.as_ref()),
-        };
         self.store
             .append_if(stopped, ends, aside, self.user, &record, |_| true)?;
         self.sequence += 1;
+        self.commands.note(self.user, &record);
         if let Some(account) = &mut self.account {
             account.note(self.user, &record, true);
         }
@@ -430,33 +485,192 @@ fn compare(
     shared: &Shared,
     listed: io::Result<Vec<String>>,
     intents: Vec<(u32, String, Referred)>,
+    expiries: &Expiries,
+    followed: &mut Followed,
 ) -> Compared {
     let go_on = || {
         let stopping = || shared.stopping.load(Ordering::SeqCst);
         let waits = shared.limits.check_waits;
-        while waits.is_some_and(|waits| waits.load(Ordering::SeqCst)) && !stopping() {
+        loop {
+            followed.between(shared);
+            if stopping() || !waits.is_some_and(|waits| waits.load(Ordering::SeqCst)) {
+                return !stopping();
+            }
             thread::sleep(Duration::from_millis(10));
         }
-        !stopping()
     };
     let folder = shared.evidence.files.folder();
-    let found =
-        listed.and_then(|listed| zcage_audit_store::compare_listed(folder, listed, intents, go_on));
-    let mut held = match found {
-        Ok(Some(held)) => held,
-        Ok(None) => return Compared::Stopped,
-        Err(e) => return Compared::Failed(e),
-    };
-    // Asked only now, so that an expiry that was recorded meanwhile counts.
-    let gone = held.lost.len();
-    if gone > 0
-        && let Some(writer) = shared.writer.take(Who::Member(None)).as_ref()
-    {
-        held.lost
-            .retain(|lost| !writer.commands.expired(&lost.object));
+    let found = listed.and_then(|listed| {
+        zcage_audit_store::compare_listed(folder, listed, intents, expiries, go_on)
+    });
+    match found {
+        Ok(Some(held)) => Compared::Done(held),
+        Ok(None) => Compared::Stopped,
+        Err(e) => Compared::Failed(e),
     }
-    let expired = (gone - held.lost.len()) as u64;
-    Compared::Done { held, expired }
+}
+
+/// What the evidence's thread knows of the log's word on the collector's clock.
+#[derive(Default)]
+struct Followed {
+    /// The reading that the next one is compared with.
+    reference: Option<Reading>,
+    /// Since the computer started: when the clocks are due again, though they
+    /// have not jumped. `None` while the log is in no doubt.
+    next: Option<Duration>,
+    /// The clocks could not be recorded. It is tried again before the next round.
+    failed: bool,
+}
+
+impl Followed {
+    /// Records the clocks if they jumped since the log last said what they are,
+    /// and once an hour while the log is in doubt (SEC-AUD-006). `false` if a
+    /// jump is not stored, so that no round may run.
+    fn follow(&mut self, shared: &Shared, (time, since_boot): (Duration, Duration)) -> bool {
+        let now = Reading {
+            boot: shared.boot,
+            time,
+            since_boot,
+        };
+        let same = |then: &Reading| then.boot == now.boot && !now.jumped_from(then);
+        let due = |next: Option<Duration>| next.is_some_and(|next| since_boot >= next);
+        if self.reference.as_ref().is_some_and(same) && !due(self.next) {
+            return true;
+        }
+        let mut turn = shared.writer.take(Who::Member(None));
+        let Ok(writer) = can_take(shared, &mut turn) else {
+            return false;
+        };
+        let known = writer.commands.ages.reference().as_ref().is_some_and(same);
+        if (!known || due(writer.commands.ages.next_reading()))
+            && let Err(e) = writer.own_at(&shared.stopped, time, |own| {
+                own.clock_read(now.boot, since_boot)
+            })
+        {
+            if !self.failed {
+                match known {
+                    true => eprintln!(
+                        "the time that the computer has been on was not recorded, so none of \
+                         it is counted: {e}"
+                    ),
+                    false => {
+                        eprintln!(
+                            "a jump of the clock was not recorded, so no evidence expires: {e}"
+                        )
+                    }
+                }
+            }
+            self.failed = true;
+            return known;
+        }
+        self.failed = false;
+        self.reference = writer.commands.ages.reference();
+        self.next = writer.commands.ages.next_reading();
+        true
+    }
+
+    /// Looks between rounds, so that a jump is on file soon after it happens.
+    fn between(&mut self, shared: &Shared) {
+        if !self.failed {
+            self.follow(shared, look(&shared.limits));
+        }
+    }
+}
+
+/// The computer's clocks, or the test's, outside of a round.
+fn look(limits: &Limits) -> (Duration, Duration) {
+    match limits.clocks {
+        Some(clocks) => clocks.look(),
+        None => (now(), uptime()),
+    }
+}
+
+/// One round of expiry now, and then one each hour, until the stop.
+fn expire(shared: &Shared, followed: &mut Followed) {
+    let mut watch = Watch::default();
+    while !shared.stopping.load(Ordering::SeqCst) {
+        let (now, uptime) = match shared.limits.clocks {
+            Some(clocks) => clocks.read(),
+            None => (now(), uptime()),
+        };
+        // No round runs before the log says what the clock does.
+        if followed.follow(shared, (now, uptime)) && watch.allows(now, uptime) {
+            round(shared, now);
+        }
+        let ended = Instant::now();
+        while !shared.stopping.load(Ordering::SeqCst) {
+            followed.between(shared);
+            let remains = shared.limits.round.saturating_sub(ended.elapsed());
+            if remains.is_zero() {
+                break;
+            }
+            thread::park_timeout(remains.min(Duration::from_millis(100)));
+        }
+    }
+}
+
+/// One round over the evidence of the store that is in use.
+fn round(shared: &Shared, now: Duration) {
+    let evidence = &shared.evidence;
+    // No default takes the place of a setting that cannot be read.
+    let Some(days) = setting::evidence_days(&evidence.setting, evidence.owner) else {
+        eprintln!("the audit setting cannot be read: no evidence expires");
+        return;
+    };
+    let mut book = InUse { shared, now, days };
+    let (done, ended) = expiry::round(&evidence.files, now, commands::kept(days), &mut book);
+    if done.deleted() > 0 {
+        eprintln!(
+            "deleted from the evidence: {} older than {days} days, {} that had expired \
+             before, and {} older ones that no record names",
+            done.expired, done.finished, done.unnamed
+        );
+    }
+    // A stop ends one too, and the next start goes on with it.
+    if let Err(e) = ended
+        && !shared.stopping.load(Ordering::SeqCst)
+    {
+        eprintln!(
+            "a round of expiry did not end, and {} files older than {days} days are still \
+             there: {e}",
+            done.waiting
+        );
+    }
+}
+
+/// The records of the store that is in use, for a round.
+struct InUse<'a> {
+    shared: &'a Shared,
+    /// The one reading of the clock, for every age and every record.
+    now: Duration,
+    days: u32,
+}
+
+impl Book for InUse<'_> {
+    /// At one turn, which reads no file.
+    fn due(&mut self, files: &[u128]) -> Result<Due, String> {
+        let oldest = commands::oldest(self.now, self.days);
+        let mut turn = self.shared.writer.take(Who::Member(None));
+        let writer = can_take(self.shared, &mut turn).map_err(|why| format!("{why:?}"))?;
+        Ok(writer
+            .commands
+            .due(files, oldest, commands::kept(self.days)))
+    }
+
+    /// Each at a turn of its own, so that a launch waits for one at most.
+    fn expire(&mut self, piece: Piece) -> Result<(), String> {
+        let mut turn = self.shared.writer.take(Who::Member(None));
+        let writer = can_take(self.shared, &mut turn).map_err(|why| format!("{why:?}"))?;
+        let store = u128::from_be_bytes(writer.store.id());
+        let written = writer.own_at(&self.shared.stopped, self.now, |own| {
+            own.expired(store, piece.object, piece.intent, self.days)
+        });
+        written.map_err(|e| format!("no record: {e}"))
+    }
+
+    fn go_on(&self) -> bool {
+        !self.shared.stopping.load(Ordering::SeqCst)
+    }
 }
 
 /// Now and then, until the stop: one record for each count that is a day old,
@@ -1400,6 +1614,27 @@ fn uptime() -> Duration {
     FIRST.get_or_init(Instant::now).elapsed()
 }
 
+/// Which start of the computer it is, as the kernel says it.
+#[cfg(target_os = "linux")]
+fn boot_id() -> io::Result<u128> {
+    let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    u128::from_str_radix(&text.trim().replace('-', ""), 16)
+        .map_err(|_| io::Error::other("the boot ID cannot be read"))
+}
+
+/// Elsewhere each run of the collector counts as one. No program runs there.
+#[cfg(not(target_os = "linux"))]
+fn boot_id() -> io::Result<u128> {
+    static ONE: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    match ONE.get() {
+        Some(&one) => Ok(one),
+        None => {
+            let one = random()?;
+            Ok(*ONE.get_or_init(|| one))
+        }
+    }
+}
+
 fn random() -> io::Result<u128> {
     let mut bytes = [0; 16];
     random::fill(&mut bytes)?;
@@ -1427,6 +1662,7 @@ mod tests {
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
+            boot: 1,
         };
         // As after a failed sync, which leaves the writer in place.
         let mut writer = None;
@@ -1505,6 +1741,7 @@ mod tests {
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
+            boot: 1,
         });
         let holds = shared.writer.take(Who::End);
         type Ask = fn(&Shared);
@@ -1568,6 +1805,7 @@ mod tests {
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits,
+            boot: 1,
         };
         let _holds = shared.writer.take(Who::End);
         let kept = keep(
@@ -1598,6 +1836,7 @@ mod tests {
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
+            boot: 1,
         });
         let holds = shared.writer.take(Who::End);
         let (mut mine, theirs) = UnixStream::pair().unwrap();
@@ -1716,6 +1955,7 @@ mod tests {
                 turn: Duration::from_secs(60),
                 ..Limits::default()
             },
+            boot: 1,
         });
         let _holds = shared.writer.take(Who::End);
         let (mut mine, theirs) = UnixStream::pair().unwrap();
@@ -1803,6 +2043,7 @@ mod tests {
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
+            boot: 1,
         });
         let lined_up = |count| {
             let started = Instant::now();
@@ -1826,6 +2067,121 @@ mod tests {
         counting.join().unwrap();
         let turn = shared.writer.take(Who::End);
         assert_eq!(turn.as_ref().map(|writer| writer.sequence), Some(2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How many records of the collector's there were at the turn of `user`, and
+    /// at those of the members after it, who line up behind the round of expiry
+    /// that waits meanwhile. The third one stops the collector.
+    fn member(shared: &Arc<Shared>, user: u32) -> Vec<u64> {
+        let turn = shared.writer.take(Who::Member(Some(user)));
+        let mut written: Vec<_> = turn.iter().map(|writer| writer.sequence).collect();
+        until(|| shared.writer.lined_up().1 == [(None, 1)]);
+        if user == 1003 {
+            shared.stopping.store(true, Ordering::SeqCst);
+            return written;
+        }
+        let next = thread::spawn({
+            let shared = shared.clone();
+            move || member(&shared, user + 1)
+        });
+        until(|| shared.writer.lined_up().1.len() == 2);
+        drop(turn);
+        written.extend(next.join().unwrap());
+        written
+    }
+
+    /// SEC-RES-004: whoever waits comes between two records of expiry. A stop,
+    /// and a store that takes nothing more, end the round and keep the files.
+    #[test]
+    fn each_expiry_is_recorded_at_a_turn_of_its_own() {
+        const OLD: Duration = Duration::from_secs(1000);
+        let dir = folder("expiry");
+        Store::init(&dir.join("s")).unwrap();
+        let (store, _) = Store::open(&dir.join("s")).unwrap();
+        let files = crate::evidence::Files::init(&dir.join("ev")).unwrap();
+        let mut commands = Commands::default();
+        for object in 1..=5 {
+            files.write(object, b"made up").unwrap();
+            let object = format!("{object:032x}");
+            commands.note(
+                0,
+                &serde_json::json!({
+                    "event_type": "launch.intent",
+                    "event_id": uuid(9),
+                    "request_id": uuid(8),
+                    "who": { "caller": { "value": { "id": "uid-1001" } } },
+                    "ingestion": { "ingested_at": records::utc(OLD) },
+                    "body": { "command": {
+                        "status": "present",
+                        "value": { "object": object },
+                    } },
+                }),
+            );
+        }
+        let writer = Writer {
+            store: Watched::new(store),
+            epoch: 1,
+            sequence: 0,
+            user: 0,
+            grants: Grants::default(),
+            answers: Answers::default(),
+            commands,
+            account: None,
+        };
+        let shared = Arc::new(Shared {
+            writer: Turns::new(Some(writer)),
+            stopping: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
+            asking: AtomicU64::new(0),
+            filing: Mutex::new(()),
+            unplaced: AtomicBool::new(false),
+            evidence: Evidence::at(&dir.join("ev"), &dir.join("none"), &dir.join("none")),
+            host: Label::new("host-fixture").unwrap(),
+            limits: Limits::default(),
+            boot: 1,
+        });
+        let left = || files.there().unwrap().pieces.len();
+        let now = OLD + commands::kept(30) + Duration::from_secs(1);
+        let mut book = InUse {
+            shared: &shared,
+            now,
+            days: 30,
+        };
+
+        // As after a failed sync.
+        shared.stopped.store(true, Ordering::SeqCst);
+        let (done, ended) = expiry::round(&files, now, commands::kept(30), &mut book);
+        // Nobody could say what is due.
+        assert_eq!((done, ended.is_err()), (expiry::Round::default(), true));
+        shared.stopped.store(false, Ordering::SeqCst);
+        assert_eq!(left(), 5);
+
+        let holds = shared.writer.take(Who::End);
+        let round = thread::spawn({
+            let (shared, files) = (shared.clone(), files.clone());
+            move || {
+                let mut book = InUse {
+                    shared: &shared,
+                    now,
+                    days: 30,
+                };
+                expiry::round(&files, now, commands::kept(30), &mut book)
+            }
+        });
+        until(|| shared.writer.lined_up().1.len() == 1);
+        let member = thread::spawn({
+            let shared = shared.clone();
+            move || member(&shared, 1001)
+        });
+        until(|| shared.writer.lined_up().1.len() == 2);
+        drop(holds);
+        // The first came after the round had asked what is due.
+        assert_eq!(member.join().unwrap(), [0, 1, 2]);
+        let (done, ended) = round.join().unwrap();
+        assert_eq!((done.expired, ended.is_err()), (2, true));
+        assert_eq!(done.waiting, 3);
+        assert_eq!(left(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1867,6 +2223,7 @@ mod tests {
             evidence: Evidence::at(Path::new("none"), Path::new("none"), Path::new("none")),
             host: Label::new("host-fixture").unwrap(),
             limits: Limits::default(),
+            boot: 1,
         });
         let (mut mine, theirs) = UnixStream::pair().unwrap();
         let serving = thread::spawn({

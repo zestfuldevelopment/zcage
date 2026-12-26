@@ -3,6 +3,7 @@
 //! allowances is handed in, so nothing here waits for time to pass.
 
 use super::*;
+use crate::evidence::expiry::Hands;
 use std::fs::Permissions;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
@@ -39,6 +40,8 @@ struct Start {
     boot: u128,
     clock: Arc<AtomicU64>,
     every: Duration,
+    /// Made-up clocks, with rounds that follow at once.
+    hands: Option<&'static Hands>,
     /// The thread that writes the file of usage fails at its next look at the
     /// clock.
     dies: Arc<AtomicBool>,
@@ -53,6 +56,7 @@ impl Start {
             clock: Arc::new(AtomicU64::new(1000)),
             // The file is written at the stop only.
             every: Duration::from_secs(3600),
+            hands: None,
             dies: Arc::default(),
         }
     }
@@ -82,13 +86,18 @@ impl Start {
             }),
             every: self.every,
         };
+        let mut limits = roomy();
+        if let Some(hands) = self.hands {
+            limits.clocks = Some(hands);
+            limits.round = Duration::from_millis(1);
+        }
         let running = start_limited(
             &folder.store(),
             folder.evidence(),
             sockets,
             Label::new("host-fixture").unwrap(),
             user_of,
-            roomy(),
+            limits,
             Some(allowances),
         )
         .unwrap();
@@ -713,7 +722,7 @@ fn room_is_the_helpers_to_ask_and_a_session_has_one() {
     );
     // Nothing of it is a record.
     let kinds: Vec<_> = folder.records();
-    assert_eq!(kinds.len(), 1, "{kinds:?}");
+    assert_eq!(kinds.len(), 2, "{kinds:?}");
     collector.stop();
 }
 
@@ -901,7 +910,7 @@ fn the_question_before_the_policy_records_and_holds_nothing() {
         assert_eq!(asked(USER), Answer::Granted);
     }
     assert_eq!(rooms_left(&collector, USER, 100).0, ROOMS);
-    assert_eq!(folder.records().len(), 1);
+    assert_eq!(folder.records().len(), 2);
     // It asks for what a room needs: with 7 held, a session's records would
     // still fit, and a room does not.
     until_rooms(&collector, USER, 150, ROOMS);
@@ -1483,6 +1492,125 @@ fn with_no_next_segment_nothing_starts_and_a_launch_still_ends() {
     assert_eq!(read, Err(Why::NotKept));
     collector.stop();
     mode(0o700);
+}
+
+/// SEC-AUD-006: while the log is in doubt, the clocks are recorded each hour. On a
+/// full disk that record is not kept. **Rounds go on all the same,** nothing of the
+/// hour is counted, and the collector says so once.
+#[test]
+fn a_reading_of_the_clock_that_a_full_disk_refuses_stops_no_round() {
+    // What the collector says is read from a run of this test by itself.
+    const ALONE: &str = "ZCAGE_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name =
+            "reads::allowance::a_reading_of_the_clock_that_a_full_disk_refuses_stops_no_round";
+        let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+        alone.args(["--exact", name, "--nocapture"]).env(ALONE, "1");
+        let done = alone.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stderr);
+        let out = String::from_utf8_lossy(&done.stdout);
+        assert!(
+            done.status.success() && out.contains("1 passed"),
+            "{out}{said}"
+        );
+        let lost = "the time that the computer has been on was not recorded";
+        assert_eq!(said.matches(lost).count(), 1, "{said}");
+        assert!(!said.contains("a jump of the clock"), "{said}");
+        return;
+    }
+
+    let folder = installed();
+    let mut start = Start::new(2);
+    // A clock a year ahead, so that the next start is behind the log. A launch
+    // gets as far as its intent, so the next start keeps its room free.
+    start.hands = Some(Hands::after(365));
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    drop((helper, launcher));
+    collector.stop();
+
+    // As in the test of a launch without a next segment.
+    lengthen(&folder, (64 << 20) - (40 << 10));
+    let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let now = std::time::SystemTime::now();
+    let today = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let hands = Hands::at(2, today);
+    start.hands = Some(hands);
+    let collector = start.on(&folder);
+    hands.pass(0);
+    let readings = || of_type(&folder, "clock.read").len();
+    // One for each start.
+    assert_eq!(readings(), 2);
+
+    hands.pass(3600);
+    assert_eq!(readings(), 2);
+    // A file that no record names, and old: a round deletes it and writes nothing.
+    let old = folder.0.join("ev").join(format!("{:032x}", 7));
+    fs::write(&old, "made up").unwrap();
+    let file = fs::File::options().write(true).open(&old).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    hands.pass(0);
+    hands.pass(0);
+    assert!(!old.exists(), "no round ran");
+    assert_eq!(readings(), 2);
+    collector.stop();
+    mode(0o700);
+}
+
+/// SEC-AUD-006: a jump of the clock that a full disk keeps out of the log. **No
+/// round runs until it is stored.** The clock is set back, which by itself stops
+/// no round.
+#[test]
+fn no_round_runs_while_a_jump_of_the_clock_is_not_recorded() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    // As in the test above: a start that is behind the log, with a launch open.
+    start.hands = Some(Hands::after(365));
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    drop((helper, launcher));
+    collector.stop();
+
+    lengthen(&folder, (64 << 20) - (40 << 10));
+    let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let now = std::time::SystemTime::now();
+    let today = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let hands = Hands::at(2, today);
+    start.hands = Some(hands);
+    let collector = start.on(&folder);
+    hands.pass(0);
+    let readings = || of_type(&folder, "clock.read").len();
+    assert_eq!(readings(), 2);
+
+    hands.set(-2 * 86_400, 0);
+    // A file that no record names, and old.
+    let old = folder.0.join("ev").join(format!("{:032x}", 7));
+    fs::write(&old, "made up").unwrap();
+    let file = fs::File::options().write(true).open(&old).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    hands.pass(0);
+    hands.pass(0);
+    assert!(old.exists(), "a round ran");
+    assert_eq!(readings(), 2);
+    // With room again the jump is stored, and the next round runs.
+    mode(0o700);
+    until(|| !old.exists());
+    collector.stop();
+    // There was no room in the first segment, so the reading is in the second.
+    let next = fs::read(folder.store().join("segment-0000000000000002")).unwrap();
+    assert!(next.windows(12).any(|bytes| bytes == b"\"clock.read\""));
 }
 
 /// SEC-RES-004: a count of refused requests is the collector's own record, and
