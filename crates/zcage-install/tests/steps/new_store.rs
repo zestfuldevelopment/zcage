@@ -462,6 +462,8 @@ pub fn used(name: &str, fetched: &Fetched) -> (Machine, PathBuf) {
         .unwrap();
     use_it(&machine);
     fs::write(machine.at(FORMAT), format('a')).unwrap();
+    // The test put another store's ID there, and no command of the installer.
+    machine.in_use.take();
     fs::write(machine.at(RECORDS), "many records\n").unwrap();
     fs::write(machine.at(READY), "").unwrap();
     (machine, at)
