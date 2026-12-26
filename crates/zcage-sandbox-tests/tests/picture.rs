@@ -16,7 +16,7 @@ use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS};
 use zcage_install::{Kept, Kind, What, all};
 use zcage_sandbox_tests::picture::{
     BY_ITSELF, Change, LINES, Line, Names, Picture, Place, Stage, Step, Thing, UPDATED,
-    between_runs, changes, first, judged, odd, private, report,
+    between_runs, changes, first, judged, odd, private, report, units_at_rest,
 };
 
 const ANY: &[Change] = &[
@@ -1848,4 +1848,26 @@ fn a_name_in_cloud_inits_folder_says_only_how_it_ends() {
         names.say("/var/lib/waagent/a.log"),
         "/var/lib/waagent/(a name held back)"
     );
+}
+
+/// The program gets the states on one line, `systemctl` prints them with empty lines
+/// between, and both say the same.
+#[test]
+fn units_are_at_rest_however_their_states_are_laid_out() {
+    for states in [
+        "inactive",
+        "inactive  inactive",
+        "inactive\n\ninactive\n",
+        "inactive  failed",
+    ] {
+        assert!(units_at_rest(states), "{states:?}");
+    }
+    for running in ["active", "activating", "deactivating", "reloading"] {
+        for states in [
+            format!("{running}  inactive"),
+            format!("inactive\n\n{running}"),
+        ] {
+            assert!(!units_at_rest(&states), "{states:?}");
+        }
+    }
 }

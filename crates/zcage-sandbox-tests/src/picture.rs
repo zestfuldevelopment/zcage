@@ -1402,6 +1402,13 @@ fn fits(after: &Picture, path: &str, what: What, thing: &Thing) -> Result<(), St
     Ok(())
 }
 
+/// Whether none of the units runs whose states these are, as `systemctl show` prints them,
+/// on lines of their own or on one.
+pub fn units_at_rest(states: &str) -> bool {
+    let resting = |state| matches!(state, "inactive" | "failed");
+    states.split_whitespace().all(resting)
+}
+
 /// How often [`between_runs`] waits before it gives up.
 const WAITS: usize = 30;
 

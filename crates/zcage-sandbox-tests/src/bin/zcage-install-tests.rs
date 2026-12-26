@@ -42,7 +42,7 @@ mod linux {
     use zcage_install::Kind;
     use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS, MEMBERS};
     use zcage_sandbox_tests::list::{Ran, faults, parse};
-    use zcage_sandbox_tests::picture::between_runs;
+    use zcage_sandbox_tests::picture::{between_runs, units_at_rest};
 
     const LIST: &str = include_str!("../../../zcage-install/install-cases.txt");
     const DATA: [&str; 2] = ["/etc/zcage", "/var/lib/zcage"];
@@ -222,11 +222,8 @@ mod linux {
             plain("systemctl", &words)?.well()
         };
         let states = show("ActiveState", "service")?;
-        if states
-            .lines()
-            .any(|s| !["", "inactive", "failed"].contains(&s))
-        {
-            eprintln!("waiting: a unit that tidies up runs");
+        if !units_at_rest(&states) {
+            eprintln!("waiting: a unit that tidies up runs: {states}");
             return Ok(None);
         }
         show("LastTriggerUSec", "timer").map(Some)
