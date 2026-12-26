@@ -9,7 +9,7 @@ use crate::names::reason;
 use std::io;
 
 /// The most items that the unmet list of a refusal holds.
-const UNMET_MAX: usize = 64;
+pub(super) const UNMET_MAX: usize = 64;
 
 /// The caller's own ID for the attempt. It is a claim and never an identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +285,7 @@ pub(super) fn are_rules(rules: &[Label]) -> bool {
 }
 
 /// The audit schema's `token`.
-fn is_token(text: &str) -> bool {
+pub(super) fn is_token(text: &str) -> bool {
     let lower = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
     text.len() <= 64
         && text.bytes().next().is_some_and(|b| b.is_ascii_lowercase())

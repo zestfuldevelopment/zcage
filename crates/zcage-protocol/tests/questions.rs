@@ -2,10 +2,10 @@
 //! replies, and what is refused of each.
 
 use zcage_protocol::message::audit::{
-    Answer, Argument, Checked, Content, Found, LISTED_MAX, Listed, Sent, Standing, State, Why,
-    encode_answer, encode_check, encode_checked, encode_question, encode_read, encode_recovered,
-    encode_reply, encode_room, encode_room_question, encode_shown, read, read_answer, read_checked,
-    read_reply, read_sent, read_shown,
+    Answer, Argument, Checked, Content, End, Found, LISTED_MAX, Listed, Ran, Sent, Standing, State,
+    Status, Why, encode_answer, encode_check, encode_checked, encode_question, encode_read,
+    encode_recovered, encode_reply, encode_room, encode_room_question, encode_shown, read,
+    read_answer, read_checked, read_reply, read_sent, read_shown,
 };
 use zcage_protocol::message::{ARGUMENTS_MAX, MESSAGE_MAX, Unread};
 
@@ -62,40 +62,81 @@ fn checked(listed: Vec<Listed>) -> Checked {
     }
 }
 
+/// An end that says as much as an end can.
+fn ended() -> End {
+    End {
+        result: Ran::Terminated,
+        cause: Some("workload_exit".to_owned()),
+        trigger: None,
+        exit_status: Some(Status::ExitCode(0)),
+        reported_exit_status: None,
+    }
+}
+
+fn found(standing: Standing) -> Found {
+    Found {
+        correlation_id: None,
+        standing,
+    }
+}
+
+/// Every answer, with each of its parts in each way.
+fn every_answer() -> Vec<Found> {
+    let most = "a".repeat(64);
+    let cancelled = End {
+        result: Ran::NotStarted,
+        cause: Some("cancelled".to_owned()),
+        trigger: Some(most.clone()),
+        exit_status: Some(Status::Signal(255)),
+        reported_exit_status: Some(Status::ExitCode(u32::MAX)),
+    };
+    let nothing = End {
+        result: Ran::Unresolved,
+        cause: None,
+        trigger: None,
+        exit_status: None,
+        reported_exit_status: None,
+    };
+    let standings = [
+        Standing::Refused {
+            reason: "not_authorized".to_owned(),
+            unmet: Vec::new(),
+            whole: true,
+        },
+        // The longest that the audit's rules allow.
+        Standing::Refused {
+            reason: most.clone(),
+            unmet: vec![most; 64],
+            whole: false,
+        },
+        Standing::Open,
+        Standing::Ended(ended()),
+        Standing::Ended(cancelled.clone()),
+        Standing::InDoubt(nothing),
+        Standing::InDoubt(cancelled),
+        Standing::EndLost,
+        Standing::RecordsMissing,
+        Standing::RecordsDisagree,
+    ];
+    let id = |standing: Standing| Found {
+        correlation_id: Some(u128::MAX - 1),
+        standing,
+    };
+    let without = standings.clone().map(found);
+    without.into_iter().chain(standings.map(id)).collect()
+}
+
 #[test]
 fn a_reply_is_read_as_it_was_sent() {
-    let states = [State::Complete, State::Open, State::NoEnd, State::Damaged];
-    let standings = [
-        Standing::Refused,
-        Standing::Decided,
-        Standing::NoOutcome,
-        Standing::Disputed,
-        Standing::NotStarted,
-        Standing::Exited(255),
-        Standing::Signalled(64),
-        Standing::TimeLimit,
-        Standing::LauncherGone,
-        Standing::EndUnknown,
-        Standing::Unresolved,
-        Standing::Stopped,
-    ];
-    for standing in standings {
-        for session in states {
-            let found = Found { standing, session };
-            let reply = encode_reply(Ok(found));
-            assert_eq!(read_reply(&mut reply.as_slice()).unwrap(), Ok(found));
-            let succeeded = standing == Standing::Exited(0) && session == State::Complete;
-            assert_eq!(found.succeeded(), succeeded);
-        }
+    for answer in every_answer() {
+        let reply = encode_reply(Ok(&answer));
+        assert!(reply.len() < 5 * 1024, "{}", reply.len());
+        assert_eq!(read_reply(&mut reply.as_slice()).unwrap(), Ok(answer));
     }
-    let succeeded = |session| {
-        let standing = Standing::Exited(0);
-        Found { standing, session }.succeeded()
-    };
-    assert_eq!(states.map(succeeded), [true, false, false, false]);
     let reply = encode_reply(Err(Why::NoResult));
     let read = read_reply(&mut reply.as_slice()).unwrap();
     assert_eq!(read, Err(Why::NoResult));
+    let states = [State::Complete, State::Open, State::NoEnd, State::Damaged];
     let most = checked(states.repeat(LISTED_MAX / 4).into_iter().map(one).collect());
     for reply in [checked(Vec::new()), most] {
         let bytes = encode_checked(Ok(&reply));
@@ -106,21 +147,94 @@ fn a_reply_is_read_as_it_was_sent() {
     assert_eq!(read, Err(Why::StoreUnknown));
 }
 
+/// SEC-AUD-004: only zcage's success is one, and a word that is not known never
+/// makes one.
+#[test]
+fn only_a_clean_end_with_the_hosts_code_0_is_a_success() {
+    assert!(found(Standing::Ended(ended())).succeeded());
+    let changed: [fn(&mut End); 7] = [
+        |end| end.result = Ran::NotStarted,
+        |end| end.result = Ran::Unresolved,
+        |end| end.cause = None,
+        |end| end.cause = Some("cancelled".to_owned()),
+        |end| end.cause = Some("a_new_cause".to_owned()),
+        |end| end.exit_status = Some(Status::ExitCode(1)),
+        // Only a process inside said so.
+        |end| {
+            end.exit_status = None;
+            end.reported_exit_status = Some(Status::ExitCode(0));
+        },
+    ];
+    for change in changed {
+        let mut end = ended();
+        change(&mut end);
+        assert!(!found(Standing::Ended(end.clone())).succeeded(), "{end:?}");
+    }
+    assert!(!found(Standing::InDoubt(ended())).succeeded());
+    for answer in every_answer() {
+        let is = answer.standing == Standing::Ended(ended());
+        assert_eq!(answer.succeeded(), is, "{answer:?}");
+    }
+}
+
+/// SEC-AUD-004: each word is one by the audit's rule, and each list has a limit.
+#[test]
+fn a_reply_with_a_word_or_a_list_that_breaks_the_rules_is_refused() {
+    let refusal = |reason: &str, unmet: Vec<String>| {
+        let reason = reason.to_owned();
+        found(Standing::Refused {
+            reason,
+            unmet,
+            whole: true,
+        })
+    };
+    let long = "a".repeat(65);
+    let mut wrong = vec![refusal("linux", vec!["a".to_owned(); 65])];
+    for word in ["", "A", "1a", "_a", "a b", "a-b", "\u{e9}", long.as_str()] {
+        wrong.push(refusal(word, Vec::new()));
+        wrong.push(refusal("linux", vec![word.to_owned()]));
+        for cause in [true, false] {
+            let mut end = ended();
+            match cause {
+                true => end.cause = Some(word.to_owned()),
+                false => end.trigger = Some(word.to_owned()),
+            }
+            wrong.push(found(Standing::Ended(end)));
+        }
+    }
+    for answer in wrong {
+        let reply = encode_reply(Ok(&answer));
+        refused(read_reply(&mut reply.as_slice()));
+    }
+    // The end's result and the kind of each status, in the shortest end.
+    let shortest = End {
+        result: Ran::Unresolved,
+        cause: None,
+        trigger: None,
+        exit_status: None,
+        reported_exit_status: None,
+    };
+    let body = encode_reply(Ok(&found(Standing::Ended(shortest))))[4..].to_vec();
+    assert_eq!(body[3..], [3, 0, 0, 0, 0]);
+    for (at, to) in [(3, 0), (3, 4), (4, 2), (5, 2), (6, 3), (7, 3)] {
+        let mut body = body.clone();
+        body[at] = to;
+        refused(read_reply(&mut framed(&body).as_slice()));
+    }
+}
+
 #[test]
 fn a_reply_that_this_would_not_write_is_refused() {
-    let found = Found {
-        standing: Standing::Decided,
-        session: State::Complete,
-    };
-    let result = encode_reply(Ok(found))[4..].to_vec();
+    let result = encode_reply(Ok(&found(Standing::Open)))[4..].to_vec();
     let check = encode_checked(Ok(&checked(vec![one(State::NoEnd)])))[4..].to_vec();
     let changed = |body: &[u8], at: usize, to: u8| {
         let mut body = body.to_vec();
         body[at] = to;
         framed(&body)
     };
-    // No such standing, and no such state.
-    for bytes in [(1, 13), (2, 0), (2, 5)].map(|(at, to)| changed(&result, at, to)) {
+    // No such flag, and no such answer.
+    for (at, to) in [(1, 2), (2, 0), (2, 8)] {
+        let bytes = changed(&result, at, to);
         refused(read_reply(&mut bytes.as_slice()));
     }
     // The flag, more incomplete than there are, a count past the limit, and in
@@ -229,11 +343,8 @@ fn a_command_that_was_read_arrives_as_it_is_or_not_at_all() {
     // It is no other reply, and no other reply is it.
     refused(read_reply(&mut framed(&body).as_slice()));
     refused(read_checked(&mut framed(&body).as_slice()));
-    let found = Found {
-        standing: Standing::Decided,
-        session: State::Complete,
-    };
-    refused(read_shown(&mut encode_reply(Ok(found)).as_slice()));
+    let reply = encode_reply(Ok(&found(Standing::Open)));
+    refused(read_shown(&mut reply.as_slice()));
 }
 
 /// SEC-RES-004: the one reason that says more than its code, which is how long

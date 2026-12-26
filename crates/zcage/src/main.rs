@@ -1,21 +1,21 @@
 //! `zcage`, the program that a user runs. **Unfinished:** its only commands are
-//! `settings` and `audit read`, which start nothing. No release has it.
+//! `settings`, `audit read` and `result`, which start nothing. No release has
+//! it.
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
+#[cfg(unix)]
+use std::time::Duration;
 use zcage::{Around, Stream, Style};
 use zcage_authorize::Store;
 
-/// The collector, with time limits, as nobody else is waiting.
+/// The collector, with a time limit, as nobody else is waiting. A wait ends at
+/// most this much after the time that was asked for.
 #[cfg(unix)]
 fn collector() -> io::Result<Box<dyn Stream>> {
-    let stream = std::os::unix::net::UnixStream::connect(zcage::SOCKET)?;
-    let limit = Some(std::time::Duration::from_secs(20));
-    stream.set_read_timeout(limit)?;
-    stream.set_write_timeout(limit)?;
-    Ok(Box::new(stream))
+    zcage::connect(zcage::SOCKET, Duration::from_secs(20))
 }
 
 #[cfg(not(unix))]
@@ -34,6 +34,22 @@ fn columns() -> u16 {
     80
 }
 
+/// Writes what a command says. **The library's own standard output takes a
+/// descriptor that cannot be written to for written,** and then the program
+/// would say 0 for an answer that nobody has.
+#[cfg(unix)]
+fn write_out(said: &[u8]) -> io::Result<()> {
+    use std::os::fd::AsFd;
+    let out = io::stdout().as_fd().try_clone_to_owned()?;
+    std::fs::File::from(out).write_all(said)
+}
+
+#[cfg(not(unix))]
+fn write_out(said: &[u8]) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(said).and_then(|()| out.flush())
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     let terminal = io::stdout().is_terminal();
@@ -48,10 +64,7 @@ fn main() -> ExitCode {
     // The places of the stores and of the collector are fixed. No argument and no
     // variable changes them.
     let said = zcage::run(&arguments, &Store::load, &around);
-    let mut out = io::stdout().lock();
-    let whole = out
-        .write_all(said.out.as_bytes())
-        .and_then(|()| out.flush());
+    let whole = write_out(said.out.as_bytes());
     // There is nobody left to tell if this fails too.
     let _ = io::stderr().write_all(said.err.as_bytes());
     match whole {

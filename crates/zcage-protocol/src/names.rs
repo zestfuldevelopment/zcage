@@ -14,6 +14,11 @@ macro_rules! names {
 
 /// Why a launch was refused: the audit's `reason`, and two more.
 pub mod reason {
+    /// Not a reason: what `zcage result` says in place of one that this release does not
+    /// know, such as one that an older or a newer zcage recorded. **It is in no list,** so
+    /// that a caller reads it as a word that it doesn't know.
+    pub const NOT_KNOWN_HERE: &str = "not_known_here";
+
     names! { ALL:
         INVALID_REQUEST = "invalid_request",
         PLATFORM_UNSUPPORTED = "platform_unsupported",

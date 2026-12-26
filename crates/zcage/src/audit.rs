@@ -6,6 +6,10 @@ use crate::Said;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 use zcage_display::{Part, Renderer, Style};
 use zcage_protocol::message::Unread;
 use zcage_protocol::message::audit::{Argument, Connection, Content, Why};
@@ -18,6 +22,53 @@ const FORMAT: &str = "zcage.audit-command/v1alpha1";
 /// A connection to the collector. Whoever makes it sets its time limits.
 pub trait Stream: Read + Write {}
 impl<T: Read + Write> Stream for T {}
+
+/// A connection to the collector at `socket` that has `limit` for all that is
+/// read and written on it, however slowly the other end takes or gives it.
+#[cfg(unix)]
+pub fn connect(socket: &str, limit: Duration) -> io::Result<Box<dyn Stream>> {
+    let stream = UnixStream::connect(socket)?;
+    let end = Instant::now() + limit;
+    Ok(Box::new(Limited { stream, end }))
+}
+
+#[cfg(unix)]
+struct Limited {
+    stream: UnixStream,
+    end: Instant,
+}
+
+#[cfg(unix)]
+impl Limited {
+    /// What the next call may take.
+    fn left(&self) -> io::Result<Duration> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        match left.is_zero() {
+            true => Err(io::ErrorKind::TimedOut.into()),
+            false => Ok(left),
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Read for Limited {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        self.stream.read(into)
+    }
+}
+
+#[cfg(unix)]
+impl Write for Limited {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        self.stream.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
 
 /// What a read needs from around the program.
 pub struct Around<'a> {
@@ -198,7 +249,7 @@ pub(crate) fn request_id(text: &str) -> Option<u128> {
     u128::from_str_radix(&hex, 16).ok().filter(|_| all_hex)
 }
 
-fn uuid(id: u128) -> String {
+pub(crate) fn uuid(id: u128) -> String {
     let hex = format!("{id:032x}");
     let [a, b, c, d, e] = [0..8, 8..12, 12..16, 16..20, 20..32].map(|at| &hex[at]);
     format!("{a}-{b}-{c}-{d}-{e}")

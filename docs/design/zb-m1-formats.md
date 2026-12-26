@@ -4,13 +4,13 @@
 
 A program that starts zcage has four questions. Can this computer do it? Was my launch refused, or did it run? How did it end? What of mine is still running, and can I stop it? This page defines the answers: one message channel and four commands (SEC-PLAT-002, SEC-PLAT-006, SEC-PLAT-007, SEC-AUD-003, SEC-CFG-002).
 
-**Nothing of it is built as a command yet.** The documents, [the table](#one-table-for-ended-and-result), [the samples](#sample-files) and `texts.json` are in the code (P8a), and no command uses them. The formats are agreed with callers before they count as version 1. Until then they can change.
+**Of the four commands, only [`zcage result`](#zcage-result) is built,** with `--json` and `--wait`. The other three and the report channel aren't. The documents, [the table](#one-table-for-ended-and-result), [the samples](#sample-files) and `texts.json` have been in the code since P8a, and `zcage result` is the one command that uses them. The formats are agreed with callers before they count as version 1. Until then they can change.
 
 | | Built, tested without root | Missing |
 | --- | --- | --- |
 | [Report channel](#the-report-channel) | The launcher's hook right before the start | The channel, its messages, and the check that no task has it |
 | [`zcage capabilities`](#zcage-capabilities) | The 14 conditions with their names, and the message `check` | The helper's answer, the user's own files, the document |
-| [`zcage result`](#zcage-result) | The collector's answer to a request ID | The command. The answer lacks the reason, the cause, the trigger and the correlation ID |
+| [`zcage result`](#zcage-result) | `zcage result <request ID> [--json] [--wait <seconds>]`, and the collector's answer to a request ID: each row of [the table below](#from-the-records-to-the-answer), with the reason and what is unmet, the cause, the trigger, the status and the correlation ID (message version 16) | The installed collector [never says `end_lost`](#open-ends-with-the-computers-next-start) |
 | [`zcage list`](#zcage-list) and [`zcage stop`](#zcage-stop) | The messages, the answers from the launch files, the mark of a stop, and the helper's use of them (ZCAG-72) | The commands |
 
 ## Rules for all of them
@@ -184,7 +184,7 @@ Both take their words from the audit's `execution.outcome`. The code gets one fu
 
 | `answer` | When | Also has | Code |
 | --- | --- | --- | --- |
-| `refused` | A refusal is recorded. Nothing ran | `reason`, `unmet` | 1 |
+| `refused` | A refusal is recorded. Nothing ran | `reason`, `unmet`, `whole` | 1 |
 | `open` | No end is recorded, and zcage can't rule out that one comes | | 1 |
 | `ended` | An end is recorded, and no record of its sessions is missing or in question | `result` and [what belongs to it](#one-table-for-ended-and-result) | 0 for a success, otherwise 1 |
 | `in_doubt` | An end is recorded, but a record is missing that could say something else | The same as `ended`, and `why`: `records_missing` | 1 |
@@ -202,9 +202,13 @@ Both take their words from the audit's `execution.outcome`. The code gets one fu
 
 ### Waiting for the end
 
-**With `--wait <seconds>`, 60 at most, the answer comes as soon as it isn't `open` any more,** or at the end of that time with what holds then. If it is still `open`, the caller may start the next wait right away. **Nobody asks without `--wait` on a timer.**
+**With `--wait <seconds>`, 1 to 60, the answer comes as soon as it isn't `open` any more,** or at the end of that time with what holds then. If it is still `open`, the caller may start the next wait right away. **Nobody asks without `--wait` on a timer.**
 
-How it could wait, as a proposal: the collector keeps the one question open and looks again whenever it stores a record of that launch. So a wait counts as one question, however long it takes. It holds one of the user's 8 connections for questions, and a user can have 2 waits at a time, so the others stay free. A third is `unknown` with `not_reached` at once. This can be built after `zcage result` itself.
+**A wait is a question asked again,** and no message of its own. While the answer is `open`, the command pauses for a second and asks again, on a new connection. The last question comes when the time is over. So the collector holds nothing for a wait, and a question about one's own launch writes no record.
+
+- **`busy` doesn't end a wait.** It says that all places are taken at this moment, and nothing about the launch. If the last question gets it too, the answer is `not_reached`.
+- **Anything else that is no answer ends it at once,** with `not_reached`. The `open` of an earlier question is never the answer.
+- **A wait ends at most 20 seconds after the time that was asked for,** because one question has 20 seconds at most for what it sends and reads. `connect` isn't part of them, and takes time only while the collector's queue of connections is full. A caller that sets a limit of its own puts it above that.
 
 **After `not_reached`, a caller waits 5 seconds before it asks again.** Such an answer gets no record, so it uses up nothing of the user's allowance.
 
@@ -221,16 +225,19 @@ The first row that fits counts.
 | A refusal of the launcher, and from the helper nothing or `not_started` | `refused` |
 | An end, and a record of one of its sessions is missing or in question | `in_doubt` |
 | An end | `ended` |
-| Only denials, and the launcher's session is closed and whole | `refused` with `not_authorized` |
+| Only decisions, the last one about each input is a denial, and the launcher's session is closed and whole | `refused` with `not_authorized` |
 | No end, and the last record is from before [a start of the computer that has been recovered from](#open-ends-with-the-computers-next-start) | `unknown`, `why` is `end_lost` |
 | No end, and a record of one of its sessions is missing or in question | `unknown`, `why` is `records_missing` |
 | An intent, or something that follows one | `open` |
-| A grant as the last word, and the launcher's session is closed and whole | `unknown`, `why` is `records_missing`. The [audit schema](audit-schema.md#launch-requests) calls it a gap |
+| Only decisions, one of them a grant that is the last word about its input, and the launcher's session is closed and whole | `unknown`, `why` is `records_missing`. The [audit schema](audit-schema.md#launch-requests) calls it a gap |
 | Only decisions, and the launcher's session isn't closed | `open` |
 
-- **A record of a session is missing or in question** if there is a gap in its numbers, two records have one number or one ID, a record follows the close, or more sessions hold records of the request than are looked at. **A session that only has no closing record yet doesn't count.** The launcher's session is still open when the helper records the end, and a killed launcher never closes it. So `ended` says how the launch ended, and not that its records are complete. `zcage audit check` still reports a session without its closing record as incomplete (SEC-AUD-008).
+- **A record of a session is missing or in question** if there is a gap in its numbers, two records have one number or one ID, a record follows the close, or more sessions hold records of the request than are looked at. **A session that only has no closing record yet doesn't count.** A session is one of the request's if a stored record of it names the request. The launcher's session is still open when the helper records the end, and a killed launcher never closes it. So `ended` says how the launch ended, and not that its records are complete. `zcage audit check` still reports a session without its closing record as incomplete (SEC-AUD-008).
 - **Why a refusal may stand beside `not_started`:** the helper can refuse after the intent, and then both write a record. Both say that nothing ran. The channel said `refused`, so this does too.
 - **Why an intent without an end stays `open`, also beside a refusal of the launcher:** any program of that user can send a refusal over the user's own socket, so it doesn't overrule an intent. Once the start of the workload is recorded, the two contradict each other, and the second row holds. After an honest refusal the helper or the recovery records `not_started`, and then the answer is `refused`. If no end ever comes, it goes [as for every open launch](#open-ends-with-the-computers-next-start).
+- **`unresolved` and a true end don't contradict each other,** whichever of the two is stored first. The true end counts.
+- **Of two refusals that differ, the first one by session and number counts.** Both say that nothing ran.
+- **A decision is the last word about its input by the session's numbers,** not by the order of arrival. With more inputs than a launch may have, one of them counts as granted.
 - **A refusal beside `unresolved` is `ended` with `unresolved`.** That is the careful side: something may still run.
 - **Why the session has to be closed for `not_authorized`:** an optional input can be denied before the next one is granted. Until the launcher has ended, a denial isn't the last word.
 - **`in_doubt` is an answer of its own** so that a reader who only looks for `ended` is on the safe side. There is no finer rule: it is also `in_doubt` if the missing record could only be one that contradicts nothing.
@@ -242,7 +249,7 @@ The first row that fits counts.
 | The helper, after the intent and before the start | `not_started`, by the unit's stop command | `ended` with `not_started` |
 | The helper, during the task | `terminated` without a cause, by the same | `ended`, cause and status `null` |
 | The same, and a process survived | `unresolved`, and the true end once the group is empty | `ended` with `unresolved`, later with the end |
-| The computer | The same, by `zcage-recover.service` at the next start, before anybody can launch. **That unit comes with ZCAG-70 and isn't on main yet** | As above |
+| The computer | The same, by `zcage-recover.service` at the next start, before anybody can launch | As above |
 | The collector | The records wait in the launch's file until it is back | `unknown` until then, because nobody answers |
 | zcage's launcher, during the task | The helper ends the task and records `cancelled` with `launcher_gone`. **Built in ZCAG-93** | `ended`, cause `cancelled`, trigger `launcher_gone` |
 | The launcher, after its decisions and before the helper's intent | Nothing, ever | `open` until a start of the computer has been recovered from, then `unknown` with `end_lost` |
@@ -256,11 +263,10 @@ No launch survives a start of the computer. After each one, `zcage-recover.servi
 
 **Until the collector has accepted `Recovered`, such a launch is `open` or `records_missing`,** also if the recovery never finishes, for example because an end still waits in its file or a launch's file is of another version. The position of the start alone would be too early: it is noted before the recovery has written anything.
 
-**What is missing for this:**
+**The installed collector never says `end_lost` yet.** The position is part of the file of usage, and the collector has that file only once it is started with allowances. The program starts it without them until ZCAG-82 switches the limits on. Until then there is no position, and `open` stays.
 
-- **None of it is on main.** The message `Recovered` and the position come with ZCAG-88 and ZCAG-89, and the unit that sends the message with ZCAG-70.
-- **The position is part of the file of usage.** The collector has that file only once it is started with allowances, which comes with ZCAG-84. Until then there is no position, and `open` stays.
-- **`end_lost` must never cover a launch that still runs.** If the file couldn't be written at the computer's start and the collector then crashed, its next run would take a later position for the start, with launches of now before it. So after a start of the computer the collector lets no launch begin before the file has the position. It still takes the ends of old ones, which can't make the position wrong. That rule comes with ZCAG-89.
+- **The position counts once it is in the file.** The collector takes it over for `end_lost` when the file with it is written, so that a crash can't take it back and make the launch `open` again.
+- **`end_lost` must never cover a launch that still runs.** If the file couldn't be written at the computer's start and the collector then crashed, its next run would take a later position for the start, with launches of now before it. So after a start of the computer the collector lets no launch begin before the file has the position. It still takes the ends of old ones, which can't make the position wrong. A file that names no start of the computer [gives no position](zb-m1-users.md) either.
 
 ### `unknown` says no more than it has to
 
@@ -273,13 +279,15 @@ No launch survives a start of the computer. After each one, `zcage-recover.servi
 | `records_missing` | The asker's own launch. A record of one of its sessions is missing or in question. **With `unknown` it may still run.** `in_doubt` has this word too, and there [the answer inside](#zcage-result) decides |
 | `records_disagree` | The asker's own launch. Its records contradict each other. **Something may still run,** and `zcage list` tells more |
 
+**A user outside the group `zcage` gets `not_reached`, and so does root.** The collector's socket is for that group, and zcage is not for root, so neither is a fault of the collector. An answer of the collector that can't be used whole, such as one with a word that breaks the [rule](#reasons-of-a-refusal), gives `not_reached` too. With `--json` the document says no more. A caller that wants to know why asks [`zcage capabilities`](#zcage-capabilities), which isn't built yet (P8c): it names `helper_access` for a user outside the group, and `audit_unavailable` where the collector takes no connection.
+
 **For an ID without a record, and for another user's, there is no `why`,** and the two answers have the same bytes. `correlation_id` is `null` there, whatever was given. That includes a record that is gone since an administrator began a new store. **`unknown` never means that nothing ran,** also not with `end_lost`.
 
 ### Message version 16
 
-ZCAG-93 has version 14, with `launcher_gone` as a new end, and ZCAG-72 version 15, with `stopped`. The next one is for this page. The collector's answer today is a short word. It gets the reason with the names of what was unmet, the cause, the trigger, who reported the status and the correlation ID. A stop by the user is recorded by ZCAG-72 with `explicit_request`. If a record lacks one of them, the answer does too. **The correlation ID comes from the launcher's decisions and refusal.** If those name two different ones, it is `null`.
+ZCAG-93 has version 14, with `launcher_gone` as a new end, and ZCAG-72 version 15, with `stopped`. Version 16 is for this page. The collector's answer is one of those above, with the reason and the names of what was unmet, the cause, the trigger, both exit statuses and the correlation ID, in the words of the records. A reader refuses a word that isn't a token or a list that is too long, and never takes a word that it doesn't know for a success. **The collector keeps the unmet names as one bit each,** so that a request takes the same memory whatever a member sends. It works them out from the records at each start, which an older or a newer zcage may have written. **A name that isn't in its list is not repeated, and `whole` is `false`.** A reason that isn't in its list is `not_known_here`, which is in no list itself, so a caller reads it as a reason that it doesn't know. The record has both. The bits are never stored or sent: records and replies hold the names. A stop by the user is recorded by ZCAG-72 with `explicit_request`. If a record lacks one of them, the answer does too. **The correlation ID comes from the launcher's decisions and refusal.** If those name two different ones, it is `null`.
 
-The helper's own message about an end needs the cause and the trigger as well, or `ended` could say less than `result`.
+The helper's own message about an end needs the cause and the trigger as well, or `ended` could say less than `result`. **That comes with `ended`.** Its short word gives both, except that it doesn't say whether the record of a stop was kept, without which `result` has the trigger `null`.
 
 ## `zcage capabilities`
 
@@ -426,7 +434,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 - The table from the records to the answer: each row, and each pair of neighbouring rows in the other order. The records arrive in every order.
 - A successful run whose launcher session isn't closed yet is `ended`. A killed launcher is `ended` with `launcher_gone`. A running launch with two open sessions is `open`. Beside a refusal of the launcher, an intent without a start stays `open`, and a start of the workload gives `records_disagree`. Neither is ever `refused`.
 - Two launches with the same correlation ID: both are listed, and neither answer mixes them up. A request whose records name two different ones gets `null`.
-- `result --wait` and `list --wait`: an end that comes during it, one that never comes, one right before it, one wait too many at the same time, a collector that stops meanwhile, and a caller that goes away.
+- `result --wait` and `list --wait`: an end that comes during it, one that never comes, one right before it, a collector that stops meanwhile, and a caller that goes away. For `list`, one wait too many at the same time. For `result`, `busy` in the middle and at the end, and a slow question.
 - `texts.json` has a sentence for each reason and each name that the code knows, and no other.
 - `end_lost`: a launch with only decisions, with an intent, and with a lost file, from before a start of the computer that has been recovered from. **A launch from before the start is never `end_lost` before `Recovered` is accepted,** also if the recovery stops halfway. The same launch in the same start of the computer is `open`. The crash at a bad moment above, with a launch that still runs: never `end_lost`.
 - Nothing that a launch sends or prints before `launching` has the request ID, standard error included. Only a refusal has it.

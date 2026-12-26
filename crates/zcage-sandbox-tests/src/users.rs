@@ -22,7 +22,7 @@ use std::time::Duration;
 use zcage_helper::group::CONTROLLERS;
 use zcage_helper::settle::OLD_ROOMS_FREE;
 use zcage_helper::sockets;
-use zcage_protocol::message::audit::{Connection, Found, Standing, Why, encode_reply};
+use zcage_protocol::message::audit::{Connection, Found, Why, encode_reply};
 
 pub(crate) const MEMBER: &str = "zcage-test-in";
 const OTHER: &str = "zcage-test-out";
@@ -82,7 +82,8 @@ fn result_of(request: u128) -> Outcome<Result<Found, Why>> {
 /// The owner is told that their request ran and ended with 0.
 fn still_the_owners(request: u128) -> Outcome<()> {
     let found = result_of(request)?;
-    let ended = found.is_ok_and(|found| found.standing == Standing::Exited(0));
+    // A success: it ended with 0, and no record is missing that could say otherwise.
+    let ended = found.as_ref().is_ok_and(Found::succeeded);
     want(ended, format!("the owner: {found:?}"))
 }
 

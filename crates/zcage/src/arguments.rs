@@ -1,7 +1,8 @@
 //! The arguments of `zcage`.
 
-use crate::audit;
+use crate::{audit, result};
 use std::ffi::OsString;
+use std::time::Duration;
 use zcage_authorize::{Messages, SomeLimits};
 
 pub const USAGE: &str = "\
@@ -19,6 +20,13 @@ Usage: zcage audit read <request ID> [--json]
 
 Shows the command that was recorded for a launch of your own. The collector
 records each such read.
+
+Usage: zcage result <request ID> [--json] [--wait <seconds>]
+
+Shows how a launch of your own ended, as far as the audit records tell it. The
+exit status is 0 only if the task ran and ended with the code 0.
+
+  --wait <seconds>          1 to 60: while the answer is open, ask again
 ";
 
 /// What the caller wants.
@@ -34,6 +42,7 @@ pub struct Wanted {
 pub(crate) enum Command {
     Settings(Wanted),
     AuditRead(audit::Wanted),
+    Result(result::Wanted),
 }
 
 /// `None` if the caller asks for help.
@@ -50,6 +59,15 @@ pub(crate) fn read(arguments: &[OsString]) -> Result<Option<Command>, String> {
     match words.next() {
         Some("settings") => {}
         Some("audit") => return audit_read(words).map(|w| Some(Command::AuditRead(w))),
+        Some("result") => {
+            let (request, json, wait) = one_request("result", words)?;
+            let wait = wait.unwrap_or(Duration::ZERO);
+            return Ok(Some(Command::Result(result::Wanted {
+                request,
+                json,
+                wait,
+            })));
+        }
         Some(other) => return Err(format!("there is no command {other:?}")),
         None => return Err("no command".to_owned()),
     }
@@ -90,9 +108,26 @@ fn audit_read<'a>(mut words: impl Iterator<Item = &'a str>) -> Result<audit::Wan
         Some(other) => return Err(format!("there is no command \"audit {other}\"")),
         None => return Err("audit what? There is only \"audit read\"".to_owned()),
     }
-    let (mut request, mut json) = (None, false);
-    for word in words {
+    let (request, json, _) = one_request("audit read", words)?;
+    Ok(audit::Wanted { request, json })
+}
+
+/// What a command about one request takes: its ID and `--json`, and for
+/// `result` also `--wait`.
+fn one_request<'a>(
+    command: &str,
+    mut words: impl Iterator<Item = &'a str>,
+) -> Result<(u128, bool, Option<Duration>), String> {
+    let (mut request, mut json, mut wait) = (None, false, None);
+    while let Some(word) = words.next() {
         match word {
+            "--wait" if command == "result" => {
+                let value = words.next();
+                let value = value.ok_or_else(|| "--wait has no value".to_owned())?;
+                if wait.replace(seconds(value)?).is_some() {
+                    return Err("--wait is there twice".to_owned());
+                }
+            }
             "--json" if !json => json = true,
             "--json" => return Err("--json is there twice".to_owned()),
             _ if word.starts_with('-') => return Err(format!("there is no option {word:?}")),
@@ -103,8 +138,17 @@ fn audit_read<'a>(mut words: impl Iterator<Item = &'a str>) -> Result<audit::Wan
             }
         }
     }
-    let request = request.ok_or_else(|| "audit read needs a request ID".to_owned())?;
-    Ok(audit::Wanted { request, json })
+    let request = request.ok_or_else(|| format!("{command} needs a request ID"))?;
+    Ok((request, json, wait))
+}
+
+/// The time of `--wait`.
+fn seconds(text: &str) -> Result<Duration, String> {
+    // `parse` would also take a plus sign, and zeros in front.
+    let plain = !text.starts_with('0') && text.bytes().all(|b| b.is_ascii_digit());
+    let seconds = text.parse().ok().filter(|s| plain && (1..=60).contains(s));
+    let wrong = || format!("--wait is not a number of seconds from 1 to 60: {text:?}");
+    seconds.map(Duration::from_secs).ok_or_else(wrong)
 }
 
 /// Sets one limit, and says whether it was set before.

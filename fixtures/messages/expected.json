@@ -31,6 +31,7 @@
   "broken-name-twice.jsonl": {"statement": false},
   "broken-cut-in-half.jsonl": {"statement": false},
   "result-refused.jsonl": {"statement": true, "request_id": "7f3c2a10-5b4e-4c8a-9d21-6e0f1b2a3c4d", "correlation_id": "c0a1b2c3-d4e5-4f60-8a9b-0c1d2e3f4a5b", "refused": "yes", "ran": "no", "may_still_run": false, "success": false, "stopped": "no"},
+  "result-refused-not-whole.jsonl": {"statement": true, "request_id": "7f3c2a10-5b4e-4c8a-9d21-6e0f1b2a3c4d", "correlation_id": "c0a1b2c3-d4e5-4f60-8a9b-0c1d2e3f4a5b", "refused": "yes", "ran": "no", "may_still_run": false, "success": false, "stopped": "unknown"},
   "result-open.jsonl": {"statement": true, "request_id": "7f3c2a10-5b4e-4c8a-9d21-6e0f1b2a3c4d", "correlation_id": "c0a1b2c3-d4e5-4f60-8a9b-0c1d2e3f4a5b", "refused": "unknown", "ran": "unknown", "may_still_run": true, "success": false, "stopped": "unknown"},
   "result-ended-success.jsonl": {"statement": true, "request_id": "7f3c2a10-5b4e-4c8a-9d21-6e0f1b2a3c4d", "correlation_id": "c0a1b2c3-d4e5-4f60-8a9b-0c1d2e3f4a5b", "refused": "no", "ran": "yes", "may_still_run": false, "success": true, "stopped": "no", "output": "unknown"},
   "result-ended-code-1.jsonl": {"statement": true, "request_id": "7f3c2a10-5b4e-4c8a-9d21-6e0f1b2a3c4d", "correlation_id": "c0a1b2c3-d4e5-4f60-8a9b-0c1d2e3f4a5b", "refused": "no", "ran": "yes", "may_still_run": false, "success": false, "stopped": "no", "output": "unknown"},
