@@ -1339,6 +1339,7 @@ fn the_places_that_change_by_themselves_are_these() {
         ("/var/lib/containers/storage/storage.lock", 1),
         ("/var/log/waagent.log", 1),
         ("/var/lib/waagent", 1),
+        ("/run/systemd/transient/.", 1),
     ];
     assert_eq!(listed, expected);
     for (path, kinds) in BY_ITSELF {
@@ -1486,4 +1487,25 @@ fn another_digest_is_another_content() {
     assert!(said.contains("\n/etc/hosts: Content, -644 0:0\n"), "{said}");
     let found = odd(&first, &second, Stage::Gone, &[], (&LIST, Cpu::HERE)).unwrap();
     assert_eq!(found, ["/etc/hosts: Content"]);
+}
+
+#[test]
+fn a_folder_that_is_named_alone_excuses_nothing_in_it() {
+    let places: [Place; 1] = [("/run/systemd/transient/.", &[Change::Added])];
+    let found = |path: &str, kind| {
+        let mode = if kind == 'd' { 0o755 } else { 0o644 };
+        let mut second = after(Stage::Gone);
+        second
+            .things
+            .insert(path.to_owned(), thing(kind, 0, 0, mode));
+        odd(&before(), &second, Stage::Gone, &places, (&LIST, Cpu::HERE)).unwrap()
+    };
+    assert_eq!(found("/run/systemd/transient", 'd'), Vec::<String>::new());
+    for path in [
+        "/run/systemd/transient/x.service",
+        "/run/systemd/transient.x",
+        "/run/systemd",
+    ] {
+        assert_eq!(found(path, '-'), [format!("{path}: Added")]);
+    }
 }

@@ -47,7 +47,8 @@ const WANTS: &str = "/etc/systemd/system/multi-user.target.wants";
 /// The attribute with a program's file capabilities.
 pub const CAPABILITY: &str = "security.capability";
 /// A place that such a machine changes by itself, and the kinds of change that it excuses
-/// there. [`Change::Facts`] is never excused, whatever stands here.
+/// there. [`Change::Facts`] is never excused, whatever stands here. A path that ends in `/.`
+/// means the folder alone, and nothing that is in it.
 pub type Place = (&'static str, &'static [Change]);
 /// Each was seen in a run of the pictures and then decided on. A file is a better entry than
 /// a folder, where one holds.
@@ -71,6 +72,9 @@ pub const BY_ITSELF: &[Place] = &[
     // file that is added or removed there is still a finding.
     ("/var/log/waagent.log", &[Change::Content]),
     ("/var/lib/waagent", &[Change::Content]),
+    // systemd makes the folder for the first unit that somebody makes while it runs. What
+    // is in it are units that root runs.
+    ("/run/systemd/transient/.", &[Change::Added]),
 ];
 /// Changes of it say that the system's packages changed.
 const PACKAGES: &str = "/var/lib/dpkg/status";
@@ -1020,7 +1024,11 @@ fn listed(
         }),
         Change::Facts => false,
     };
-    let there = |(place, kinds): &Place| inside(path, place) && kinds.contains(change);
+    let at = |place: &str| match place.strip_suffix("/.") {
+        Some(alone) => path == alone,
+        None => inside(path, place),
+    };
+    let there = |(place, kinds): &Place| at(place) && kinds.contains(change);
     allowed && places.iter().any(there)
 }
 
