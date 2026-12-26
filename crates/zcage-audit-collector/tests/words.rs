@@ -482,6 +482,42 @@ fn next_goes_on_with_a_store_that_cannot_be_read_only_when_told() {
     );
 }
 
+/// The collector opens its store to write to it, so one that it can only read
+/// is broken too. Its end is known, and is named all the same.
+#[test]
+fn next_counts_a_store_that_it_cannot_write_to_as_broken() {
+    let folder = Folder::used();
+    let id = folder.id();
+    folder.usage(id, 4);
+    let segment = folder.old().join("segment-0000000000000001");
+    fs::set_permissions(&segment, Permissions::from_mode(0o400)).unwrap();
+    assert!(Store::open(&folder.old()).is_err());
+    until_free(&folder.old());
+    let before = (files(&folder.old()), folder.file_of_usage());
+
+    let done = run(&folder.next_words(&[]));
+    assert_eq!(
+        (done.code, done.said.as_str()),
+        (3, ""),
+        "{}",
+        done.messages
+    );
+    assert!(
+        done.messages.contains("segment-0000000000000001"),
+        "{}",
+        done.messages
+    );
+    assert!(files(&folder.at("new")).is_empty());
+    assert_eq!((files(&folder.old()), folder.file_of_usage()), before);
+
+    // All was read, so the allowances go on.
+    let line = folder.next(&["broken"]);
+    assert!(line.ends_with(" unread kept"), "{line}");
+    let said = previous(&folder.at("new")).unwrap().unwrap();
+    assert_eq!(said.store.map(u128::from_be_bytes), Some(id));
+    assert_eq!(said.last.map(|last| last.position), Some(4));
+}
+
 /// What the installer can't tell the collector of otherwise: there is no old
 /// store, there is one that its user can't open, and one without its `format`
 /// file.

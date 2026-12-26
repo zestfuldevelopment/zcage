@@ -43,7 +43,7 @@ Both are the default until the project owner says otherwise.
 | `close <old audit>` | None |
 | `about <audit> <evidence>` | `<records> <first day> <last day> <pieces>`, with `- -` for the days of a store without a record |
 
-It returns 3 if the store can't be read, 4 if there is no space, and 1 for anything else. No word gets the folder of the keys.
+It returns 3 if the store can't be read, or `next` finds that it can't be written to, 4 if there is no space, and 1 for anything else. No word gets the folder of the keys.
 
 **The installer trusts no answer that isn't exactly the agreed one.** Another number of words, a signal or no answer in time counts as a failure. So does anything after the line of `space` or `about`, or any word of `close`. What `next` says after its line is read only after the swap, and ignored: by then the new store is in place. `space` has 10 seconds, the others 10 minutes. Then the installer ends the process **and waits until it is gone** before it moves or removes anything. The process also gets the installer's lock, so if the installer itself is killed, no other command begins before both have ended. The collector's program never unlocks it and gives it to nobody, because an unlock would hold for the installer too.
 
@@ -161,13 +161,13 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 
 **`--old-store-is-broken` is a word of the administrator's.** Otherwise one error of the disk would be enough to leave a good store behind. If its two folders are right, its records can be read and no end is waiting, the command says so and refuses the word. If the collector didn't start all the same, the answer has the reason, because a new store wouldn't help against it.
 
-**Published limit:** a store that the collector can read but not write to is refused both ways. An example is a last segment with another owner or mode, after somebody has copied a store back as root. The collector doesn't start, and the store counts as readable. The administrator has to put the file right by hand, and no message names it. The collector's `next` is to count such a store as broken (ZCAG-92).
+**A store that the collector can read but not write to counts as broken too.** An example is a last segment with another owner or mode, after somebody has copied a store back as root. The collector doesn't start then. So `next` opens the last segment to append, without writing, and sees that a log position is left. If not, it returns 3 and names the file, or with `broken` it makes the new store and answers `unread`. The end of the old store is known, so the new store's first record still names it.
 
 **The answer names the word where it can help:**
 
 - One of the two folders in `store` is missing, or has another owner or mode. The answer says first to put that right, and second how to begin a new store.
-- The collector doesn't start. If the journal says that it can't read the store, the word begins a new one.
-- `next` can't read the store.
+- The collector doesn't start. If the journal says that it can't read the store or write to it, the word begins a new one.
+- `next` can't read the store, or can't write to it.
 
 **Ends that the broken store couldn't take go to the new one.** They keep their session and their numbers, and the collector takes a record without asking whether it knows the session (read). So the new store has a session without its beginning, and the check shows exactly that: the numbers before it are missing. That is true, and the new store's first record says why. `result` doesn't find such a launch.
 

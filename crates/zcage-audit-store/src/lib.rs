@@ -34,7 +34,7 @@ pub use evidence::{
 pub use follows::{BEGAN, Follows, Last, Previous, follows, previous, record_digest};
 pub use format::{MAX_RECORD, RECORD_SCHEMA};
 #[cfg(unix)]
-pub use replaced::{Lock, give_back, lock, spare};
+pub use replaced::{Lock, give_back, goes_on, lock, spare};
 pub use scan::{Interrupted, Short};
 #[cfg(unix)]
 pub use store::{Appended, Store};

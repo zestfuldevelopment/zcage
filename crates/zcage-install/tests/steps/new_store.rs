@@ -1725,7 +1725,8 @@ fn a_collector_that_does_not_start_needs_the_word() {
                 assert!(first.contains(part), "{part}: {seen}");
             }
         } else {
-            let hint = "If that says that the store can't be read, --old-store-is-broken";
+            let hint =
+                "If that says that the store can't be read or written to, --old-store-is-broken";
             assert!(seen.contains(hint), "{seen}");
             // Nobody could take the ends of launches, so nothing goes on.
             assert_eq!(machine.read("asked"), "space\n", "{seen}");

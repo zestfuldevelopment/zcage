@@ -139,6 +139,8 @@ pub struct Made {
 /// What `next` found in the old store.
 struct Found {
     last: LastRecord,
+    /// The log position of the last record, 0 without one.
+    end: u64,
     /// The file of usage doesn't have what the store does: a record that counts
     /// against a member is not taken off, or it has taken off more than there
     /// is.
@@ -167,6 +169,7 @@ fn look(old: &Path, taken: Option<(u128, u64)>) -> Result<Found, Error> {
     let through = taken.filter(|&(store, _)| store == id).map_or(0, |t| t.1);
     let mut found = Found {
         last: LastRecord::None,
+        end: 0,
         behind: false,
     };
     zcage_audit_store::read(old, |_, bytes| {
@@ -181,11 +184,10 @@ fn look(old: &Path, taken: Option<(u128, u64)>) -> Result<Found, Error> {
             digest: zcage_audit_store::record_digest(bytes),
         };
     })?;
-    let end = match found.last {
-        LastRecord::At { position, .. } => position,
-        _ => 0,
-    };
-    found.behind |= through > end;
+    if let LastRecord::At { position, .. } = found.last {
+        found.end = position;
+    }
+    found.behind |= through > found.end;
     Ok(found)
 }
 
@@ -215,6 +217,19 @@ pub fn next(
         Ok(found) => Some(found),
         Err(_) if broken => None,
         Err(e) => return Err(Stop::Unread(format!("the old store: {e}"))),
+    };
+    // The collector opens its store to write to it. One that it can't is as
+    // broken as one that it can't read, although its end is known.
+    let good = match &found {
+        Some(found) => match zcage_audit_store::goes_on(old, found.end) {
+            Ok(()) => true,
+            Err(_) if broken => false,
+            Err(e) => {
+                let why = format!("the old store can't be written to: {e}");
+                return Err(Stop::Unread(why));
+            }
+        },
+        None => false,
     };
     let previous = zcage_audit_store::identity(old).ok();
     let previous = previous.map(u128::from_be_bytes);
@@ -258,7 +273,7 @@ pub fn next(
         step().map_err(|e| lost("the file of usage", e))?;
         usage::empty_all(usage).map_err(|e| lost("the file of usage", e))?;
     }
-    let read = if found.is_some() { "read" } else { "unread" };
+    let read = if good { "read" } else { "unread" };
     let kept = if kept { "kept" } else { "empty" };
     Ok(Made {
         line: format!("{id:032x} {read} {kept}"),

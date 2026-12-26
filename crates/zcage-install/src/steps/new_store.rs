@@ -180,7 +180,7 @@ impl<S: System> Installer<'_, S> {
         let dead = match self.start(&standing(of_collector)) {
             Err(why) if !broken => {
                 return Err(format!(
-                    "{why}. If that says that the store can't be read, \
+                    "{why}. If that says that the store can't be read or written to, \
                      {BROKEN} begins a new one"
                 ));
             }
@@ -244,7 +244,8 @@ impl<S: System> Installer<'_, S> {
             );
         }
         if !made.read {
-            notes.push("the old store could not be read to its end".to_owned());
+            let what = "the old store could not be read to its end, or not written to";
+            notes.push(what.to_owned());
         }
         Ok(notes)
     }
@@ -567,7 +568,7 @@ impl<S: System> Installer<'_, S> {
         if line.is_empty() {
             let (_, code) = next.end(LOOK).map_err(&failed)?;
             return Err(match code {
-                UNREAD => "the old store can't be read. If it is broken for good, \
+                UNREAD => "the old store can't be read or written to. If it is broken for good, \
                            --old-store-is-broken begins a new one all the same"
                     .to_owned(),
                 NO_SPACE => "there is too little space for a new store".to_owned(),

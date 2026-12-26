@@ -4,7 +4,7 @@
 //! Nothing here reads a key or changes a byte of a record.
 
 use crate::Error;
-use crate::format::{FORMAT_FILE, NEW_FILE, segment_name, segment_number};
+use crate::format::{FORMAT_FILE, MAX_NUMBER, NEW_FILE, segment_name, segment_number};
 use crate::space;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
@@ -51,6 +51,21 @@ fn last_segment(dir: &Path) -> io::Result<Option<std::path::PathBuf>> {
     Ok(last.map(|number| dir.join(segment_name(number))))
 }
 
+/// Whether a writer could go on with the store in `dir`, whose last record is at
+/// log position `last`: a position has to be left, and the last segment has to
+/// open for appending, which is what [`Store::open`](crate::Store::open) does.
+/// Nothing is written. **Only under a [`lock`].**
+pub fn goes_on(dir: &Path, last: u64) -> io::Result<()> {
+    if last >= MAX_NUMBER {
+        return Err(io::Error::other("no log position is left"));
+    }
+    if let Some(path) = last_segment(dir)? {
+        let opened = OpenOptions::new().append(true).open(&path);
+        opened.map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+    }
+    Ok(())
+}
+
 /// What the store in `dir` takes on the disk without using it, if `keep` bytes
 /// stay behind the end of its last segment. Only names and sizes are read. 0 for
 /// whatever can't be looked at.
@@ -88,4 +103,19 @@ pub fn give_back(dir: &Path, keep: u64) -> io::Result<()> {
         }
     }
     File::open(dir)?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SEC-AUD-005: no writer goes on behind the last log position. Our own
+    /// writes none that far, so no store is made for this.
+    #[test]
+    fn a_store_without_a_log_position_left_does_not_go_on() {
+        // A folder without a segment, so only the position counts.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(goes_on(dir, MAX_NUMBER - 1).is_ok());
+        assert!(goes_on(dir, MAX_NUMBER).is_err());
+    }
 }
