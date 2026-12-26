@@ -307,7 +307,7 @@ The last row is also what a data disk that isn't mounted looks like, so `init` m
 - **An uninstall closes the helper's socket and asks again which launches run.** If one started in between, it goes on, the socket opens again and the uninstall refuses. A kill between these two steps leaves only the socket closed.
 - **The order at the end:** the members' sockets, then the launches, then the collector, because the launches still have records for it. Afterwards no process may be in `zcage.slice`, except one of a task that survived.
 - **Before an installation** it applies the same rules as a launch to the kernel, the CPU, the namespaces, the call filter and the control groups' version. What needs a unit is left to `check`. The list of reviewed systems is empty, so a release build refuses everywhere.
-- **`new-store` is not offered.** The collector's words for it and the helper's `recover` aren't built, and these two calls say so.
+- **`new-store` is not offered.** The collector has [its words](zb-m1-new-store.md) for it, but the installer can't start them yet, and the helper's `recover` isn't built. These two calls say so.
 
 **Tried without root:** the system's own tools for accounts on made-up files, programs of the test's own in the place of the collector and of the tools, and a user's systemd with harmless units under our names. **Not tried:** any of it as root, a company directory, and the real units.
 
@@ -435,7 +435,7 @@ The answer says what to do, and it compares the records before it says anything 
 - **An older zcage is not installed over a newer one's data.** The installer compares its list's number with `/var/lib/zcage/installed` and refuses a smaller one. Otherwise going back would bring back a withdrawn gVisor. Whoever really wants to go back has to remove the data.
 - <a id="the-count"></a>**An uninstall says how many records and pieces of evidence it kept or removed,** over the store in use and every old one. The collector counts them, as `zcage-audit`, after the units have stopped and before the first thing is removed. Root never reads what is in a store. Where nothing ran, there is nothing to count.
 - **A removal names each store with its size before it stops anything,** because nothing asks in between.
-- **A store that nobody can count is named with its size and why,** and is never counted as none. It doesn't stop `--remove-data`: the administrator asked for the removal by name, and a damaged store has to be removable. The collector isn't asked if its program or its number has changed, or for longer than a minute.
+- **A store that nobody can count is named with its size and why,** and is never counted as none. It doesn't stop `--remove-data`: the administrator asked for the removal by name, and a damaged store has to be removable. The collector isn't asked if its program or its number has changed, or for longer than 10 minutes, as long as [`stores` gives it](zb-m1-new-store.md#1-where-the-command-lives) for the same store.
 - **Data that was kept before can't be counted again,** because the collector is gone by then. `--remove-data` says that. The earlier uninstall said the number.
 - After `--remove-data` nothing on the list is left, and no process, mount or control group of ours. No file that was there before has changed, except for what the system's own tools write. **Expected from what the tools do, and not seen in a run as root yet:**
 

@@ -12,6 +12,7 @@ mod old_stores;
 
 pub use count::Counted;
 pub use new_store::NewStore;
+pub(crate) use new_store::WORK;
 pub use old_stores::{Inside, Removed, Stored, Stores};
 
 use crate::record::{

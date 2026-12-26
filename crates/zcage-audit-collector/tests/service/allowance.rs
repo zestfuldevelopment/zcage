@@ -3,14 +3,15 @@
 //! allowances is handed in, so nothing here waits for time to pass.
 
 use super::*;
-use crate::evidence::expiry::Hands;
+use crate::evidence::expiry::{Hands, held, read};
+use crate::evidence::files;
 use std::fs::Permissions;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use zcage_audit_collector::service::start_limited;
 use zcage_audit_collector::usage::{Allowances, init};
 use zcage_protocol::message::audit::{
-    encode_answer, encode_read, encode_recovered, encode_room, encode_room_question,
+    Content, encode_answer, encode_read, encode_recovered, encode_room, encode_room_question,
 };
 
 /// A part of 800 KiB for each member, so an allowance of 100 KiB for launches
@@ -482,8 +483,80 @@ fn on_file(folder: &Folder) -> Value {
     serde_json::from_slice(&fs::read(usage(folder).join("usage")).unwrap()).unwrap()
 }
 
+/// The digest of what a file of usage says, without the digest itself.
+fn sum(file: &Value) -> String {
+    let mut said = file.clone();
+    said.as_object_mut().unwrap().remove("sum");
+    let digest = <sha2::Sha256 as sha2::Digest>::digest(said.to_string());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn nanos(seconds: u64) -> u64 {
     seconds * 1_000_000_000
+}
+
+/// Puts a new store in the place of the collector's, as `next` makes it and the
+/// installer swaps it, and gives the line of `next`.
+fn replaced(folder: &Folder) -> String {
+    let (new, evidence) = (folder.0.join("new"), folder.0.join("new-evidence"));
+    let made = zcage_audit_collector::words::next(
+        &folder.store(),
+        &new,
+        &evidence,
+        &usage(folder),
+        false,
+        false,
+        &mut || Ok(()),
+    );
+    let line = made.unwrap().line.clone();
+    fs::rename(folder.store(), folder.0.join("old")).unwrap();
+    fs::rename(new, folder.store()).unwrap();
+    fs::rename(folder.0.join("ev"), folder.0.join("old-evidence")).unwrap();
+    fs::rename(evidence, folder.0.join("ev")).unwrap();
+    line
+}
+
+/// SEC-RES-004: a new store is no way to a new allowance. The collector starts
+/// on it, and each member has what they had.
+#[test]
+fn a_new_store_leaves_each_member_what_they_had() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    assert_eq!(flood(&collector, USER, 1).0, DECISIONS);
+    collector.stop();
+    let line = replaced(&folder);
+    assert!(line.ends_with(" read kept"), "{line}");
+    let collector = start.on(&folder);
+    used_up(&collector, USER, 2);
+    assert_eq!(flood(&collector, OTHER, 3).0, DECISIONS);
+    collector.stop();
+}
+
+/// SEC-RES-004: if the file doesn't have all of the old store, nobody has
+/// anything, also not who has no entry in it.
+#[test]
+fn a_new_store_after_a_file_that_is_behind_leaves_nobody_anything() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    send(&collector, USER, 1, 1);
+    collector.stop();
+    let mut file = on_file(&folder);
+    assert_eq!(file["members"].as_array().unwrap().len(), 1);
+    file["through"] = 1.into();
+    file["sum"] = sum(&file).into();
+    fs::write(usage(&folder).join("usage"), file.to_string()).unwrap();
+    let line = replaced(&folder);
+    assert!(line.ends_with(" read empty"), "{line}");
+    // Written again, so that the collector understands it.
+    let file = on_file(&folder);
+    assert_eq!(file["boot"], format!("{:032x}", 0));
+    assert_eq!(file["sum"], sum(&file));
+    let collector = start.on(&folder);
+    used_up(&collector, USER, 2);
+    used_up(&collector, OTHER, 3);
+    collector.stop();
 }
 
 /// SEC-RES-004: also for somebody who has not asked since the file was lost.
@@ -1563,6 +1636,77 @@ fn a_reading_of_the_clock_that_a_full_disk_refuses_stops_no_round() {
     assert_eq!(readings(), 2);
     collector.stop();
     mode(0o700);
+}
+
+/// SEC-AUD-006, SEC-RES-004: on a store that takes no record, a file that is due
+/// stays and the collector says how many wait. **Nobody is shown it:** a read
+/// needs its own record first, so it is not kept. Once there is room, a round
+/// records the expiry and deletes the file, and a read says that it expired.
+#[test]
+fn on_a_full_store_an_old_file_stays_until_its_expiry_is_recorded() {
+    // What the collector says is read from a run of this test by itself.
+    const ALONE: &str = "ZCAGE_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name =
+            "reads::allowance::on_a_full_store_an_old_file_stays_until_its_expiry_is_recorded";
+        let mut alone = std::process::Command::new(std::env::current_exe().unwrap());
+        alone.args(["--exact", name, "--nocapture"]).env(ALONE, "1");
+        let done = alone.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stderr);
+        let out = String::from_utf8_lossy(&done.stdout);
+        assert!(
+            done.status.success() && out.contains("1 passed"),
+            "{out}{said}"
+        );
+        let waits = "and 1 files older than 30 days are still there";
+        assert!(said.contains(waits), "{said}");
+        return;
+    }
+
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let (mut helper, answer) = room(&collector, USER, 2);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    drop((helper, launcher));
+    collector.stop();
+    let kept = files(&folder);
+    assert_eq!(kept.len(), 1);
+
+    // As in the test above.
+    lengthen(&folder, (64 << 20) - (40 << 10));
+    let mode = |mode| fs::set_permissions(folder.store(), Permissions::from_mode(mode)).unwrap();
+    mode(0o500);
+    let hands = Hands::after(31);
+    start.hands = Some(hands);
+    let collector = start.on(&folder);
+    hands.pass(0);
+    assert_eq!(files(&folder), kept);
+    assert!(of_type(&folder, "evidence.expired").is_empty());
+    assert_eq!(read(&collector, USER), Err(Why::NotKept));
+
+    mode(0o700);
+    // The store tries for a next segment only now and then.
+    let started = Instant::now();
+    while !files(&folder).is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(30), "still there");
+        hands.pass(0);
+    }
+    assert_eq!(read(&collector, USER), Ok(Content::Expired));
+    collector.stop();
+    // It is in the next segment, so the whole store is read.
+    let mut expiries = 0;
+    zcage_audit_store::read(&folder.store(), |_, bytes| {
+        let record: Value = serde_json::from_slice(bytes).unwrap();
+        expiries += usize::from(record["event_type"] == "evidence.expired");
+    })
+    .unwrap();
+    assert_eq!(expiries, 1);
+    assert_eq!(held(&folder), (0, 1, 0));
 }
 
 /// SEC-AUD-006: a jump of the clock that a full disk keeps out of the log. **No

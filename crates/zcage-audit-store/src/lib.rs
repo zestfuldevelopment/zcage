@@ -14,8 +14,11 @@
 mod ages;
 mod check;
 mod evidence;
+mod follows;
 mod format;
 mod record;
+#[cfg(unix)]
+mod replaced;
 mod scan;
 #[cfg(unix)]
 mod space;
@@ -25,13 +28,22 @@ mod store;
 pub use ages::{Ages, Reading, STEP, ingested_at};
 pub use check::{Conflict, Intent, Report, Session, check};
 pub use evidence::{
-    Expiries, Held, Named, Referred, check_evidence, compare, compare_listed, count, names,
+    Expiries, Held, Named, Referred, check_evidence, compare, compare_listed, count, names, pieces,
     referred,
 };
+pub use follows::{BEGAN, Follows, Last, Previous, follows, previous, record_digest};
 pub use format::{MAX_RECORD, RECORD_SCHEMA};
+#[cfg(unix)]
+pub use replaced::{Lock, give_back, goes_on, lock, spare};
 pub use scan::{Interrupted, Short};
 #[cfg(unix)]
 pub use store::{Appended, Store};
+
+/// Reads the store in `dir` without opening it for writing, hands each record to
+/// `visit` with its sender, in the order of the log, and says what it holds.
+pub fn read(dir: &std::path::Path, mut visit: impl FnMut(u32, &[u8])) -> Result<Report, Error> {
+    Ok(check::report(&scan::scan_with(dir, &mut visit)?))
+}
 
 /// The ID of the store in `dir`, read without opening it.
 pub fn identity(dir: &std::path::Path) -> Result<[u8; 16], Error> {
