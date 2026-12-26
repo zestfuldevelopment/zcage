@@ -125,16 +125,11 @@ fn reading(text: &str) -> Value {
             json!({ "statement": true, "others_are_over": first["whole"] == true,
                     "may_still_run": may })
         }
-        Some("zcage.stop") => {
-            let over = match first["answer"].as_str() {
-                Some("over") => true,
-                // With a `why`, nobody could be asked.
-                Some("unknown") => first.get("why").is_none(),
-                _ => false,
-            };
-            json!({ "statement": true, "request_id": first["request_id"],
-                    "accepted": first["answer"] == "accepted", "may_still_run": !over })
-        }
+        // Only `over` says that it does not run. `unknown` comes also for another
+        // user's launch and for a wrong ID.
+        Some("zcage.stop") => json!({ "statement": true, "request_id": first["request_id"],
+            "accepted": first["answer"] == "accepted",
+            "may_still_run": first["answer"] != "over" }),
         _ => nothing,
     }
 }
@@ -142,10 +137,13 @@ fn reading(text: &str) -> Value {
 /// The messages of one channel, which then closed. `None` if their order or a type is
 /// not of version 1.
 fn launch(all: &[Value]) -> Option<Value> {
-    if all
-        .iter()
-        .any(|message| message["document"] != "zcage.launch")
-    {
+    let first = &all[0];
+    let of_one = |message: &Value| {
+        message["document"] == "zcage.launch"
+            && message["request_id"] == first["request_id"]
+            && message["correlation_id"] == first["correlation_id"]
+    };
+    if !all.iter().all(of_one) {
         return None;
     }
     let types: Vec<&str> = all
@@ -354,6 +352,9 @@ fn a_text_that_breaks_a_rule_says_nothing() {
         format!("{refused}{launching}"),
         format!("{ended}{ended_alone}"),
         ended_alone.to_owned(),
+        // Another launch's end, by its request ID or by its correlation ID alone.
+        format!("{launching}{}", ended_alone.replace("7f3c2a10", "00000000")),
+        format!("{launching}{}", ended_alone.replace("c0a1b2c3", "00000000")),
         format!("{launching}{refused}"),
         format!("{}{ended_alone}", sample("result-open.jsonl")),
     ] {
@@ -590,6 +591,14 @@ fn written() -> Vec<(&'static str, String)> {
                 correlation_id: caller,
             }),
         ),
+        (
+            "result-refused-cancelled",
+            answered(Answer::Refused {
+                correlation_id: caller,
+                reason: token("cancelled"),
+                unmet: Vec::new(),
+            }),
+        ),
         ("result-ended-success", ended_answer(exited(0))),
         ("result-ended-code-1", ended_answer(exited(1))),
         ("result-ended-not-started", ended_answer(not_started())),
@@ -684,6 +693,7 @@ fn the_program_writes_the_bytes_of_the_samples() {
             "broken-cut-in-half",
             "broken-format-2",
             "broken-name-twice",
+            "broken-two-requests",
             "broken-unknown-type",
             "capabilities-one-more-field",
             "capabilities-unknown-state",

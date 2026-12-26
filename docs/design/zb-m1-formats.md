@@ -94,6 +94,8 @@ All have `format`, `document` (`zcage.launch`), `type`, `request_id` and `correl
 
 **The order is fixed:** one `refused` and nothing more, or `launching` and then at most one `ended`. zcage sends nothing after `refused` or `ended`.
 
+**Both messages of one channel have the same `request_id` and `correlation_id`.** A reader takes nothing from a channel where they differ, or where the order is another one.
+
 **What a caller may rely on**
 
 - After `refused`, nothing ran and nothing will.
@@ -361,6 +363,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 ```
 
 - **Asking again changes nothing.** The answer is `accepted` until the launch is over, and then `over`.
+- **`unknown` doesn't say that nothing runs.** The same bytes come for somebody else's running launch and for a wrong ID. Whoever wants to know whether it is over asks [`zcage result`](#zcage-result), or looks at a whole [list](#zcage-list).
 - **How it ended is never here.** `zcage result` says that, from the audit, so there is one source for it. The trigger there is `explicit_request`, if the stop came first. If the task ended before, it keeps its own end.
 - **With `record_unreadable` the user can't do more.** The text says that an administrator has to stop the launch's unit.
 - **Another user's ID and one that never was get the same bytes:** `unknown` without a `why`. If the helper couldn't be reached, `why` is `not_reached`, which is the same for every ID.
@@ -402,7 +405,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 | `ended` for the time limit, for a stop by the user, for a stop without its trigger | Stopped, each with its trigger or none |
 | `ended` with `unresolved`, and with a `result` that nobody knows | It may still run |
 | A message with one more field | As without it |
-| A message with an unknown `type`, with `format` 2, with a name twice, cut in half | No statement at all |
+| A message with an unknown `type`, with `format` 2, with a name twice, cut in half, and two messages with different request IDs | No statement at all |
 | `result`: each `answer`, each `why` | As in the tables above. A success says that nothing is known of the output |
 | `result`: `in_doubt` with `terminated` and exit code 0 inside | No success. It may have ended in another way |
 | `result`: `in_doubt` with `not_started` inside | Not "nothing ran". It may have run |
@@ -411,7 +414,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 | `result`: `unknown` with `end_lost`, with `records_missing` | Nothing runs any more, but it may have run. It may still run |
 | `capabilities`: each `state`, an unknown one, no profile, one more field | Only `available` is available |
 | `list`: whole, not whole and empty, each `stage`, an unknown one | An unknown stage may still run |
-| `stop`: each `answer`, an unknown one | An unknown answer isn't accepted |
+| `stop`: each `answer`, an unknown one | An unknown answer isn't accepted. Only `over` says that it isn't running |
 
 ## Tests
 
