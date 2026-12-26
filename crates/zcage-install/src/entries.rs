@@ -100,6 +100,17 @@ pub const ACCOUNTS: &[&str] = &["zcage-audit", "zcage-tasks"];
 /// Whoever is in it may use zcage. Nobody is, after an installation.
 pub const MEMBERS: &str = "zcage";
 
+/// What each one in [`MEMBERS`] gets of their own, with their user number in place of
+/// `{uid}`: a unit that stands, and its socket with path, owner and group, and mode.
+/// `zcage-sockets.service` makes both and not the installer, so they are not in [`ENTRIES`].
+pub const MEMBER_UNIT: &str = "zcage-helper@{uid}.socket";
+pub const MEMBER_SOCKET: (&str, &str, u32) = ("/run/zcage/helper/{uid}.sock", "{uid}:root", 0o600);
+
+/// The words of the command that runs as root after somebody joins or leaves [`MEMBERS`].
+/// It is not in `packaging/admin-install.toml`: whoever reads that refuses the whole list
+/// for a key that it doesn't know.
+pub const AFTER_JOIN: [&str; 3] = ["systemctl", "reload", "zcage-sockets.service"];
+
 /// How many user IDs, and how many group IDs, `zcage-tasks` owns: three for each of the
 /// 1,024 slots.
 pub const IDS: u32 = 3072;
