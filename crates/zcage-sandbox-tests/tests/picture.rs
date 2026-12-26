@@ -1855,19 +1855,22 @@ fn a_name_in_cloud_inits_folder_says_only_how_it_ends() {
 #[test]
 fn units_are_at_rest_however_their_states_are_laid_out() {
     for states in [
-        "inactive",
         "inactive  inactive",
         "inactive\n\ninactive\n",
         "inactive  failed",
     ] {
-        assert!(units_at_rest(states), "{states:?}");
+        assert!(units_at_rest(states, 2), "{states:?}");
+    }
+    // As many states as units were asked for, or nothing is known.
+    for states in ["", "  ", "inactive", "inactive  inactive  inactive"] {
+        assert!(!units_at_rest(states, 2), "{states:?}");
     }
     for running in ["active", "activating", "deactivating", "reloading"] {
         for states in [
             format!("{running}  inactive"),
             format!("inactive\n\n{running}"),
         ] {
-            assert!(!units_at_rest(&states), "{states:?}");
+            assert!(!units_at_rest(&states, 2), "{states:?}");
         }
     }
 }

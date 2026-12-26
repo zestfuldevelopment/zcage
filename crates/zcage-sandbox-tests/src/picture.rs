@@ -1402,11 +1402,12 @@ fn fits(after: &Picture, path: &str, what: What, thing: &Thing) -> Result<(), St
     Ok(())
 }
 
-/// Whether none of the units runs whose states these are, as `systemctl show` prints them,
-/// on lines of their own or on one.
-pub fn units_at_rest(states: &str) -> bool {
-    let resting = |state| matches!(state, "inactive" | "failed");
-    states.split_whitespace().all(resting)
+/// Whether none of this many units runs, by their states as `systemctl show` prints them,
+/// on lines of their own or on one. Fewer or more states than units say nothing.
+pub fn units_at_rest(states: &str, units: usize) -> bool {
+    let resting = |state: &&str| matches!(*state, "inactive" | "failed");
+    let states: Vec<&str> = states.split_whitespace().collect();
+    states.len() == units && states.iter().all(resting)
 }
 
 /// How often [`between_runs`] waits before it gives up.

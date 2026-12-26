@@ -215,14 +215,15 @@ mod linux {
     /// Nothing while the manual pages or the sessions of PHP are tidied up, and else when the
     /// timers of the two last fired. Their timers do that at times of their own.
     fn at_rest() -> Outcome<Option<String>> {
+        let tidying = ["man-db", "phpsessionclean"];
         let show = |property: &str, kind: &str| {
-            let units = ["man-db", "phpsessionclean"].map(|unit| format!("{unit}.{kind}"));
+            let units = tidying.map(|unit| format!("{unit}.{kind}"));
             let property = format!("--property={property}");
             let words = ["show", &property, "--value", &units[0], &units[1]];
             plain("systemctl", &words)?.well()
         };
         let states = show("ActiveState", "service")?;
-        if !units_at_rest(&states) {
+        if !units_at_rest(&states, tidying.len()) {
             eprintln!("waiting: a unit that tidies up runs: {states}");
             return Ok(None);
         }
