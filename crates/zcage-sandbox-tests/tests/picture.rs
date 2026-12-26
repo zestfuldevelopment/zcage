@@ -1361,6 +1361,8 @@ fn the_places_that_change_by_themselves_are_these() {
         ("/var/log/waagent.log", 1),
         ("/var/lib/waagent", 3),
         ("/run/systemd/transient/.", 1),
+        ("/run/systemd/transient/collect-logs.scope/.", 3),
+        ("/run/systemd/units/invocation:collect-logs.scope/.", 3),
     ];
     assert_eq!(listed, expected);
     for (path, kinds) in BY_ITSELF {

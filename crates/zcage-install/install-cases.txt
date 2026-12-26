@@ -9,7 +9,7 @@
 # after are compared, and only the places that it changes by itself are passed over.
 
 # Refused, and nothing of zcage is left
-refuse.open-folder          GitHub's image lets everybody write to /opt. The installer names it and makes nothing
+refuse.open-folder          GitHub's image lets everybody write to /opt and /usr/local/bin. The installer names them and makes nothing
 refuse.other-digest         `sums` has another digest than the one that was given. No picture differs
 refuse.unfinished-download  one download is missing. No picture differs
 

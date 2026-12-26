@@ -445,12 +445,18 @@ mod linux {
         // ---- Refusals ----
 
         fn refusals(&mut self) -> Outcome<()> {
-            let open = self.install()?.refused_for("others can change /opt");
+            let open = self.install()?.failed_with(&[
+                "refused, and nothing was changed",
+                "others can change /opt",
+                "others can change /usr/local/bin",
+            ]);
             let open = both(open, self.none_of_ours());
             self.case("refuse.open-folder", open);
             self.clean("refuse.open-folder")?;
-            // As in the workflow of the sandbox. From here on /opt is as on other systems.
-            self.root(&["chmod", "go-w", "/opt"])?.well()?;
+            // As the workflow of the sandbox does with /opt. From here on the two folders are
+            // as on other systems.
+            self.root(&["chmod", "go-w", "/opt", "/usr/local/bin"])?
+                .well()?;
 
             let other = self.unchanged("refuse.other-digest", |all| {
                 let refused = all.install_from(&all.downloads, &"0".repeat(64))?;
@@ -538,14 +544,15 @@ mod linux {
             let after = self.installed("check")?.well();
             self.case("install.not-twice", both(twice, after));
 
-            // An administrator's setting.
+            // An administrator's setting. Where nothing was installed, the two cases that need
+            // it fail and the run goes on.
             let days = "s/\"evidence_days\": 30/\"evidence_days\": 31/";
-            self.root(&["sed", "--in-place", days, "/etc/zcage/audit.json"])?
-                .well()?;
-            let before = self.data()?;
-            let kept = self.keeps_data(&before);
+            let set = self.root(&["sed", "--in-place", days, "/etc/zcage/audit.json"])?;
+            let before = set.well().and_then(|_| self.data());
+            let kept = before.clone().and_then(|before| self.keeps_data(&before));
             self.case("uninstall.keeps-data", kept);
-            let again = self.install()?.well().and_then(|_| {
+            let again = before.and_then(|before| {
+                self.install()?.well()?;
                 let after = self.data()?;
                 same(&before, &after)?;
                 Ok(format!("{} files and folders", after.len()))

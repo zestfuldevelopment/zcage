@@ -48,7 +48,7 @@ const WANTS: &str = "/etc/systemd/system/multi-user.target.wants";
 pub const CAPABILITY: &str = "security.capability";
 /// A place that such a machine changes by itself, and the kinds of change that it excuses
 /// there. [`Change::Facts`] is never excused, whatever stands here. A path that ends in `/.`
-/// means the folder alone, and nothing that is in it.
+/// means that path alone, and nothing that is in it.
 pub type Place = (&'static str, &'static [Change]);
 /// Each was seen in a run of the pictures and then decided on. A file is a better entry than
 /// a folder, where one holds.
@@ -79,6 +79,15 @@ pub const BY_ITSELF: &[Place] = &[
     // systemd makes the folder for the first unit that somebody makes while it runs. What
     // is in it are units that root runs.
     ("/run/systemd/transient/.", &[Change::Added]),
+    // The agent collects its logs in a scope with this name, at times of its own.
+    (
+        "/run/systemd/transient/collect-logs.scope/.",
+        &[Change::Added, Change::Removed, Change::Content],
+    ),
+    (
+        "/run/systemd/units/invocation:collect-logs.scope/.",
+        &[Change::Added, Change::Removed, Change::Content],
+    ),
 ];
 /// Changes of it say that the system's packages changed.
 const PACKAGES: &str = "/var/lib/dpkg/status";
