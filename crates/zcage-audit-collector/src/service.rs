@@ -364,12 +364,15 @@ pub fn start_limited(
 
 impl Running {
     /// Whether it can do no more: the store failed to sync, or the thread that
-    /// takes connections or the one that writes the file of usage has ended.
+    /// takes connections, the one that writes the file of usage or the one that
+    /// checks the evidence and lets it expire has ended.
     pub fn failed(&self) -> bool {
         let keeping = self.keeping.as_ref();
+        let comparing = self.comparing.as_ref();
         self.shared.stopped.load(Ordering::SeqCst)
             || self.accepting.is_finished()
             || keeping.is_some_and(JoinHandle::is_finished)
+            || comparing.is_some_and(JoinHandle::is_finished)
     }
 
     /// Takes no more messages, lets a record that is being written finish and

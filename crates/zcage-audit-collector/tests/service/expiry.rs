@@ -607,8 +607,9 @@ impl Clocks for Broken {
     }
 }
 
-/// SEC-AUD-004: if the thread that lets evidence expire fails, a stop still ends
-/// the collector's session, and says that a thread failed.
+/// SEC-AUD-004, SEC-AUD-006: if the thread that lets evidence expire fails, the
+/// collector says that it has failed. A stop still ends its session, and says
+/// that a thread failed.
 #[test]
 fn a_collector_whose_expiry_failed_still_ends_its_session() {
     let folder = Folder::new();
@@ -623,6 +624,10 @@ fn a_collector_whose_expiry_failed_still_ends_its_session() {
         assert!(started.elapsed() < Duration::from_secs(30), "no round");
         thread::sleep(Duration::from_millis(1));
     }
+    while !collector.running.failed() {
+        assert!(started.elapsed() < Duration::from_secs(30), "not failed");
+        thread::sleep(Duration::from_millis(1));
+    }
     assert!(collector.running.stop().is_err());
     let records = folder.records();
     assert_eq!(
@@ -630,4 +635,18 @@ fn a_collector_whose_expiry_failed_still_ends_its_session() {
         "producer.epoch_closed"
     );
     assert!(folder.report().complete());
+}
+
+/// SEC-AUD-006: a collector whose check has ended and whose rounds go on has not
+/// failed.
+#[test]
+fn a_collector_whose_rounds_go_on_has_not_failed() {
+    let folder = Folder::new();
+    let hands = Hands::after(0);
+    // It returns after a whole round, which follows the check.
+    let collector = with(&folder, hands);
+    assert!(collector.running.compared.as_ref().unwrap().get().is_some());
+    hands.pass(0);
+    assert!(!collector.running.failed());
+    collector.stop();
 }
