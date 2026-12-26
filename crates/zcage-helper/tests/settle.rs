@@ -488,6 +488,10 @@ fn check_over(w: &World, id: u128, upto: usize, case: &str) {
     assert!(w.slots.borrow().iter().all(|s| s.1 != name(id)), "{case}");
     assert!(!w.has_mark(id), "{case}");
     assert!(!w.touched_another.get(), "{case}");
+    // Only the launch's own helper records a stop, also where a mark is there.
+    let records = w.records_of(id);
+    let stop = |r: &Said| matches!(r.event, Event::Stop { .. });
+    assert!(!records.iter().any(stop), "{case}");
     let outcomes = w.outcomes(id);
     let (unresolved, last) = match &outcomes[..] {
         [] => (None, None),

@@ -15,7 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zcage_authorize::Others;
 use zcage_launcher::helper::{
-    End, NOT_ANSWERED, Output, Silent, WAITS, Waits, ended, launch, list,
+    End, NOT_ANSWERED, Output, Silent, WAITS, Waits, ended, launch, list, stop,
 };
 use zcage_launcher::inputs::Why;
 use zcage_protocol::message::needs::{Condition, Found, State};
@@ -713,7 +713,7 @@ fn asked(question: Question, answer: Vec<u8>) -> Result<Answer, Silent> {
         match question {
             Question::List => list(ours, IN_TIME),
             Question::Ended(id) => ended(ours, id, IN_TIME),
-            Question::Stop(_) => unreachable!("the launcher asks no stop"),
+            Question::Stop(id) => stop(ours, id, IN_TIME),
         }
     })
 }
@@ -732,17 +732,21 @@ fn only_an_answer_that_fits_the_question_is_taken() {
     };
     let over = Answer::Over(Fate::Ran(Ending::Exited(3)), Left::NOTHING);
     let there = Answer::There(Stage::Preparing);
-    for (answer, to_list, to_ended) in [
-        (listed, true, false),
-        (there, false, true),
-        (over, false, true),
-        (Answer::Unknown, false, true),
-        (Answer::NotAnswered, true, true),
-        (Answer::Accepted, false, false),
-        (Answer::Checked(Found::NOTHING_CHECKED), false, false),
+    for (answer, to_list, to_ended, to_stop) in [
+        (listed, true, false, false),
+        (there, false, true, false),
+        (over, false, true, true),
+        (Answer::Unknown, false, true, true),
+        (Answer::NotAnswered, true, true, true),
+        (Answer::Accepted, false, false, true),
+        (Answer::Checked(Found::NOTHING_CHECKED), false, false, false),
     ] {
         let bytes = encode_answer(&answer).unwrap();
-        for (question, fits) in [(Question::List, to_list), (Question::Ended(7), to_ended)] {
+        for (question, fits) in [
+            (Question::List, to_list),
+            (Question::Ended(7), to_ended),
+            (Question::Stop(7), to_stop),
+        ] {
             let wanted = match fits {
                 true => Ok(answer.clone()),
                 false => Err(Silent::NoAnswer),

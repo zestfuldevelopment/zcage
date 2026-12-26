@@ -5,8 +5,8 @@
 //!   side greets as well.
 //! - `zcage-caller-test ask SOCKET ID...` asks the collector for the result of each
 //!   request ID, and prints what comes back, byte for byte.
-//! - `zcage-caller-test own SOCKET list` or `... ended ID` asks the helper about the user's
-//!   own launches, and prints the answer.
+//! - `zcage-caller-test own SOCKET list`, `... ended ID` or `... stop ID` asks the helper
+//!   about the user's own launches, and prints the answer.
 //! - `zcage-caller-test change FOLDER NAME...` tries to change each file NAME, to put
 //!   another one in its place, to remove it, and to add one. It prints what happened.
 //!
@@ -34,7 +34,7 @@ mod linux {
     use std::process::ExitCode;
     use std::time::Duration;
     use zcage_helper::guard::{IMAGE_DATA, only_on_a_disposable_machine};
-    use zcage_launcher::helper::{ended, list};
+    use zcage_launcher::helper::{ended, list, stop};
     use zcage_protocol::message::audit::encode_question;
     use zcage_protocol::message::write_greeting;
     use zcage_protocol::time::TO_ANSWER;
@@ -145,13 +145,16 @@ mod linux {
             Ok(stream) => stream,
             Err(e) => return format!("no connection: {:?}", e.kind()),
         };
-        match question {
-            ["list"] => format!("{:?}", list(stream, TO_ANSWER)),
-            ["ended", id] => match u128::from_str_radix(id, 16) {
-                Ok(id) => format!("{:?}", ended(stream, id, TO_ANSWER)),
-                Err(e) => format!("no ID: {e}"),
-            },
-            _ => "no question".to_owned(),
+        let id = |id: &str| u128::from_str_radix(id, 16).map_err(|e| format!("no ID: {e}"));
+        let answer = match question {
+            ["list"] => Ok(list(stream, TO_ANSWER)),
+            ["ended", theirs] => id(theirs).map(|id| ended(stream, id, TO_ANSWER)),
+            ["stop", theirs] => id(theirs).map(|id| stop(stream, id, TO_ANSWER)),
+            _ => Err("no question".to_owned()),
+        };
+        match answer {
+            Ok(answer) => format!("{answer:?}"),
+            Err(why) => why,
         }
     }
 

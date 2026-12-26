@@ -361,6 +361,32 @@ fn all() -> Vec<(&'static str, Said)> {
     };
     all.push(("launcher-gone", said(0x106, 4, 23, gone)));
     all.push(("ended-launcher-gone", said(0x107, 5, 24, end)));
+    // Of another launch, which its user stopped, and of one that was stopped before its
+    // start.
+    let stop = Event::Stop {
+        launch: launch(),
+        intent: INTENT,
+    };
+    all.push(("stop", said(0x108, 4, 23, stop)));
+    let ran = Outcome::Stopped {
+        started,
+        ended: at(24),
+        cancellation: Some(0x108),
+    };
+    let never = Outcome::StoppedBeforeStart {
+        cancellation: Some(0x108),
+    };
+    for (name, id, outcome) in [
+        ("ended-stopped", 0x109, ran),
+        ("stopped-before-start", 0x10a, never),
+    ] {
+        let event = Event::Outcome {
+            launch: launch(),
+            intent: INTENT,
+            outcome,
+        };
+        all.push((name, said(id, 5, 24, event)));
+    }
     let over_quota = Event::Outcome {
         launch: launch(),
         intent: INTENT,
@@ -717,7 +743,15 @@ fn the_records_are_those_of_the_checked_fixtures() {
     for (name, sent) in all() {
         let mut built = record(&sent, &from(0, &host)).unwrap();
         // It never wrote these itself, so they are the collector's.
-        if ["started", "launcher-gone", "ended-launcher-gone"].contains(&name) {
+        let own = [
+            "started",
+            "launcher-gone",
+            "ended-launcher-gone",
+            "stop",
+            "ended-stopped",
+            "stopped-before-start",
+        ];
+        if own.contains(&name) {
             check_own_fixture(&format!("helper-{name}"), &built);
             continue;
         }

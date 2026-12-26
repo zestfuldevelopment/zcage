@@ -1,0 +1,139 @@
+{
+  "body": {
+    "requested_by": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "uid-1001"
+    },
+    "trigger": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "explicit_request"
+    }
+  },
+  "caller_statements": {
+    "claimed_identity": {
+      "reason": "not_supplied",
+      "status": "absent"
+    },
+    "rationale": {
+      "reason": "not_supplied",
+      "status": "absent"
+    }
+  },
+  "caused_by": {
+    "source": "host_observed",
+    "status": "present",
+    "value": "00000000-0000-0000-0000-000000000102"
+  },
+  "event_id": "00000000-0000-0000-0000-000000000108",
+  "event_time": "2026-01-01T00:00:23.250000000Z",
+  "event_type": "cancellation.request",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-01T00:00:30.250000000Z",
+    "log_position": 77
+  },
+  "intent_event_id": "00000000-0000-0000-0000-000000000102",
+  "phase": "progress",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000900",
+    "id": "zcage-helper",
+    "role": "supervisor",
+    "sequence": 4
+  },
+  "request_id": "00000000-0000-0000-0000-000000000100",
+  "schema_version": "zcage.audit/v1",
+  "where": {
+    "backend": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "guest_arch": "x86_64",
+        "guest_os": "linux",
+        "name": "gvisor",
+        "version": "release-20261222.0"
+      }
+    },
+    "destination": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "host": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "host-fixture"
+    },
+    "sandbox": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000204"
+    },
+    "snapshot": {
+      "reason": "not_observed",
+      "status": "absent"
+    }
+  },
+  "who": {
+    "agent": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "caller": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "id": "uid-1001",
+        "kind": "service"
+      }
+    },
+    "model": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "parent": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000301"
+    },
+    "provider": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "workload": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000203"
+    }
+  },
+  "why": {
+    "approval": {
+      "reason": "not_applicable",
+      "status": "absent"
+    },
+    "delegation_chain": {
+      "source": "host_observed",
+      "status": "present",
+      "value": [
+        "00000000000000000000000000000301"
+      ]
+    },
+    "policy_revision": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "policy_rules": {
+      "source": "host_observed",
+      "status": "present",
+      "value": [
+        "rule-read"
+      ]
+    },
+    "task": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000000000000000000000000100"
+    }
+  }
+}

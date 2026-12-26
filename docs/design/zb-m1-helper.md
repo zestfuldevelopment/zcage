@@ -133,7 +133,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
-**No wait for a disk holds a task past its time limit** (ZCAG-96, SEC-AUTH-004). Before `runsc start`, the helper starts [a second thread](zb-m1-users.md#a-task-ends-at-its-time-limit-on-any-disk) that ends the sandbox at the deadline and does nothing else. The deadline is on `CLOCK_BOOTTIME`, which counts the computer's sleep. Tests without root use a slow disk. On GitHub's machines the sandbox case `fail.time-limit-slow-record` tests it, with only the helper's own write held up.
+**No wait for a disk holds a task past its time limit** (ZCAG-96, SEC-AUTH-004). Before `runsc start`, the helper starts [a second thread](zb-m1-users.md#a-task-ends-at-its-time-limit-on-any-disk) that ends the sandbox at the deadline, at [a stop](#stop-running) and when the launcher is gone, and does nothing else. The deadline is on `CLOCK_BOOTTIME`, which counts the computer's sleep. Tests without root use a slow disk. On GitHub's machines the sandbox case `fail.time-limit-slow-record` tests it, with only the helper's own write held up.
 
 **Published limits:**
 
@@ -297,15 +297,15 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 - **It is zcage's own launcher, and not the program that started zcage.** If that one is gone while the launcher runs, the task goes on to its own end.
 - The launcher gives its end to nobody: it is closed in each program that it starts. A copy that somebody made of it would keep the task running, up to its time limit.
 
-The helper looks after it has settled launches of others, after the copies and so before the intent, before the start, and all the time while it waits for `runsc create`, for the sandbox to be ready and for the task.
+The helper looks after it has settled launches of others, after the copies and so before the intent, before the start, and all the time while it waits for `runsc create`, for the sandbox to be ready and for the task. While the task runs, the second thread waits for the end of the connection too (ZCAG-72), so a disk that hangs doesn't keep the task running.
 
 A launcher that is killed while the copies are made leaves a cut input behind. The writer ends at once and refuses it. The launch still says `launcher_gone`, and not that the input was refused.
 
 - **Before the start:** `not_started`, with `launcher_gone` as the detail. Before the intent there is no record.
-- **While the task runs:** the reason is written to the launch's file, and only then is the sandbox ended. The records are a cancellation with the trigger `launcher_gone` and an outcome that names it. The sandbox is ended even if the reason can't be written.
+- **While the task runs:** whichever thread sees it first ends the sandbox. The first one writes the reason to the launch's file: before the end if it saw it first, and after it if the second thread did. The records are a cancellation with the trigger `launcher_gone` and an outcome that names it. The sandbox is ended even if the reason can't be written.
 - **The start itself can be cut off for this.** The Sentry may then say at once that nothing has started. With the launcher gone, that is the launcher's end too, and not `unknown`.
-- **If the task has ended by itself in the same moment, its own end counts.** The helper looks for the Sentry's answer once more after it has written the reason. The outcome then has the exit code, and the cancellation stays as a record that nothing names.
-- **One reason at most.** After a time limit or a stop, this is not written any more, and the other way round.
+- **If the task has ended by itself in the same moment, its own end counts.** A first thread that saw it first looks for the Sentry's answer once more after it has written the reason. The outcome then has the exit code, and the cancellation stays as a record that nothing names.
+- **One reason at most.** After a time limit or a stop, this is not written any more, and the other way round. At one look the deadline comes first, then a stop, then the launcher's end.
 
 <a id="create-cut-off"></a>
 
@@ -417,12 +417,12 @@ A launch's file is made with "must not exist" and stays after the launch. So the
 
 **Built without root in P5-5a:** [`answers.rs`](../../crates/zcage-helper/src/answers.rs) answers, and [`stops.rs`](../../crates/zcage-helper/src/stops.rs) makes and finds the mark of a stop.
 
-**Since P5-5b the helper answers,** and takes the mark away when it settles its own launch. [`asked.rs`](../../crates/zcage-helper/src/asked.rs) does it on the connection that asked, before any launch of others is settled. **No helper of a running launch looks for a mark yet.** So a `stop` is accepted and nothing is ended by it, and the launcher has `list` and `ended` and no `stop`. With a real launch, the cases `own.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) test `list` and `ended` while a task runs and after it, another member's questions about it, and that its ID stays used.
+**Since P5-5b the helper answers,** and takes the mark away when it settles its own launch. [`asked.rs`](../../crates/zcage-helper/src/asked.rs) does it on the connection that asked, before any launch of others is settled. **The launch's own helper [acts on the mark](#stop-running),** and the launcher has `list`, `ended` and `stop`. With a real launch, the cases `own.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) test `list` and `ended` while a task runs and after it, another member's questions about it, that its ID stays used, and `stop` before the start, right before it, while the task runs and while the helper's write is held up.
 
 | Asked | Answer |
 | --- | --- |
 | `list` | The asker's own launches that are not over: request ID, start and state. It also says whether the list is whole |
-| `stop` | Accepted. It leaves a mark, and says nothing about the end |
+| `stop` | Accepted: it leaves a mark, and the launch ends. It doesn't say how, or that the task never started |
 | `stop` again, or while the launch is being ended | Accepted, changes nothing |
 | `stop` after the end | The same as `ended` |
 | `ended` | The state, or how it ended and whether records still wait for the collector |
@@ -433,11 +433,23 @@ The states are `preparing`, `running`, `ending` and `unresolved`. **A launch is 
 
 **The user comes from the kernel and is part of the file's name.** So another user's ID leads to a file that does not exist, just as an ID that never was. No file of another user is opened. A file that is there is never `unknown`, and only its own user can learn that it cannot be read.
 
-**A launch that is "not answered"** may still be running. A `stop` leaves its mark there all the same, and it stays until the launch is settled or the machine starts again. The launch's own helper looks for it by name and not in the file. Once it looks (the second part of P5-5b), a helper that still works ends the task within a second. Otherwise the task ends at its time limit. The answer stays "not answered", nobody guesses from a unit's name which launch is meant, and an administrator finds the reason in the helper's log. The mark never meets another launch: launch files are never deleted, and an ID that has one is refused, a damaged file as well. The launcher's words for this answer promise no end now ([`NOT_ANSWERED`](../../crates/zcage-launcher/src/helper.rs)).
+**A launch that is "not answered"** may still be running. A `stop` leaves its mark there all the same, and it stays until the launch is settled or the machine starts again. The launch's own helper looks for it by name and not in the file, so a helper that still works ends the task within a second. Otherwise the task ends at its time limit. The answer stays "not answered", nobody guesses from a unit's name which launch is meant, and an administrator finds the reason in the helper's log. The mark never meets another launch: launch files are never deleted, and an ID that has one is refused, a damaged file as well. The launcher's words for this answer promise no end before the time limit ([`NOT_ANSWERED`](../../crates/zcage-launcher/src/helper.rs)).
 
 Any instance answers from the launch files. So this works when the program that started zcage is gone, and without the collector. It takes no lock, because a `settle` that found the lock held would give up. The helper may write at the same moment, so a file is read until two readings are the same.
 
-**The mark of a stop** is an empty file in `/run/zcage/stop` with the launch's name, so it also says who asked. The launch's own helper looks for it once a second, stops the task and records it. It looks once more right before the start, so that a stop that was accepted earlier is not lost for a second. Then the workload never starts, and the launcher hears `stopped`. If it cannot look, nothing starts. A stop that arrives between that look and the start still works: the helper finds it a second later.
+<a id="stop-running"></a>
+
+**The mark of a stop** is an empty file in `/run/zcage/stop` with the launch's name, so it also says who asked. Only the launch's own helper acts on it, and only it records a stop: `settle` writes none.
+
+**Promise:** a stop accepted before the last look keeps the task from starting; a later one ends it within a second. `accepted` means "it ends", never "it hasn't started".
+
+- **From when the launch holds its ID**, the helper looks wherever it looks whether anybody still waits: the mark first, then the launcher's connection. After a stop, nothing more is begun.
+- **The last look** is right before `runsc start`, after `starting` is in the file and once the second thread runs.
+- **While the task runs,** the second thread looks once a second, and the first one looks while it waits. A look takes no memory and reads no disk: the folder is opened and the name made before the start, and `/run` is in memory.
+- **If it cannot look,** nothing starts (`host_failure`). While the task runs, a failed look is no stop: the second thread looks again a second later, the launcher and the time limit still count, and the log says afterwards that a look failed. **Published limit:** a task whose mark can never be looked at goes on to its end or its time limit, although its stop was accepted.
+- **Records.** A `cancellation.request` with the trigger `explicit_request`, asked by the launch's user, at most 12 KiB and written once. Before the start the outcome is `not_started` with the cause `cancelled` and names it, and the launcher hears `cancelled`. Before the intent there is no record but the refusal. After the start the outcome is `terminated` with the cause `cancelled` and names it.
+- **One reason, the first.** At one look: the deadline, then a stop, then the launcher's end. If the task has ended by itself first, its own end counts. A time limit or a lost launcher that came first stays the reason, although the stop was `accepted`.
+- **Published limits:** a stop while the inputs are copied doesn't cut the copies short, so the launch ends when they are done, after 60 seconds at most. The second thread can end the task before the first has written the reason, so the record follows the kill. A stop in the last second before the deadline can be recorded as the time limit.
 
 **The one who is asked first looks only whether the launch's file has a name.** Without one the answer is `unknown`, and no mark is made. If it cannot look, it goes on as if the file were there. **Then it leaves the mark, and only then reads the file,** so a stop counts from when it is asked. It takes the mark away if the launch is over. Nothing takes one away before that, and launch files are never deleted. So the mark that an accepted stop relies on stays until the launch is over, also when several stop at once. Whoever settles a launch takes the mark away after it has written `settled`, so one of the two always sees the other.
 
@@ -505,7 +517,7 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | P5-3b (b) | Slots, `settle` in the unit, `zcage-recover.service`. **Built, and has run in the sandbox tests.** The ID range is still to come | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
 | P5-5a | Used IDs, `list`, `stop` and `ended`: messages, answers and the mark. **Built, not used yet** | Nothing |
-| P5-5b | Their use in the helper and in `settle`, two sessions. **The helper answers. No running launch looks for a stop yet** | Nothing new |
+| P5-5b | Their use in the helper and in `settle`, two sessions. **The helper answers, and a running launch acts on a stop** | Nothing new |
 | P5-6 | List, installer, uninstall | All of it, by the installer |
 | P5-7 | Fewer rights, whole trace | A wider trace, runs with one right less |
 | P5-8 | The guard and the test-only mode leave, after the security review | Nothing |

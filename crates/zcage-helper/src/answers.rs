@@ -3,8 +3,8 @@
 //! **From the launch files alone,** so it works when the program that started zcage is
 //! gone, and without the collector. It never takes a lock.
 //!
-//! A stop is only a mark ([`stops`](crate::stops)). **The helper of a running launch
-//! does not look for it yet,** so nothing is ended by one.
+//! A stop is only a mark ([`stops`](crate::stops)). The launch's own helper looks for it
+//! and ends the launch.
 //!
 //! The file's name has the user in it, and that user is the one that the kernel names.
 //! So another user's ID leads to the same missing file as one that never was, and no

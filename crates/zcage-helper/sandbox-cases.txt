@@ -187,11 +187,15 @@ gone.collector-away         the same while the collector is stopped: ended in ti
 gone.caller-only            **the program that started the launcher is killed, and the launcher is not:** the task goes on to its own end, with its exit code in the records
 gone.times                  5 of each: a normal end, a killed launcher, a killed helper. Helper, stop command, unit and groups are gone within 10 seconds of the first that ends
 
-# A user's questions about their own launches, with a real one (SEC-PLAT-007,
-# SEC-AUTH-002). No running launch looks for a stop yet, so no case asks for one.
+# A user's questions about their own launches and their stop of one, with a real one
+# (SEC-PLAT-007, SEC-AUTH-002, SEC-RES-002).
 own.running-launch          while a task runs, `list` names its one launch as running, with the time of its start, and `ended` says running. A second launch with its ID is refused (request_id_used) and starts nothing
-own.launch-of-another       another member asks `list`, and `ended` about that ID and about one that never was: an empty list, and `unknown` both times. The owner's launch runs on
+own.launch-of-another       another member asks `list`, and `ended` and `stop` about that ID and about one that never was: an empty list, and `unknown` every time. The owner's launch runs on
 own.launch-over             after its launcher is killed: not listed, `ended` says that it ran and that its launcher was gone, the records name the ID that was listed, and the ID is still refused
+own.stop-while-preparing    a stop before the launcher says go is accepted: the launcher hears `cancelled`, the task is never started, one record says that the user asked, and the end is `not_started`, `cancelled`, and names it
+own.stop-before-start       a stop after the launch is listed as running and before the last look, where the helper is held for 5 seconds: the launcher hears `cancelled`, the task is never started, with the same records. **Only the helper's own wait is made up**
+own.stop-while-running      a stop of a running task with a second process is accepted and the launch is over within 10 seconds: the launcher hears that it was stopped, one record says that the user asked, the end names it, and `ended` and a second `stop` say the same
+own.stop-while-record-slow  the helper's write of the record of the start takes 20 seconds, as on a slow disk: the task is gone within 5 seconds of the stop all the same, with the same records. **Only its own write is held up**
 
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc

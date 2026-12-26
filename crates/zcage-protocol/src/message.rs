@@ -24,7 +24,7 @@ mod redact;
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 14;
+pub const VERSION: u16 = 15;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
@@ -264,6 +264,8 @@ pub enum Ending {
     /// It had as much recorded as one launch may, and was stopped
     /// (SEC-RES-004).
     AuditQuota,
+    /// The user stopped it (SEC-RES-002).
+    Stopped,
 }
 
 impl Ending {
@@ -276,6 +278,7 @@ impl Ending {
             Ending::Signalled(signal) => [4, signal],
             Ending::AuditQuota => [5, 0],
             Ending::LauncherGone => [6, 0],
+            Ending::Stopped => [7, 0],
         }
     }
 
@@ -288,6 +291,7 @@ impl Ending {
             [4, signal @ 1..=64] => Some(Ending::Signalled(signal)),
             [5, 0] => Some(Ending::AuditQuota),
             [6, 0] => Some(Ending::LauncherGone),
+            [7, 0] => Some(Ending::Stopped),
             _ => None,
         }
     }
@@ -356,7 +360,7 @@ reasons! {
     /// This user has used the request ID before.
     RequestIdUsed = 20 "request_id_used",
     /// The user stopped the launch before its workload was started.
-    Stopped = 21 "stopped",
+    Stopped = 21 "cancelled",
     /// A file belongs to a version that was withdrawn.
     ReleaseWithdrawn = 22 "release_withdrawn",
     /// A file belongs to a version below the recorded minimum.

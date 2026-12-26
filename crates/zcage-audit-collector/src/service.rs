@@ -1199,6 +1199,7 @@ fn is_end(event: &Event) -> bool {
     match event {
         Event::TimeLimit { .. }
         | Event::LauncherGone { .. }
+        | Event::Stop { .. }
         | Event::Outcome { .. }
         | Event::SessionClosed => true,
         Event::SessionStarted
@@ -1717,6 +1718,10 @@ mod tests {
                 intent: 8,
             },
             Event::LauncherGone {
+                launch: launch(),
+                intent: 8,
+            },
+            Event::Stop {
                 launch: launch(),
                 intent: 8,
             },

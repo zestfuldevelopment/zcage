@@ -34,7 +34,7 @@ use zcage_sandbox_tests::trace::{Seen, judge};
 
 /// What the helper has locked in memory, and how long it takes from now until the
 /// sandbox has no process.
-fn watched_until_gone() -> Outcome<(String, Duration)> {
+pub(crate) fn watched_until_gone() -> Outcome<(String, Duration)> {
     let since = Instant::now();
     let list = group("helper")?.join("cgroup.procs");
     let list = at("the processes", fs::read_to_string(list))?;
@@ -92,8 +92,10 @@ pub fn run_all() -> Outcome<bool> {
         .iter()
         .filter_map(|a| a.to_str().map(str::to_owned))
         .collect();
-    if let [word @ ("as-launcher" | "as-sender" | "as-caller"), ..] =
-        &words.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    if let [
+        word @ ("as-launcher" | "as-holder" | "as-sender" | "as-caller"),
+        ..,
+    ] = &words.iter().map(String::as_str).collect::<Vec<_>>()[..]
     {
         return crate::gone::stand_in(word, &words[1..]).map(|()| true);
     }

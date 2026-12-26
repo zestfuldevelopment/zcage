@@ -94,6 +94,7 @@ fn every_reply_arrives_as_it_was_sent() {
     let others = [
         Ending::TimeLimit,
         Ending::LauncherGone,
+        Ending::Stopped,
         Ending::Unknown,
         Ending::Unresolved,
         Ending::AuditQuota,
