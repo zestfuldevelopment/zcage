@@ -30,10 +30,15 @@ mod linux {
     use std::process::{Child, Command, ExitCode, Stdio};
     use zcage_helper::guard::{IMAGE_DATA, only_on_a_disposable_machine};
     use zcage_helper::mount::{self, Room};
+    use zcage_helper::spec::Id;
     use zcage_protocol::message::Reason;
 
-    /// The user of the child. Nobody else on the machine has it.
-    const HOLDER: u32 = 65533;
+    /// The user and group of the child. Nobody else on the machine has them. They
+    /// differ, so that a mix-up shows.
+    const HOLDER: Id = Id {
+        user: 65533,
+        group: 65532,
+    };
     const ROOM: Room = Room {
         bytes: 1 << 20,
         entries: 10,
@@ -62,7 +67,7 @@ mod linux {
 
     /// The child. It answers each line it gets with one of its own.
     fn hold() -> io::Result<()> {
-        if fs::metadata("/proc/self")?.uid() != HOLDER {
+        if fs::metadata("/proc/self")?.uid() != HOLDER.user {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let mut next = io::stdin().lock().lines();
@@ -122,8 +127,8 @@ mod linux {
             .env_clear()
             .envs(["GITHUB_ACTIONS", "RUNNER_ENVIRONMENT"].map(|n| (n, variable(n))))
             // This also empties the groups, because this is root.
-            .uid(HOLDER)
-            .gid(HOLDER)
+            .uid(HOLDER.user)
+            .gid(HOLDER.group)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

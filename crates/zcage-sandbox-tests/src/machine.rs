@@ -30,6 +30,7 @@ use zcage_launcher::order::message;
 use zcage_launcher::records::{NotRecorded, Records};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::{Ask, Launch, Left, Limits, Reply, write_ask};
+use zcage_protocol::ranges::{Block, Lists};
 use zcage_protocol::time::RECORD;
 use zcage_sandbox_tests::running::{Process, is_zombie};
 use zcage_sandbox_tests::trace::{Controls, Task, Trace};
@@ -74,6 +75,32 @@ pub const LIMITS: Limits = Limits {
     input_bytes: 1 << 20,
     input_entries: 100,
 };
+
+/// The three users of a slot, by their place in the three numbers.
+pub const WRITER: usize = 0;
+pub const FILES: usize = 1;
+
+/// The ranges that `zcage-tasks` has on this machine, for users and for groups, read
+/// with the helper's own rule. **They have to start at different numbers:** only then
+/// does a user taken for a group show.
+pub fn task_ranges() -> Outcome<(Block, Block)> {
+    let lists = at("the lists", Lists::read(Path::new("/etc"), 0))?;
+    let range = |found: Result<Block, _>, of: &str| {
+        found.map_err(|wrong| format!("the range of {of}: {wrong:?}"))
+    };
+    let users = range(lists.user_range(), "users")?;
+    let groups = range(lists.group_range(), "groups")?;
+    want(users.slot(0) != groups.slot(0), "both ranges start alike")?;
+    Ok((users, groups))
+}
+
+/// The three users and the three groups of the slot in which `user` is at `place`.
+pub fn slot_of(place: usize, user: u32) -> Outcome<([u32; 3], [u32; 3])> {
+    let (users, groups) = task_ranges()?;
+    let mut slots = (0..=u16::MAX).map_while(|n| Some((users.slot(n)?, groups.slot(n)?)));
+    let found = slots.find(|(of_users, _)| of_users[place] == user);
+    found.ok_or_else(|| format!("{user} is no task's user at place {place}"))
+}
 
 /// `Err` with `what` and more, unless `true`.
 pub fn want(so: bool, what: impl Display) -> Outcome<()> {

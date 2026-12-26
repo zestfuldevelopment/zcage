@@ -366,7 +366,7 @@ mod tests {
 
     const ROOT: &str = "uid=0 gid=0 group0=0 caps=1ffffffffff userns=4026531837";
     /// The file server, with rights in a user namespace of its own.
-    const FILES: &str = "uid=900001 gid=900001 group0=0 caps=4001f userns=4026532301";
+    const FILES: &str = "uid=700001 gid=700001 group0=0 caps=4001f userns=4026532301";
     const ELSEWHERE: &str = "dev=0:5 ino=9";
 
     /// Gives every line its time, in the order in which they stand.
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(seen.by_others[0].identity, (DEVICE, 3));
         assert_eq!(seen.by_others[0].program, "a b");
         // Rights that open no file, in the host's own namespace.
-        let harmless = "uid=900001 gid=900001 group0=0 caps=40019 userns=4026531837";
+        let harmless = "uid=700001 gid=700001 group0=0 caps=40019 userns=4026531837";
         let harmless = open(7, harmless, "dev=0:77 ino=3", "a.txt");
         assert_eq!(self::seen(&trace(&harmless)).unwrap().as_root, []);
     }
@@ -453,11 +453,11 @@ mod tests {
             for who in [
                 ROOT,
                 "uid=0 gid=5 group0=0 caps=0 userns=4026532301",
-                "uid=900001 gid=0 group0=0 caps=0 userns=4026532301",
-                "uid=900001 gid=900001 group0=1 caps=0 userns=4026532301",
+                "uid=700001 gid=0 group0=0 caps=0 userns=4026532301",
+                "uid=700001 gid=700001 group0=1 caps=0 userns=4026532301",
                 // Neither user nor group, but the right to open any file.
-                "uid=900001 gid=900001 group0=0 caps=2 userns=4026531837",
-                "uid=900001 gid=900001 group0=0 caps=4 userns=4026531837",
+                "uid=700001 gid=700001 group0=0 caps=2 userns=4026531837",
+                "uid=700001 gid=700001 group0=0 caps=4 userns=4026531837",
             ] {
                 let (identity, name) = identity_and_name;
                 let found = seen(&trace(&open(7, who, identity, name))).unwrap();
@@ -589,7 +589,7 @@ mod tests {
         };
         let ours = of("dev=0:77 ino=3", "a.txt");
         assert!(ours.contains("at the end") && ours.contains("a.txt"));
-        assert!(ours.contains("user 900001"), "{ours}");
+        assert!(ours.contains("user 700001"), "{ours}");
         let other = of("dev=0:5 ino=41", "private");
         assert!(other.contains("not the task's"), "{other}");
         assert!(!other.contains("private"), "{other}");

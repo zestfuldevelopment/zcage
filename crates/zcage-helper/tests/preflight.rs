@@ -10,6 +10,7 @@ use zcage_helper::evaluated::{REVIEWED, SYSTEMS, System};
 use zcage_helper::preflight::{Facts, Groups, IDS, NAMESPACES, judge, may_go_on};
 use zcage_protocol::message::Reason;
 use zcage_protocol::message::needs::{Answer, Condition as C, State};
+use zcage_protocol::ranges::{Block, Lists, Wrong};
 
 const TESTED: &[System] = &[
     System {
@@ -28,6 +29,15 @@ const TESTED: &[System] = &[
     },
 ];
 
+/// A range that passed. Only the rule can make one.
+fn block() -> Block {
+    let lists = Lists {
+        subuid: format!("zcage-tasks:100000:{IDS}\n"),
+        ..Lists::default()
+    };
+    lists.user_range().unwrap()
+}
+
 fn good() -> Facts {
     let kinds = NAMESPACES.iter().map(|&kind| (kind.to_owned(), 1));
     Facts {
@@ -39,8 +49,8 @@ fn good() -> Facts {
         gvisor_version: Some("release-1".into()),
         profile: Some("explorer".into()),
         slot: Some(Ok(())),
-        user_ids: Some(vec![IDS]),
-        group_ids: Some(vec![IDS]),
+        user_ids: Some(Ok(block())),
+        group_ids: Some(Ok(block())),
         collector: Some(true),
         groups: Some(Groups {
             only_version_2: true,
@@ -101,16 +111,19 @@ const LACKS: &[(C, Reason, Change)] = &[
     }),
     (C::Slot, Reason::Busy, |f| f.slot = Some(Err(Reason::Busy))),
     (C::UserIds, Reason::NoIdentity, |f| {
-        f.user_ids = Some(vec![])
+        f.user_ids = Some(Err(Wrong::Missing))
     }),
     (C::UserIds, Reason::NoIdentity, |f| {
-        f.user_ids = Some(vec![IDS - 1])
+        f.user_ids = Some(Err(Wrong::WrongSize))
     }),
     (C::UserIds, Reason::NoIdentity, |f| {
-        f.user_ids = Some(vec![IDS, IDS])
+        f.user_ids = Some(Err(Wrong::Doubled))
+    }),
+    (C::UserIds, Reason::NoIdentity, |f| {
+        f.user_ids = Some(Err(Wrong::Unclear))
     }),
     (C::GroupIds, Reason::NoIdentity, |f| {
-        f.group_ids = Some(vec![IDS + 1])
+        f.group_ids = Some(Err(Wrong::Overlapping))
     }),
     (C::Collector, Reason::AuditUnavailable, |f| {
         f.collector = Some(false)

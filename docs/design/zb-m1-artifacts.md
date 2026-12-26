@@ -47,7 +47,7 @@ If one of the last two fails, it is named and everything in the next table is "n
 | Control groups | Only version 2 at `/sys/fs/cgroup`. `cpu`, `memory` and `pids` are handed to its unit. It makes a group below its own, sets each limit, reads it back and removes the group. `memory.swap.max` and `cgroup.kill` are there | `control_groups`, with the controller |
 | Namespaces | The seven kinds are in `/proc/self/ns`, and the machine's limit for each is not 0 | `namespaces` |
 | System call filters | The kernel has them. gVisor needs them for itself on the host. Our own list of calls is applied by gVisor, not by the host | `call_filter` |
-| Range of user IDs | One range each in `/etc/subuid` and `/etc/subgid`, with the right count | `no_identity` |
+| Range of user IDs | One good range each in `/etc/subuid` and `/etc/subgid` ([what is good](zb-m1-helper.md#user-ids)) | `no_identity` |
 | gVisor, zcage's own files and the image | [Below](#3-the-list-of-files) | See there |
 | A tested system | The kernel series, CPU and page size are on the list below | `not_evaluated` |
 | The collector | It accepts a connection. No record is written | `audit_unavailable` |
@@ -74,12 +74,12 @@ If one of the last two fails, it is named and everything in the next table is "n
 
 [`judge`](../../crates/zcage-helper/src/preflight.rs) holds all rules of the second table except the image, which comes with P6-4. It only compares facts and touches nothing. So each rule is tested with made-up machines, without root.
 
-- **A launch uses it today** for gVisor's files, zcage's own files, the tested system, the namespaces and the system call filters. If one of them does not hold, the launch is refused before anything is made.
+- **A launch uses it today** for gVisor's files, zcage's own files, the tested system, the namespaces, the system call filters and the two ranges of user and group IDs. If one of them does not hold, the launch is refused before anything is made. It takes its numbers from the ranges that were judged.
 - **All other facts are still "not checked".** So no answer can be `available` yet. **A normal build therefore refuses every launch,** also if somebody adds a system to the list too early. Only the build for the sandbox tests goes on when something was not checked, because nothing could start there otherwise. A test in each of the two builds shows it. In the test build, each of today's checks is still where it was, such as `noswap` at the mount and the limits at the control groups, and ends the launch there.
 - **The refusal** is a new message, `NotReady`, in version 6. It has one byte for each condition: it holds, it was not checked, or the reason why it fails. So nothing can be left out, and no text of the machine gets into it. The three controllers and the two ID ranges are conditions of their own. A launch is refused with the first reason in the message's order.
 - **The record of such a refusal** is `prerequisite_unmet` and names everything in `unmet`. Each thing has a word of its own: `not_evaluated`, `cpu_controller` or `gvisor_release_changed`, and `noswap_not_checked` for what nobody could look at. `detail` has the first reason. Any other refusal by the helper stays `order_refused`, with the reason in `detail`.
 - **The question `check`** is a message since version 8. It holds the profile's name and nothing else, and its answer has the same byte for each condition. The running helper doesn't answer it yet.
-- **[`facts.rs`](../../crates/zcage-helper/src/facts.rs) looks at the real machine.** It also has the control groups, the ID ranges and the collector, which nothing uses yet, because they need the helper's own unit and the account of the tasks. What can't be read is "not checked". The control groups were tried without root in a unit of an ordinary user, also with each controller missing.
+- **[`facts.rs`](../../crates/zcage-helper/src/facts.rs) looks at the real machine.** It also has the control groups and the collector, which nothing uses yet, because they need the helper's own unit. What can't be read is "not checked". The control groups were tried without root in a unit of an ordinary user, also with each controller missing.
 - **Not built:** `noswap` by a real mount, the free slots, the use of all facts by the helper in its unit, and the cases in the sandbox. They come after ZCAG-70 and ZCAG-71. Then the exception for the test build goes away.
 
 **Published limit.** A kernel series says more than we test. Distributions change their kernels, so another `7.0` can behave differently from the one in our runs.

@@ -6,7 +6,8 @@
 //! control group and removes it again.
 //!
 //! **Only [`namespaces`] and [`call_filter`] are used by a launch today.** The others need
-//! the helper's own unit and the account of the tasks.
+//! the helper's own unit. The ranges of the tasks' account are read with the lists of
+//! accounts, in [`ranges`](zcage_protocol::ranges).
 
 use crate::group::Group;
 use crate::preflight::{Groups, NAMESPACES};
@@ -72,24 +73,6 @@ pub fn call_filter(proc: &Path) -> Option<bool> {
         // all here, nobody knows.
         None => kernel.join("osrelease").exists().then_some(false),
     }
-}
-
-/// How many IDs each range has that `file` gives to `account`, in the form of
-/// `/etc/subuid` and `/etc/subgid`. A line about the account that says no such number
-/// counts as a range of none, so it is not passed over.
-pub fn ranges(file: &Path, account: &str) -> Option<Vec<u32>> {
-    let text = read(file).ok()?.unwrap_or_default();
-    let theirs = text
-        .lines()
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(name, _)| *name == account);
-    let count = |range: &str| {
-        let (first, count) = range.split_once(':')?;
-        let (first, count): (u32, u32) = (first.parse().ok()?, count.parse().ok()?);
-        // The last one has to be an ID as well.
-        first.checked_add(count).map(|_| count)
-    };
-    Some(theirs.map(|(_, range)| count(range).unwrap_or(0)).collect())
 }
 
 /// Makes a group below `parent`, sets each limit, reads it back and removes the group.

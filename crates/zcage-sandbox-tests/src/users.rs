@@ -4,6 +4,7 @@
 //! The workflow makes two ordinary users: one is a member of the group, one is not.
 
 use crate::cases::All;
+use crate::machine::task_ranges;
 use crate::machine::{Asked, GROUPS, INSTALLED, MEETING, Machine, Outcome, RECOVERY, at, hosted};
 use crate::machine::{LATE, fresh_id, group, host, launchers_socket, snapshot, unit_ended};
 use crate::machine::{unit_logs, want};
@@ -26,8 +27,14 @@ use zcage_protocol::message::audit::{Connection, Found, Why, encode_reply};
 
 pub(crate) const MEMBER: &str = "zcage-test-in";
 const OTHER: &str = "zcage-test-out";
-/// Every Sentry's user, and two of the reserved range.
-const NOT_CALLERS: [u32; 3] = [65534, 900_000, 900_001];
+/// Every Sentry's user, and two numbers that are reserved for tasks: a user of the
+/// range of users, and as a user a number of the range of groups.
+fn not_callers() -> Outcome<[u32; 3]> {
+    let (users, groups) = task_ranges()?;
+    let none = "there is no first slot";
+    let (users, groups) = (users.slot(0).ok_or(none)?, groups.slot(0).ok_or(none)?);
+    Ok([65534, users[1], groups[2]])
+}
 /// The platform's limit for the end of a launch, whoever is gone first.
 pub const LONGEST_END: u128 = 10_000;
 
@@ -263,7 +270,7 @@ impl All {
         let member = number_of(MEMBER)?;
         let [owns, members] = [own(), member].map(socket_of);
         let mut tries = vec![(member, owns.clone())];
-        for user in [number_of(OTHER)?].into_iter().chain(NOT_CALLERS) {
+        for user in [number_of(OTHER)?].into_iter().chain(not_callers()?) {
             for socket in [&owns, &members, launchers_socket()] {
                 tries.push((user, socket.to_owned()));
             }

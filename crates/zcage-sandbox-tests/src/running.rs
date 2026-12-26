@@ -6,7 +6,7 @@
 //!
 //! | Process | Expected | Source |
 //! | --- | --- | --- |
-//! | File server, one | The task's own user, in the user namespace of the spec. Six capabilities in all five sets, and a filter | `runsc/cmd/gofer.go`: `caps`, `goferCaps`, `filter.Install` |
+//! | File server, one | The task's own user and group, in the user namespace of the spec. Six capabilities in all five sets, and a filter | `runsc/cmd/gofer.go`: `caps`, `goferCaps`, `filter.Install` |
 //! | Sentry, one, the first process of its namespace | 65534, in a user namespace that holds only that user. No capability in any set, and a filter | `pkg/test/sandboxposture/expected.go`: `Expected`. `runsc/sandbox/sandbox.go`: `createSandboxProcess` |
 //! | Stubs, two or more, which run the task's code | As the Sentry, whose children they are | `pkg/sentry/platform/systrap/subprocess_linux.go`: `forkStub`. `systrap_unsafe.go`: `clone`, which makes a process for each thread |
 //!
@@ -97,14 +97,25 @@ pub fn facts(process: &Process) -> String {
     )
 }
 
-/// Whether every thread has only `user`, no other group, exactly `capabilities` in
-/// each set, no way to gain more, a filter for its system calls, and no network but
-/// loopback (SEC-NET-001).
-fn is(process: &Process, user: u32, capabilities: &str, map: &str) -> bool {
-    let four = [user; 4].map(|u| u.to_string()).join(" ");
+/// What a task's file server has on the host: its user and group, and the maps of its
+/// user namespace.
+#[derive(Clone, Copy, Debug)]
+pub struct FileServer<'a> {
+    pub user: u32,
+    pub group: u32,
+    pub uid_map: &'a str,
+    pub gid_map: &'a str,
+}
+
+/// Whether every thread has only the user and group of `ids`, no other group, exactly
+/// `capabilities` in each set, no way to gain more, a filter for its system calls, and
+/// no network but loopback (SEC-NET-001).
+fn is(process: &Process, ids: &FileServer, capabilities: &str) -> bool {
+    let four = |number: u32| [number; 4].map(|n| n.to_string()).join(" ");
+    let (user, group) = (four(ids.user), four(ids.group));
     let wanted = [
-        ("Uid", four.as_str()),
-        ("Gid", &four),
+        ("Uid", user.as_str()),
+        ("Gid", &group),
         ("Groups", ""),
         ("CapInh", capabilities),
         ("CapPrm", capabilities),
@@ -118,23 +129,29 @@ fn is(process: &Process, user: u32, capabilities: &str, map: &str) -> bool {
         |status: &String| !is_zombie(status) && wanted.iter().all(|(n, v)| field(status, n) == *v);
     !process.threads.is_empty()
         && process.threads.iter().all(thread)
-        && words(&process.uid_map) == map
-        && words(&process.gid_map) == map
+        && words(&process.uid_map) == ids.uid_map
+        && words(&process.gid_map) == ids.gid_map
         && interfaces(process) == ["lo"]
 }
 
-/// Whether `processes` are exactly what the table above says. `files` is the user
-/// of this task's file server, and `files_map` its user namespace.
-pub fn judge(processes: &[Process], files: u32, files_map: &str) -> Result<String, String> {
+/// Whether `processes` are exactly what the table above says. `files` is what this
+/// task's file server has.
+pub fn judge(processes: &[Process], files: &FileServer) -> Result<String, String> {
     let (mut servers, mut sentries, mut stubs) = (0, 0, 0);
-    let sentry_map = format!("{SENTRY} {SENTRY} 1");
+    let map = format!("{SENTRY} {SENTRY} 1");
+    let sentry = FileServer {
+        user: SENTRY,
+        group: SENTRY,
+        uid_map: &map,
+        gid_map: &map,
+    };
     for process in processes {
         let first = process.threads.first().map_or("", String::as_str);
         // The last number is the ID in the innermost namespace.
         let first_there = field(first, "NSpid").split(' ').next_back() == Some("1");
-        if is(process, files, FILE_SERVER, files_map) && first_there {
+        if is(process, files, FILE_SERVER) && first_there {
             servers += 1;
-        } else if is(process, SENTRY, NONE, &sentry_map) {
+        } else if is(process, &sentry, NONE) {
             *(if first_there {
                 &mut sentries
             } else {
@@ -172,29 +189,41 @@ pub fn has_environment(lines: &[&str], variables: &[&str], arguments: &[&str]) -
 mod tests {
     use super::*;
 
-    const FILES: u32 = 900_001;
-    const MAP: &str = "0 900001 1 1000 900002 1";
+    const FILES: u32 = 700_001;
+    const GROUP: u32 = 800_001;
+    const PLANNED: FileServer = FileServer {
+        user: FILES,
+        group: GROUP,
+        uid_map: "0 700001 1 1000 700002 1",
+        gid_map: "0 800001 1 1000 800002 1",
+    };
     const NETWORK: &str = "Inter-|   Receive  |  Transmit\n face |bytes    packets|bytes\n    \
                            lo:       0       0       0\n";
 
     fn process(user: u32, inner: u32, capabilities: &str) -> Process {
-        let four = [user; 4].map(|u| u.to_string()).join("\t");
+        let four = |number: u32| [number; 4].map(|n| n.to_string()).join("\t");
+        let group = if user == FILES { GROUP } else { user };
+        let (uids, gids) = (four(user), four(group));
         let sets = ["Inh", "Prm", "Eff", "Bnd", "Amb"]
             .map(|s| format!("Cap{s}:\t{capabilities}\n"))
             .concat();
         let status = format!(
-            "Name:\texe\nState:\tS (sleeping)\nUid:\t{four}\nGid:\t{four}\nGroups:\t \nNSpid:\t77\t{inner}\n{sets}\
+            "Name:\texe\nState:\tS (sleeping)\nUid:\t{uids}\nGid:\t{gids}\nGroups:\t \nNSpid:\t77\t{inner}\n{sets}\
              NoNewPrivs:\t1\nSeccomp:\t2\nSeccomp_filters:\t1\n"
         );
-        let map = if user == FILES {
-            "         0     900001          1\n      1000     900002          1\n"
+        let (uid_map, gid_map) = if user == FILES {
+            (
+                "         0     700001          1\n      1000     700002          1\n",
+                "         0     800001          1\n      1000     800002          1\n",
+            )
         } else {
-            "     65534      65534          1\n"
+            let own = "     65534      65534          1\n";
+            (own, own)
         };
         Process {
             threads: vec![status.clone(), status],
-            uid_map: map.to_owned(),
-            gid_map: map.to_owned(),
+            uid_map: uid_map.to_owned(),
+            gid_map: gid_map.to_owned(),
             network: NETWORK.to_owned(),
         }
     }
@@ -211,9 +240,9 @@ mod tests {
     #[test]
     fn the_planned_processes_pass() {
         let mut all = planned();
-        assert!(judge(&all, FILES, MAP).is_ok());
+        assert!(judge(&all, &PLANNED).is_ok());
         all.push(process(SENTRY, 11, NONE));
-        assert!(judge(&all, FILES, MAP).is_ok());
+        assert!(judge(&all, &PLANNED).is_ok());
     }
 
     #[test]
@@ -221,9 +250,9 @@ mod tests {
         for n in 0..4 {
             let mut all = planned();
             all.remove(n);
-            assert!(judge(&all, FILES, MAP).is_err(), "{n}");
+            assert!(judge(&all, &PLANNED).is_err(), "{n}");
         }
-        assert!(judge(&[], FILES, MAP).is_err());
+        assert!(judge(&[], &PLANNED).is_err());
     }
 
     #[test]
@@ -240,7 +269,7 @@ mod tests {
         ] {
             let mut all = planned();
             all.push(more);
-            assert!(judge(&all, FILES, MAP).is_err());
+            assert!(judge(&all, &PLANNED).is_err());
         }
     }
 
@@ -268,8 +297,9 @@ mod tests {
             ] {
                 changes.push((from.to_owned(), to.to_owned()));
             }
-            for id in ["Uid", "Gid"] {
-                changes.push((format!("{id}:\t{user}"), format!("{id}:\t0")));
+            let group = if n == 0 { GROUP } else { SENTRY };
+            for (id, number) in [("Uid", user), ("Gid", group)] {
+                changes.push((format!("{id}:\t{number}"), format!("{id}:\t0")));
             }
             for (from, to) in changes {
                 let mut all = planned();
@@ -277,7 +307,7 @@ mod tests {
                 let changed = last.replace(&from, &to);
                 assert_ne!(*last, changed, "{from}");
                 *last = changed;
-                assert!(judge(&all, FILES, MAP).is_err(), "{n} {from}");
+                assert!(judge(&all, &PLANNED).is_err(), "{n} {from}");
             }
             // The host's own user namespace.
             for of_groups in [false, true] {
@@ -288,7 +318,7 @@ mod tests {
                 } else {
                     all[n].uid_map = host;
                 }
-                assert!(judge(&all, FILES, MAP).is_err(), "{n}");
+                assert!(judge(&all, &PLANNED).is_err(), "{n}");
             }
             let more = format!("{NETWORK}  eth0: 1 1 1\n");
             let other = NETWORK.replace("lo:", "eth0:");
@@ -296,7 +326,7 @@ mod tests {
             for network in [more, other, none, String::new()] {
                 let mut all = planned();
                 all[n].network = network;
-                assert!(judge(&all, FILES, MAP).is_err(), "{n}");
+                assert!(judge(&all, &PLANNED).is_err(), "{n}");
             }
         }
     }

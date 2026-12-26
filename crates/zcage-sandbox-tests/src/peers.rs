@@ -827,7 +827,7 @@ mod tests {
             group: format!("/sys/fs/cgroup/zcage.slice/{n}").into(),
             copies: vec![format!("0:{n}")],
             processes: vec![
-                (process(900_001 + 3 * n, n * 100, 1), own(1)),
+                (process(700_001 + 3 * n, n * 100, 1), own(1)),
                 (process(SENTRY, n * 100 + 1, 1), own(2)),
                 (process(SENTRY, n * 100 + 2, 7), own(2)),
             ],
