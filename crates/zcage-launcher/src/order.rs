@@ -4,13 +4,10 @@
 use zcage_authorize::{Answer, Decided, Input, LaunchOrder, Store};
 use zcage_policy::{Holder, Right, RightSet};
 use zcage_protocol::message::{self, Command, Granted, Label, Launch, Rights};
+use zcage_protocol::names::unmet as unmet_name;
 
 /// The only profile that this version can enforce.
 const PROFILE: &str = "explorer";
-/// What a record says is missing for a profile with another backend. It does not hold
-/// the name, and `zcage settings` does.
-pub(crate) const GVISOR: &str = "gvisor_backend";
-
 /// Why the helper cannot be asked for this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotAsked {
@@ -28,13 +25,13 @@ pub enum NotAsked {
 pub fn unsupported(store: &Store) -> Vec<String> {
     let mut unmet = Vec::new();
     if store.other_backend().is_some() {
-        unmet.push(GVISOR.to_owned());
+        unmet.push(unmet_name::GVISOR_BACKEND.to_owned());
     }
     if store.profile() != PROFILE {
-        unmet.push("explorer_profile".to_owned());
+        unmet.push(unmet_name::EXPLORER_PROFILE.to_owned());
     }
     if store.rights() != RightSet::none().with(Right::Read) {
-        unmet.push("read_only_inputs".to_owned());
+        unmet.push(unmet_name::READ_ONLY_INPUTS.to_owned());
     }
     unmet
 }

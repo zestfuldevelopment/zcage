@@ -5,6 +5,7 @@
 //! the `is_sound` methods refuse the rest.
 
 use super::super::{Fields, Holder, Label, Out, RULES_MAX, Reason, Rights};
+use crate::names::reason;
 use std::io;
 
 /// The most items that the unmet list of a refusal holds.
@@ -221,14 +222,14 @@ impl Refused {
     /// The name that an audit record holds.
     pub fn name(&self) -> &'static str {
         match self {
-            Refused::InvalidRequest => "invalid_request",
-            Refused::PlatformUnsupported { .. } => "platform_unsupported",
-            Refused::ProfileUnsupported { .. } => "profile_unsupported",
-            Refused::PrerequisiteUnmet { .. } => "prerequisite_unmet",
-            Refused::AuditUnavailable { .. } => "audit_unavailable",
-            Refused::InputNotGranted { .. } => "input_not_granted",
-            Refused::InputRefused { .. } => "input_refused",
-            Refused::OrderRefused { .. } => "order_refused",
+            Refused::InvalidRequest => reason::INVALID_REQUEST,
+            Refused::PlatformUnsupported { .. } => reason::PLATFORM_UNSUPPORTED,
+            Refused::ProfileUnsupported { .. } => reason::PROFILE_UNSUPPORTED,
+            Refused::PrerequisiteUnmet { .. } => reason::PREREQUISITE_UNMET,
+            Refused::AuditUnavailable { .. } => reason::AUDIT_UNAVAILABLE,
+            Refused::InputNotGranted { .. } => reason::INPUT_NOT_GRANTED,
+            Refused::InputRefused { .. } => reason::INPUT_REFUSED,
+            Refused::OrderRefused { .. } => reason::ORDER_REFUSED,
         }
     }
 
