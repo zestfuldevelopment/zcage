@@ -421,7 +421,8 @@ mod linux {
 
         fn compare(&self, name: &str, before: &str, after: &str, stage: &str) -> Outcome {
             let done = self.pictured(name, &["compare", before, after, stage])?;
-            let first: Vec<&str> = done.out.lines().take(10).collect();
+            // Also what each place passed over, which is at most ten lines.
+            let first: Vec<&str> = done.out.lines().take(20).collect();
             let first = first.join("; ");
             want(done.code == Some(0), format!("see {name}.txt: {first}"))?;
             Ok(format!("no finding, {first}"))

@@ -16,7 +16,7 @@ use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS};
 use zcage_install::{Kept, Kind, What, all};
 use zcage_sandbox_tests::picture::{
     BY_ITSELF, Change, LINES, Line, Names, Picture, Place, Stage, Step, Thing, UPDATED, changes,
-    first, odd, private, report,
+    first, judged, odd, private, report,
 };
 
 const ANY: &[Change] = &[
@@ -1325,6 +1325,27 @@ fn the_program_fails_on_an_error_and_not_on_a_difference() {
     ];
     let (code, said, errors) = run(&compare);
     assert_eq!((code, errors.as_str()), (Some(1), ""), "{said}");
+    // What a place passed over is said, and that is no failure.
+    let (first, mut second) = (before(), before());
+    second.taken = 2;
+    second.things.insert(
+        "/var/lib/waagent/secret-name".to_owned(),
+        thing('-', 0, 0, 0o644),
+    );
+    let (first, second) = (file("c", &first.text()), file("d", &second.text()));
+    let compare = [
+        word("compare"),
+        first.as_os_str(),
+        second.as_os_str(),
+        word("same"),
+    ];
+    let (code, said, errors) = run(&compare);
+    assert_eq!((code, errors.as_str()), (Some(0), ""), "{said}");
+    assert_eq!(
+        said,
+        "compared: 9 places before, 10 after\n\
+         passed over in /var/lib/waagent: 1 added\n0 lines:\n"
+    );
 }
 
 /// The list as it was decided. A change of it is a decision of its own.
@@ -1338,7 +1359,7 @@ fn the_places_that_change_by_themselves_are_these() {
         ("/var/lib/snapd/state.json", 1),
         ("/var/lib/containers/storage/storage.lock", 1),
         ("/var/log/waagent.log", 1),
-        ("/var/lib/waagent", 1),
+        ("/var/lib/waagent", 3),
         ("/run/systemd/transient/.", 1),
     ];
     assert_eq!(listed, expected);
@@ -1508,4 +1529,102 @@ fn a_folder_that_is_named_alone_excuses_nothing_in_it() {
     ] {
         assert_eq!(found(path, '-'), [format!("{path}: Added")]);
     }
+}
+
+/// What the machine's agent does in its folder passes, and what would give rights there
+/// is still a finding.
+#[test]
+fn the_agents_folder_hides_nothing_that_gives_rights() {
+    let at = |name: &str| format!("/var/lib/waagent/{name}");
+    let file = |mode| thing('-', 0, 0, mode);
+    // Two pictures with nothing between them but what follows.
+    let (mut old, mut new) = (before(), before());
+    new.taken = 2;
+    old.things.insert(at("gone"), file(0o644));
+    for name in ["mode", "owner"] {
+        old.things.insert(at(name), file(0o644));
+    }
+    new.things.insert(at("mode"), file(0o600));
+    new.things.insert(at("owner"), thing('-', 7, 0, 0o644));
+    new.things.insert(at("plain"), file(0o644));
+    let mut caps = file(0o755);
+    caps.caps = Some("01".to_owned());
+    new.things.insert(at("caps"), caps);
+    new.things.insert(at("setgid"), file(0o2755));
+    new.things.insert(at("setuid"), file(0o4755));
+    new.things.insert(at("writable"), file(0o664));
+    new.things.insert(at("zcage"), file(0o644));
+    let found = judged(&old, &new, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap();
+    // The folder's name is held back, so a finding doesn't say which file it is.
+    let kinds: Vec<&str> = found
+        .odd
+        .iter()
+        .filter_map(|line| line.rsplit(": ").next())
+        .collect();
+    assert_eq!(found.odd.len(), 7, "{:?}", found.odd);
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == "Facts").count(),
+        2,
+        "{:?}",
+        found.odd
+    );
+    assert_eq!(
+        found.passed,
+        ["passed over in /var/lib/waagent: 1 added, 1 removed"]
+    );
+}
+
+/// Each place that passed something over says how much, and so does what the system's
+/// tools leave. A finding is in no number.
+#[test]
+fn what_was_passed_over_is_counted_for_each_place() {
+    let places: [Place; 2] = [
+        ("/var/cache/man", ANY),
+        ("/run/systemd/transient/.", &[Change::Added]),
+    ];
+    let file = |stamp: &str| {
+        let mut file = thing('-', 0, 0, 0o644);
+        file.stamp = stamp.to_owned();
+        file
+    };
+    // Two pictures with nothing between them but what follows.
+    let (mut old, mut new) = (before(), before());
+    new.taken = 2;
+    let mut put = |path: &str, first: Option<&str>, second: Option<&str>| {
+        old.things.remove(path);
+        new.things.remove(path);
+        old.things.extend(first.map(|s| (path.to_owned(), file(s))));
+        new.things
+            .extend(second.map(|s| (path.to_owned(), file(s))));
+    };
+    put("/var/cache/man/a", None, Some("1"));
+    put("/var/cache/man/b", None, Some("1"));
+    put("/var/cache/man/c", Some("1"), None);
+    put("/var/cache/man/d", Some("1"), Some("2"));
+    put("/var/cache/man/zcage", None, Some("1"));
+    put("/etc/passwd-", None, Some("1"));
+    put("/etc/group-", Some("1"), Some("2"));
+    put("/var/log/syslog", Some("1"), Some("2"));
+    put("/var/log/journal/x/system.journal", None, Some("1"));
+    // A copy of the passwords that others can read is a finding, and in no number.
+    old.things.remove("/etc/shadow-");
+    new.things
+        .insert("/etc/shadow-".to_owned(), thing('-', 0, 42, 0o644));
+    let folder = thing('d', 0, 0, 0o755);
+    new.things
+        .insert("/run/systemd/transient".to_owned(), folder);
+    let found = judged(&old, &new, Stage::Same, &places, (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(
+        found.odd,
+        ["/etc/shadow-: Added", "/var/cache/man/zcage: Added"]
+    );
+    assert_eq!(
+        found.passed,
+        [
+            "passed over in /etc (the tools for accounts): 1 added, 1 content",
+            "passed over in /run/systemd/transient: 1 added",
+            "passed over in /var/cache/man: 2 added, 1 removed, 1 content",
+            "passed over in /var/log (the log service): 1 added, 1 content",
+        ]
+    );
 }

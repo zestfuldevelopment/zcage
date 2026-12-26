@@ -68,10 +68,14 @@ pub const BY_ITSELF: &[Place] = &[
         "/var/lib/containers/storage/storage.lock",
         &[Change::Content],
     ),
-    // The agent of the machine's cloud. Extensions that root runs live in its folder, so a
-    // file that is added or removed there is still a finding.
+    // The agent of the machine's cloud. It adds, removes and rewrites files in its folder
+    // on its own, and zcage never writes there. A new file that gives rights or that others
+    // can write to is still a finding, and so is another owner or mode.
     ("/var/log/waagent.log", &[Change::Content]),
-    ("/var/lib/waagent", &[Change::Content]),
+    (
+        "/var/lib/waagent",
+        &[Change::Added, Change::Removed, Change::Content],
+    ),
     // systemd makes the folder for the first unit that somebody makes while it runs. What
     // is in it are units that root runs.
     ("/run/systemd/transient/.", &[Change::Added]),
@@ -1004,16 +1008,16 @@ fn account_lines(before: &Picture, after: &Picture) -> Vec<(&'static str, &'stat
     all
 }
 
-/// Whether a place that changes by itself excuses this. It never excuses another owner,
-/// mode, target or capability, nor a new file that gives away rights, nor other content in a
-/// file that has them.
+/// The place that changes by itself and excuses this, if one does. None excuses another
+/// owner, mode, target or capability, nor a new file that gives away rights, nor other
+/// content in a file that has them.
 fn listed(
     places: &[Place],
     path: &str,
     change: &Change,
     old: Option<&Thing>,
     now: Option<&Thing>,
-) -> bool {
+) -> Option<&'static str> {
     let privileged = |thing: &Thing| thing.caps.is_some() || thing.mode & 0o6000 != 0;
     let allowed = match change {
         Change::Removed => true,
@@ -1024,12 +1028,38 @@ fn listed(
         }),
         Change::Facts => false,
     };
-    let at = |place: &str| match place.strip_suffix("/.") {
-        Some(alone) => path == alone,
-        None => inside(path, place),
+    let at = |&(place, kinds): &Place| {
+        let (name, there) = match place.strip_suffix("/.") {
+            Some(alone) => (alone, path == alone),
+            None => (place, inside(path, place)),
+        };
+        (there && kinds.contains(change)).then_some(name)
     };
-    let there = |(place, kinds): &Place| at(place) && kinds.contains(change);
-    allowed && places.iter().any(there)
+    places.iter().find_map(at).filter(|_| allowed)
+}
+
+/// Where the system's own tools wrote what [`left_by_tools`] passes over.
+fn tools_place(path: &str) -> &'static str {
+    match path.starts_with("/var/log/") {
+        true => "/var/log (the log service)",
+        false => "/etc (the tools for accounts)",
+    }
+}
+
+/// How many changes each place passed over, so that a reader sees if one excuses more than
+/// it should.
+fn said_of(passed: &BTreeMap<&str, [usize; 3]>) -> Vec<String> {
+    let line = |(place, numbers): (&&str, &[usize; 3])| {
+        let kinds = ["added", "removed", "content"];
+        let counted: Vec<String> = numbers
+            .iter()
+            .zip(kinds)
+            .filter(|(number, _)| **number > 0)
+            .map(|(number, kind)| format!("{number} {kind}"))
+            .collect();
+        format!("passed over in {place}: {}", counted.join(", "))
+    };
+    passed.iter().map(line).collect()
 }
 
 /// What the system's tools for accounts, and its log service, may leave. The page of the
@@ -1050,18 +1080,38 @@ pub fn left_by_tools(path: &str, change: &Change) -> bool {
     }
 }
 
-/// What should be there and isn't, and what is there and shouldn't be. Each finding is
-/// written [as it may be printed](Names).
-///
-/// `by_itself` are places that such a machine changes without us, and [`BY_ITSELF`] outside
-/// a test. **It never excuses a path with our name.**
+/// What a comparison of an installation's two pictures says.
+pub struct Judged {
+    /// Each thing that isn't as it should be.
+    pub odd: Vec<String>,
+    /// For each place that changes by itself, and for what the system's tools leave, how
+    /// many changes were passed over there.
+    pub passed: Vec<String>,
+}
+
+/// The findings of [`judged`].
 pub fn odd(
     before: &Picture,
     after: &Picture,
     stage: Stage,
     by_itself: &[Place],
-    (list, cpu): (&List, Cpu),
+    list: (&List, Cpu),
 ) -> Result<Vec<String>, String> {
+    judged(before, after, stage, by_itself, list).map(|judged| judged.odd)
+}
+
+/// What should be there and isn't, and what is there and shouldn't be. Each finding is
+/// written [as it may be printed](Names).
+///
+/// `by_itself` are places that such a machine changes without us, and [`BY_ITSELF`] outside
+/// a test. **It never excuses a path with our name.**
+pub fn judged(
+    before: &Picture,
+    after: &Picture,
+    stage: Stage,
+    by_itself: &[Place],
+    (list, cpu): (&List, Cpu),
+) -> Result<Judged, String> {
     in_order(before, after)?;
     let names = Names::new([before.host.as_str(), after.host.as_str()]);
     let mut odd = Vec::new();
@@ -1097,9 +1147,12 @@ pub fn odd(
                 && (thing.kind == 'l' || thing.mode & 0o077 == 0)
         })
     };
+    let mut passed: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
     for (path, change) in changes(before, after) {
         let (old, now) = (before.things.get(&path), after.things.get(&path));
         let added = now.filter(|_| change == Change::Added);
+        // The place that passes it over, if it is one that changes without us.
+        let mut over = None;
         let excused = match added {
             _ if expected.contains_key(&path) => true,
             // Its lines are looked at below.
@@ -1116,10 +1169,28 @@ pub fn odd(
             // A copy of passwords is for root alone, and none is for others to change.
             Some(thing) if left_by_tools(&path, &change) => {
                 let secret = path.contains("shadow") && thing.mode & 0o007 != 0;
-                thing.user == 0 && thing.mode & 0o022 == 0 && !secret && thing.caps.is_none()
+                let right =
+                    thing.user == 0 && thing.mode & 0o022 == 0 && !secret && thing.caps.is_none();
+                over = right.then_some(tools_place(&path));
+                right
             }
-            _ => left_by_tools(&path, &change) || listed(by_itself, &path, &change, old, now),
+            _ => {
+                over = match left_by_tools(&path, &change) {
+                    true => Some(tools_place(&path)),
+                    false => listed(by_itself, &path, &change, old, now),
+                };
+                over.is_some()
+            }
         };
+        let kind = match change {
+            Change::Added => Some(0),
+            Change::Removed => Some(1),
+            Change::Content => Some(2),
+            Change::Facts => None,
+        };
+        if let (Some(place), Some(kind)) = (over, kind) {
+            passed.entry(place).or_default()[kind] += 1;
+        }
         if !excused {
             odd.push(format!("{}: {change:?}", names.say(&path)));
         }
@@ -1141,7 +1212,8 @@ pub fn odd(
     if changes(before, after).contains_key(PACKAGES) {
         odd.insert(0, UPDATED.to_owned());
     }
-    Ok(odd)
+    let passed = said_of(&passed);
+    Ok(Judged { odd, passed })
 }
 
 /// Each line that was there still is, in its order, and the new ones are ours.

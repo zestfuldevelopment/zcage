@@ -36,7 +36,7 @@ mod linux {
     use std::path::Path;
     use std::time::Instant;
     use zcage_artifacts::{Cpu, LIST};
-    use zcage_sandbox_tests::picture::{BY_ITSELF, Picture, Stage, first, odd, private, report};
+    use zcage_sandbox_tests::picture::{BY_ITSELF, Picture, Stage, first, judged, private, report};
 
     fn read(path: &str) -> Result<Picture, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -73,10 +73,12 @@ mod linux {
                 };
                 let (before, after) = (read(before)?, read(after)?);
                 let list = (&LIST, Cpu::HERE);
-                let found = odd(&before, &after, stage, BY_ITSELF, list)?;
+                let found = judged(&before, &after, stage, BY_ITSELF, list)?;
                 let (old, new) = (before.things.len(), after.things.len());
                 let top = format!("compared: {old} places before, {new} after\n");
-                (top + &first(&found), found.is_empty())
+                // Before the findings, so that no limit of lines cuts it off.
+                let over: String = found.passed.iter().map(|l| format!("{l}\n")).collect();
+                (top + &over + &first(&found.odd), found.odd.is_empty())
             }
             _ => return Err("take, changes or compare".to_owned()),
         };
