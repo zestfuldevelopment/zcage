@@ -1,24 +1,42 @@
 name: install
 
-# Takes three pictures of one of GitHub's machines and says what changed by itself,
-# on both Linux CPUs (SEC-GOV-005, SEC-PLAT-003). **Nothing is installed, no unit is
-# started and no account is made.** Which places change by themselves has to be known
-# before the installer may run here.
+# Two jobs, on both Linux CPUs (SEC-GOV-005, SEC-PLAT-003), and only on GitHub's own
+# machines, which are thrown away.
 #
-# As root it runs only `zcage-picture`. The permission and its limits are ZCAG-47:
-# GitHub's own machines only, no secrets, and no content of any file is kept or shown.
-# A whole picture names every file of the machine and never leaves it. The log and the
-# evidence have what differs, and some names not even then.
+# `install` installs zcage and removes it again, in every way that
+# crates/zcage-install/install-cases.txt lists, and compares pictures of the whole
+# machine from before and after.
+# `pictures` installs nothing and runs by hand: three pictures say what a machine
+# changes by itself in fifteen minutes.
 #
-# It takes more than 20 minutes on two machines, so it runs only when the program or
-# this file changes, or by hand. It is not a required check.
+# The permission and its limits are ZCAG-47: no secrets, and no content of any file
+# is kept or shown. A whole picture names every file of the machine and never leaves
+# it. The log and the evidence have what differs, and some names not even then.
+#
+# It is not a required check. A run on a pull request is a test. Only a run on main
+# counts as evidence.
 on:
   pull_request:
     paths:
       - .github/workflows/install.yml
+      - crates/zcage-install/**
       - crates/zcage-sandbox-tests/Cargo.toml
+      - crates/zcage-sandbox-tests/src/list.rs
       - crates/zcage-sandbox-tests/src/picture.rs
+      - crates/zcage-sandbox-tests/src/bin/zcage-install-tests.rs
       - crates/zcage-sandbox-tests/src/bin/zcage-picture.rs
+      - packaging/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/install.yml
+      - crates/zcage-install/**
+      - crates/zcage-sandbox-tests/Cargo.toml
+      - crates/zcage-sandbox-tests/src/list.rs
+      - crates/zcage-sandbox-tests/src/picture.rs
+      - crates/zcage-sandbox-tests/src/bin/zcage-install-tests.rs
+      - crates/zcage-sandbox-tests/src/bin/zcage-picture.rs
+      - packaging/**
   workflow_dispatch:
 
 permissions:
@@ -29,8 +47,133 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  install:
+    name: install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      # Each CPU reports its own result.
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cpu: x86_64 }
+          - { os: ubuntu-24.04-arm, cpu: aarch64 }
+    env:
+      CPU: ${{ matrix.cpu }}
+    defaults:
+      run:
+        # Fails on any error, also inside a pipe.
+        shell: bash
+    steps:
+      # Everything down to "Run the cases" runs as the ordinary user.
+
+      # Git alone, with no token, so no credential is on the machine.
+      - name: Clone
+        run: |
+          git init --quiet .
+          git -c credential.helper= fetch --quiet --depth 1 \
+            "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Record what runs and where
+        env:
+          # `GITHUB_SHA` is GitHub's test merge on a pull request.
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          EVIDENCE="$RUNNER_TEMP/evidence" WORK="$RUNNER_TEMP/work"
+          mkdir "$EVIDENCE" "$WORK"
+          printf 'EVIDENCE=%s\nWORK=%s\n' "$EVIDENCE" "$WORK" >> "$GITHUB_ENV"
+          test "$(uname -m)" = "$CPU"
+          {
+            echo "event: $GITHUB_EVENT_NAME"
+            echo "commit: $GITHUB_SHA"
+            echo "head of the pull request: ${PR_HEAD:-none}"
+            echo "workflow sha256: $(sha256sum .github/workflows/install.yml | cut -d' ' -f1)"
+            echo "image: $ImageOS $ImageVersion"
+            echo "kernel: $(uname -srm)"
+            # GitHub's machines are in more than one cloud, with different kernels.
+            echo "cloud: $(cat /sys/class/dmi/id/sys_vendor || echo 'not known')"
+            echo "systemd: $(systemctl --version | head -1)"
+            echo "useradd: $(dpkg-query --show passwd)"
+            # The folders that have to be there before. The installer refuses one that
+            # others can change.
+            stat -c '%U %a %n' /etc /etc/systemd/system /opt /run /usr/local/bin /var/lib
+            systemctl list-timers --all --no-pager
+            df -h /
+          } | tee "$EVIDENCE/run.txt"
+
+      # A normal build where there is one. **The installer and the helper are test
+      # builds.** The list of tested systems of a release build is empty, so it would
+      # refuse every machine. `test-only` puts GitHub's machines on it, and a release
+      # build with that feature doesn't compile. Each has a target folder of its own.
+      - name: Build
+        run: |
+          rustup toolchain install
+          cargo build --locked -p zcage -p zcage-helper -p zcage-audit-collector \
+            --target-dir "$WORK/normal"
+          cargo build --locked -p zcage-helper --features test-only --target-dir "$WORK/helper"
+          cargo build --locked -p zcage-install --features zcage-helper/test-only \
+            --target-dir "$WORK/installer"
+          cargo build --locked -p zcage-sandbox-tests --features test-only \
+            --bin zcage-picture --bin zcage-install-tests --target-dir "$WORK/tests"
+
+      - name: Put our own files together and list their digests
+        run: |
+          mkdir "$WORK/build"
+          (cd "$WORK/normal/debug" && cp zcage zcage-copy-writer zcage-audit-collector "$WORK/build/")
+          cp "$WORK/helper/debug/zcage-helper" "$WORK/installer/debug/zcage-install" "$WORK/build/"
+          cp -r packaging/units "$WORK/build/units"
+          cd "$WORK/build"
+          sha256sum zcage zcage-helper zcage-copy-writer zcage-audit-collector zcage-install units/* > sums
+          tee -a "$EVIDENCE/run.txt" < sums
+          # It is not installed, so it is not in the list.
+          cp "$WORK/tests/debug/zcage-picture" .
+
+      # As an administrator would. Whatever Ubuntu's server doesn't give comes from the second
+      # address. The installer checks every digest itself.
+      - name: Fetch what comes from others
+        run: |
+          mkdir "$WORK/downloads"
+          cd "$WORK/downloads"
+          installer="$WORK/build/zcage-install"
+          # Each digest on the list with its file, as `sha256sum --check` reads them.
+          "$installer" downloads \
+            | sed -n 's/^# .*SHA-256 \([0-9a-f]\{64\}\)$/\1/p; s/^output = "\(.*\)"$/\1/p' \
+            | paste -d ' ' - - | sed 's/ /  /' > "$WORK/downloads.sums"
+          test "$(wc -l < "$WORK/downloads.sums")" = "$("$installer" downloads | grep -c '^url = ')"
+          # Also what was cut off or is something else.
+          wrong() { { sha256sum --check --quiet "$WORK/downloads.sums" 2>/dev/null || true; } | sed 's/: FAILED.*//'; }
+          "$installer" downloads | curl --silent --show-error --config - || true
+          if [ -n "$(wrong)" ]; then
+            echo "from the second address, because these were missing or wrong: $(wrong | tr '\n' ' ')" \
+              | tee -a "$EVIDENCE/run.txt"
+            "$installer" mirrors | curl --silent --show-error --config -
+          fi
+          sha256sum --check --strict --quiet "$WORK/downloads.sums"
+
+      # The program runs as the ordinary user and starts each root command with `sudo`.
+      # It writes each one down first, and that list is part of the evidence.
+      #
+      # The pictures stay in /root/zcage-pictures when the job ends, **because GitHub
+      # throws the machine away. Don't copy that habit to a real computer.**
+      - name: Run the cases
+        run: |
+          timeout --kill-after=30 2100 "$WORK/tests/debug/zcage-install-tests" \
+            "$WORK/build" "$WORK/downloads" "$EVIDENCE/cases"
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-evidence-${{ matrix.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 90
+
   pictures:
     name: pictures (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -77,6 +220,7 @@ jobs:
             # GitHub's machines are in more than one cloud, with different kernels.
             echo "cloud: $(cat /sys/class/dmi/id/sys_vendor || echo 'not known')"
             echo "systemd: $(systemctl --version | head -1)"
+            systemctl list-timers --all --no-pager
           } | tee "$EVIDENCE/run.txt"
 
       - name: Build
@@ -117,7 +261,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: install-evidence-${{ matrix.os }}-${{ github.run_attempt }}
+          name: picture-evidence-${{ matrix.os }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/evidence
           if-no-files-found: error
           retention-days: 90
