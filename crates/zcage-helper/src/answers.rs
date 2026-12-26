@@ -3,6 +3,9 @@
 //! **From the launch files alone,** so it works when the program that started zcage is
 //! gone, and without the collector. It never takes a lock.
 //!
+//! A stop is only a mark ([`stops`](crate::stops)). **The helper of a running launch
+//! does not look for it yet,** so nothing is ended by one.
+//!
 //! The file's name has the user in it, and that user is the one that the kernel names.
 //! So another user's ID leads to the same missing file as one that never was, and no
 //! file of another user is opened.
@@ -17,7 +20,7 @@ use crate::launch_state::Stand;
 use crate::stops::Stops;
 use std::time::Instant;
 use zcage_protocol::message::Left;
-use zcage_protocol::message::own::{Answer, LIST_MAX, Listed, Question, Stage};
+use zcage_protocol::message::own::{Answer, LIST_MAX, Listed, Question};
 
 /// The most files that one list reads. The time for one is `time::ANSWER`.
 pub const READS_MAX: usize = 256;
@@ -91,31 +94,25 @@ impl Desk<'_> {
         Answer::Listed { launches, whole }
     }
 
+    /// **The mark is left before the launch is read,** so that a stop counts from when it
+    /// is asked, however long the reading takes. It is taken away if there is nothing to
+    /// stop. A launch whose file cannot be read may still run, and keeps its mark.
     fn stop(&self, name: Name, until: Instant, log: &mut Vec<String>) -> Answer {
-        match self.find(name, until, log) {
-            Found::Stand(Stand::There(Stage::Preparing | Stage::Running, _)) => {}
-            // It is being ended already.
-            Found::Stand(Stand::There(..)) => return Answer::Accepted,
-            other => return said(other),
-        }
-        self.mark(name, until, log)
-    }
-
-    /// The second half of a stop, for a launch that was not over a moment ago.
-    pub fn mark(&self, name: Name, until: Instant, log: &mut Vec<String>) -> Answer {
         if let Err(e) = self.stops.ask(name) {
             log.push(format!("no mark for {}: {e}", name.text()));
             return Answer::NotAnswered;
         }
-        // It may have ended in between. Then nobody else takes the mark away.
         match self.find(name, until, log) {
-            over @ Found::Stand(Stand::Over(..)) => {
+            Found::Stand(Stand::There(..)) => Answer::Accepted,
+            Found::NotReadable => Answer::NotAnswered,
+            // There never was such a launch, or it is over and `settle` may have been
+            // here already. So nobody else takes the mark away.
+            nothing @ (Found::Unknown | Found::Stand(Stand::Over(..))) => {
                 if let Err(e) = self.stops.clear(name) {
                     log.push(format!("the mark for {} stays: {e}", name.text()));
                 }
-                said(over)
+                said(nothing)
             }
-            _ => Answer::Accepted,
         }
     }
 

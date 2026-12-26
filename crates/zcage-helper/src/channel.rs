@@ -1,15 +1,15 @@
 //! The helper's end of the socket to the launcher.
 
+use crate::caller::{self, Caller};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use rustix::net::{
-    SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg, sockopt::socket_peercred,
-};
+use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use std::io::{self, IoSlice};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
+use zcage_protocol::message::own::{Answer, Opening, encode_answer, read_opening};
 use zcage_protocol::message::{
     Ask, Reply, Unread, encode_reply, read_ask, read_greeting, write_greeting,
 };
@@ -25,9 +25,9 @@ impl Channel {
         Ok(Channel(stream))
     }
 
-    /// The user that connected, as the kernel saw it.
-    pub fn caller(&self) -> io::Result<u32> {
-        Ok(socket_peercred(&self.0)?.uid.as_raw())
+    /// Who connected, as the kernel saw it.
+    pub fn caller(&self) -> io::Result<Caller> {
+        caller::of(&self.0)
     }
 
     /// Before anything else: reads which version the launcher speaks, and says
@@ -39,6 +39,11 @@ impl Channel {
             write_greeting(&mut stream).map_err(|_| Unread::Broken)?;
         }
         theirs
+    }
+
+    /// The first message after the greeting, which has to be there whole in time.
+    pub fn opening(&mut self) -> Result<Opening, Unread> {
+        read_opening(&mut Until::new(&self.0, Instant::now() + MESSAGE))
     }
 
     /// The launcher's next message, which has to be there whole in time.
@@ -61,15 +66,23 @@ impl Channel {
         }
     }
 
+    /// The answer to a question about launches.
+    pub fn answer(&self, answer: &Answer) -> io::Result<()> {
+        self.send(&encode_answer(answer)?, &[])
+    }
+
     /// Sends `reply` and a copy of each of `handles` in one message.
     pub fn reply(&self, reply: Reply, handles: &[BorrowedFd]) -> io::Result<()> {
-        let message = encode_reply(reply);
+        self.send(&encode_reply(reply), handles)
+    }
+
+    fn send(&self, message: &[u8], handles: &[BorrowedFd]) -> io::Result<()> {
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
         let mut extra = SendAncillaryBuffer::new(&mut space);
         if !handles.is_empty() && !extra.push(SendAncillaryMessage::ScmRights(handles)) {
             return Err(io::Error::other("too many handles"));
         }
-        let parts = [IoSlice::new(&message)];
+        let parts = [IoSlice::new(message)];
         // The launcher may be gone. That must be an error and not a signal.
         let sent = sendmsg(self.0.as_fd(), &parts, &mut extra, SendFlags::NOSIGNAL)?;
         if sent == message.len() {

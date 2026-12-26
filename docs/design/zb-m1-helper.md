@@ -114,7 +114,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 **Built in P5-1.** The helper's last answer says what its cleanup left: nothing, or processes, control groups, mounts, files, user IDs, and records that were not kept. If the helper said nothing, the launcher says that this is not known, and never that nothing is left.
 
-**Built in P5-5a, and the running helper does not answer them yet:** the questions `list`, `stop <ID>` and `ended <ID>`, in [`own.rs`](../../crates/zcage-protocol/src/message/own.rs). They come in place of a launch, as the first message after the greeting. An ID is all that they can hold: no path, no name and no user. With them the messages have version 2. `check` comes with P6.
+**Built in P5-5a, and answered by the helper since P5-5b:** the questions `list`, `stop <ID>` and `ended <ID>`, in [`own.rs`](../../crates/zcage-protocol/src/message/own.rs). They come in place of a launch, as the first message after the greeting. An ID is all that they can hold: no path, no name and no user. With them the messages have version 2. `check` comes with P6.
 
 ## Time limits
 
@@ -415,7 +415,9 @@ The trial switches move to a program of the test crate that is never installed. 
 
 A launch's file is made with "must not exist" and stays after the launch. So the same user cannot use a request ID twice, also after a restart (`request_id_used`). The user is part of the name, so nobody learns whether another user has used an ID.
 
-**Built without root in P5-5a, and not used by the running helper yet:** [`answers.rs`](../../crates/zcage-helper/src/answers.rs) answers, and [`stops.rs`](../../crates/zcage-helper/src/stops.rs) makes and finds the mark of a stop.
+**Built without root in P5-5a:** [`answers.rs`](../../crates/zcage-helper/src/answers.rs) answers, and [`stops.rs`](../../crates/zcage-helper/src/stops.rs) makes and finds the mark of a stop.
+
+**Since P5-5b the helper answers,** and takes the mark away when it settles its own launch. [`asked.rs`](../../crates/zcage-helper/src/asked.rs) does it on the connection that asked, before any launch of others is settled. **No helper of a running launch looks for a mark yet.** So a `stop` is accepted and nothing is ended by it, and the launcher has `list` and `ended` and no `stop`. No case with a real launch has run yet.
 
 | Asked | Answer |
 | --- | --- |
@@ -431,13 +433,15 @@ The states are `preparing`, `running`, `ending` and `unresolved`. **A launch is 
 
 **The user comes from the kernel and is part of the file's name.** So another user's ID leads to a file that does not exist, just as an ID that never was. No file of another user is opened. A file that is there is never `unknown`, and only its own user can learn that it cannot be read.
 
-**Open for P5-5b: what a user can do about a launch that is "not answered".** `stop` leaves no mark for it, so an administrator has to stop its unit. The program that shows the answer has to say that the launch may still be running.
+**A launch that is "not answered"** may still be running. A `stop` leaves its mark there all the same: the launch's own helper looks for it by name and not in the file, so it will end the task, once it looks. The answer stays "not answered", and nobody guesses from a unit's name which launch is meant. A launch that nothing ends still ends at its own time limit, and an administrator finds the reason in the helper's log. The launcher's words for this answer say so ([`NOT_ANSWERED`](../../crates/zcage-launcher/src/helper.rs)).
 
 Any instance answers from the launch files. So this works when the program that started zcage is gone, and without the collector. It takes no lock, because a `settle` that found the lock held would give up. The helper may write at the same moment, so a file is read until two readings are the same.
 
 **The mark of a stop** is an empty file in `/run/zcage/stop` with the launch's name, so it also says who asked. The launch's own helper looks for it once a second, stops the task and records it. It looks once more right before the start, so that a stop that was accepted earlier is not lost for a second. Then the workload never starts, and the launcher hears `stopped`. If it cannot look, nothing starts. A stop that arrives between that look and the start still works: the helper finds it a second later.
 
-**No mark stays.** `settle` takes it away after it has written `settled`. Whoever leaves one looks at the launch again afterwards, and takes it away if that is over by then. So one of the two always sees the other.
+**The one who is asked leaves the mark first and reads the launch's file then,** so a stop counts from when it is asked. It takes the mark away if the launch is over or if there is none of that name. **No mark stays of a launch:** whoever settles it takes the mark away after it has written `settled`, and one of the two always sees the other.
+
+A helper that dies between leaving a mark and looking at the file leaves it behind. It counts for a launch of the same user that takes that ID before a restart, and that user had asked for its end. In the same way, of two stops of one user at the same moment for an ID that has no launch yet, one can take away the other's mark if the launch begins exactly in between.
 
 **Limits:** a list has 64 launches at most and reads 256 files at most. A list that reaches one of these limits, or the 5 seconds, says that it is not whole. So does one that found a file that is damaged, of another version or not readable, because that launch may still run. Files of launches that are over cost no reading, but their names and lengths are looked at. **Their length alone says that they are over,** because no open launch's file is so short. If something else had cut one to just that length, a list would leave it out, but `ended` and `stop` are not answered for it, and `recover` names it. Reading the start of each file was tried: the first list with 100,000 of them took 1.8 seconds, and with 300,000 it ran past the 5 seconds. They are never deleted. Measured once on one computer, with a release build and the names already in memory:
 
@@ -499,7 +503,7 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | P5-3b (b) | Slots, `settle` in the unit, `zcage-recover.service`. **Built, and has run in the sandbox tests.** The ID range is still to come | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
 | P5-5a | Used IDs, `list`, `stop` and `ended`: messages, answers and the mark. **Built, not used yet** | Nothing |
-| P5-5b | Their use in the helper and in `settle`, two sessions | Nothing new |
+| P5-5b | Their use in the helper and in `settle`, two sessions. **The helper answers. No running launch looks for a stop yet** | Nothing new |
 | P5-6 | List, installer, uninstall | All of it, by the installer |
 | P5-7 | Fewer rights, whole trace | A wider trace, runs with one right less |
 | P5-8 | The guard and the test-only mode leave, after the security review | Nothing |

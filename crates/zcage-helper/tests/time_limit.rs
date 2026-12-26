@@ -7,7 +7,7 @@
 mod collector;
 mod common;
 
-use collector::{Ground, PATIENT, USER, now};
+use collector::{Ground, PATIENT, USER, no_marks, now};
 use common::order;
 use rustix::event::{EventfdFlags, eventfd};
 use serde_json::Value;
@@ -363,7 +363,12 @@ fn run(case: Case) -> Ran {
     // The thread lives on until the launch is over, also after an answer.
     let told = told.join().unwrap();
     drop(ender);
-    assert!(audit.end(outcome, true, PATIENT, &mut Vec::new()).unwrap());
+    let marks = no_marks();
+    assert!(
+        audit
+            .end(outcome, true, PATIENT, &marks, &mut Vec::new())
+            .unwrap()
+    );
     sentry.join().unwrap();
     if let Some(gone) = gone {
         gone.join().unwrap();

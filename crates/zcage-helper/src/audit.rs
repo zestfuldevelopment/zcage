@@ -9,10 +9,11 @@
 //! only for a decision that it has kept from the same user.
 
 use crate::delivery::{Collector, NotSaid, Room, write};
-use crate::launch_file::{Disk, LaunchFile};
+use crate::launch_file::{Disk, LaunchFile, Name};
 use crate::launch_state::Entry;
 use crate::release;
 use crate::settle::{Log, hand_over, write_outcome};
+use crate::stops::Stops;
 use std::fs::File;
 use std::io;
 use std::path::Path;
@@ -198,8 +199,8 @@ impl<'a, D: Disk> Audit<'a, D> {
 
     /// The last words, in the order of [`settle`](crate::settle): what became of
     /// the intent, if there is one; that the launch is settled, if `gone` says that
-    /// nothing of it is left on this machine; then the end of the session and what
-    /// waits, unless the true outcome may still follow. `Ok(true)` means that the
+    /// nothing of it is left on this machine, and then the mark of a stop is taken from
+    /// `stops`; then the end of the session and what waits, unless the true outcome may still follow. `Ok(true)` means that the
     /// collector has everything, and the file is then cut down. Its name stays, so
     /// the request ID is not taken again.
     ///
@@ -209,6 +210,7 @@ impl<'a, D: Disk> Audit<'a, D> {
         outcome: Outcome,
         gone: bool,
         mut within: Duration,
+        stops: &Stops,
         log: &mut Log,
     ) -> io::Result<bool> {
         if self.file.state().to_do().outcome.is_some() {
@@ -218,6 +220,10 @@ impl<'a, D: Disk> Audit<'a, D> {
         // holds up nothing else.
         if gone && self.file.state().to_do().outcome.is_none() {
             self.file.add(&Entry::Settled)?;
+            // Right after it, as [`Stops::clear`] says.
+            if let Err(e) = stops.clear(Name::from(&self.file.state().opened)) {
+                log.push(format!("the mark of a stop stays: {e}"));
+            }
         }
         let collector = self.collector;
         let send = |file: &mut LaunchFile<D>, within| {

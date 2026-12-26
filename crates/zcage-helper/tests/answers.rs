@@ -399,7 +399,10 @@ fn a_damaged_launch_of_ones_own_is_no_answer() {
         assert!(is_damaged(&good[..at]), "cut at {at}");
     }
     assert!(!is_damaged(&good));
-    assert!(w.marks().is_empty());
+    // Each may still run, so its mark stays. The one of which only the end was asked has
+    // none.
+    let stopped = [10, 11, 12, 13, 15].map(|id| name(BOB, id).text());
+    assert_eq!(w.marks(), stopped);
 
     // The list is not whole.
     let told = w.ask(BOB, Question::List);
@@ -437,6 +440,7 @@ fn another_version_or_an_unreadable_file_is_no_answer() {
             assert_eq!(w.told(ANN, question), Answer::NotAnswered);
         }
     }
+    assert_eq!(w.marks(), [1, 3].map(|id| name(ANN, id).text()));
     let told = w.ask(ANN, Question::List);
     let one = Answer::Listed {
         launches: vec![listed(2, Stage::Running, Some(STARTED))],
@@ -444,9 +448,8 @@ fn another_version_or_an_unreadable_file_is_no_answer() {
     };
     assert_eq!(told.answer, one);
     assert!(told.log.iter().any(|log| log.ends_with("of version 9")));
-    // Nothing was changed, and nobody else is told.
+    // No file was changed, and nobody else is told.
     assert_eq!(fs::read(w.path(ANN, 1)).unwrap(), bytes);
-    assert!(w.marks().is_empty());
     let empty = Answer::Listed {
         launches: Vec::new(),
         whole: true,
@@ -471,11 +474,15 @@ fn a_stop_is_only_accepted_and_reaches_only_ones_own_launch() {
     let running = Answer::There(Stage::Running);
     assert_eq!(w.told(ANN, Question::Ended(1)), running);
 
-    // The helper has seen it. Now it is ending, and a further stop leaves no new mark.
+    // The helper has seen it. Now it is ending, and a further stop changes nothing: its
+    // mark stays until the launch is settled, like the first one.
     anns.add(&says(3, Kind::Stop, Vec::new())).unwrap();
-    w.stops.clear(name(ANN, 1)).unwrap();
     assert_eq!(w.told(ANN, Question::Stop(1)), Answer::Accepted);
-    assert!(w.marks().is_empty());
+    assert_eq!(w.marks(), [name(ANN, 1).text()]);
+    assert_eq!(
+        w.told(ANN, Question::Ended(1)),
+        Answer::There(Stage::Ending)
+    );
     w.stops.clear(name(ANN, 1)).unwrap();
 
     // After the end, it says how it ended.
@@ -618,25 +625,33 @@ fn a_launch_that_ends_meanwhile_is_never_unknown_and_never_goes_back() {
     });
 }
 
-/// The launch is settled, and its mark cleared, after the first look of a stop and before
-/// the mark is made. Nobody but the stop itself can take it away then.
+/// Whoever settled it has cleared the mark, or will not look again. So the stop that
+/// comes then takes its own mark away.
 #[test]
 fn a_stop_that_comes_too_late_takes_its_mark_away() {
     let w = World::new("late");
     let mut file = w.launch(ANN, 1, SETTLED);
-    let desk = Desk {
-        launches: &w.launches,
-        stops: &w.stops,
-    };
-    let mark = || desk.mark(name(ANN, 1), Instant::now() + ANSWER, &mut Vec::new());
     let over = |left| Answer::Over(Fate::Ran(Ending::Exited(3)), left);
-    assert_eq!(mark(), over(Left::RECORDS));
+    assert_eq!(w.told(ANN, Question::Stop(1)), over(Left::RECORDS));
     assert!(w.marks().is_empty());
     for entry in &life(EXITED)[SETTLED..] {
         file.add(entry).unwrap();
     }
     file.cut_down().unwrap();
-    assert_eq!(mark(), over(Left::NOTHING));
+    assert_eq!(w.told(ANN, Question::Stop(1)), over(Left::NOTHING));
+    assert!(w.marks().is_empty());
+}
+
+/// A helper that is killed between the mark and its look leaves the mark. It counts for
+/// its own name and no other, and a stop that finds no launch takes it away.
+#[test]
+fn a_mark_that_was_left_behind_touches_only_its_own_name() {
+    let w = World::new("stray");
+    w.stops.ask(name(ANN, 5)).unwrap();
+    let _next = w.launch(ANN, 6, PREPARING);
+    assert_eq!(w.stops.may_start(name(ANN, 6)), Ok(()));
+    assert_eq!(w.stops.may_start(name(BOB, 5)), Ok(()));
+    assert_eq!(w.told(ANN, Question::Stop(5)), Answer::Unknown);
     assert!(w.marks().is_empty());
 }
 

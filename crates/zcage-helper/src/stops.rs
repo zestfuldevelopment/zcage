@@ -6,8 +6,12 @@
 //!
 //! A mark is an empty file with the launch's name, in a folder that only root can write
 //! in and that is gone after a restart. **The name has the user who asked in it,** so a
-//! mark never counts for another user's launch. A request ID is used only once, so an
-//! old mark never meets a new launch.
+//! mark never counts for another user's launch. A request ID is used only once, so the
+//! mark of a launch never meets a later one.
+//!
+//! One who dies right after leaving a mark can leave it for a launch that there is not.
+//! It then counts for a launch of the same user that takes that ID before a restart,
+//! and that user had asked for it to be stopped.
 
 use crate::launch_file::Name;
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, statat, unlinkat};
@@ -61,7 +65,8 @@ impl Stops {
 
     /// Takes the mark away. **Whoever settles a launch does it after `Settled` is
     /// written.** Whoever leaves a mark looks at the launch afterwards, and takes it away
-    /// if that is over by then. So one of the two always sees the other, and none stays.
+    /// if that is over by then, or was never there. So one of the two always sees the
+    /// other, and none stays.
     pub fn clear(&self, name: Name) -> io::Result<()> {
         match unlinkat(&self.0, name.text(), AtFlags::empty()) {
             Ok(()) | Err(Errno::NOENT) => Ok(()),
