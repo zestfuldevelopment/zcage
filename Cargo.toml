@@ -8,3 +8,22 @@ exclude = ["ci/gate", "ci/stub-core"]
 # mode has no release build.
 [profile.dev.package.sha2]
 opt-level = 3
+
+# The installer's step tests compare a made-up machine after each command, and without
+# this their processor time was far higher (ZCAG-103). These are the installer and our
+# crates that it and its tests use. Overflow checks and debug assertions stay on: they
+# follow the profile, and not the level.
+[profile.dev.package.zcage-artifacts]
+opt-level = 1
+[profile.dev.package.zcage-audit-collector]
+opt-level = 1
+[profile.dev.package.zcage-audit-store]
+opt-level = 1
+[profile.dev.package.zcage-helper]
+opt-level = 1
+[profile.dev.package.zcage-image]
+opt-level = 1
+[profile.dev.package.zcage-install]
+opt-level = 1
+[profile.dev.package.zcage-protocol]
+opt-level = 1
