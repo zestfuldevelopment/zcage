@@ -16,7 +16,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use zcage_audit_collector::service::Running;
@@ -385,18 +385,24 @@ fn run(case: Case) -> Ran {
     }
     let begin = Instant::now();
     let after_the_start = move |after: Duration| sleep(after.saturating_sub(begin.elapsed()));
+    // A channel, and not a look for the mark: the mark goes when the launch is
+    // settled, and a late thread would wait for it for ever.
+    let (asked, is_asked) = mpsc::channel();
     let stop = stop.map(|(after, marks)| {
         thread::spawn(move || {
             after_the_start(after);
             marks.ask(name).unwrap();
+            // Nobody listens, unless the launcher goes at the same time.
+            let _ = asked.send(());
         })
     });
     let goes = goes.map(|(after, launcher)| {
-        let stop = (case.stopped == Some(after)).then_some(stop_is_asked(&at, name));
+        // What follows is after the stop was asked for.
+        let is_asked = (case.stopped == Some(after)).then_some(is_asked);
         thread::spawn(move || {
             after_the_start(after);
-            if let Some(asked) = stop {
-                asked();
+            if let Some(is_asked) = is_asked {
+                is_asked.recv().unwrap();
             }
             drop(launcher);
         })
@@ -442,16 +448,6 @@ fn run(case: Case) -> Ran {
         timing,
         told,
         records,
-    }
-}
-
-/// Waits in another thread until the stop is asked for, so that what follows is after it.
-fn stop_is_asked(at: &World, name: Name) -> impl FnOnce() + Send + use<> {
-    let marks = Stops::open(&at.ground.0.join("stop")).unwrap();
-    move || {
-        while !marks.asked(name).unwrap() {
-            sleep(Duration::from_millis(1));
-        }
     }
 }
 
@@ -733,6 +729,10 @@ fn a_launcher_that_goes_with_a_stop_leaves_one_reason() {
             launcher_goes: Some(SOON),
             first_looks,
             second_looks,
+            // A first thread without the mark sees only that the launcher is gone. The
+            // helper gives both threads the mark or neither. So where only the second
+            // one has it, a slow sync keeps the first one away until that has decided.
+            slow: (!first_looks).then_some(START_RECORD),
             wall: LONG,
             ..PLAIN
         });
