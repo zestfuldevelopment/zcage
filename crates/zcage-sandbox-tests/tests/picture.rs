@@ -15,10 +15,17 @@ use zcage_artifacts::{Cpu, LIST};
 use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS};
 use zcage_install::{Kept, Kind, What, all};
 use zcage_sandbox_tests::picture::{
-    BY_ITSELF, Change, LINES, Line, Names, Picture, Stage, Step, Thing, changes, first, odd,
-    private, report,
+    BY_ITSELF, Change, LINES, Line, Names, Picture, Place, Stage, Step, Thing, UPDATED,
+    between_runs, changes, first, judged, not_whole, odd, private, report, says_whole, taken_line,
+    units_at_rest,
 };
 
+const ANY: &[Change] = &[
+    Change::Added,
+    Change::Removed,
+    Change::Content,
+    Change::Facts,
+];
 const AUDITOR: u32 = 981;
 const TASKS: u32 = 980;
 const MEMBERS: u32 = 979;
@@ -120,9 +127,16 @@ fn after(stage: Stage) -> Picture {
         after
             .things
             .insert(wants.to_owned(), thing('d', 0, 0, 0o755));
-        after
-            .groups
-            .insert("/zcage.slice/zcage-audit.service".to_owned());
+        after.things.insert(
+            "/run/systemd/propagate/zcage-audit.service".to_owned(),
+            thing('d', 0, 0, 0o755),
+        );
+        let groups = [
+            "/zcage.slice/zcage-audit.service",
+            "/system.slice/zcage-audit-helper.socket",
+            "/system.slice/zcage-audit-launcher.socket",
+        ];
+        after.groups.extend(groups.map(str::to_owned));
     }
     let names: &[(&str, bool)] = match stage {
         Stage::Installed => &[
@@ -131,7 +145,7 @@ fn after(stage: Stage) -> Picture {
             ("zcage", false),
         ],
         Stage::Kept => &[("zcage-audit", true), ("zcage", false)],
-        Stage::Gone => &[],
+        Stage::Gone | Stage::Same => &[],
     };
     for (name, user) in names {
         for file in ["passwd", "shadow", "group", "gshadow"] {
@@ -175,7 +189,7 @@ fn add(picture: &mut Picture, file: &str, line: Line) {
 }
 
 fn found(after: &Picture, stage: Stage) -> Vec<String> {
-    let by_itself = ["/var/cache/man"];
+    let by_itself: [Place; 1] = [("/var/cache/man", ANY)];
     odd(&before(), after, stage, &by_itself, (&LIST, Cpu::HERE)).unwrap()
 }
 
@@ -845,11 +859,10 @@ fn what_moves_during_a_picture_is_said_and_nothing_else() {
 /// SEC-GOV-005: a place that changes by itself excuses little.
 #[test]
 fn a_place_that_changes_by_itself_excuses_no_more_than_it_has_to() {
-    assert!(BY_ITSELF.is_empty());
     let excused = |change: &dyn Fn(&mut Picture, &mut Picture)| {
         let (mut old, mut new) = (before(), after(Stage::Gone));
         change(&mut old, &mut new);
-        let places = ["/var/log/a", "/var/cache/man"];
+        let places: [Place; 2] = [("/var/log/a", ANY), ("/var/cache/man", ANY)];
         let found = odd(&old, &new, Stage::Gone, &places, (&LIST, Cpu::HERE)).unwrap();
         found.is_empty()
     };
@@ -898,15 +911,14 @@ fn a_place_that_changes_by_itself_excuses_no_more_than_it_has_to() {
             );
         }
     }
-    assert!(
-        excused(&|old, new| {
-            put(old, path, file(0o664));
-            let mut other = file(0o664);
-            other.stamp = "2".to_owned();
-            put(new, path, other);
-        }),
-        "content"
-    );
+    // Nor in one that others can write to.
+    for (mode, expected) in [(0o755, true), (0o664, false), (0o646, false)] {
+        let found = excused(&|old, new| {
+            put(old, path, file(mode));
+            put(new, path, other(file(mode)));
+        });
+        assert_eq!(found, expected, "content {mode:o}");
+    }
     for mode in [0o4755, 0o2755, 0o646, 0o664, 0o1777] {
         assert!(!excused(&|_, new| put(new, path, file(mode))), "{mode:o}");
     }
@@ -1046,6 +1058,8 @@ fn names_that_could_tell_the_machine_apart_are_hidden() {
         "/var/lib/waagent",
         "/var/lib/cloud",
         "/var/log/azure",
+        "/var/lib/amazon",
+        "/var/log/amazon",
         "/run/cloud-init",
         "/run/systemd/netif",
         "/run/sudo",
@@ -1056,7 +1070,11 @@ fn names_that_could_tell_the_machine_apart_are_hidden() {
         "/opt/runner-cache",
     ] {
         let below = format!("{folder}/secret/deeper");
-        assert_eq!(names.say(&below), format!("{folder}/(a name held back)"));
+        let said = match folder {
+            "/run/cloud-init" => "a name held back that ends in something else",
+            _ => "a name held back",
+        };
+        assert_eq!(names.say(&below), format!("{folder}/({said})"));
         assert_eq!(names.say(folder), folder);
         let beside = format!("{folder}2/x");
         assert_eq!(names.say(&beside), beside);
@@ -1309,6 +1327,164 @@ fn the_program_fails_on_an_error_and_not_on_a_difference() {
         said.contains(" lines:\n") && !said.contains("secret"),
         "{said}"
     );
+    // The same, where nothing was to be changed.
+    let compare = [
+        word("compare"),
+        old.as_os_str(),
+        new.as_os_str(),
+        word("same"),
+    ];
+    let (code, said, errors) = run(&compare);
+    assert_eq!((code, errors.as_str()), (Some(1), ""), "{said}");
+    // What a place passed over is said, and that is no failure.
+    let (first, mut second) = (before(), before());
+    second.taken = 2;
+    second.things.insert(
+        "/var/lib/waagent/secret-name".to_owned(),
+        thing('-', 0, 0, 0o644),
+    );
+    let (first, second) = (file("c", &first.text()), file("d", &second.text()));
+    let compare = [
+        word("compare"),
+        first.as_os_str(),
+        second.as_os_str(),
+        word("same"),
+    ];
+    let (code, said, errors) = run(&compare);
+    assert_eq!((code, errors.as_str()), (Some(0), ""), "{said}");
+    assert_eq!(
+        said,
+        "compared: 9 places before, 10 after\n\
+         went or changed during a picture: 0\n\
+         passed over in /var/lib/waagent: 1 added\n0 lines:\n"
+    );
+}
+
+/// The list as it was decided. A change of it is a decision of its own.
+#[test]
+fn the_places_that_change_by_themselves_are_these() {
+    let listed: Vec<(&str, usize)> = BY_ITSELF.iter().map(|p| (p.0, p.1.len())).collect();
+    let expected = [
+        ("/var/cache/man", 3),
+        ("/var/lib/systemd/timers", 2),
+        ("/var/log/sysstat", 2),
+        ("/var/lib/snapd/state.json", 1),
+        ("/var/lib/containers/storage/storage.lock", 1),
+        ("/var/log/waagent.log", 1),
+        ("/var/lib/waagent", 3),
+        ("/run/systemd/transient/.", 1),
+        ("/run/systemd/transient/collect-logs.scope/.", 2),
+        ("/run/systemd/units/invocation:collect-logs.scope/.", 2),
+        ("/run/cloud-init/cloud-init-generator.log/.", 1),
+    ];
+    assert_eq!(listed, expected);
+    for (path, kinds) in BY_ITSELF {
+        assert!(
+            !kinds.contains(&Change::Facts) && !path.contains("zcage"),
+            "{path}"
+        );
+    }
+}
+
+/// An entry excuses the kinds that it names and no other.
+#[test]
+fn a_place_excuses_only_the_kinds_that_it_names() {
+    let path = "/var/lib/waagent/x";
+    let file = || thing('-', 0, 0, 0o644);
+    let other = || Thing {
+        stamp: "2".to_owned(),
+        ..file()
+    };
+    for (kind, old, new) in [
+        (Change::Added, None, Some(file())),
+        (Change::Removed, Some(file()), None),
+        (Change::Content, Some(file()), Some(other())),
+    ] {
+        let (mut first, mut second) = (before(), after(Stage::Gone));
+        first.things.extend(old.map(|t| (path.to_owned(), t)));
+        second.things.extend(new.map(|t| (path.to_owned(), t)));
+        for named in [Change::Added, Change::Removed, Change::Content] {
+            let kinds: &'static [Change] = match named {
+                Change::Added => &[Change::Added],
+                Change::Removed => &[Change::Removed],
+                _ => &[Change::Content],
+            };
+            let places: [Place; 1] = [("/var/lib/waagent", kinds)];
+            let list = (&LIST, Cpu::HERE);
+            let found = odd(&first, &second, Stage::Gone, &places, list).unwrap();
+            assert_eq!(
+                found.is_empty(),
+                kind == named,
+                "{kind:?} {named:?}: {found:?}"
+            );
+        }
+    }
+}
+
+/// After a refusal nothing may differ, and what was there before may be ours.
+#[test]
+fn nothing_may_differ_where_nothing_was_to_change() {
+    let list = (&LIST, Cpu::HERE);
+    let mut first = before();
+    first
+        .things
+        .insert("/opt/zcage".to_owned(), thing('d', 1000, 1000, 0o755));
+    first.groups.insert("/zcage.slice".to_owned());
+    for file in ["/etc/group", "/etc/gshadow"] {
+        first
+            .accounts
+            .get_mut(file)
+            .unwrap()
+            .insert(0, line("zcage", Some(979)));
+    }
+    let mut second = first.clone();
+    second.taken = 2;
+    let same = |new: &Picture| odd(&first, new, Stage::Same, &[], list).unwrap();
+    assert_eq!(same(&second), Vec::<String>::new());
+
+    let mut turned = second.clone();
+    turned.things.get_mut("/opt/zcage").unwrap().mode = 0o700;
+    assert_eq!(same(&turned), ["/opt/zcage: Facts"]);
+    let mut gone = second.clone();
+    gone.things.remove("/opt/zcage");
+    assert_eq!(same(&gone), ["/opt/zcage: Removed"]);
+    let mut left = second.clone();
+    left.things
+        .insert("/opt/zcage/zcage".to_owned(), thing('-', 0, 0, 0o755));
+    assert_eq!(same(&left), ["/opt/zcage/zcage: Added"]);
+    let mut grouped = second.clone();
+    grouped.groups.insert("/zcage.slice/x".to_owned());
+    assert_eq!(same(&grouped), ["/zcage.slice/x: a control group"]);
+    let mut account = second.clone();
+    add(&mut account, "passwd", line("zcage-audit", Some(AUDITOR)));
+    assert_eq!(
+        same(&account),
+        ["/etc/passwd: a line of \"zcage-audit\" that isn't ours"]
+    );
+}
+
+/// It is said first, and every other finding is said too.
+#[test]
+fn an_update_of_packages_hides_no_finding() {
+    let mut old = before();
+    old.things
+        .insert("/var/lib/dpkg/status".to_owned(), thing('-', 0, 0, 0o644));
+    let mut new = after(Stage::Gone);
+    let mut status = thing('-', 0, 0, 0o644);
+    status.stamp = "2".to_owned();
+    new.things.insert("/var/lib/dpkg/status".to_owned(), status);
+    new.things
+        .insert("/opt/zcage-left".to_owned(), thing('-', 0, 0, 0o644));
+    let found = odd(&old, &new, Stage::Gone, &[], (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(found[0], UPDATED);
+    assert!(
+        found.contains(&"/opt/zcage-left: Added".to_owned()),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&"/var/lib/dpkg/status: Content".to_owned()),
+        "{found:?}"
+    );
 }
 
 /// Two digests that differ are another content, also where size and times are the same.
@@ -1347,4 +1523,598 @@ fn another_digest_is_another_content() {
     assert!(said.contains("\n/etc/hosts: Content, -644 0:0\n"), "{said}");
     let found = odd(&first, &second, Stage::Gone, &[], (&LIST, Cpu::HERE)).unwrap();
     assert_eq!(found, ["/etc/hosts: Content"]);
+}
+
+#[test]
+fn a_folder_that_is_named_alone_excuses_nothing_in_it() {
+    let places: [Place; 1] = [("/run/systemd/transient/.", &[Change::Added])];
+    let found = |path: &str, kind| {
+        let mode = if kind == 'd' { 0o755 } else { 0o644 };
+        let mut second = after(Stage::Gone);
+        second
+            .things
+            .insert(path.to_owned(), thing(kind, 0, 0, mode));
+        odd(&before(), &second, Stage::Gone, &places, (&LIST, Cpu::HERE)).unwrap()
+    };
+    assert_eq!(found("/run/systemd/transient", 'd'), Vec::<String>::new());
+    for path in [
+        "/run/systemd/transient/x.service",
+        "/run/systemd/transient.x",
+        "/run/systemd",
+    ] {
+        assert_eq!(found(path, '-'), [format!("{path}: Added")]);
+    }
+}
+
+/// What the machine's agent does in its folder passes, and what would give rights there
+/// is still a finding.
+#[test]
+fn the_agents_folder_hides_nothing_that_gives_rights() {
+    let at = |name: &str| format!("/var/lib/waagent/{name}");
+    let file = |mode| thing('-', 0, 0, mode);
+    // Two pictures with nothing between them but what follows.
+    let (mut old, mut new) = (before(), before());
+    new.taken = 2;
+    old.things.insert(at("gone"), file(0o644));
+    for name in ["mode", "owner"] {
+        old.things.insert(at(name), file(0o644));
+    }
+    new.things.insert(at("mode"), file(0o600));
+    new.things.insert(at("owner"), thing('-', 7, 0, 0o644));
+    new.things.insert(at("plain"), file(0o644));
+    let mut caps = file(0o755);
+    caps.caps = Some("01".to_owned());
+    new.things.insert(at("caps"), caps);
+    new.things.insert(at("setgid"), file(0o2755));
+    new.things.insert(at("setuid"), file(0o4755));
+    new.things.insert(at("writable"), file(0o664));
+    new.things.insert(at("zcage"), file(0o644));
+    let found = judged(&old, &new, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap();
+    // The folder's name is held back, so a finding doesn't say which file it is.
+    let kinds: Vec<&str> = found
+        .odd
+        .iter()
+        .filter_map(|line| line.rsplit(": ").next())
+        .collect();
+    assert_eq!(found.odd.len(), 7, "{:?}", found.odd);
+    assert_eq!(
+        kinds.iter().filter(|kind| **kind == "Facts").count(),
+        2,
+        "{:?}",
+        found.odd
+    );
+    assert_eq!(
+        found.passed,
+        ["passed over in /var/lib/waagent: 1 added, 1 removed"]
+    );
+}
+
+/// Each place that passed something over says how much, and so does what the system's
+/// tools leave. A finding is in no number.
+#[test]
+fn what_was_passed_over_is_counted_for_each_place() {
+    let places: [Place; 2] = [
+        ("/var/cache/man", ANY),
+        ("/run/systemd/transient/.", &[Change::Added]),
+    ];
+    let file = |stamp: &str| {
+        let mut file = thing('-', 0, 0, 0o644);
+        file.stamp = stamp.to_owned();
+        file
+    };
+    // Two pictures with nothing between them but what follows.
+    let (mut old, mut new) = (before(), before());
+    new.taken = 2;
+    let mut put = |path: &str, first: Option<&str>, second: Option<&str>| {
+        old.things.remove(path);
+        new.things.remove(path);
+        old.things.extend(first.map(|s| (path.to_owned(), file(s))));
+        new.things
+            .extend(second.map(|s| (path.to_owned(), file(s))));
+    };
+    put("/var/cache/man/a", None, Some("1"));
+    put("/var/cache/man/b", None, Some("1"));
+    put("/var/cache/man/c", Some("1"), None);
+    put("/var/cache/man/d", Some("1"), Some("2"));
+    put("/var/cache/man/zcage", None, Some("1"));
+    put("/etc/passwd-", None, Some("1"));
+    put("/etc/group-", Some("1"), Some("2"));
+    put("/var/log/syslog", Some("1"), Some("2"));
+    put("/var/log/journal/x/system.journal", None, Some("1"));
+    // A copy of the passwords that others can read is a finding, and in no number.
+    old.things.remove("/etc/shadow-");
+    new.things
+        .insert("/etc/shadow-".to_owned(), thing('-', 0, 42, 0o644));
+    let folder = thing('d', 0, 0, 0o755);
+    new.things
+        .insert("/run/systemd/transient".to_owned(), folder);
+    let found = judged(&old, &new, Stage::Same, &places, (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(
+        found.odd,
+        ["/etc/shadow-: Added", "/var/cache/man/zcage: Added"]
+    );
+    assert_eq!(
+        found.passed,
+        [
+            "passed over in /etc (the tools for accounts): 1 added, 1 content",
+            "passed over in /run/systemd/transient: 1 added",
+            "passed over in /var/cache/man: 2 added, 1 removed, 1 content",
+            "passed over in /var/log (the log service): 1 added, 1 content",
+        ]
+    );
+}
+
+/// The agent's scope for its logs comes and goes under its two exact paths, and no other
+/// name beside them does.
+#[test]
+fn the_agents_log_scope_is_named_by_its_two_exact_paths() {
+    let scope = "/run/systemd/transient/collect-logs.scope";
+    let link = "/run/systemd/units/invocation:collect-logs.scope";
+    let others = [
+        "/run/systemd/transient/collect-logs.scope.d",
+        "/run/systemd/transient/other.scope",
+        "/run/systemd/units/invocation:other.scope",
+    ];
+    let (mut without, mut with) = (before(), before());
+    for path in [scope, link].iter().chain(&others) {
+        with.things
+            .insert((*path).to_owned(), thing('-', 0, 0, 0o644));
+    }
+    without.taken = 1;
+    with.taken = 2;
+    let found = judged(&without, &with, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(found.odd, others.map(|path| format!("{path}: Added")));
+    (without.taken, with.taken) = (2, 1);
+    let found = judged(&with, &without, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(found.odd, others.map(|path| format!("{path}: Removed")));
+}
+
+/// A picture counts only if no unit that tidies up ran while it was taken.
+#[test]
+fn a_picture_is_taken_between_the_runs_of_the_units() {
+    // What each look sees, in order: a run, or when the timers last fired.
+    let looks = |seen: &[Option<&str>]| {
+        let owned = |look: &Option<&str>| look.map(str::to_owned);
+        let mut seen = seen.iter().map(owned).collect::<Vec<_>>().into_iter();
+        move || Ok(seen.next().unwrap())
+    };
+    let run = |seen: &[Option<&str>]| {
+        let (mut taken, mut waits) = (0, 0);
+        let take = || {
+            taken += 1;
+            Ok((taken, true))
+        };
+        let kept = between_runs(looks(seen), take, || waits += 1);
+        (kept, waits)
+    };
+    let (one, two) = (Some("1"), Some("2"));
+    assert_eq!(run(&[one, one]), (Ok(1), 0));
+    // A unit runs at the start, so no picture is taken then.
+    assert_eq!(run(&[None, None, one, one]), (Ok(1), 2));
+    // It starts while the picture is taken, and still runs or has ended again.
+    assert_eq!(run(&[one, None, one, one]), (Ok(2), 1));
+    assert_eq!(run(&[one, two, two, two]), (Ok(2), 1));
+    let (kept, waits) = run(&[None; 30]);
+    assert!(kept.is_err(), "{kept:?}");
+    assert_eq!(waits, 30);
+}
+
+/// What an installation's running units have in `/run` and as control groups passes for an
+/// installation only, and as many streams into the journal as there are running services.
+#[test]
+fn what_our_running_units_have_passes_only_while_installed() {
+    let streams = "/run/systemd/journal/streams";
+    let propagate = "/run/systemd/propagate/zcage-audit.service";
+    let sockets = [
+        "/system.slice/zcage-audit-helper.socket",
+        "/system.slice/zcage-audit-launcher.socket",
+    ];
+    let folder = thing('d', 0, 0, 0o755);
+    let stream = thing('-', 0, 0, 0o600);
+    let mut installed = after(Stage::Installed);
+    installed
+        .things
+        .insert(format!("{streams}/10:2"), stream.clone());
+    let judge =
+        |after: &Picture, stage| judged(&before(), after, stage, &[], (&LIST, Cpu::HERE)).unwrap();
+    let found = judge(&installed, Stage::Installed);
+    assert_eq!(found.odd, [""; 0]);
+    let said = "passed over in /run/systemd/journal/streams: 1 added";
+    assert!(found.passed.iter().any(|l| l == said), "{:?}", found.passed);
+    // One service runs, so a second stream is one too many.
+    let mut two = installed.clone();
+    two.things.insert(format!("{streams}/10:3"), stream.clone());
+    assert_eq!(
+        judge(&two, Stage::Installed).odd,
+        [format!("{streams}/10:3: Added")]
+    );
+    two.groups
+        .insert("/zcage.slice/zcage-helper@1.service".to_owned());
+    assert_eq!(judge(&two, Stage::Installed).odd, [""; 0]);
+    // Neither another name, nor other rights or another owner.
+    for (name, thing) in [
+        ("10:x", stream.clone()),
+        ("10", stream.clone()),
+        ("10:2/3", stream.clone()),
+        ("10:2", thing('-', 0, 0, 0o644)),
+        ("10:2", thing('-', 7, 0, 0o600)),
+        ("10:2", thing('-', 0, 7, 0o600)),
+        ("10:2", thing('l', 0, 0, 0o600)),
+    ] {
+        let mut odd = installed.clone();
+        odd.things.remove(&format!("{streams}/10:2"));
+        odd.things.insert(format!("{streams}/{name}"), thing);
+        assert_eq!(
+            judge(&odd, Stage::Installed).odd,
+            [format!("{streams}/{name}: Added")]
+        );
+    }
+    let mut open = installed.clone();
+    open.things
+        .insert(propagate.to_owned(), thing('d', 0, 0, 0o777));
+    assert_eq!(
+        judge(&open, Stage::Installed).odd,
+        [format!("{propagate}: Added")]
+    );
+    // A service may have written nothing, but the folder and the groups have to be there.
+    assert_eq!(
+        judge(&after(Stage::Installed), Stage::Installed).odd,
+        [""; 0]
+    );
+    let mut idle = installed.clone();
+    idle.things.remove(propagate);
+    idle.groups
+        .retain(|group| !group.starts_with("/system.slice"));
+    assert_eq!(
+        judge(&idle, Stage::Installed).odd,
+        [
+            format!("{propagate}: missing"),
+            format!("{}: no control group", sockets[0]),
+            format!("{}: no control group", sockets[1]),
+        ]
+    );
+    // After the uninstall each of these is a finding.
+    for stage in [Stage::Kept, Stage::Gone] {
+        let mut left = after(stage);
+        left.things.insert(propagate.to_owned(), folder.clone());
+        left.things
+            .insert(format!("{streams}/10:2"), stream.clone());
+        left.groups.extend(sockets.map(str::to_owned));
+        let odd = judge(&left, stage).odd;
+        let expected = [
+            format!("{streams}/10:2: Added"),
+            format!("{propagate}: Added"),
+            format!("{}: a control group", sockets[0]),
+            format!("{}: a control group", sockets[1]),
+        ];
+        assert_eq!(odd, expected, "{stage:?}");
+    }
+}
+
+/// A reload of systemd writes the generators' files anew, so their content is compared.
+/// Nothing is read in cloud-init's folder.
+#[test]
+fn content_is_read_where_a_reload_writes_anew() {
+    let root = folder("reload");
+    let read = [
+        "run/systemd/generator/a.mount",
+        "run/systemd/generator.early/a.service",
+        "run/systemd/generator.late/a.service",
+        "run/systemd/network/a.network",
+        "run/systemd/system/a.service.d/10-a.conf",
+        "run/systemd/systemd-units-load",
+        "run/udev/rules.d/90-a.rules",
+        "run/cloud-init/enabled",
+    ];
+    let not_read = [
+        "run/cloud-init/disabled",
+        "run/cloud-init/ds-identify.log",
+        "run/systemd/generator.other/a",
+        "run/udev/other",
+        "run/other",
+    ];
+    for file in read.iter().chain(&not_read) {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "the same").unwrap();
+    }
+    let first = Picture::take(&root, &[]).unwrap();
+    later(&root);
+    for file in read.iter().chain(&not_read) {
+        fs::write(root.join(file), "the same").unwrap();
+    }
+    let changed = changes(&first, &Picture::take(&root, &[]).unwrap());
+    let mut expected = not_read.map(|file| format!("/{file}"));
+    expected.sort();
+    assert_eq!(changed.keys().cloned().collect::<Vec<_>>(), expected);
+    assert!(changed.values().all(|change| *change == Change::Content));
+    // The marker of cloud-init is empty. One byte in it is another content.
+    let marker = root.join("run/cloud-init/enabled");
+    fs::write(&marker, "").unwrap();
+    let empty = Picture::take(&root, &[]).unwrap();
+    later(&root);
+    fs::write(&marker, "").unwrap();
+    let anew = Picture::take(&root, &[]).unwrap();
+    assert_eq!(changes(&empty, &anew).keys().count(), 0);
+    fs::write(&marker, "x").unwrap();
+    let one = changes(&empty, &Picture::take(&root, &[]).unwrap());
+    let expected = ("/run/cloud-init/enabled".to_owned(), Change::Content);
+    assert_eq!(one.into_iter().collect::<Vec<_>>(), [expected]);
+}
+
+/// Of a name in cloud-init's folder its ending is said, and nothing else of it.
+#[test]
+fn a_name_in_cloud_inits_folder_says_only_how_it_ends() {
+    let names = Names::new(["", ""]);
+    for (name, ending) in [
+        ("secret.log", ".log"),
+        ("secret.json", ".json"),
+        ("secret/deeper.txt", ".txt"),
+        ("secret.key", "something else"),
+        ("secret", "something else"),
+    ] {
+        assert_eq!(
+            names.say(&format!("/run/cloud-init/{name}")),
+            format!("/run/cloud-init/(a name held back that ends in {ending})")
+        );
+    }
+    assert_eq!(
+        names.say("/var/lib/waagent/a.log"),
+        "/var/lib/waagent/(a name held back)"
+    );
+}
+
+/// The program gets the states on one line, `systemctl` prints them with empty lines
+/// between, and both say the same.
+#[test]
+fn units_are_at_rest_however_their_states_are_laid_out() {
+    for states in [
+        "inactive  inactive",
+        "inactive\n\ninactive\n",
+        "inactive  failed",
+    ] {
+        assert!(units_at_rest(states, 2), "{states:?}");
+    }
+    // As many states as units were asked for, or nothing is known.
+    for states in ["", "  ", "inactive", "inactive  inactive  inactive"] {
+        assert!(!units_at_rest(states, 2), "{states:?}");
+    }
+    for running in ["active", "activating", "deactivating", "reloading"] {
+        for states in [
+            format!("{running}  inactive"),
+            format!("inactive\n\n{running}"),
+        ] {
+            assert!(!units_at_rest(&states, 2), "{states:?}");
+        }
+    }
+}
+
+/// What isn't seen can hide anything. So a path that went or changed during a picture is a
+/// finding, and what was seen at and below it is judged like the rest.
+#[test]
+fn nothing_hides_behind_a_path_that_went_or_changed_during_a_picture() {
+    let added = ["/etc/zcage-left", "/usr/bin/other"];
+    let places: [Place; 1] = [("/var/cache/man", ANY)];
+    for stage in STAGES {
+        for (first, went) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (mut old, mut new) = (before(), after(stage));
+            for path in added {
+                new.things.insert(path.to_owned(), thing('-', 0, 0, 0o4755));
+            }
+            let picture = if first { &mut old } else { &mut new };
+            let (set, how) = match went {
+                true => (&mut picture.went, "went"),
+                false => (&mut picture.changed, "changed"),
+            };
+            set.extend(["/etc".to_owned(), "/usr".to_owned()]);
+            let found = judged(&old, &new, stage, &places, (&LIST, Cpu::HERE)).unwrap();
+            assert_eq!(
+                found.odd,
+                [
+                    "/etc/zcage-left: Added".to_owned(),
+                    "/usr/bin/other: Added".to_owned(),
+                    format!("/etc: {how} during a picture"),
+                    format!("/usr: {how} during a picture"),
+                ],
+                "{stage:?} {first} {went}"
+            );
+            assert_eq!(found.unsure, 2);
+        }
+    }
+}
+
+/// Where a place lets things be removed, a path may go or change during a picture. It is
+/// counted, and what was seen below it is judged.
+#[test]
+fn a_path_may_go_during_a_picture_where_it_may_be_removed_and_nothing_of_ours_is_in_it() {
+    let judge = |old: &Picture, new: &Picture| {
+        judged(old, new, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap()
+    };
+    let pictures = || {
+        let (old, mut new) = (before(), before());
+        new.taken = 2;
+        (old, new)
+    };
+    for path in [
+        "/var/lib/waagent/a",
+        "/var/cache/man/a",
+        "/run/systemd/transient/collect-logs.scope",
+    ] {
+        let (mut old, new) = pictures();
+        old.went.insert(path.to_owned());
+        let found = judge(&old, &new);
+        assert_eq!(
+            (found.odd.len(), found.unsure),
+            (0, 1),
+            "{path}: {:?}",
+            found.odd
+        );
+    }
+    // A new file with setuid below it is seen.
+    let (mut old, mut new) = pictures();
+    old.went.insert("/var/lib/waagent/dir".to_owned());
+    new.things.insert(
+        "/var/lib/waagent/dir/a".to_owned(),
+        thing('-', 0, 0, 0o4755),
+    );
+    let found = judge(&old, &new);
+    assert_eq!(found.odd, ["/var/lib/waagent/(a name held back): Added"]);
+    // Our name, something of ours below it, a place whose things may not be removed, what
+    // is below a path that a place names alone, and a path in no place.
+    let (mut old, mut new) = pictures();
+    new.things.insert(
+        "/var/cache/man/dir/zcage-a".to_owned(),
+        thing('-', 0, 0, 0o644),
+    );
+    let paths = [
+        "/var/cache/man/dir",
+        "/var/cache/man/zcage",
+        "/var/lib/systemd/timers/a",
+        "/run/systemd/transient/collect-logs.scope/a",
+        "/var/lib/other",
+    ];
+    old.changed.extend(paths.map(str::to_owned));
+    let torn = not_whole(&[&old, &new], BY_ITSELF);
+    let mut expected = paths.map(|path| (path, "changed during"));
+    expected.sort();
+    assert_eq!(torn, expected);
+    // Nor above a path of the list, whatever place it is in.
+    let (mut old, _) = pictures();
+    old.went.insert("/opt".to_owned());
+    let places: [Place; 1] = [("/opt", ANY)];
+    assert_eq!(not_whole(&[&old], &places), [("/opt", "went during")]);
+}
+
+/// The program takes a picture again that isn't whole, and gives up.
+#[test]
+fn a_picture_that_is_not_whole_is_taken_again_a_few_times() {
+    let run = |whole_at: usize| {
+        let (mut taken, mut waits) = (0, 0);
+        let take = || {
+            taken += 1;
+            Ok((taken, taken == whole_at))
+        };
+        let kept = between_runs(|| Ok(Some("1".to_owned())), take, || waits += 1);
+        (kept, taken, waits)
+    };
+    assert_eq!(run(1), (Ok(1), 1, 0));
+    assert_eq!(run(4), (Ok(4), 4, 3));
+    let (kept, taken, waits) = run(0);
+    assert!(kept.is_err(), "{kept:?}");
+    assert_eq!((taken, waits), (4, 3));
+}
+
+/// One program writes that line and another reads it.
+#[test]
+fn the_line_of_a_picture_says_whether_it_is_whole() {
+    let line = |torn| taken_line("3", 10, 7.25, torn);
+    assert_eq!(
+        line(0),
+        "picture 3: 10 things, walk 7.2 s, not whole at 0\n"
+    );
+    // As the program gets it, without the end of the line.
+    assert!(says_whole(line(0).trim()) && says_whole(&line(0)));
+    for torn in [1, 10, 100] {
+        assert!(!says_whole(line(torn).trim()), "{torn}");
+    }
+    assert!(!says_whole("") && !says_whole("picture 3: 10 things, walk 7.2 s"));
+}
+
+/// One rule says what gives rights or can be written by others, for the places that change
+/// by themselves and for what the system's tools leave.
+#[test]
+fn nothing_that_gives_rights_is_left_to_the_tools_or_to_a_place() {
+    let places: [Place; 1] = [("/var/cache/man", ANY)];
+    let capable = Thing {
+        caps: Some("01".to_owned()),
+        ..thing('-', 0, 0, 0o640)
+    };
+    let rights = [
+        thing('-', 0, 0, 0o4640),
+        thing('-', 0, 0, 0o2640),
+        thing('-', 0, 0, 0o660),
+        thing('-', 0, 0, 0o642),
+        capable,
+    ];
+    let paths = [
+        "/etc/passwd-",
+        "/var/log/journal/1/system@2.journal",
+        "/var/log/syslog",
+        "/var/cache/man/a",
+    ];
+    for path in paths {
+        for gives in &rights {
+            // Added, and other content before or after.
+            let added = (None, Some(gives.clone()));
+            let with = |thing: &Thing, digest: &str| Thing {
+                digest: Some(digest.to_owned()),
+                ..thing.clone()
+            };
+            let content = (Some(with(gives, "1")), Some(with(gives, "2")));
+            let cases = match path {
+                // The log service adds no such file there.
+                "/var/log/syslog" => vec![content],
+                _ => vec![added, content],
+            };
+            for (first, second) in cases {
+                let (mut old, mut new) = (before(), before());
+                new.taken = 2;
+                old.things.remove(path);
+                new.things.remove(path);
+                old.things
+                    .extend(first.map(|thing| (path.to_owned(), thing)));
+                new.things
+                    .extend(second.map(|thing| (path.to_owned(), thing)));
+                let found = judged(&old, &new, Stage::Same, &places, (&LIST, Cpu::HERE)).unwrap();
+                assert_eq!(found.odd.len(), 1, "{path} {gives:?}: {:?}", found.odd);
+                assert!(found.passed.is_empty(), "{path}: {:?}", found.passed);
+            }
+        }
+    }
+    // Nor a link where the tools make files.
+    for path in ["/etc/passwd-", "/var/log/journal/1/system@2.journal"] {
+        let (mut old, mut new) = (before(), before());
+        new.taken = 2;
+        old.things.remove(path);
+        new.things.insert(path.to_owned(), thing('l', 0, 0, 0o777));
+        let found = judged(&old, &new, Stage::Same, &places, (&LIST, Cpu::HERE)).unwrap();
+        assert_eq!(found.odd, [format!("{path}: Added")]);
+    }
+}
+
+/// systemd's note about a unit that runs is a link of root's, and only a unit that the
+/// installation put there is excused.
+#[test]
+fn only_the_note_about_a_unit_of_the_installation_is_passed_over() {
+    let note = |unit: &str, thing: Thing| {
+        let path = format!("/run/systemd/units/invocation:{unit}");
+        let mut new = after(Stage::Installed);
+        new.things.insert(path, thing);
+        found(&new, Stage::Installed).len()
+    };
+    let link = || thing('l', 0, 0, 0o777);
+    for unit in [
+        "zcage.slice",
+        "zcage-audit.service",
+        "zcage-audit-helper.socket",
+    ] {
+        assert_eq!(note(unit, link()), 0, "{unit}");
+    }
+    for other in ["zcage-other.service", "zcage-helper@1001.service", "zcage"] {
+        assert_eq!(note(other, link()), 1, "{other}");
+    }
+    let capable = Thing {
+        caps: Some("01".to_owned()),
+        ..link()
+    };
+    for odd in [
+        thing('-', 0, 0, 0o644),
+        thing('-', 0, 0, 0o4755),
+        thing('d', 0, 0, 0o755),
+        thing('l', 1001, 0, 0o777),
+        thing('l', 0, 1001, 0o777),
+        capable,
+    ] {
+        assert_eq!(note("zcage-audit.service", odd.clone()), 1, "{odd:?}");
+    }
 }

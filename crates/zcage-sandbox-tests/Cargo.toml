@@ -47,6 +47,11 @@ required-features = ["test-only"]
 name = "zcage-helper-for-tests"
 required-features = ["test-only"]
 
+# Installs and removes zcage as root, on a GitHub-hosted machine only.
+[[bin]]
+name = "zcage-install-tests"
+required-features = ["test-only"]
+
 # Root is needed to see everything. It only reads, apart from the folder for its pictures.
 [[bin]]
 name = "zcage-picture"

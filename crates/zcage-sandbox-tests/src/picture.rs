@@ -9,8 +9,8 @@
 //! What was added has to be the list in both directions. Everything else has to be as it
 //! was, except for [what the system's own tools write](left_by_tools).
 //!
-//! **What stays unseen:** outside `/etc`, `/opt/zcage` and `/var/lib/zcage`, a change that
-//! leaves a file's size and times as they were.
+//! **What stays unseen:** outside what is [read](READ), a change that leaves a file's size
+//! and times as they were.
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -32,7 +32,33 @@ const NO_DISK: [&str; 3] = ["/dev", "/proc", "/sys"];
 /// Content is read here only, and compared. Elsewhere size, number and times say whether a
 /// file is still the same, and they can stay as they were: root can make them up, and a
 /// program that has a file in its memory can write to it without a new time for a while.
-const READ: [&str; 3] = ["/etc", "/opt/zcage", "/var/lib/zcage"];
+///
+/// What is below `/run` here is written anew by each reload of systemd, by its generators,
+/// netplan or systemd itself, so only the content says whether a file is another. Of
+/// cloud-init's folder one file is read, the empty one by which its generator says that
+/// cloud-init is on. The folder can hold what the cloud told the machine about itself.
+const READ: [&str; 11] = [
+    "/etc",
+    "/opt/zcage",
+    "/var/lib/zcage",
+    "/run/cloud-init/enabled",
+    "/run/systemd/generator",
+    "/run/systemd/generator.early",
+    "/run/systemd/generator.late",
+    "/run/systemd/network",
+    "/run/systemd/system",
+    "/run/systemd/systemd-units-load",
+    "/run/udev/rules.d",
+];
+/// Where the journal keeps a file for each stream from a unit, named by two numbers.
+const STREAMS: &str = "/run/systemd/journal/streams";
+/// What systemd makes for the audit service, which runs with a `/tmp` of its own.
+const PROPAGATE: &str = "/run/systemd/propagate/zcage-audit.service";
+/// The two sockets of the audit service keep a control group outside our slice.
+const SOCKET_GROUPS: [&str; 2] = [
+    "/system.slice/zcage-audit-helper.socket",
+    "/system.slice/zcage-audit-launcher.socket",
+];
 /// The files that accounts are in. The first two and the last two have a number in the
 /// third field.
 const ACCOUNT_FILES: [&str; 6] = [
@@ -46,13 +72,69 @@ const ACCOUNT_FILES: [&str; 6] = [
 const WANTS: &str = "/etc/systemd/system/multi-user.target.wants";
 /// The attribute with a program's file capabilities.
 pub const CAPABILITY: &str = "security.capability";
-/// Places that such a machine changes by itself. **Empty, until a run shows which and each
-/// was decided on.** A file is a better entry than a folder.
-pub const BY_ITSELF: &[&str] = &[];
+/// A place that such a machine changes by itself, and the kinds of change that it excuses
+/// there. [`Change::Facts`] is never excused, whatever stands here. A path that ends in `/.`
+/// means that path alone, and nothing that is in it.
+pub type Place = (&'static str, &'static [Change]);
+/// Each was seen in a run of the pictures and then decided on. A file is a better entry than
+/// a folder, where one holds.
+pub const BY_ITSELF: &[Place] = &[
+    // Indexes that `mandb` makes and `systemd-tmpfiles` clears. Which languages there are
+    // differs between images. The installation runs showed only removals: `man-db` also
+    // adds and rewrites indexes when its timer fires between two pictures.
+    (
+        "/var/cache/man",
+        &[Change::Added, Change::Removed, Change::Content],
+    ),
+    // Empty files that say when a timer last ran. Which timers run differs between runs.
+    // A timer's first firing adds its file, which no installation run happened to show.
+    ("/var/lib/systemd/timers", &[Change::Added, Change::Content]),
+    // One file for each day of the month, so no single one holds, and a new day of a new
+    // machine adds one.
+    ("/var/log/sysstat", &[Change::Added, Change::Content]),
+    // snapd writes its state at times of its own.
+    ("/var/lib/snapd/state.json", &[Change::Content]),
+    (
+        "/var/lib/containers/storage/storage.lock",
+        &[Change::Content],
+    ),
+    // The agent of the machine's cloud. It adds, removes and rewrites files in its folder
+    // on its own, and zcage never writes there. A new file that gives rights or that others
+    // can write to is still a finding, and so is another owner or mode.
+    ("/var/log/waagent.log", &[Change::Content]),
+    (
+        "/var/lib/waagent",
+        &[Change::Added, Change::Removed, Change::Content],
+    ),
+    // systemd makes the folder for the first unit that somebody makes while it runs. What
+    // is in it are units that root runs. The picture run 51956447430 showed it added on
+    // both CPUs; no installation run passed it over.
+    ("/run/systemd/transient/.", &[Change::Added]),
+    // The agent collects its logs in a scope with this name, at times of its own. It was
+    // added during the installation run 51958866903 and removed during later ones.
+    (
+        "/run/systemd/transient/collect-logs.scope/.",
+        &[Change::Added, Change::Removed],
+    ),
+    (
+        "/run/systemd/units/invocation:collect-logs.scope/.",
+        &[Change::Added, Change::Removed],
+    ),
+    // The log of cloud-init's own generator, which each reload of systemd runs again. It
+    // is not read, as the rest of that folder isn't.
+    (
+        "/run/cloud-init/cloud-init-generator.log/.",
+        &[Change::Content],
+    ),
+];
+/// Changes of it say that the system's packages changed.
+const PACKAGES: &str = "/var/lib/dpkg/status";
+/// What is said then, beside every other finding.
+pub const UPDATED: &str = "the system updated its packages meanwhile";
 /// Names below these folders may hold something private to the machine, so only numbers
 /// are said of what is there. The folders with `runner` in their name have the runner's own
 /// program.
-const HELD_BACK: [&str; 18] = [
+const HELD_BACK: [&str; 20] = [
     "/tmp",
     "/var/tmp",
     "/root",
@@ -61,6 +143,8 @@ const HELD_BACK: [&str; 18] = [
     "/var/lib/waagent",
     "/var/lib/cloud",
     "/var/log/azure",
+    "/var/lib/amazon",
+    "/var/log/amazon",
     "/run/cloud-init",
     "/run/systemd/netif",
     "/run/sudo",
@@ -141,6 +225,8 @@ pub enum Stage {
     Kept,
     /// Uninstalled with the data.
     Gone,
+    /// Nothing was to be changed, as after a refusal. What was there before may be ours.
+    Same,
 }
 
 fn inside(path: &str, folder: &str) -> bool {
@@ -194,6 +280,13 @@ impl Names {
     /// A path as it may be printed.
     pub fn say(&self, path: &str) -> String {
         match held(path) {
+            // Of a name in cloud-init's folder its ending is said too, and nothing else.
+            Some(folder @ "/run/cloud-init") => {
+                let known = [".log", ".json", ".txt"];
+                let ending = known.into_iter().find(|end| path.ends_with(end));
+                let ending = ending.unwrap_or("something else");
+                format!("{folder}/(a name held back that ends in {ending})")
+            }
             Some(folder) => format!("{folder}/(a name held back)"),
             None => self.mask(path),
         }
@@ -217,10 +310,6 @@ impl Names {
             let found = [uuid(rest), mac(rest), ipv4(rest)];
             let length = found.into_iter().flatten().max().unwrap_or(0);
             hidden[start..start + length].fill(true);
-            // The name that systemd gives a network card after its address.
-            if (rest.starts_with(b"enx") || rest.starts_with(b"wlx")) && hex(&rest[3..]) == 12 {
-                hidden[start + 3..start + 15].fill(true);
-            }
         }
         for (start, run) in runs(bytes, |b| b.is_ascii_hexdigit()) {
             if run.len() >= 12 {
@@ -743,13 +832,19 @@ pub enum Change {
     Content,
 }
 
-/// Every path that differs. The times of a folder say only that something in it did.
-/// What [went or changed during a picture](unsure) is left out.
+/// Every path that differs, apart from what is at or below one that
+/// [went or changed during a picture](unsure). A comparison [doesn't leave that out](judged).
 pub fn changes(before: &Picture, after: &Picture) -> BTreeMap<String, Change> {
     let unsure = unsure(before, after);
-    let known = |path: &str| !unsure.keys().any(|u| inside(path, u));
+    let mut changes = differences(before, after);
+    changes.retain(|path, _| !unsure.keys().any(|u| inside(path, u)));
+    changes
+}
+
+/// The same with nothing left out.
+fn differences(before: &Picture, after: &Picture) -> BTreeMap<String, Change> {
     let mut changes = BTreeMap::new();
-    for (path, old) in before.things.iter().filter(|(path, _)| known(path)) {
+    for (path, old) in &before.things {
         let change = match after.things.get(path) {
             None => Change::Removed,
             Some(new) => {
@@ -768,7 +863,7 @@ pub fn changes(before: &Picture, after: &Picture) -> BTreeMap<String, Change> {
         changes.insert(path.clone(), change);
     }
     let new = after.things.keys();
-    let new = new.filter(|path| !before.things.contains_key(*path) && known(path));
+    let new = new.filter(|path| !before.things.contains_key(*path));
     changes.extend(new.map(|path| (path.clone(), Change::Added)));
     changes
 }
@@ -779,16 +874,15 @@ fn facts(t: &Thing) -> (char, u32, u32, u32, &Option<String>, &Option<String>) {
 
 /// The paths that one of the pictures couldn't look at to the end, and why.
 fn unsure<'a>(before: &'a Picture, after: &'a Picture) -> BTreeMap<&'a str, &'static str> {
-    let mut unsure = BTreeMap::new();
-    for picture in [before, after] {
-        let changed = picture
-            .changed
-            .iter()
-            .map(|p| (p.as_str(), "changed during"));
-        let went = picture.went.iter().map(|p| (p.as_str(), "went during"));
-        unsure.extend(changed.chain(went));
-    }
-    unsure
+    unsure_in(before).chain(unsure_in(after)).collect()
+}
+
+/// The same of one picture.
+fn unsure_in(picture: &Picture) -> impl Iterator<Item = (&str, &'static str)> {
+    let changed = picture.changed.iter();
+    let changed = changed.map(|p| (p.as_str(), "changed during"));
+    let went = picture.went.iter().map(|p| (p.as_str(), "went during"));
+    changed.chain(went)
 }
 
 fn in_order(before: &Picture, after: &Picture) -> Result<(), String> {
@@ -973,27 +1067,90 @@ fn account_lines(before: &Picture, after: &Picture) -> Vec<(&'static str, &'stat
     all
 }
 
-/// Whether a place that changes by itself excuses this. It never excuses another owner,
-/// mode, target or capability, nor a new file that gives away rights, nor other content in a
-/// file that has them.
+/// Whether it gives away rights: it runs as another user or group, has capabilities, or
+/// others than its owner can write to it. The mode of a link means nothing.
+fn gives_rights(thing: &Thing) -> bool {
+    thing.caps.is_some() || thing.kind != 'l' && thing.mode & 0o6022 != 0
+}
+
+/// The place that changes by itself and excuses this, if one does. None excuses another
+/// owner, mode, target or capability, nor a new file that [gives away
+/// rights](gives_rights), nor other content in one that does.
 fn listed(
-    places: &[&str],
+    places: &[Place],
     path: &str,
     change: &Change,
     old: Option<&Thing>,
     now: Option<&Thing>,
-) -> bool {
-    let privileged = |thing: &Thing| thing.caps.is_some() || thing.mode & 0o6000 != 0;
+) -> Option<&'static str> {
     let allowed = match change {
         Change::Removed => true,
-        Change::Content => ![old, now].into_iter().flatten().any(privileged),
-        // The mode of a link means nothing.
-        Change::Added => now.is_some_and(|thing| {
-            thing.caps.is_none() && (thing.kind == 'l' || thing.mode & 0o6022 == 0)
-        }),
+        Change::Content => ![old, now].into_iter().flatten().any(gives_rights),
+        Change::Added => now.is_some_and(|thing| !gives_rights(thing)),
         Change::Facts => false,
     };
-    allowed && places.iter().any(|place| inside(path, place))
+    let at = |&(place, kinds): &Place| covers(place, path).filter(|_| kinds.contains(change));
+    places.iter().find_map(at).filter(|_| allowed)
+}
+
+/// The name of the [place](Place) if the path is in it.
+fn covers(place: &'static str, path: &str) -> Option<&'static str> {
+    let (name, there) = match place.strip_suffix("/.") {
+        Some(alone) => (alone, path == alone),
+        None => (place, inside(path, place)),
+    };
+    there.then_some(name)
+}
+
+/// The paths that went or changed while one of these pictures was taken and may not have,
+/// with which of the two. What is below such a path wasn't seen, so it can hide anything.
+/// It may only where a place that changes by itself lets things be removed, and never if
+/// the path has our name or is above something of ours.
+pub fn not_whole<'a>(
+    pictures: &[&'a Picture],
+    by_itself: &[Place],
+) -> Vec<(&'a str, &'static str)> {
+    let ours = |path: &str| {
+        let listed = ENTRIES.iter().any(|line| inside(line.0, path));
+        let mut there = pictures.iter().flat_map(|picture| picture.things.keys());
+        path.contains("zcage") || listed || there.any(|t| t.contains("zcage") && inside(t, path))
+    };
+    let may = |path: &str| {
+        let goes = |&(place, kinds): &Place| {
+            kinds.contains(&Change::Removed) && covers(place, path).is_some()
+        };
+        by_itself.iter().any(goes) && !ours(path)
+    };
+    let mut found = BTreeMap::new();
+    for picture in pictures {
+        found.extend(unsure_in(picture));
+    }
+    found.retain(|path, _| !may(path));
+    found.into_iter().collect()
+}
+
+/// Where the system's own tools wrote what [`left_by_tools`] passes over.
+fn tools_place(path: &str) -> &'static str {
+    match path.starts_with("/var/log/") {
+        true => "/var/log (the log service)",
+        false => "/etc (the tools for accounts)",
+    }
+}
+
+/// How many changes each place passed over, so that a reader sees if one excuses more than
+/// it should.
+fn said_of(passed: &BTreeMap<&str, [usize; 3]>) -> Vec<String> {
+    let line = |(place, numbers): (&&str, &[usize; 3])| {
+        let kinds = ["added", "removed", "content"];
+        let counted: Vec<String> = numbers
+            .iter()
+            .zip(kinds)
+            .filter(|(number, _)| **number > 0)
+            .map(|(number, kind)| format!("{number} {kind}"))
+            .collect();
+        format!("passed over in {place}: {}", counted.join(", "))
+    };
+    passed.iter().map(line).collect()
 }
 
 /// What the system's tools for accounts, and its log service, may leave. The page of the
@@ -1014,23 +1171,47 @@ pub fn left_by_tools(path: &str, change: &Change) -> bool {
     }
 }
 
+/// What a comparison of an installation's two pictures says.
+pub struct Judged {
+    /// Each thing that isn't as it should be.
+    pub odd: Vec<String>,
+    /// For each place that changes by itself, and for what the system's tools leave, how
+    /// many changes were passed over there.
+    pub passed: Vec<String>,
+    /// How many paths went or changed while one of the two pictures was taken, in places
+    /// where that is no finding too.
+    pub unsure: usize,
+}
+
+/// The findings of [`judged`].
+pub fn odd(
+    before: &Picture,
+    after: &Picture,
+    stage: Stage,
+    by_itself: &[Place],
+    list: (&List, Cpu),
+) -> Result<Vec<String>, String> {
+    judged(before, after, stage, by_itself, list).map(|judged| judged.odd)
+}
+
 /// What should be there and isn't, and what is there and shouldn't be. Each finding is
 /// written [as it may be printed](Names).
 ///
 /// `by_itself` are places that such a machine changes without us, and [`BY_ITSELF`] outside
 /// a test. **It never excuses a path with our name.**
-pub fn odd(
+pub fn judged(
     before: &Picture,
     after: &Picture,
     stage: Stage,
-    by_itself: &[&str],
+    by_itself: &[Place],
     (list, cpu): (&List, Cpu),
-) -> Result<Vec<String>, String> {
+) -> Result<Judged, String> {
     in_order(before, after)?;
     let names = Names::new([before.host.as_str(), after.host.as_str()]);
     let mut odd = Vec::new();
     let mut expected = BTreeMap::new();
-    for (path, what) in all(ENTRIES, list, cpu)? {
+    let installs = stage != Stage::Same;
+    for (path, what) in all(ENTRIES, list, cpu)?.into_iter().filter(|_| installs) {
         if before.things.contains_key(&path) {
             return Err(format!("{path} was there before"));
         }
@@ -1060,9 +1241,20 @@ pub fn odd(
                 && (thing.kind == 'l' || thing.mode & 0o077 == 0)
         })
     };
-    for (path, change) in changes(before, after) {
+    // Each of our services that runs has a stream into the journal. As many new ones as
+    // there are such services, and no more.
+    let running = |group: &&String| inside(group, "/zcage.slice") && group.ends_with(".service");
+    let mut streams = match stage {
+        Stage::Installed => after.groups.iter().filter(running).count(),
+        _ => 0,
+    };
+    let mut passed: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
+    // Nothing is left out: what was seen is judged, also below a path that went or changed.
+    for (path, change) in differences(before, after) {
         let (old, now) = (before.things.get(&path), after.things.get(&path));
         let added = now.filter(|_| change == Change::Added);
+        // The place that passes it over, if it is one that changes without us.
+        let mut over = None;
         let excused = match added {
             _ if expected.contains_key(&path) => true,
             // Its lines are looked at below.
@@ -1071,35 +1263,106 @@ pub fn odd(
             Some(thing) if path == WANTS && stage == Stage::Installed => {
                 (thing.kind, thing.user, thing.group, thing.mode) == ('d', 0, 0, 0o755)
             }
-            // systemd's own note about a unit that runs.
-            Some(_) if path.starts_with("/run/systemd/units/invocation:zcage") => {
+            // systemd's own note about a unit that runs: a link of root's, for a unit
+            // that the installation put there.
+            Some(thing) if path.starts_with("/run/systemd/units/invocation:zcage") => {
+                let unit = path.trim_start_matches("/run/systemd/units/invocation:");
                 stage == Stage::Installed
+                    && (thing.kind, thing.user, thing.group) == ('l', 0, 0)
+                    && thing.caps.is_none()
+                    && expected.contains_key(&format!("/etc/systemd/system/{unit}"))
+            }
+            Some(thing) if path == PROPAGATE && stage == Stage::Installed => {
+                (thing.kind, thing.user, thing.group) == ('d', 0, 0) && !gives_rights(thing)
+            }
+            Some(thing) if streams > 0 && stream(&path, thing) => {
+                streams -= 1;
+                over = Some(STREAMS);
+                true
             }
             _ if path.contains("zcage") => false,
             // A copy of passwords is for root alone, and none is for others to change.
             Some(thing) if left_by_tools(&path, &change) => {
                 let secret = path.contains("shadow") && thing.mode & 0o007 != 0;
-                thing.user == 0 && thing.mode & 0o022 == 0 && !secret && thing.caps.is_none()
+                // They make files and folders, and no links.
+                let theirs = matches!(thing.kind, '-' | 'd') && thing.user == 0;
+                let right = theirs && !gives_rights(thing) && !secret;
+                over = right.then_some(tools_place(&path));
+                right
             }
-            _ => left_by_tools(&path, &change) || listed(by_itself, &path, &change, old, now),
+            _ => {
+                let mut both = [old, now].into_iter().flatten();
+                over = match left_by_tools(&path, &change) {
+                    true => (!both.any(gives_rights)).then_some(tools_place(&path)),
+                    false => listed(by_itself, &path, &change, old, now),
+                };
+                over.is_some()
+            }
         };
+        let kind = match change {
+            Change::Added => Some(0),
+            Change::Removed => Some(1),
+            Change::Content => Some(2),
+            Change::Facts => None,
+        };
+        if let (Some(place), Some(kind)) = (over, kind) {
+            passed.entry(place).or_default()[kind] += 1;
+        }
         if !excused {
             odd.push(format!("{}: {change:?}", names.say(&path)));
         }
+    }
+    // While installed the audit service and its sockets run, so these have to be there.
+    if stage == Stage::Installed {
+        if !after.things.contains_key(PROPAGATE) {
+            odd.push(format!("{PROPAGATE}: missing"));
+        }
+        for group in SOCKET_GROUPS {
+            if !after.groups.contains(group) {
+                odd.push(format!("{group}: no control group"));
+            }
+        }
+    }
+    for (path, why) in not_whole(&[before, after], by_itself) {
+        odd.push(format!("{}: {why} a picture", names.say(path)));
     }
     accounts(before, after, stage, &names, &mut odd);
     for path in after.mounts.symmetric_difference(&before.mounts) {
         odd.push(format!("{}: a mount that is new or gone", names.say(path)));
     }
     for path in &after.groups {
-        if stage != Stage::Installed || !inside(path, "/zcage.slice") {
+        let there_before = stage == Stage::Same && before.groups.contains(path);
+        let ours = inside(path, "/zcage.slice") || SOCKET_GROUPS.contains(&path.as_str());
+        if !there_before && (stage != Stage::Installed || !ours) {
             odd.push(format!("{}: a control group", names.mask(path)));
         }
     }
-    if !before.groups.is_empty() {
+    if stage != Stage::Same && !before.groups.is_empty() {
         return Err("a control group of ours was there before".to_owned());
     }
-    Ok(odd)
+    // First, so that no limit of lines cuts it off. It takes no other finding's place.
+    if differences(before, after).contains_key(PACKAGES) {
+        odd.insert(0, UPDATED.to_owned());
+    }
+    let passed = said_of(&passed);
+    let unsure = unsure(before, after).len();
+    Ok(Judged {
+        odd,
+        passed,
+        unsure,
+    })
+}
+
+/// Whether this is a stream into the journal as journald keeps one: two numbers, and for
+/// root alone.
+fn stream(path: &str, thing: &Thing) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let name = path.strip_prefix(STREAMS).and_then(|p| p.strip_prefix('/'));
+    let numbered = name
+        .and_then(|name| name.split_once(':'))
+        .is_some_and(|(device, file)| number(device) && number(file));
+    let for_root = (thing.kind, thing.user, thing.group, thing.mode) == ('-', 0, 0, 0o600);
+    numbered && for_root && thing.caps.is_none()
 }
 
 /// Each line that was there still is, in its order, and the new ones are ours.
@@ -1136,7 +1399,8 @@ fn accounts(
             _ => Vec::new(),
         };
         if file.contains("group") || file.contains("gshadow") {
-            names.extend((stage != Stage::Gone).then_some(MEMBERS));
+            let has = matches!(stage, Stage::Installed | Stage::Kept);
+            names.extend(has.then_some(MEMBERS));
         }
         for line in added {
             let known = names.iter().position(|name| *name == line.name);
@@ -1200,4 +1464,61 @@ fn fits(after: &Picture, path: &str, what: What, thing: &Thing) -> Result<(), St
         return Err("it has another content".to_owned());
     }
     Ok(())
+}
+
+/// Whether none of this many units runs, by their states as `systemctl show` prints them,
+/// on lines of their own or on one. Fewer or more states than units say nothing.
+pub fn units_at_rest(states: &str, units: usize) -> bool {
+    let resting = |state: &&str| matches!(*state, "inactive" | "failed");
+    let states: Vec<&str> = states.split_whitespace().collect();
+    states.len() == units && states.iter().all(resting)
+}
+
+/// How often [`between_runs`] waits before it gives up.
+const WAITS: usize = 30;
+/// How many pictures that aren't whole it takes before it gives up.
+const TORN: usize = 4;
+
+/// What `zcage-picture take` says of the picture it took: how large it is, how long that
+/// took and at how many places it isn't [whole](not_whole). Only the numbers.
+pub fn taken_line(name: &str, things: usize, seconds: f64, torn: usize) -> String {
+    format!("picture {name}: {things} things, walk {seconds:.1} s, not whole at {torn}\n")
+}
+
+/// Whether that line says that the picture is whole. A line that says nothing of it doesn't.
+pub fn says_whole(line: &str) -> bool {
+    line.trim_end().ends_with(", not whole at 0")
+}
+
+/// What `take` gives while the units that tidy up are at rest and none of them ran
+/// meanwhile. A running unit has folders, links and a stream in the journal, which would
+/// be in the picture, so the picture is taken again rather than any of those excused.
+///
+/// `at_rest` gives nothing while such a unit runs, and else when each was last started.
+/// `take` says too whether its picture is [whole](not_whole), and one that isn't is taken
+/// again.
+pub fn between_runs<T>(
+    mut at_rest: impl FnMut() -> Result<Option<String>, String>,
+    mut take: impl FnMut() -> Result<(T, bool), String>,
+    mut wait: impl FnMut(),
+) -> Result<T, String> {
+    let mut torn = 0;
+    for _ in 0..WAITS {
+        if let Some(before) = at_rest()? {
+            let (taken, whole) = take()?;
+            if at_rest()? == Some(before) {
+                if whole {
+                    return Ok(taken);
+                }
+                torn += 1;
+                if torn == TORN {
+                    return Err(format!(
+                        "something went or changed during each of {TORN} pictures"
+                    ));
+                }
+            }
+        }
+        wait();
+    }
+    Err("a unit that tidies up ran at every try".to_owned())
 }
