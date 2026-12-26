@@ -258,6 +258,24 @@ fn a_result_says_how_far_a_request_got() {
     collector.stop();
 }
 
+/// SEC-AUD-004: `zcage result --wait` asks again each second, so asking about
+/// an open launch of one's own must write nothing at all.
+#[test]
+fn asking_about_ones_own_open_launch_writes_no_record() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, roomy()).unwrap();
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let mut helper = Producer::start(&collector, ROOT, 2);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    let before = folder.records();
+    for _ in 0..61 {
+        assert_eq!(collector.result(USER, REQUEST), found(Standing::Open));
+    }
+    assert_eq!(folder.records(), before);
+    collector.stop();
+}
+
 #[test]
 fn a_foreign_request_and_a_missing_one_get_the_same_answer_and_record() {
     let folder = Folder::new();

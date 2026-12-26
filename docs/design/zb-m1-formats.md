@@ -10,7 +10,7 @@ A program that starts zcage has four questions. Can this computer do it? Was my 
 | --- | --- | --- |
 | [Report channel](#the-report-channel) | The launcher's hook right before the start | The channel, its messages, and the check that no task has it |
 | [`zcage capabilities`](#zcage-capabilities) | The 14 conditions with their names, and the message `check` | The helper's answer, the user's own files, the document |
-| [`zcage result`](#zcage-result) | The collector's answer to a request ID: each row of [the table below](#from-the-records-to-the-answer), with the reason and what is unmet, the cause, the trigger, the status and the correlation ID (message version 16) | [`--wait`](#waiting-for-the-end): the command has `zcage result <request ID> [--json]` and no other option. The installed collector [never says `end_lost`](#open-ends-with-the-computers-next-start) |
+| [`zcage result`](#zcage-result) | `zcage result <request ID> [--json] [--wait <seconds>]`, and the collector's answer to a request ID: each row of [the table below](#from-the-records-to-the-answer), with the reason and what is unmet, the cause, the trigger, the status and the correlation ID (message version 16) | The installed collector [never says `end_lost`](#open-ends-with-the-computers-next-start) |
 | [`zcage list`](#zcage-list) and [`zcage stop`](#zcage-stop) | The messages, the answers from the launch files, the mark of a stop, and the helper's use of them (ZCAG-72) | The commands |
 
 ## Rules for all of them
@@ -202,9 +202,13 @@ Both take their words from the audit's `execution.outcome`. The code gets one fu
 
 ### Waiting for the end
 
-**With `--wait <seconds>`, 60 at most, the answer comes as soon as it isn't `open` any more,** or at the end of that time with what holds then. If it is still `open`, the caller may start the next wait right away. **Nobody asks without `--wait` on a timer.**
+**With `--wait <seconds>`, 1 to 60, the answer comes as soon as it isn't `open` any more,** or at the end of that time with what holds then. If it is still `open`, the caller may start the next wait right away. **Nobody asks without `--wait` on a timer.**
 
-How it could wait, as a proposal: the collector keeps the one question open and looks again whenever it stores a record of that launch. So a wait counts as one question, however long it takes. It holds one of the user's 8 connections for questions, and a user can have 2 waits at a time, so the others stay free. A third is `unknown` with `not_reached` at once. This can be built after `zcage result` itself.
+**A wait is a question asked again,** and no message of its own. While the answer is `open`, the command pauses for a second and asks again, on a new connection. The last question comes when the time is over. So the collector holds nothing for a wait, and a question about one's own launch writes no record.
+
+- **`busy` doesn't end a wait.** It says that all places are taken at this moment, and nothing about the launch. If the last question gets it too, the answer is `not_reached`.
+- **Anything else that is no answer ends it at once,** with `not_reached`. The `open` of an earlier question is never the answer.
+- **A wait ends at most 20 seconds after the time that was asked for,** because one question has 20 seconds at most. A caller that sets a limit of its own puts it above that.
 
 **After `not_reached`, a caller waits 5 seconds before it asks again.** Such an answer gets no record, so it uses up nothing of the user's allowance.
 
@@ -430,7 +434,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 - The table from the records to the answer: each row, and each pair of neighbouring rows in the other order. The records arrive in every order.
 - A successful run whose launcher session isn't closed yet is `ended`. A killed launcher is `ended` with `launcher_gone`. A running launch with two open sessions is `open`. Beside a refusal of the launcher, an intent without a start stays `open`, and a start of the workload gives `records_disagree`. Neither is ever `refused`.
 - Two launches with the same correlation ID: both are listed, and neither answer mixes them up. A request whose records name two different ones gets `null`.
-- `result --wait` and `list --wait`: an end that comes during it, one that never comes, one right before it, one wait too many at the same time, a collector that stops meanwhile, and a caller that goes away.
+- `result --wait` and `list --wait`: an end that comes during it, one that never comes, one right before it, a collector that stops meanwhile, and a caller that goes away. For `list`, one wait too many at the same time. For `result`, `busy` in the middle and at the end, and a slow question.
 - `texts.json` has a sentence for each reason and each name that the code knows, and no other.
 - `end_lost`: a launch with only decisions, with an intent, and with a lost file, from before a start of the computer that has been recovered from. **A launch from before the start is never `end_lost` before `Recovered` is accepted,** also if the recovery stops halfway. The same launch in the same start of the computer is `open`. The crash at a bad moment above, with a launch that still runs: never `end_lost`.
 - Nothing that a launch sends or prints before `launching` has the request ID, standard error included. Only a refusal has it.

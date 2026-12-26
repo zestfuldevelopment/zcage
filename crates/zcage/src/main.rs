@@ -6,17 +6,16 @@
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
+#[cfg(unix)]
+use std::time::Duration;
 use zcage::{Around, Stream, Style};
 use zcage_authorize::Store;
 
-/// The collector, with time limits, as nobody else is waiting.
+/// The collector, with a time limit, as nobody else is waiting. A wait ends at
+/// most this much after the time that was asked for.
 #[cfg(unix)]
 fn collector() -> io::Result<Box<dyn Stream>> {
-    let stream = std::os::unix::net::UnixStream::connect(zcage::SOCKET)?;
-    let limit = Some(std::time::Duration::from_secs(20));
-    stream.set_read_timeout(limit)?;
-    stream.set_write_timeout(limit)?;
-    Ok(Box::new(stream))
+    zcage::connect(zcage::SOCKET, Duration::from_secs(20))
 }
 
 #[cfg(not(unix))]
