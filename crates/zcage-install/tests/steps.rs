@@ -47,6 +47,21 @@ fn hex(content: &[u8]) -> String {
     sum.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Where the made-up machines are. `ZCAGE_STEPS_DIR` names a folder for them, for example
+/// one in memory, and without it they are in Cargo's folder for the files of a test. A
+/// name that is no folder stops the test: it never falls back.
+fn machines() -> PathBuf {
+    let Some(named) = std::env::var_os("ZCAGE_STEPS_DIR") else {
+        return env!("CARGO_TARGET_TMPDIR").into();
+    };
+    let named = PathBuf::from(named);
+    assert!(
+        named.is_dir(),
+        "ZCAGE_STEPS_DIR must name a folder that is there, and {named:?} is none"
+    );
+    named
+}
+
 /// What an administrator has fetched: small archives and programs.
 struct Fetched {
     folder: PathBuf,
@@ -183,8 +198,7 @@ impl Machine {
     }
 
     fn new(name: &str) -> (Machine, PathBuf) {
-        let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("steps-{name}"));
-        claim(&at);
+        let at = folder_for(&format!("steps-{name}"));
         let _ = fs::remove_dir_all(&at);
         let machine = Machine::open(&at, None);
         fs::create_dir_all(&machine.state).unwrap();
@@ -1045,9 +1059,16 @@ fn each_step(one: impl Fn(usize) -> bool + Sync) -> usize {
     end.into_inner()
 }
 
-/// **Each folder is one test's.** [`Machine::new`] and [`fetched`] remove what is at their
-/// place, so with a name that two tests use, one takes the other's files away while both
-/// run. The same test may use a name again.
+/// The folder of a fixed name among the made-up machines. No two tests share one.
+fn folder_for(name: &str) -> PathBuf {
+    let folder = machines().join(name);
+    claim(&folder);
+    folder
+}
+
+/// **Each folder is one test's.** Whoever uses one removes what is at its place first, so
+/// with a name that two tests use, one takes the other's files away while both run. The
+/// same test may use a name again.
 fn claim(folder: &Path) {
     static CLAIMED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
     let test = test_name();
@@ -1077,8 +1098,7 @@ fn spawn<'scope>(s: &'scope Scope<'scope, '_>, run: impl FnOnce() + Send + 'scop
 }
 
 fn fetched(name: &str) -> Fetched {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("steps-{name}-fetched"));
-    claim(&folder);
+    let folder = folder_for(&format!("steps-{name}-fetched"));
     let _ = fs::remove_dir_all(&folder);
     Fetched::write(folder)
 }
@@ -4102,7 +4122,7 @@ fn unchanged(machine: &Machine, data: &BTreeMap<String, String>, about: &str) {
 /// `uninstall` and `install` while a process of a launch is alive.
 fn without(fetched: &Fetched, state: &Machine, path: &str, empty: bool, about: &str) {
     let name = format!("steps-kind-case-{:?}", std::thread::current().id());
-    let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let at = folder_for(&name);
     let machine = duplicate(state, &at);
     let about = format!("{about}: {path} empty={empty}");
     fs::rename(machine.at(path), at.join("away")).unwrap();
@@ -4389,7 +4409,7 @@ fn without_the_removal_of_data_no_byte_of_a_store_goes() {
             return;
         }
         let name = format!("steps-rule-case-{:?}", std::thread::current().id());
-        let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let at = folder_for(&name);
         for what in damages(state) {
             let machine = duplicate(state, &at);
             let away = at.join("away");
@@ -4456,7 +4476,7 @@ fn without_the_removal_of_data_no_byte_of_a_store_goes() {
                 && machine.at(last).is_dir()
             {
                 // What is there keeps its line, or the next installation would refuse it.
-                let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-last"));
+                let case = folder_for(&format!("{name}-last"));
                 let copy = duplicate(&machine, &case);
                 let installer = copy.installer(&fetched.list);
                 installer.uninstall(false, false).unwrap();
@@ -4507,7 +4527,7 @@ fn kept_data_says_that_nothing_ran_only_where_nothing_can_have() {
     assert!(never(&machine));
     // An installation on it is killed after its links: from then on something can have run,
     // although it made no store.
-    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-never-on-top");
+    let case = folder_for("steps-never-on-top");
     let on_top = (0..)
         .find_map(|step| {
             let copy = duplicate(&machine, &case);
@@ -4568,7 +4588,7 @@ fn kept_data_says_that_nothing_ran_only_where_nothing_can_have() {
 /// What `install` looks for is what the collector's `init` leaves in its folders.
 #[test]
 fn a_store_is_whole_as_the_collectors_init_leaves_it() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-init-names");
+    let root = folder_for("steps-init-names");
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let folders = INIT.map(|(path, _)| root.join(path.rsplit('/').next().unwrap()));
@@ -4773,9 +4793,8 @@ fn a_damaged_beginning_never_makes_kept_data_say_that_nothing_ran() {
                         .uninstall(false, false)
                         .unwrap();
                 }
-                let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-                let state = tmp.join(format!("steps-{name}-state"));
-                let case = tmp.join(format!("steps-{name}-case"));
+                let state = folder_for(&format!("steps-{name}-state"));
+                let case = folder_for(&format!("steps-{name}-case"));
                 for step in 0.. {
                     let machine = duplicate(&base, &state);
                     if !killed(&state, fetched, "install", step) {
@@ -4838,8 +4857,8 @@ fn a_damaged_beginning_never_makes_kept_data_say_that_nothing_ran() {
 fn a_kill_in_the_middle_of_init_is_never_taken_as_use() {
     let fetched = fetched("init-kill");
     let (mut partly, mut cases) = (0, 0);
-    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    let case = tmp.join("steps-init-kill-case");
+    let case = folder_for("steps-init-kill-case");
+    let away = folder_for("steps-init-kill-away");
     for step in first_with(&fetched, "/var/lib/zcage/keys").. {
         let (machine, at) = Machine::new("init-kill");
         assert!(killed(&at, &fetched, "install", step));
@@ -4862,7 +4881,7 @@ fn a_kill_in_the_middle_of_init_is_never_taken_as_use() {
                 continue;
             }
             let copy = duplicate(&machine, &case);
-            damage(&copy, &tmp.join("steps-init-kill-away"), what);
+            damage(&copy, &away, what);
             if let Ok(begun) = File::open(copy.at(BEGUN)) {
                 copy.is_synced(&begun);
             }
@@ -4931,7 +4950,7 @@ fn begun_stores_keep_never_run_until_the_links_for_the_boot() {
     assert!(killed(&at, &fetched, "install", step));
     let installer = machine.installer(&fetched.list);
     installer.uninstall(false, false).unwrap();
-    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-keeps-never-case");
+    let case = folder_for("steps-keeps-never-case");
     let mut seen = 0;
     for step in 0.. {
         let copy = duplicate(&machine, &case);
@@ -5009,7 +5028,7 @@ fn a_store_that_cannot_be_looked_into_counts_as_used() {
     };
     assert!(never());
     // An installation on it, killed when it has only begun.
-    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-unread-case");
+    let case = folder_for("steps-unread-case");
     let begun_at = |step| {
         let copy = duplicate(&machine, &case);
         assert!(killed(&case, &fetched, "install", step));
@@ -5083,7 +5102,7 @@ fn beside_used_data_a_clean_up_takes_only_the_last_line() {
         .collect();
     assert_ne!(without, text);
     machine.put_right(INSTALLED, &without);
-    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-used-lacks-case");
+    let case = folder_for("steps-used-lacks-case");
     let made = |step| {
         let copy = duplicate(&machine, &case);
         assert!(killed(&case, &fetched, "install", step));
@@ -5116,7 +5135,7 @@ fn an_owner_removed_by_hand_keeps_its_number_in_the_kept_record() {
     assert!(killed(&at, &fetched, "install", step));
     installer.uninstall(false, false).unwrap();
     let link = format!("{WANTS}/zcage-audit.service");
-    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-by-hand-case");
+    let case = folder_for("steps-by-hand-case");
     let linked = |step| {
         let copy = duplicate(&machine, &case);
         assert!(killed(&case, &fetched, "install", step));
@@ -5229,7 +5248,7 @@ fn a_beginning_that_was_cut_takes_no_line_from_the_kept_record() {
         let kept = text.lines().filter_map(|line| line.strip_prefix("kept "));
         kept.map(str::to_owned).collect()
     };
-    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-cut-kept-case");
+    let case = folder_for("steps-cut-kept-case");
     let begun_at = |step| {
         let copy = duplicate(&machine, &case);
         assert!(killed(&case, &fetched, "install", step));
