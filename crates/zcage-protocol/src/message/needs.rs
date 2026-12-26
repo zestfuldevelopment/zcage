@@ -49,6 +49,11 @@ conditions! {
 }
 
 impl Condition {
+    /// The word for this condition when nobody checked it.
+    pub fn not_checked(self) -> String {
+        format!("{}_not_checked", self.name())
+    }
+
     /// The one word for this condition failing for `why`, where only one word fits, such
     /// as in an audit record. No two failures share one: the reason alone if nothing else
     /// has it, such as `not_evaluated`. Otherwise it is the condition, such as
@@ -141,8 +146,7 @@ impl Found {
     /// [`Condition::lacks`], and then what was not checked, such as `noswap_not_checked`.
     pub fn unmet(&self) -> Vec<String> {
         let failed = self.failed().map(|(condition, why)| condition.lacks(why));
-        let open = self.not_checked();
-        let open = open.map(|condition| format!("{}_not_checked", condition.name()));
+        let open = self.not_checked().map(Condition::not_checked);
         failed.chain(open).collect()
     }
 

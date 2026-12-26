@@ -26,6 +26,7 @@ use zcage_protocol::message::audit::{
 };
 use zcage_protocol::message::needs::Found;
 use zcage_protocol::message::{self, Label, Rights, Unread};
+use zcage_protocol::names::unmet as unmet_name;
 use zcage_protocol::time::{Until, left};
 
 /// How long it waits before it asks a busy or broken collector again.
@@ -193,7 +194,7 @@ impl Records {
             return match refusal.why() {
                 NoOrder::Unsupported => {
                     let request = random().map_err(NotRecorded::NotKept)?;
-                    let unmet = vec!["linux".to_owned()];
+                    let unmet = vec![unmet_name::LINUX.to_owned()];
                     let profile = Some(label(profile)?);
                     let reason = Refused::PlatformUnsupported { unmet };
                     self.refusal(request, reason, profile, None, None)?;
@@ -274,9 +275,10 @@ impl Records {
                 };
                 Ok(Some((reason, Some(after))))
             }
-            NoOrder::Expired(name) => unmet("live_grant", of(name)),
-            NoOrder::NoTime => unmet("host_time", last()),
-            NoOrder::NotCommitted(_) => unmet("committed_grant", last()),
+            why @ NoOrder::Expired(name) => unmet(one_name(why), of(name)),
+            why @ (NoOrder::NoTime | NoOrder::NotCommitted(_) | NoOrder::NoId) => {
+                unmet(one_name(why), last())
+            }
             NoOrder::Store(why) => {
                 let unmet = of_store(why);
                 Ok(Some((
@@ -285,12 +287,11 @@ impl Records {
                 )))
             }
             NoOrder::Backend(_) => {
-                let unmet = vec![crate::order::GVISOR.to_owned()];
+                let unmet = vec![unmet_name::GVISOR_BACKEND.to_owned()];
                 Ok(Some((Refused::ProfileUnsupported { unmet }, None)))
             }
-            NoOrder::NoId => unmet("fresh_id", last()),
-            NoOrder::TooManyInputs(_) | NoOrder::TooManyRequired(_) => {
-                unmet("inputs_within_limit", None)
+            why @ (NoOrder::TooManyInputs(_) | NoOrder::TooManyRequired(_)) => {
+                unmet(one_name(why), None)
             }
             NoOrder::Profile
             | NoOrder::Zero(_)
@@ -572,16 +573,29 @@ fn rights(from: RightSet) -> Rights {
     }
 }
 
+/// The unmet name of a reason for which there is no order, where it is one word alone.
+/// Empty for every other reason.
+fn one_name(why: &NoOrder) -> &'static str {
+    match why {
+        NoOrder::Expired(_) => unmet_name::LIVE_GRANT,
+        NoOrder::NoTime => unmet_name::HOST_TIME,
+        NoOrder::NotCommitted(_) => unmet_name::COMMITTED_GRANT,
+        NoOrder::NoId => unmet_name::FRESH_ID,
+        NoOrder::TooManyInputs(_) | NoOrder::TooManyRequired(_) => unmet_name::INPUTS_WITHIN_LIMIT,
+        _ => "",
+    }
+}
+
 /// What of the owner's stores is unmet. A folder that no input may be has a name of its
 /// own, so that nobody takes it for a missing one.
 fn of_store(why: &StoreError) -> Vec<String> {
     let StoreError::Forbidden(all) = why else {
-        return vec!["usable_store".to_owned()];
+        return vec![unmet_name::USABLE_STORE.to_owned()];
     };
     let name = |one: &Forbidden| match one {
-        Forbidden::OfZcage(_) => "input_outside_zcage",
-        Forbidden::HoldsAnother { .. } => "input_without_other_resource",
-        Forbidden::TooManyRules(_) => "rules_within_limit",
+        Forbidden::OfZcage(_) => unmet_name::INPUT_OUTSIDE_ZCAGE,
+        Forbidden::HoldsAnother { .. } => unmet_name::INPUT_WITHOUT_OTHER_RESOURCE,
+        Forbidden::TooManyRules(_) => unmet_name::RULES_WITHIN_LIMIT,
     };
     // Each kind once, however many inputs have it.
     let names: BTreeSet<&str> = all.iter().map(name).collect();
@@ -634,6 +648,24 @@ mod tests {
         }
         let other = StoreError::SameDirectory("a".into());
         assert_eq!(of_store(&other), ["usable_store"]);
+    }
+
+    #[test]
+    fn a_reason_with_one_unmet_name_keeps_it() {
+        use zcage_authorize::NotCommitted;
+        for (why, name) in [
+            (NoOrder::Expired("a".into()), "live_grant"),
+            (NoOrder::NoTime, "host_time"),
+            (
+                NoOrder::NotCommitted(NotCommitted::StateChanged),
+                "committed_grant",
+            ),
+            (NoOrder::NoId, "fresh_id"),
+            (NoOrder::TooManyInputs(17), "inputs_within_limit"),
+            (NoOrder::TooManyRequired(17), "inputs_within_limit"),
+        ] {
+            assert_eq!(one_name(&why), name);
+        }
     }
 
     #[test]
