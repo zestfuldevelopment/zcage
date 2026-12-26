@@ -33,4 +33,5 @@ mod turns;
 pub mod usage;
 #[cfg(unix)]
 mod watched;
+#[cfg(unix)]
 pub mod words;
