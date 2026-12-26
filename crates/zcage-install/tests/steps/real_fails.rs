@@ -6,6 +6,9 @@
 //! after it go to the made-up machine again, unless the failure is to stay.
 
 use super::*;
+#[path = "../made_up/script.rs"]
+mod script;
+use script::script;
 use std::io::{BufRead, BufReader};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -34,8 +37,10 @@ fn failing(folder: &Path, program: &str, at: Option<&str>) {
     };
     let path = folder.join(program);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
-    fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+    script(&path, &text, |command| {
+        let _starting = STARTING.write().unwrap_or_else(|e| e.into_inner());
+        command.spawn()
+    });
 }
 
 impl<'a> Mixed<'a> {
