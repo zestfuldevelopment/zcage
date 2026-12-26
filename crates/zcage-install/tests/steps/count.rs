@@ -141,6 +141,17 @@ fn a_store_that_nobody_can_count_is_named_with_its_size() {
         }
         assert!(!machine.at(EARLIER).exists(), "{odd}");
     }
+    // What is kept and can't be counted is said too.
+    let (machine, _) = used("count-kept-odd", &fetched);
+    machine.set("fails", "count");
+    let installer = machine.installer(&fetched.list);
+    let left = installer.uninstall(false, false).unwrap();
+    assert_eq!(counted(&left).stores, 0);
+    let told = told(&machine);
+    assert!(
+        told.iter().any(|line| line.starts_with("Not counted: ")),
+        "{told:?}"
+    );
 }
 
 /// The collector follows what it is given, so it is given folders only.
@@ -176,6 +187,12 @@ fn counting_follows_no_link_out_of_the_old_stores() {
             not.len() == 1 && not[0].starts_with(&format!("{strange} (")),
             "{what}: {not:?}"
         );
+        // The size is of the link, not of what it leads to.
+        if what == "store" {
+            let link = target.as_os_str().len();
+            let named = format!("{strange} ({link} bytes): ");
+            assert!(not[0].starts_with(&named), "{not:?}");
+        }
         let asked = machine.read("counted");
         assert!(!asked.contains(strange.trim_start_matches('/')), "{asked}");
         let theirs = fs::read_to_string(elsewhere.join("audit/theirs")).unwrap();
@@ -303,8 +320,11 @@ fn a_launch_that_starts_late_is_not_ended() {
     };
     installer.install(&fetched.sources()).unwrap();
     refuses(&machine);
-    // Told to end them, it does.
+    // Told to end them, it does, and needs no second question: a socket that can't be
+    // closed for one doesn't stand in the way.
+    machine.set("fails", "close");
     installer.uninstall(true, true).unwrap();
+    machine.set("fails", "");
     assert_eq!(machine.picture(), before);
     refuses(&killed_while_units_run("late-killed", &fetched));
 }

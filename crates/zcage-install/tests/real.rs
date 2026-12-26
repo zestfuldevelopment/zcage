@@ -490,6 +490,16 @@ fn a_stop_never_asks_without_a_name() {
     assert_eq!(asked_for[0], "stop zcage-helper@*.socket", "{asked_for:?}");
     assert!(asked_for[1].starts_with("list-units "), "{asked_for:?}");
     assert_eq!(asked_for[2], "stop zcage-helper@*.service", "{asked_for:?}");
+    // The service that starts the members' sockets stops before them and with them.
+    // Otherwise one that is still starting could start a socket that was stopped already.
+    let (done, asked_for) = stop(&["zcage-helper@.socket", "zcage-sockets.service"]);
+    done.unwrap();
+    let first = asked_for.iter().find(|call| call.starts_with("stop "));
+    assert_eq!(
+        first.map(String::as_str),
+        Some("stop zcage-sockets.service zcage-helper@*.socket"),
+        "{asked_for:?}"
+    );
     // Nothing at all.
     let (done, asked_for) = stop(&[]);
     done.unwrap();
