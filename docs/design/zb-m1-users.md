@@ -308,9 +308,9 @@ The limits inside one task and those of the helper's unit have their own page. S
 - An answer before the deadline, with the disk still busy, keeps its status. One after the write does not.
 - The same slow disk at the record of a gone launcher does not move the end.
 - A made-up clock jumps past the deadline: the task is ended at once, also if the kill does not end the fake Sentry. A jump during the note of the start starts nothing. No test shows the real timer through a sleep.
-- Told that the launch is over, the thread writes nothing. If it can't start, nothing starts.
+- Told that the launch is over, the thread writes nothing. Without the group's files or its timer, starting it fails.
 
-**What no test without root shows:** that `Task::start` starts the thread before `runsc start`, locks the memory, and drops the thread before the sandbox's group and the view go.
+**What no test without root shows:** that `Task::start` starts the thread before `runsc start`, starts nothing if the thread or the memory lock fails, and drops the thread before the sandbox's group and the view go.
 
 **On GitHub.** The case `fail.time-limit-slow-record` has a word of the helper for tests, `slow-record`: it waits 20 seconds where it writes the record of the start, less than the watchdog. A task with 5 seconds that never ends must be gone by 7, its record must say the time limit and that time, and the helper must show locked memory. Only the helper's own write is held up, and no disk hangs. The helper must also end well, so it has unmounted its view after the thread has ended the task.
 
