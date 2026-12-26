@@ -757,7 +757,10 @@ fn goes_on(
             assert_eq!(stores(machine).len(), usize::from(new), "{about}");
             nothing_half_made(machine);
             if after == "remove" {
-                assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+                assert_eq!(
+                    uncounted(installer.uninstall(true, false)),
+                    Ok(Left::default())
+                );
                 assert_eq!(machine.picture(), *clean, "{about}");
             } else {
                 // The kept data is good for the next installation.

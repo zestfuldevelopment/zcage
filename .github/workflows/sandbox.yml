@@ -116,7 +116,8 @@ jobs:
       # With the ordinary user's own systemd: the unit files with a stand-in for the
       # helper, and what the preflight reads of real control groups. No sandbox, and
       # nothing as root (SEC-RES-002, SEC-AUTH-002, SEC-PLAT-002). These units are
-      # the user's, and are gone before ours are installed below.
+      # the user's, and are gone before ours are installed below. Last, the installer
+      # starts and stops harmless units under our names (SEC-GOV-005).
       - name: Unit files with the user's own systemd
         if: ${{ !inputs.short_tasks }}
         run: |
@@ -146,6 +147,12 @@ jobs:
           done
           left=$(systemctl --user list-units --all --plain --no-legend 'zcage*')
           test -z "$left"
+          ZCAGE_INSTALL_UNITS=yes timeout --kill-after=30 600 cargo test --locked \
+            -p zcage-install --test user_units 2>&1 \
+            | tee "$EVIDENCE/install-units.txt"
+          # Without this line, no unit was tried.
+          test "$(grep -cx 'user_units: units were started and stopped' \
+            "$EVIDENCE/install-units.txt")" = 1
 
       - name: Get gVisor and check its digest
         run: |
