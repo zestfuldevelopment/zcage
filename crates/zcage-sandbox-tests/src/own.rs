@@ -64,11 +64,16 @@ impl All {
         }
     }
 
-    /// A second launch with an ID that was used.
-    fn refused_as_used(&mut self, folder: &Path, id: u128) -> Outcome<()> {
+    /// A second launch with an ID that was used. If the first one `still_runs`, what
+    /// that has on the machine is not left behind by either.
+    fn refused_as_used(&mut self, folder: &Path, id: u128, still_runs: bool) -> Outcome<()> {
         let (mut order, folders) = Machine::order(&Asked::new(folder, &["/probe", "exit=7"]))?;
         order.request_id = id;
         let folders: Vec<_> = folders.iter().map(|(f, o)| (f.as_fd(), o)).collect();
+        let before = match still_runs {
+            true => Some(self.machine.left()?),
+            false => None,
+        };
         let helper = self.machine.helper(&[])?;
         let stream = at("the socket", helper.stream.try_clone())?;
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
@@ -78,10 +83,33 @@ impl All {
         };
         let told = launch(stream, WAITS, order, &folders, output, || Ok(()));
         let (log, status, records) = helper.finish()?;
-        self.after(&records, status)?;
+        match before {
+            None => self.after(&records, status)?,
+            Some(before) => self.after_beside(before, &records, status)?,
+        }
         let used = matches!(told.end, End::Refused(Reason::RequestIdUsed));
         want(used, format!("{:?}: {log}", told.end))?;
         nothing_started(&log, &records)
+    }
+
+    /// As [`All::after`], beside a launch that runs: what is new since `before` is left
+    /// behind, and nothing of `before` may be gone.
+    fn after_beside(
+        &mut self,
+        before: Vec<String>,
+        records: &[serde_json::Value],
+        helper: Option<i32>,
+    ) -> Outcome<()> {
+        self.records.push(records.to_vec());
+        if helper != Some(0) {
+            self.left.push(format!("the helper ended with {helper:?}"));
+        }
+        let (new, gone) = changed(before, self.machine.left()?);
+        self.left.extend(new);
+        want(
+            gone.is_empty(),
+            format!("gone from the running one: {gone:?}"),
+        )
     }
 
     fn own_running(&mut self, folder: &Path) -> Outcome<(String, u128)> {
@@ -94,7 +122,7 @@ impl All {
         let answer = self.question(Some(one.request_id))?;
         let there = answer == Answer::There(Stage::Running);
         want(there, format!("{answer:?}"))?;
-        self.refused_as_used(folder, one.request_id)?;
+        self.refused_as_used(folder, one.request_id, true)?;
         let seen = "listed as running with its start, `ended` says running, its ID is refused";
         Ok((seen.to_owned(), one.request_id))
     }
@@ -144,9 +172,43 @@ impl All {
         let answer = self.question(Some(id))?;
         let gone = matches!(answer, Answer::Over(Fate::Ran(Ending::LauncherGone), _));
         want(gone, format!("{answer:?}"))?;
-        self.refused_as_used(folder, id)?;
+        self.refused_as_used(folder, id, false)?;
         Ok(format!(
             "not listed, {answer:?}, and the ID is still refused"
         ))
+    }
+}
+
+/// What `now` has that `before` had not, and what it lacks of that. What is there twice
+/// counts twice: a process is told without its number.
+fn changed(before: Vec<String>, now: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let mut new = now;
+    let mut gone = Vec::new();
+    for was in before {
+        match new.iter().position(|is| *is == was) {
+            Some(at) => {
+                new.remove(at);
+            }
+            None => gone.push(was),
+        }
+    }
+    (new, gone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::changed;
+
+    #[test]
+    fn what_is_new_and_what_is_gone_count_each_one() {
+        let of = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let before = of(&["a unit", "a process", "a process"]);
+        let same = of(&["a process", "a unit", "a process"]);
+        assert_eq!(changed(before.clone(), same), (of(&[]), of(&[])));
+        let more = of(&["a unit", "a process", "a process", "a process"]);
+        assert_eq!(changed(before.clone(), more), (of(&["a process"]), of(&[])));
+        let other = of(&["a unit", "a process", "a file"]);
+        let changes = (of(&["a file"]), of(&["a process"]));
+        assert_eq!(changed(before, other), changes);
     }
 }
