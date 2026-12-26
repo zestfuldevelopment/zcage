@@ -73,7 +73,7 @@ impl Ground {
         let folder = self.0.join("usage");
         if !folder.exists() {
             fs::create_dir(&folder).unwrap();
-            init(&folder).unwrap();
+            init(&folder, &self.0.join("s")).unwrap();
         }
         self.started(Some(Allowances {
             folder,

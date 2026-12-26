@@ -145,6 +145,42 @@ fn patient() -> Limits {
     }
 }
 
+/// SEC-AUTH-002: a removal from the group reaches a connection that is open
+/// already. It ends at its age, and the next one is looked up again.
+#[test]
+fn a_launchers_connection_ends_at_its_age() {
+    let folder = Folder::new();
+    let (sockets, _, launcher) = sockets(&folder);
+    let member = Arc::new(AtomicBool::new(true));
+    let still = member.clone();
+    let user_of: UserOf = Box::new(move |_| match still.load(Ordering::SeqCst) {
+        true => Ok(USER),
+        false => Err(ErrorKind::PermissionDenied.into()),
+    });
+    let host = Label::new("host-fixture").unwrap();
+    let limits = Limits {
+        launcher_age: Duration::from_secs(2),
+        ..patient()
+    };
+    let (store, evidence) = (folder.store(), folder.evidence());
+    let running = start(&store, evidence, sockets, host, user_of, limits).unwrap();
+    let mut stream = greeted(&launcher);
+    let first = said(1 << 64, 1, Event::SessionStarted);
+    assert_eq!(tell(&mut stream, &first).unwrap(), KEPT);
+    member.store(false, Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(2100));
+    let late = said((1 << 64) | 1, 2, Event::SessionClosed);
+    assert!(tell(&mut stream, &late).is_err());
+    // And a new one is not answered.
+    let mut again = connect(&launcher);
+    let _ = write_greeting(&mut again);
+    assert!(read_greeting(&mut again).is_err());
+    running.stop().unwrap();
+    let mut kept = folder.records();
+    kept.retain(|record| record["producer"]["role"] == "launcher");
+    assert_eq!(kept.len(), 1, "{kept:?}");
+}
+
 fn connect(path: &PathBuf) -> UnixStream {
     let stream = UnixStream::connect(path).unwrap();
     // macOS refuses this if the collector has refused and closed already, and

@@ -587,3 +587,47 @@ fn a_computer_that_is_never_on_for_an_hour_counts_no_time() {
     // One for each start and no more.
     assert_eq!(readings.count(), 51);
 }
+
+/// Clocks that fail when a round reads them, and say that they did.
+#[derive(Debug)]
+struct Broken(std::sync::atomic::AtomicBool);
+
+impl Clocks for Broken {
+    fn read(&self) -> (Duration, Duration) {
+        self.0.store(true, Ordering::SeqCst);
+        panic!("made to fail");
+    }
+
+    fn look(&self) -> (Duration, Duration) {
+        (Duration::from_secs(1_767_225_600), Duration::from_secs(500))
+    }
+
+    fn boot(&self) -> u128 {
+        1
+    }
+}
+
+/// SEC-AUD-004: if the thread that lets evidence expire fails, a stop still ends
+/// the collector's session, and says that a thread failed.
+#[test]
+fn a_collector_whose_expiry_failed_still_ends_its_session() {
+    let folder = Folder::new();
+    let clocks: &'static Broken = Box::leak(Box::new(Broken(false.into())));
+    let limits = Limits {
+        clocks: Some(clocks),
+        ..patient()
+    };
+    let collector = try_start(&folder, limits).unwrap();
+    let started = Instant::now();
+    while !clocks.0.load(Ordering::SeqCst) {
+        assert!(started.elapsed() < Duration::from_secs(30), "no round");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(collector.running.stop().is_err());
+    let records = folder.records();
+    assert_eq!(
+        records.last().unwrap()["event_type"],
+        "producer.epoch_closed"
+    );
+    assert!(folder.report().complete());
+}

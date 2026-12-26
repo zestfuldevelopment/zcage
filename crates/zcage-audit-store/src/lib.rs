@@ -40,6 +40,14 @@ pub fn identity(dir: &std::path::Path) -> Result<[u8; 16], Error> {
 
 use std::{fmt, io};
 
+/// The ID of the store in `dir` and the last log position that it has given out,
+/// 0 if it has given none. It is read without opening it, so nothing of it is
+/// written and a collector that runs on it is not noticed.
+pub fn position(dir: &std::path::Path) -> Result<([u8; 16], u64), Error> {
+    let scanned = scan::scan(dir)?;
+    Ok((scanned.store, scanned.next_position().saturating_sub(1)))
+}
+
 /// Why a store was not read or written.
 #[derive(Debug)]
 pub enum Error {
