@@ -259,8 +259,8 @@ fn killed_while_units_run(name: &str, fetched: &Fetched) -> Machine {
 /// Between the first question and the end of the units somebody can ask for a launch.
 #[test]
 fn a_launch_that_starts_late_is_not_ended() {
-    let fetched = fetched("late");
-    let (machine, _) = Machine::new("late");
+    let fetched = fetched("late-launch");
+    let (machine, _) = Machine::new("late-launch");
     let before = machine.picture();
     machine.set("members", "1000\n");
     let installer = machine.installer(&fetched.list);

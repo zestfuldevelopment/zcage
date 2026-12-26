@@ -5215,7 +5215,7 @@ fn no_data_goes_while_a_boot_link_stays() {
 /// `install` doesn't send to an `uninstall` that would send back.
 #[test]
 fn without_a_record_both_commands_answer_the_same() {
-    let fetched = fetched("no-record");
+    let fetched = fetched("no-record-answers");
     let (machine, _) = Machine::new("no-record");
     let installer = machine.installer(&fetched.list);
     installer.install(&fetched.sources()).unwrap();
