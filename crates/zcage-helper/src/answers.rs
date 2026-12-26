@@ -46,17 +46,6 @@ enum Found {
     NotReadable,
 }
 
-/// Where a stop is, for [`Desk::stop_watched`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    /// The mark is there, and the launch has not been read.
-    Marked,
-    /// A launch was found, and it is not over.
-    Found,
-    /// No launch was found, and the mark is still there.
-    Nothing,
-}
-
 impl Desk<'_> {
     /// `caller` is who the kernel says has connected, and was let in.
     pub fn answer(&self, caller: Caller, question: Question, until: Instant) -> Answered {
@@ -68,26 +57,27 @@ impl Desk<'_> {
         let answer = match question {
             Question::List => self.list(caller.user, until, &mut log),
             Question::Ended(id) => said(self.find(mine(id), until, &mut log)),
-            Question::Stop(id) => return self.stop_watched(caller, id, until, |_| ()),
+            Question::Stop(id) => return self.stop_watched(caller, id, until, || ()),
         };
         Answered { answer, log }
     }
 
-    /// The answer to a stop. `at` is called on the way, so that a test can let something
-    /// else happen there. Nothing from outside can time that.
+    /// The answer to a stop. `marked` is called once the mark is there and before the
+    /// launch is read, so that a test can let something else happen there. Nothing from
+    /// outside can time that.
     pub fn stop_watched(
         &self,
         caller: Caller,
         request_id: u128,
         until: Instant,
-        at: impl FnMut(Step),
+        marked: impl FnOnce(),
     ) -> Answered {
         let mut log = Vec::new();
         let name = Name {
             user: caller.user,
             request_id,
         };
-        let answer = self.stop(name, until, &mut log, at);
+        let answer = self.stop(name, until, &mut log, marked);
         Answered { answer, log }
     }
 
@@ -123,52 +113,44 @@ impl Desk<'_> {
         Answer::Listed { launches, whole }
     }
 
-    /// **The mark is left before the launch is read,** so that a stop counts from when it
-    /// is asked, however long the reading takes. It is taken away if there is nothing to
-    /// stop. A launch whose file cannot be read may still run, and keeps its mark.
+    /// **First only the name of the launch's file is looked at.** Without one there is
+    /// nothing to stop, and no mark is made. A name that is there stays.
     ///
-    /// **Two stops can meet on an ID whose launch has no file yet.** One that found
-    /// nothing takes the mark away, and the launch may begin just then. So it looks once
-    /// more after that, and one that finds the launch makes sure that its mark is still
-    /// there. A file is never taken away again, so this ends.
+    /// **Then the mark, and only then the file is read,** so that a stop counts from when
+    /// it is asked, however long the reading takes. It takes the mark away only if the
+    /// launch is over. Nothing takes one away before that, so a mark that an accepted
+    /// stop relies on stays. A launch whose file cannot be read may still run, and keeps
+    /// its mark.
     fn stop(
         &self,
         name: Name,
         until: Instant,
         log: &mut Vec<String>,
-        mut at: impl FnMut(Step),
+        marked: impl FnOnce(),
     ) -> Answer {
-        loop {
-            if let Err(e) = self.stops.ask(name) {
-                return no_mark(name, &e, log);
+        match self.launches.has(name) {
+            Ok(false) => {
+                log.push(format!("{}: no such file", name.text()));
+                return Answer::Unknown;
             }
-            at(Step::Marked);
-            let answer = match self.find(name, until, log) {
-                Found::Stand(Stand::There(..)) => Answer::Accepted,
-                Found::NotReadable => Answer::NotAnswered,
-                // It is over, and `settle` may have been here already. So nobody else
-                // takes the mark away.
-                over @ Found::Stand(Stand::Over(..)) => {
-                    self.unmark(name, log);
-                    return said(over);
-                }
-                Found::Unknown => {
-                    at(Step::Nothing);
-                    self.unmark(name, log);
-                    // That there is no file has been logged already.
-                    match self.find(name, until, &mut Vec::new()) {
-                        Found::Unknown => return Answer::Unknown,
-                        _ => continue,
-                    }
-                }
-            };
-            at(Step::Found);
-            match self.stops.ask(name) {
-                Ok(false) => return answer,
-                // It was gone. Perhaps the launch has ended since, so look again.
-                Ok(true) => {}
-                Err(e) => return no_mark(name, &e, log),
+            Ok(true) => {}
+            // It may be there.
+            Err(e) => log.push(format!("{}: {e}", name.text())),
+        }
+        if let Err(e) = self.stops.ask(name) {
+            return no_mark(name, &e, log);
+        }
+        marked();
+        match self.find(name, until, log) {
+            Found::Stand(Stand::There(..)) => Answer::Accepted,
+            // It is over, and `settle` may have been here already. So nobody else takes
+            // the mark away.
+            over @ Found::Stand(Stand::Over(..)) => {
+                self.unmark(name, log);
+                said(over)
             }
+            // No file is found only if the first look failed.
+            Found::NotReadable | Found::Unknown => Answer::NotAnswered,
         }
     }
 

@@ -9,9 +9,9 @@
 //! mark never counts for another user's launch. A request ID is used only once, so the
 //! mark of a launch never meets a later one.
 //!
-//! One who dies right after leaving a mark can leave it for a launch that there is not.
-//! It then counts for a launch of the same user that takes that ID before a restart,
-//! and that user had asked for it to be stopped.
+//! A mark is made only for a launch that has its file ([`answers`](crate::answers)). One
+//! who dies at the wrong moment can leave it behind after that launch is over. It meets
+//! no other one, and is gone with the next restart.
 
 use crate::launch_file::Name;
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, statat, unlinkat};
@@ -64,13 +64,20 @@ impl Stops {
         Ok(Stops(openat(CWD, path, flags, Mode::empty())?))
     }
 
-    /// Leaves the mark. One that is there already is as good. `true` if it was not.
-    pub fn ask(&self, name: Name) -> io::Result<bool> {
+    /// Leaves the mark. One that is there already is as good.
+    ///
+    /// Somebody may [clear](Stops::clear) it between the two looks here, and then it is
+    /// made again. That needs no limit of time: a mark is cleared only once its launch is
+    /// over, so only that user's own stops of it keep this going.
+    pub fn ask(&self, name: Name) -> io::Result<()> {
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
-        match openat(&self.0, name.text(), flags, Mode::RUSR | Mode::WUSR) {
-            Ok(_) => Ok(true),
-            Err(Errno::EXIST) if self.asked(name)? => Ok(false),
-            Err(e) => Err(e.into()),
+        loop {
+            match openat(&self.0, name.text(), flags, Mode::RUSR | Mode::WUSR) {
+                Ok(_) => return Ok(()),
+                Err(Errno::EXIST) if self.asked(name)? => return Ok(()),
+                Err(Errno::EXIST) => {}
+                Err(e) => return Err(e.into()),
+            }
         }
     }
 
@@ -91,10 +98,8 @@ impl Stops {
     }
 
     /// Takes the mark away. **Whoever settles a launch does it after `Settled` is
-    /// written.** Whoever leaves a mark looks at the launch afterwards, and takes it away
-    /// if that is over by then, or was never there. So one of the two always sees the
-    /// other, and none stays. Two who leave one see to each other in
-    /// [`answers`](crate::answers).
+    /// written.** Whoever leaves a mark reads the launch afterwards, and takes it away if
+    /// that is over by then. So one of the two always sees the other, and none stays.
     pub fn clear(&self, name: Name) -> io::Result<()> {
         match unlinkat(&self.0, name.text(), AtFlags::empty()) {
             Ok(()) | Err(Errno::NOENT) => Ok(()),
