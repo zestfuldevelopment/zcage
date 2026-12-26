@@ -343,6 +343,22 @@ fn all() -> Vec<(&'static str, Said)> {
         all.push((name, said(0x104, sequence, 24, event)));
     }
     all.push(("epoch-closed", said(0x111, 15, 25, Event::SessionClosed)));
+    // Of another launch, whose launcher was killed.
+    let gone = Event::LauncherGone {
+        launch: launch(),
+        intent: INTENT,
+    };
+    let end = Event::Outcome {
+        launch: launch(),
+        intent: INTENT,
+        outcome: Outcome::LauncherGone {
+            started,
+            ended: at(24),
+            cancellation: Some(0x106),
+        },
+    };
+    all.push(("launcher-gone", said(0x106, 4, 23, gone)));
+    all.push(("ended-launcher-gone", said(0x107, 5, 24, end)));
     let over_quota = Event::Outcome {
         launch: launch(),
         intent: INTENT,
@@ -680,9 +696,9 @@ fn the_records_are_those_of_the_checked_fixtures() {
     let host = label("host-fixture");
     for (name, sent) in all() {
         let mut built = record(&sent, &from(0, &host)).unwrap();
-        // It never wrote one of a workload's start, so this one is the collector's.
-        if name == "started" {
-            check_own_fixture("helper-started", &built);
+        // It never wrote these itself, so they are the collector's.
+        if ["started", "launcher-gone", "ended-launcher-gone"].contains(&name) {
+            check_own_fixture(&format!("helper-{name}"), &built);
             continue;
         }
         let mut expected = fixture(name);

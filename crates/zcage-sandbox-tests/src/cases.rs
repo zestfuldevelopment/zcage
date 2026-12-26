@@ -64,6 +64,15 @@ pub fn run_all() -> Outcome<bool> {
             left: Vec::new(),
         })
     };
+    let words: Vec<String> = arguments
+        .iter()
+        .filter_map(|a| a.to_str().map(str::to_owned))
+        .collect();
+    if let [word @ ("as-launcher" | "as-sender" | "as-caller"), ..] =
+        &words.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    {
+        return crate::gone::stand_in(word, &words[1..]).map(|()| true);
+    }
     let (plain, checker, out) = match &arguments[..] {
         [short, count, out] if short == "short-tasks" => {
             let count = count.to_str().and_then(|c| c.parse().ok());
@@ -96,6 +105,7 @@ pub fn run_all() -> Outcome<bool> {
     all.guards(plain)?;
     all.users()?;
     all.settling()?;
+    all.gone()?;
     all.units();
     all.records_valid(checker);
     all.left.sort();
@@ -1373,4 +1383,40 @@ pub fn nothing_started(log: &str, records: &[Value]) -> Outcome<()> {
         records.iter().find(ran).is_none(),
         "a record says that it ran",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    /// One name twice stops the whole run, and only as root on GitHub's machines. What
+    /// makes a folder of the caller's by a name that is written out is looked at here.
+    #[test]
+    fn no_two_folders_of_the_cases_have_the_same_name() {
+        let makers = ["folder", "traced", "script", "nothing_arrives"];
+        let mut names = BTreeSet::new();
+        for file in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let file = file.unwrap().path();
+            if !file.is_file() {
+                continue;
+            }
+            let mut source = fs::read_to_string(&file).unwrap().replace('\r', "");
+            // An owner's folders are others, and `folder` only looks one up there.
+            while let Some(start) = source.find("\nimpl Owner {") {
+                let end = start + source[start..].find("\n}\n").unwrap();
+                source.replace_range(start..end + 2, "");
+            }
+            for (on, maker) in ["self", "all"]
+                .iter()
+                .flat_map(|on| makers.map(|m| (on, m)))
+            {
+                for after in source.split(&format!("{on}.{maker}(\"")).skip(1) {
+                    let name = after.split('"').next().unwrap().to_owned();
+                    assert!(names.insert(name.clone()), "{name:?} again in {file:?}");
+                }
+            }
+        }
+        assert!(names.len() > 30, "{names:?}");
+    }
 }

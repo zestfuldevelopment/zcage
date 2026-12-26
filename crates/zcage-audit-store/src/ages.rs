@@ -520,6 +520,7 @@ mod tests {
         /// The published limit: a time that was behind the true one is taken for
         /// it, because nothing in the log says otherwise.
         excused: bool,
+        boot: u32,
     }
 
     /// The true time and a clock that is never ahead of it.
@@ -586,6 +587,7 @@ mod tests {
                         at: self.now,
                         behind,
                         excused: behind.is_none() && self.lag > 0,
+                        boot: self.boot,
                     });
                     self.latest = self.latest.max(got);
                 }
@@ -602,6 +604,15 @@ mod tests {
                     if lag != self.lag {
                         self.lag = lag;
                         self.read();
+                        // The log now shows the right time for all of this start.
+                        if lag == 0 {
+                            let boot = self.boot;
+                            for made in &mut self.made {
+                                if made.boot == boot {
+                                    made.excused = false;
+                                }
+                            }
+                        }
                     }
                 }
                 Step::Start(off, lag) => {

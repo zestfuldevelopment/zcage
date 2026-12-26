@@ -415,6 +415,14 @@ pub struct LaunchFile<D = File> {
     broken: bool,
 }
 
+impl LaunchFile {
+    /// A second handle of the file. **The lock stays while either one is open,** so
+    /// nobody else takes the launch until both are closed, also after it was cut down.
+    pub fn keep_lock(&self) -> io::Result<File> {
+        self.disk.try_clone()
+    }
+}
+
 impl<D: Disk> LaunchFile<D> {
     /// `disk` says `state` up to `next`, and has perhaps a cut entry behind it.
     pub fn new(disk: D, state: State, next: Place) -> LaunchFile<D> {

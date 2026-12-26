@@ -474,6 +474,14 @@ fn each_ending_is_reported_as_the_helper_said_it() {
             Standing::TimeLimit,
         ),
         (
+            Outcome::LauncherGone {
+                started,
+                ended: ended_at,
+                cancellation: None,
+            },
+            Standing::LauncherGone,
+        ),
+        (
             Outcome::Unknown {
                 started,
                 ended: ended_at,
@@ -493,7 +501,7 @@ fn each_ending_is_reported_as_the_helper_said_it() {
         assert_eq!(say(&mut helper, request, outcome), standing);
     }
     // The true end, learned later, follows `unresolved`.
-    assert_eq!(say(&mut helper, 0x205, exit(0)), Standing::Exited(0));
+    assert_eq!(say(&mut helper, 0x206, exit(0)), Standing::Exited(0));
     // The same end again says nothing new.
     assert_eq!(say(&mut helper, 0x201, exit(3)), Standing::Exited(3));
     // Any other second end contradicts the first, `unresolved` too.

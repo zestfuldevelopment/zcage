@@ -23,7 +23,7 @@ required-features = ["test-only"]
 [target.'cfg(target_os = "linux")'.dependencies]
 zcage-artifacts = { path = "../zcage-artifacts" }
 zcage-protocol = { path = "../zcage-protocol" }
-rustix = { version = "1.1", features = ["fs", "mount", "net", "param", "process", "rand", "stdio", "thread"] }
+rustix = { version = "1.1", features = ["event", "fs", "mount", "net", "param", "process", "rand", "stdio", "thread"] }
 serde_json = "1"
 sha2 = "0.11"
 

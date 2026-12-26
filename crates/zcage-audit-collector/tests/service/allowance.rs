@@ -1382,8 +1382,10 @@ fn a_made_up_producer_ends_at_what_one_launch_may_record() {
     assert_eq!(folder.records().len(), records);
     // What ends the launch is taken.
     let mut helper = Producer::new(&collector, ROOT, 2);
-    helper.keep(15, exited(USER, intent, 0));
-    helper.keep(16, Event::SessionClosed);
+    let launch = launched(USER);
+    helper.keep(15, Event::LauncherGone { launch, intent });
+    helper.keep(16, exited(USER, intent, 0));
+    helper.keep(17, Event::SessionClosed);
     // And another launch has its own.
     let (mut other, answer) = room(&collector, USER, 3);
     assert_eq!(answer, Answer::Granted);
