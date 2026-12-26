@@ -262,7 +262,7 @@ What isn't there can't be started. This is from reading, so the first run with f
 1. **An ordinary user fetches.** `zcage-install downloads` prints each address with its digest, in the form that `curl` reads. zcage has no code for the network here.
 2. **The administrator runs `sudo zcage-install install`** with the folder of the build, the folder of the downloads and the digest of `sums`. That digest has to come from another place than the files, as the [helper's design](zb-m1-helper.md#the-installer) says. It asks no question and needs no terminal and no network.
 3. The installer runs the machine's part of preflight first. If something is missing, it changes nothing.
-4. It copies each archive into a folder that only root can enter, and checks the copy's digest **before** it reads what is inside. Then it takes out only the listed files, checks each and puts them in place. Units come last.
+4. It copies each archive into a folder that only root can enter, and checks the copy's digest **before** it reads what is inside. Then it takes out only the listed files, checks each and puts them in place. Then the collector's `init` begins the stores, and only after it come the links that start units at a boot.
 5. It starts the standing units, and says in one sentence what the group `zcage` allows: its members can start sandboxes and read their own records.
 6. **The administrator adds the members.** The installer never does, and says how. To add one, to remove one, and after each change:
 
@@ -271,6 +271,22 @@ What isn't there can't be started. This is from reading, so the first run with f
    gpasswd --delete <name> zcage
    systemctl reload zcage-sockets.service
    ```
+
+<a id="when-init-runs"></a>**When `init` runs.** It begins the store in `audit`, the folder of `evidence` and the first key in `keys`. A store is whole if `audit` has its file `format`, `keys` has its file `current` and the folder of `evidence` is there, which stays empty until a launch.
+
+**What `init` leaves is not use.** That is the file `format` in `audit`, one key and `current` in `keys`, and the same while each is being made under another name. The other three stores stay empty. No record goes into any of these: the audit store writes records into its `segment-…` files, which it makes under the name `new-file` too, so the content of `audit` is looked at as well. A second key, or anything else, means that something ran.
+
+| The record of kept data | The three | `install` |
+| --- | --- | --- |
+| None, or nothing ran | All empty | Runs `init` |
+| Nothing ran | All whole | Uses them: only the installation was not finished |
+| Nothing ran | Partly begun | Refuses, and names `uninstall --remove-data`. No launch was possible, so nothing is lost |
+| Something ran | All whole | Uses them |
+| Something ran | One is empty, missing or not whole | Refuses, names it and says to put it back. It doesn't name `--remove-data`, because the others may hold everything that was recorded |
+
+The last row is also what a data disk that isn't mounted looks like, so `init` must not run there.
+
+**Published limit:** if a damaged `begun` lost its `never-run` line, stores that were only partly begun get the answer of the last row, although there is nothing to put back. The answer doesn't name `--remove-data`, because zcage can't tell this from lost data. Whoever knows that nothing ran here can remove them with it.
 
 ### Reading archives
 
@@ -300,7 +316,7 @@ All input has passed its digest before, so a mistake in these readers can't be u
 
 ### If the installer is killed
 
-**The steps are built** in [`steps.rs`](../../crates/zcage-install/src/steps.rs) (ZCAG-86), **but no program calls them yet.** What would touch a real machine is still missing: the calls for accounts, owners, systemd and running launches. Only the tests have made-up ones.
+**The steps are built** in [`steps.rs`](../../crates/zcage-install/src/steps.rs) (ZCAG-86), **but no program calls them yet.** What would touch a real machine is still missing: the calls for accounts, owners, systemd, running launches and the collector's `init`. Only the tests have made-up ones.
 
 Without a trace, a killed `install` would leave files that the next one takes for somebody else's. So it says what it is about to make before it makes it.
 
@@ -313,7 +329,7 @@ Without a trace, a killed `install` would leave files that the next one takes fo
    - **After a kill,** `uninstall` leaves every store that is there and names it. `uninstall --remove-data` removes them. So a nearly empty store can stay. That is the price for never deciding about data from what is missing.
    - **Where a store stays, its owners stay with it.** The unfinished installation then ends as an uninstall that keeps the data does: the settings and `zcage-audit` stay, and `installed` says so. A line of something that isn't there is dropped, or the next `install` would miss it: the last one, which a kill can leave so, and where this installation started nothing and no store holds anything, every one, also after a kill while a failing `install` cleaned up. **That is the price:** what is moved away while `uninstall` runs counts as somebody else's when it comes back. `install` then refuses, and `uninstall --remove-data` leaves it and names it. A line of something that is there stays. A beginning that was cut in its lines of kept things gets the missing ones from the record beside it, and keeps its own.
    - **Half-made `.zcage-` names never held data,** and go.
-   - **`never-run`** is in the record of kept data as long as no installation here has made a link for the boot or started a unit. So nothing can have run on the data, and a later installation may begin it anew. Without the line, something can have run. A record can lose a line, so before a command keeps this one it also looks into the stores and asks the record that `begun` was written beside. Something in a store, or a store that nobody can look into, means that something ran. **Whoever reads the line: it counts only if all six stores are there and empty at that moment.** A record can be one that no command can correct, because what was begun beside it is gone. `install` takes the line over only then, and nothing else reads it yet: what begins a store is not built.
+   - **`never-run`** is in the record of kept data as long as no installation here has made a link for the boot or started a unit. So nothing can have run on the data, and a later installation may begin it anew. Without the line, something can have run. A record can lose a line, so before a command keeps this one it also looks into the stores and asks the record that `begun` was written beside. Something in a store that `init` doesn't leave there, or a store that nobody can look into, means that something ran. **Whoever reads the line: it counts only if all six stores are there at that moment and hold nothing but what `init` leaves.** A record can be one that no command can correct, because what was begun beside it is gone. `install` takes the line over then, and also where it [begins the stores](#when-init-runs) itself: an earlier installation may have been killed before it made all six, and no store holds anything. It reads the line before it begins a store. **A store that the record of kept data lists and that is missing still stops `install`,** whatever the line says.
 
 **The order of removal.** The units are stopped. Then go the links in `multi-user.target.wants`, which start units at boot, so that a power cut in the middle doesn't leave a half removed installation to be started. Then the six stores, `launches` last of them, and then the rest. A link starts its unit whatever it points to. So with `--remove-data` no store goes while something is at the place of one of these links: the command stops and says to remove it. It looks for every such link of the list, whatever the record says, as a boot would, so also behind a link in place of the folder. If nobody can look, the link counts as there. **Every unit is stopped, with or without its file,** once a `/run` line or a line of a link is in the record.
 4. **Its own place comes first and goes last.** Both commands refuse a `/var/lib/zcage` that is a link or that somebody else owns or can change. `install` also refuses one with any other mode than the listed one. It sets that mode itself, whatever the `umask` is. If `/var/lib/zcage` wasn't there, making it is the first step. A kill right after it, or right before its removal, leaves an empty folder. `uninstall` removes that if owner and mode are ours, and an empty folder is all that this can remove.

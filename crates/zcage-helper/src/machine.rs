@@ -762,7 +762,9 @@ mod tests {
             };
             let slot = made.at.join("slots").join(request_id.to_string());
             symlink(format!("{}:5", name.text()), &slot).unwrap();
-            drop(launches.begin(opened(request_id, boot_id, inode)).unwrap());
+            // Not dropped: other tests start programs meanwhile. See `let_go`.
+            let file = launches.begin(opened(request_id, boot_id, inode)).unwrap();
+            file.let_go().unwrap();
             let mut log = Vec::new();
             let settle = || settler.settle(name, &mut log);
             let on_kill = |at: &Path, _| fill(at, &[]);
@@ -877,7 +879,8 @@ mod tests {
             let free = held.places.find(name, 1, &shares, Instant::now() + LONG);
             let free = free.unwrap();
             opened.slot = free.number();
-            drop(held.launches.begin(opened).unwrap());
+            // Not dropped: other tests start programs meanwhile. See `let_go`.
+            held.launches.begin(opened).unwrap().let_go().unwrap();
             free.take().unwrap();
             name
         }
