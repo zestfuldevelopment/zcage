@@ -73,15 +73,18 @@ struct Fetched {
     sums: String,
 }
 
+/// The archives, by name, and the list of them.
+type Made = (Vec<(String, Vec<u8>)>, List);
+
 impl Fetched {
     /// The archives and the list of them. They are the same every time, and nearly every
     /// check asks for them, so they are made once in a process and then copied.
-    fn files() -> (Vec<(String, Vec<u8>)>, List) {
-        static MADE: LazyLock<(Vec<(String, Vec<u8>)>, List)> = LazyLock::new(Fetched::make);
+    fn files() -> Made {
+        static MADE: LazyLock<Made> = LazyLock::new(Fetched::make);
         (MADE.0.clone(), MADE.1)
     }
 
-    fn make() -> (Vec<(String, Vec<u8>)>, List) {
+    fn make() -> Made {
         let mut files = Vec::new();
         let mut artifacts = Vec::new();
         for (name, path) in [("gvisor", "gvisor-bin/one"), ("image", "usr/bin/two")] {
