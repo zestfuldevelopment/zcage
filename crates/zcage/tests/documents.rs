@@ -244,6 +244,24 @@ fn a_profile_is_judged_by_every_name_also_one_that_is_not_written() {
 }
 
 #[test]
+fn the_name_of_another_backend_is_not_written() {
+    for (gvisor, backend) in [(true, json!("gvisor")), (false, Value::Null)] {
+        let line = Capabilities {
+            version: "0.1.0",
+            target: "t",
+            profiles: Profiles::Shown(vec![Profile {
+                name: "builder".into(),
+                gvisor,
+                unmet: Vec::new(),
+            }]),
+        }
+        .line();
+        let document: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(document["profiles"][0]["backend"], backend);
+    }
+}
+
+#[test]
 fn a_message_is_4096_bytes_at_most_and_says_when_names_are_left_out() {
     let names = |count: usize, length: usize| -> Vec<String> {
         let one = |n| format!("u{n:0>width$}", width = length - 1);
