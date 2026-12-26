@@ -723,8 +723,7 @@ fn a_collector_that_only_listens_holds_the_end_no_longer_than_it_is_given() {
     assert!(state.to_do().slot.is_none());
 }
 
-/// The question for the task's end comes after this, and the Sentry waits for it
-/// only so long.
+/// The helper looks at nothing else while this waits.
 #[test]
 fn the_word_of_the_start_waits_no_longer_than_it_is_given() {
     let launch = Launching::new();
