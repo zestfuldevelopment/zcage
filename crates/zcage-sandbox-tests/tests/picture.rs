@@ -15,8 +15,8 @@ use zcage_artifacts::{Cpu, LIST};
 use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS};
 use zcage_install::{Kept, Kind, What, all};
 use zcage_sandbox_tests::picture::{
-    BY_ITSELF, Change, LINES, Line, Names, Picture, Place, Stage, Step, Thing, UPDATED, changes,
-    first, judged, odd, private, report,
+    BY_ITSELF, Change, LINES, Line, Names, Picture, Place, Stage, Step, Thing, UPDATED,
+    between_runs, changes, first, judged, odd, private, report,
 };
 
 const ANY: &[Change] = &[
@@ -1654,4 +1654,34 @@ fn the_agents_log_scope_is_named_by_its_two_exact_paths() {
     (without.taken, with.taken) = (2, 1);
     let found = judged(&with, &without, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap();
     assert_eq!(found.odd, others.map(|path| format!("{path}: Removed")));
+}
+
+/// A picture counts only if no unit that tidies up ran while it was taken.
+#[test]
+fn a_picture_is_taken_between_the_runs_of_the_units() {
+    // What each look sees, in order: a run, or when the timers last fired.
+    let looks = |seen: &[Option<&str>]| {
+        let owned = |look: &Option<&str>| look.map(str::to_owned);
+        let mut seen = seen.iter().map(owned).collect::<Vec<_>>().into_iter();
+        move || Ok(seen.next().unwrap())
+    };
+    let run = |seen: &[Option<&str>]| {
+        let (mut taken, mut waits) = (0, 0);
+        let take = || {
+            taken += 1;
+            Ok(taken)
+        };
+        let kept = between_runs(looks(seen), take, || waits += 1);
+        (kept, waits)
+    };
+    let (one, two) = (Some("1"), Some("2"));
+    assert_eq!(run(&[one, one]), (Ok(1), 0));
+    // A unit runs at the start, so no picture is taken then.
+    assert_eq!(run(&[None, None, one, one]), (Ok(1), 2));
+    // It starts while the picture is taken, and still runs or has ended again.
+    assert_eq!(run(&[one, None, one, one]), (Ok(2), 1));
+    assert_eq!(run(&[one, two, two, two]), (Ok(2), 1));
+    let (kept, waits) = run(&[None; 30]);
+    assert!(kept.is_err(), "{kept:?}");
+    assert_eq!(waits, 30);
 }

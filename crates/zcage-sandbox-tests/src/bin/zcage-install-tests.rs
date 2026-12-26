@@ -42,6 +42,7 @@ mod linux {
     use zcage_install::Kind;
     use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS, MEMBERS};
     use zcage_sandbox_tests::list::{Ran, faults, parse};
+    use zcage_sandbox_tests::picture::between_runs;
 
     const LIST: &str = include_str!("../../../zcage-install/install-cases.txt");
     const DATA: [&str; 2] = ["/etc/zcage", "/var/lib/zcage"];
@@ -209,6 +210,26 @@ mod linux {
         let mut command = Command::new(program);
         command.args(words).stdin(Stdio::null());
         Ok(Done::of(at(program, command.output())?))
+    }
+
+    /// Nothing while the manual pages or the sessions of PHP are tidied up, and else when the
+    /// timers of the two last fired. Their timers do that at times of their own.
+    fn at_rest() -> Outcome<Option<String>> {
+        let show = |property: &str, kind: &str| {
+            let units = ["man-db", "phpsessionclean"].map(|unit| format!("{unit}.{kind}"));
+            let property = format!("--property={property}");
+            let words = ["show", &property, "--value", &units[0], &units[1]];
+            plain("systemctl", &words)?.well()
+        };
+        let states = show("ActiveState", "service")?;
+        if states
+            .lines()
+            .any(|s| !["", "inactive", "failed"].contains(&s))
+        {
+            eprintln!("waiting: a unit that tidies up runs");
+            return Ok(None);
+        }
+        show("LastTriggerUSec", "timer").map(Some)
     }
 
     fn utf8(path: &Path) -> Outcome<&str> {
@@ -408,8 +429,17 @@ mod linux {
             Ok(all)
         }
 
-        /// Only what differs is kept as evidence. The pictures stay where root alone can look.
+        /// A picture from between the runs of the units that tidy up.
         fn take(&mut self) -> Outcome<String> {
+            between_runs(
+                at_rest,
+                || self.take_now(),
+                || sleep(Duration::from_secs(10)),
+            )
+        }
+
+        /// Only what differs is kept as evidence. The pictures stay where root alone can look.
+        fn take_now(&mut self) -> Outcome<String> {
             self.pictures += 1;
             let file = format!("{PICTURES}/{}", self.pictures);
             let program = self.build.join("zcage-picture");

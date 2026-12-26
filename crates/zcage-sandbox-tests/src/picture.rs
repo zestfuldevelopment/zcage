@@ -1325,3 +1325,28 @@ fn fits(after: &Picture, path: &str, what: What, thing: &Thing) -> Result<(), St
     }
     Ok(())
 }
+
+/// How often [`between_runs`] waits before it gives up.
+const WAITS: usize = 30;
+
+/// What `take` gives while the units that tidy up are at rest and none of them ran
+/// meanwhile. A running unit has folders, links and a stream in the journal, which would
+/// be in the picture, so the picture is taken again rather than any of those excused.
+///
+/// `at_rest` gives nothing while such a unit runs, and else when each was last started.
+pub fn between_runs<T>(
+    mut at_rest: impl FnMut() -> Result<Option<String>, String>,
+    mut take: impl FnMut() -> Result<T, String>,
+    mut wait: impl FnMut(),
+) -> Result<T, String> {
+    for _ in 0..WAITS {
+        if let Some(before) = at_rest()? {
+            let taken = take()?;
+            if at_rest()? == Some(before) {
+                return Ok(taken);
+            }
+        }
+        wait();
+    }
+    Err("a unit that tidies up ran at every try".to_owned())
+}
