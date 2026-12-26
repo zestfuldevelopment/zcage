@@ -574,18 +574,13 @@ fn output_that_never_ends_does_not_hold_the_launcher() {
     }
 }
 
-/// Such as a pipe whose reader has gone. The result counts, and the output is not whole.
+/// The caller has closed the pipe for the output. That ends neither the launcher, which
+/// would get a signal for it if it didn't ignore that one, nor the task. The result counts,
+/// and the output is not whole.
 #[test]
 fn output_that_nobody_takes_is_said_to_be_missing() {
-    struct Closed;
-    impl Write for Closed {
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::BrokenPipe.into())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
+    let (reader, closed) = pipe().unwrap();
+    drop(reader);
     let (ours, theirs) = UnixStream::pair().unwrap();
     let input = File::open(folder("closed")).unwrap();
     let told = thread::scope(|scope| {
@@ -598,7 +593,7 @@ fn output_that_nobody_takes_is_said_to_be_missing() {
             h.say(Reply::Ended(Ending::Exited(0), Left::NOTHING), &[]);
         });
         let output = Output {
-            stdout: Closed,
+            stdout: closed,
             stderr: io::sink(),
         };
         launch(
@@ -660,4 +655,41 @@ fn a_slow_taker_loses_nothing() {
     assert!(matches!(told.end, End::Ended(Ending::Exited(0))));
     assert!(told.output_whole);
     assert_eq!(taker.0.len(), 200_000);
+}
+
+/// The helper ends the task once nobody holds the launcher's end. So whatever the launcher's
+/// process starts meanwhile must not hold it, or the task would go on for that.
+#[test]
+fn a_program_that_the_launcher_starts_does_not_hold_the_connection() {
+    let (at, input) = (folder("heir").join("socket"), folder("heir-input"));
+    let listener = UnixListener::bind(&at).unwrap();
+    let input = File::open(input).unwrap();
+    let mut heir = None;
+    let ours = UnixStream::connect(&at).unwrap();
+    let theirs = listener.accept().unwrap().0;
+    thread::scope(|scope| {
+        let helper = scope.spawn(move || {
+            let mut h = Helper(theirs);
+            let _writers = until(&mut h, Step::Ready);
+            let _ = h.ask();
+            h.0.set_read_timeout(Some(IN_TIME)).unwrap();
+            // The end of it, and not a wait that is over.
+            h.0.read(&mut [0]).unwrap()
+        });
+        let output = Output {
+            stdout: io::sink(),
+            stderr: io::sink(),
+        };
+        let folders = [(input.as_fd(), &Others::none())];
+        let told = launch(ours, SHORT, order(), &folders, output, || {
+            heir = Some(std::process::Command::new("sleep").arg("60").spawn()?);
+            Ok(())
+        });
+        assert!(matches!(told.end, End::Lost { started: true }));
+        assert_eq!(helper.join().unwrap(), 0);
+    });
+    let mut heir = heir.unwrap();
+    assert!(heir.try_wait().unwrap().is_none());
+    heir.kill().unwrap();
+    heir.wait().unwrap();
 }

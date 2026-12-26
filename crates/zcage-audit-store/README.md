@@ -80,8 +80,18 @@ evidence ([SEC-AUD-006](../../docs/requirements.md#sec-aud-006)). A
 `launch.intent` names a file by its ID, which is 32 hex digits, with the digest
 and size of the stored, encrypted bytes, so no key is needed. It reports the
 files that are **lost**, those that are **damaged** and the names that **no
-record holds**. None of these makes a session incomplete. It says nothing of
-expiry, which nothing does yet. There is no command for either check yet.
+record holds**. A file that is gone has **expired** if a later `evidence.expired`
+names it. One that is still there beside such a record is **still to be deleted**,
+as a crash between the two leaves it. An expiry that was recorded sooner than the
+days that it states allow is reported too. A file that **can't be read** is
+reported with the error, and isn't called lost. **A check whose folder goes away
+meanwhile fails** and calls no file lost. None of these makes a session
+incomplete.
+
+The days count from when the collector got the intent, **corrected by its
+`clock.read` records** where its clock was wrong, or by how long the computer
+has been on since, whichever says first that they have passed
+([retention](../../docs/design/zb-m1-evidence.md#6-retention)). There is no command for either check yet.
 
 ## What is not seen
 
@@ -100,7 +110,7 @@ A writer reads every record when it opens, and keeps every event ID in memory. O
 | 100,000 | 397 MiB | 2.2 s | 173 MiB |
 | 300,000 | 1.2 GiB | 6.8 s | 272 MiB |
 
-So past about 100,000 records the start takes more than a few seconds, and a cold disk adds its own reading time. Nothing removes old records until retention exists ([P12](../../docs/design/zb-m1-plan.md#order-after-the-first-slice)). To measure again:
+So past about 100,000 records the start takes more than a few seconds, and a cold disk adds its own reading time. Nothing removes old records: only the content of a command expires ([retention](../../docs/design/zb-m1-evidence.md#6-retention)). To measure again:
 
 ```sh
 cargo run --release -p zcage-audit-store --example start_time -- 100000

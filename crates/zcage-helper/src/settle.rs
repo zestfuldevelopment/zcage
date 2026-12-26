@@ -19,7 +19,7 @@ use rustix::rand::{GetRandomFlags, getrandom};
 use std::io;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_protocol::message::audit::{Event, Outcome, Said, encode};
-use zcage_protocol::time::{EMPTY, RECORD, left};
+use zcage_protocol::time::{EMPTY, RECORD, RECORD_SETTLED, left};
 
 /// How many launches of others the next launch settles before its own.
 pub const BEFORE_A_LAUNCH: usize = 4;
@@ -101,8 +101,10 @@ pub struct Settler<'a, H> {
 }
 
 impl<H: Host> Settler<'_, H> {
+    /// For a unit's stop command. **Once nothing of the launch is left, the collector gets
+    /// less time.** The unit is there until this has ended, and the records can wait.
     pub fn settle(&self, name: Name, log: &mut Log) -> End {
-        self.take(name, &mut RECORD.clone(), log)
+        self.take(name, &mut RECORD.clone(), RECORD_SETTLED, log)
     }
 
     /// The launch of a unit, for that unit's own stop command, which knows no request ID.
@@ -164,7 +166,7 @@ impl<H: Host> Settler<'_, H> {
         while all.done.len() < most && Instant::now() < until {
             let Some(name) = names.next() else { break };
             before();
-            let end = self.take(name, &mut within, &mut all.log);
+            let end = self.take(name, &mut within, RECORD, &mut all.log);
             match end {
                 End::Version(other) => {
                     all.left = names.collect();
@@ -220,11 +222,11 @@ impl<H: Host> Settler<'_, H> {
         }
     }
 
-    fn take(&self, name: Name, within: &mut Duration, log: &mut Log) -> End {
+    fn take(&self, name: Name, within: &mut Duration, gone: Duration, log: &mut Log) -> End {
         let (end, why) = match self.launches.take(name) {
             Taken::Running => return End::Running,
             Taken::Over => return End::Over,
-            Taken::Open(file) => return self.finish(*file, within, log),
+            Taken::Open(file) => return self.finish(*file, within, gone, log),
             Taken::Fault(Fault::Version(other)) => {
                 (End::Version(other), format!("of version {other}"))
             }
@@ -238,16 +240,21 @@ impl<H: Host> Settler<'_, H> {
     }
 
     /// The rest of a launch, for whoever holds its file. `within` is for the collector, and
-    /// zero afterwards if that did not answer.
+    /// zero afterwards if that did not answer. If nothing of the launch is left, it is `gone`
+    /// at most.
     pub fn finish<D: Disk>(
         &self,
         mut file: LaunchFile<D>,
         within: &mut Duration,
+        gone: Duration,
         log: &mut Log,
     ) -> End {
         let name = Name::from(&file.state().opened);
         let mut end = match self.clean(&mut file, name, log) {
-            Ok(true) => End::Over,
+            Ok(true) => {
+                *within = gone.min(*within);
+                End::Over
+            }
             Ok(false) => End::Remains,
             Err(e) => {
                 log.push(format!("{}: {e}", name.text()));

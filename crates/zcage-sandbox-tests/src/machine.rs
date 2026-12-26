@@ -16,6 +16,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_authorize::{
@@ -47,7 +48,7 @@ pub const GROUPS: &str = "/sys/fs/cgroup/zcage.slice";
 /// The trace covers files in memory, so the originals are there as well.
 const MEMORY: &str = "/dev/shm";
 /// The collector's store, which only its own account can open.
-pub const STORE: &str = "/var/lib/zcage/audit";
+pub const STORE: &str = "/var/lib/zcage/store/audit";
 /// Every command to systemd about the collector names its units in full.
 const COLLECTOR: &str = "zcage-audit.service";
 pub const RECOVERY: &str = "zcage-recover.service";
@@ -58,6 +59,11 @@ const PATIENCE: Duration = Duration::from_secs(90);
 /// As in `units/helper-tests.conf`.
 const ENDED: &str = "/bin/sh -c 'echo \"$$EXIT_CODE $$EXIT_STATUS\" > /run/zcage-tests/ended/%i'";
 static CONNECTS: Mutex<()> = Mutex::new(());
+/// Goes up when a case stops the collector and when it starts it again, so it is odd while
+/// the collector is away.
+static STOPS: AtomicU64 = AtomicU64::new(0);
+/// The launches with a record that didn't reach a healthy collector in time.
+pub const LATE: &str = "late-records.txt";
 
 pub const LIMITS: Limits = Limits {
     cpu_thousandths: 1000,
@@ -205,6 +211,16 @@ impl Machine {
         }))
     }
 
+    /// Adds a line to a file of the evidence.
+    fn add(&self, name: &str, line: &str) -> Outcome<()> {
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.out.join(name));
+        let written = file.and_then(|mut file| file.write_all(line.as_bytes()));
+        at("the evidence", written)
+    }
+
     /// A command that will run as root. It is written down first.
     fn as_root(&self, arguments: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Outcome<Command> {
         let mut command = Command::new("sudo");
@@ -276,6 +292,10 @@ impl Machine {
     /// recovery. They are named, so that the sockets are gone, or the recovery has ended,
     /// when this returns.
     pub fn collector(&self, word: &str) -> Outcome<()> {
+        let away = STOPS.load(Ordering::SeqCst) % 2 == 1;
+        if (word == "stop") != away {
+            STOPS.fetch_add(1, Ordering::SeqCst);
+        }
         let mut words = vec!["systemctl", word, COLLECTOR];
         if word == "stop" {
             words.extend(SOCKETS);
@@ -318,9 +338,9 @@ impl Machine {
         Ok(())
     }
 
-    /// Connects to the helper's socket, and systemd starts a helper for it. `before` goes
-    /// in front of its program.
-    pub fn helper(&mut self, before: &[&str]) -> Outcome<Helper> {
+    /// Makes the unit what the next launch wants, and notes what there is before it.
+    /// `before` goes in front of the helper's program.
+    pub fn next(&mut self, before: &[&str]) -> Outcome<Next> {
         self.count += 1;
         let mut words = before.to_vec();
         let mut variables = &[][..];
@@ -335,29 +355,26 @@ impl Machine {
         self.change_unit(change)?;
         // The helper has said nothing yet.
         let mark = self.mark()?;
-        let own = rustix::process::getuid().as_raw();
-        let ours = unit_of(std::process::id(), own);
-        // Two launches of this process have names that end the same. So one connects and
-        // finds its helper before the other connects.
-        let _one = CONNECTS.lock().map_err(|_| "another launch failed")?;
-        let known = unit_logs(&ours)?;
-        let stream = at("the helper's socket", UnixStream::connect(sockets::of(own)))?;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        // systemd makes its log before it runs it.
-        let name = loop {
-            if let Some(name) = unit_logs(&ours)?.difference(&known).next() {
-                break name.clone();
-            }
-            want(Instant::now() < deadline, "no helper was started")?;
-            sleep(Duration::from_millis(5));
-        };
-        Ok(Helper {
-            stream,
-            name,
+        Ok(Next {
+            known: unit_logs("")?,
+            stops: STOPS.load(Ordering::SeqCst),
             count: self.count,
             store: self.another(),
             mark,
         })
+    }
+
+    /// Connects to the helper's socket, and systemd starts a helper for it. `before` goes
+    /// in front of its program.
+    pub fn helper(&mut self, before: &[&str]) -> Outcome<Helper> {
+        let mut next = self.next(before)?;
+        // Two launches of this process have names that end the same. So one connects and
+        // finds its helper before the other connects.
+        let _one = CONNECTS.lock().map_err(|_| "another launch failed")?;
+        next.known = unit_logs("")?;
+        let stream = connect()?;
+        let unit = next.unit(std::process::id())?;
+        Ok(Helper { stream, unit })
     }
 
     /// An order for `folder` from a policy that allows reading it, or for what
@@ -670,12 +687,47 @@ pub fn made(facts: &fs::Metadata) -> Outcome<u64> {
 /// A helper that has one connection.
 pub struct Helper {
     pub stream: UnixStream,
-    /// What systemd put into the name of its unit.
-    pub name: String,
+    unit: Unit,
+}
+
+/// What there was before a launch.
+pub struct Next {
+    known: BTreeSet<String>,
+    stops: u64,
     count: u32,
     store: Machine,
-    /// Where the store ended before this helper.
+    /// Where the store ended.
     mark: Mark,
+}
+
+impl Next {
+    /// The unit of the helper that systemd starts for the connection of `process`.
+    pub fn unit(self, process: u32) -> Outcome<Unit> {
+        let ours = unit_of(process, rustix::process::getuid().as_raw());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // systemd makes its log before it runs it.
+        let name = loop {
+            if let Some(name) = unit_logs(&ours)?.difference(&self.known).next() {
+                break name.clone();
+            }
+            want(Instant::now() < deadline, "no helper was started")?;
+            sleep(Duration::from_millis(5));
+        };
+        Ok(Unit { name, before: self })
+    }
+}
+
+/// The unit of one helper.
+pub struct Unit {
+    /// What systemd put into its name.
+    name: String,
+    before: Next,
+}
+
+/// The connection of this process to the helper's socket.
+pub fn connect() -> Outcome<UnixStream> {
+    let own = rustix::process::getuid().as_raw();
+    at("the helper's socket", UnixStream::connect(sockets::of(own)))
 }
 
 impl Helper {
@@ -709,26 +761,37 @@ impl Helper {
     pub fn finish(self) -> Outcome<(String, Option<i32>, Vec<Value>)> {
         let since = Instant::now();
         drop(self.stream);
+        self.unit.finish(since)
+    }
+}
+
+impl Unit {
+    /// As [`Helper::finish`]. Whatever was to end first has ended at `since`.
+    pub fn finish(self, since: Instant) -> Outcome<(String, Option<i32>, Vec<Value>)> {
         let ended = unit_ended(&self.name);
         let took = since.elapsed();
+        let Next {
+            stops,
+            count,
+            store,
+            mark,
+            ..
+        } = self.before;
         // Kept in any case, and most of all if it did not end.
-        let kept = self.store.out.join(format!("helper-{}.txt", self.count));
+        let kept = store.out.join(format!("helper-{count}.txt"));
         at("the evidence", fs::copy(log_of(&self.name), kept))?;
         let (log, how) = ended?;
-        let line = format!(
-            "{} {} gone after {} ms\n",
-            self.count,
-            how,
-            took.as_millis()
-        );
-        let ends = self.store.out.join("unit-ends.txt");
-        let ends = OpenOptions::new().create(true).append(true).open(ends);
-        let written = ends.and_then(|mut ends| ends.write_all(line.as_bytes()));
-        at("the evidence", written)?;
+        let line = format!("{count} {how} gone after {} ms\n", took.as_millis());
+        store.add("unit-ends.txt", &line)?;
+        // Only a collector that was there all the time can be too slow.
+        let healthy = stops % 2 == 0 && stops == STOPS.load(Ordering::SeqCst);
+        if healthy && log.contains("records wait") {
+            store.add(LATE, &format!("helper-{count}.txt\n"))?;
+        }
         let status = how.strip_prefix("exited ");
         let status = status.and_then(|status| status.parse().ok());
         // The helper's own, which root's socket makes a supervisor's.
-        let mut records = self.store.since(&self.mark)?;
+        let mut records = store.since(&mark)?;
         records.retain(|r| r["producer"]["role"] == "supervisor");
         Ok((log, status, records))
     }
