@@ -84,14 +84,14 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 | | Step | Written before | If it is killed here |
 | --- | --- | --- | --- |
 | 1 | Look: there is a complete installation, no other command was interrupted, `store` and `old` are ours and on the same filesystem, and [there is space](#7-space) | Nothing | Nothing was changed |
-| 2 | Swap two empty folders of our own, to see that the filesystem can. Then stop the helper's sockets, so no launch begins | `begun` with `new-store` | The old store is in place. Until the next start of the computer, no launches |
+| 2 | Swap two empty folders of our own, to see that the filesystem can. Then stop [the members' sockets](#4-open-launches), so no launch begins | `begun` with `new-store` | The old store is in place. Until the next start of the computer, no launches |
 | 3 | Start the collector if it doesn't run, for instance after a kill in step 5. [Wait for the launches](#4-open-launches), and let the helper hand over the ends that still wait | | As 2 |
 | 4 | Stop the collector and its sockets | | As 2 |
 | 5 | Look at the space again. `next` locks the old store and makes the new one beside it, as `.zcage-<number>`. It is synced | | As 2, with something half-made that nobody else has the name of |
 | 6 | Rename it to `old/<number>`, which replaces nothing | The new store's ID | As 2. `old/<number>` is the new store and still empty |
 | 7 | **Swap `store` and `old/<number>`** | | **From here on the new store is in place, and the old one has its final name** |
 | 8 | Let the lock go. `close` writes the last records of the old store and gives back the space behind its end | | The old store ends with the record that the new one names. Nothing is missing |
-| 9 | Start the units. When all of them run, remove `begun` | | All is done but for the file, and maybe some units |
+| 9 | Start the units, which also makes the members' sockets anew. When all of them run, remove `begun` | | All is done but for the file, and maybe some units |
 
 **The new store is never swapped into a half-made name.** The clean-up removes whatever is called `.zcage-<number>`. If the old store ever had such a name, a kill at the wrong moment would delete it. So the new one gets its place in `old` first.
 
@@ -131,7 +131,7 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 
 **Nothing is taken away from under a launch that still has to write its end.** So the collector runs until all of them are over.
 
-1. The helper's sockets are stopped. Running launches keep their connection and go on.
+1. `zcage-sockets.service` is stopped, and with it, named for itself, every `zcage-helper@<number>.socket` that is there. That takes in the socket of somebody who has left the group, and one that was started by hand while the service didn't run. Running launches keep their connection and go on. At the end the service makes the sockets again, from the group's list as it is then.
 2. The command waits until no unit of a launch is left. A task has 10 minutes at most, its unit 20, and its clean-up one more. So the wait ends after **21 minutes** at the latest. It says how many are running, for whom, and until when it waits.
 3. `--end-launches` ends them first, as `uninstall --end-launches` does. Each gets its outcome in the old store.
 4. The helper's `recover` hands over every end that still waits in a launch's file.
@@ -259,6 +259,7 @@ If the renaming fails, the store is still there as before, and the command says 
 
 - **A kill at each step,** and also at each single change to the disk. After each: `store` is one whole store with its own evidence, the old one is whole and has every byte, and `new-store` and `uninstall` both get to their end from there.
 - A failed sync at each step.
+- Two members with sockets, one of them removed from the group in between, also with the service not running: nobody can ask for a launch while the store changes, and afterwards exactly the member who is left has a socket.
 - A start of the computer after each kill, played with the collector's program: it takes connections, and nothing is written into the wrong store.
 - Folders and records swapped for links, files and pipes at each step.
 - **The collector started by hand at each step:** it finds the store in use, or works with the one in place.

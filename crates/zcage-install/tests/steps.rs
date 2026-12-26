@@ -925,6 +925,30 @@ fn fetched(name: &str) -> Fetched {
     Fetched::write(folder)
 }
 
+/// SEC-RES-004: an upgrade is an uninstall that keeps the data and an install over it. It
+/// leaves the file of usage as it is, or everybody would get a new allowance. The
+/// installer writes no first one: that comes with the change that switches the limits on.
+#[test]
+fn an_upgrade_leaves_the_file_of_usage_as_it_is() {
+    let fetched = fetched("upgrade");
+    let (machine, _) = Machine::new("upgrade");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    let file = machine.at("/var/lib/zcage/usage/usage");
+    assert!(!file.exists());
+    use_it(&machine);
+    let seen = || {
+        let facts = fs::metadata(&file).unwrap();
+        let written = (facts.ino(), facts.mtime(), facts.mtime_nsec());
+        (fs::read(&file).unwrap(), written, facts.mode())
+    };
+    let before = seen();
+    installer.uninstall(false, false).unwrap();
+    assert_eq!(seen(), before);
+    installer.install(&fetched.sources()).unwrap();
+    assert_eq!(seen(), before);
+}
+
 /// An earlier store and its evidence, under the name that the command for a new store
 /// gives it.
 const EARLIER: &str = "/var/lib/zcage/old/00112233445566778899aabbccddeeff";

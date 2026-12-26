@@ -829,13 +829,15 @@ impl<S: System> Installer<'_, S> {
                 return Ok(Some(older));
             }
             // Either can be the stranger. Without `begun`, data goes only with --remove-data,
-            // and without `installed` it could go with a plain uninstall.
-            Ok(Some(_)) => {
+            // and without `installed` it could go with a plain uninstall. The `begun` of a
+            // command about a store lists nothing that was there, so it needs the record back.
+            Ok(Some(_)) if !matches!(begun.doing, Doing::NewStore | Doing::RemoveStore) => {
                 return Err(format!(
                     "{INSTALLED} is another record than the one that {BEGUN} was begun beside. {}",
                     move_away(BEGUN)
                 ));
             }
+            Ok(Some(_)) => format!("{INSTALLED} is another record"),
             Err(odd) => odd,
         };
         Err(match removal || begun.over.is_none() {

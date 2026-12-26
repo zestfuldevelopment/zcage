@@ -18,6 +18,11 @@ const EVIDENCE: &str = "/var/lib/zcage/store/evidence";
 pub(super) const OLD: &str = "/var/lib/zcage/old";
 const USAGE: &str = "/var/lib/zcage/usage";
 pub(super) const COLLECTOR: &str = "zcage-audit:zcage-audit";
+/// Gives each member a socket. A stop of it stops them, and its start makes them anew
+/// from the group's list as it is then.
+const SOCKETS: &str = "zcage-sockets.service";
+/// Every member's socket, also one that the service no longer counts as its own.
+const EVERY_SOCKET: &str = "zcage-helper@.socket";
 /// What each connection to the helper runs in.
 const ONE_LAUNCH: &str = "zcage-helper@.service";
 
@@ -172,10 +177,9 @@ impl<S: System> Installer<'_, S> {
             self.system.before();
             self.system.stop(units).map_err(why("the units"))
         };
-        // Not the slice, because everything that runs is in it.
-        stop(&standing(|unit| {
-            unit.ends_with(".socket") && !of_collector(unit)
-        }))?;
+        // Nobody begins a launch from here on. Not the slice, because everything that runs
+        // is in it.
+        stop(&[SOCKETS, EVERY_SOCKET])?;
         // A killed command can have stopped it, and it takes the ends. One with a broken store
         // may not start, and then the helper says which ends it couldn't hand over.
         self.system.before();

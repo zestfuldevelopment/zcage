@@ -17,7 +17,6 @@ pub const RECORDS: &str = "/var/lib/zcage/store/audit/store";
 const READY: &str = "/var/lib/zcage/store/audit/ready";
 const USAGE: &str = "/var/lib/zcage/usage/usage";
 const OF_COLLECTOR: &str = "zcage-audit.service";
-const OF_HELPER: &str = "zcage-helper.socket";
 const SPACE: &str = "300 0 129";
 
 pub fn format(id: char) -> String {
@@ -87,6 +86,17 @@ impl Machine {
         self.read("active").lines().any(|line| line == unit)
     }
 
+    /// Whether anybody can ask for a launch.
+    fn takes_launches(&self) -> bool {
+        self.runs(SOCKETS) || !self.member_sockets().is_empty()
+    }
+
+    fn member_sockets(&self) -> Vec<String> {
+        let active = self.read("active");
+        let sockets = active.lines().filter(|unit| is_member_socket(unit));
+        sockets.map(str::to_owned).collect()
+    }
+
     /// The collector begins with the store in place, unless somebody has it.
     pub fn made_up_start(&self, units: &[&str]) -> io::Result<()> {
         // Whatever was asked has ended, or it could still write somewhere.
@@ -97,7 +107,10 @@ impl Machine {
             && now
             && units.contains(&unit)
         {
-            let others: Vec<&str> = units.iter().copied().filter(|u| *u != unit).collect();
+            // What the service would have made isn't there either.
+            let gone = |u: &str| u == unit || (unit == SOCKETS && is_member_socket(u));
+            let active = self.read("active");
+            let others: Vec<&str> = active.lines().filter(|u| !gone(u)).collect();
             self.set("active", &others.join("\n"));
             return Err(io::Error::other(format!("{unit} did not start")));
         }
@@ -127,7 +140,7 @@ impl Machine {
     }
 
     fn launches_end(&self) -> io::Result<()> {
-        assert!(self.runs(OF_COLLECTOR) && !self.runs(OF_HELPER));
+        assert!(self.runs(OF_COLLECTOR) && !self.takes_launches());
         for name in self.read("running").lines() {
             self.append(&self.at(RECORDS), &format!("end of {name}\n"))?;
         }
@@ -144,7 +157,7 @@ impl Machine {
 
     pub fn made_up_recover(&self) -> io::Result<Unsettled> {
         let dead = self.read("fails") == format!("unit {OF_COLLECTOR}");
-        assert!((dead || self.runs(OF_COLLECTOR)) && !self.runs(OF_HELPER));
+        assert!((dead || self.runs(OF_COLLECTOR)) && !self.takes_launches());
         assert_eq!(self.read("running"), "");
         self.fails("recover")?;
         let text = self.read("unsettled");
@@ -184,7 +197,7 @@ impl Machine {
         *before = now;
         // The two folders of the trial, while nothing has been stopped yet.
         let mut place = fs::read_dir(self.at(PLACE)).into_iter().flatten().flatten();
-        if self.runs(OF_HELPER) && place.any(|half| half.path().join("2").is_dir()) {
+        if self.runs(SOCKETS) && place.any(|half| half.path().join("2").is_dir()) {
             self.set("tried", "yes");
         }
     }
@@ -279,7 +292,7 @@ impl Machine {
         let (old, records) = (Path::new(old), Path::new(records));
         assert_eq!(old, self.at("/var/lib/zcage/store/audit"));
         assert_eq!(Path::new(usage), self.at("/var/lib/zcage/usage"));
-        assert!(!self.runs(OF_COLLECTOR) && !self.runs(OF_HELPER));
+        assert!(!self.runs(OF_COLLECTOR) && !self.takes_launches());
         // What was synced of the folder above says nothing about these two.
         let above = fs::metadata(records.parent().unwrap())?;
         self.synced.borrow_mut().remove(&key(&above));
@@ -435,6 +448,9 @@ impl Commands<'_> {
 }
 
 pub fn all_run(machine: &Machine) {
+    let mut members: Vec<String> = machine.read("members").lines().map(member_socket).collect();
+    members.sort();
+    assert_eq!(machine.member_sockets(), members);
     for line in ENTRIES {
         if line.1 == (Kind::Unit { standing: true }) {
             let unit = line.0.rsplit('/').next().unwrap();
@@ -599,6 +615,38 @@ fn a_new_store_takes_the_place_of_the_one_in_use() {
     installer.uninstall(true, false).unwrap();
     assert_eq!(machine.picture(), clean);
     assert!(why(installer.new_store(false, false)).contains("not installed"));
+}
+
+/// Nobody begins a launch while the store is changed: every member's socket stops, also that
+/// of somebody who has been removed from the group. Afterwards the service makes them from
+/// the group's list as it is then. The unit of the service may have failed, and then
+/// somebody has started a socket by hand.
+#[test]
+fn every_members_socket_stops_and_is_made_anew() {
+    let fetched = fetched("new-members");
+    for service_runs in [true, false] {
+        let (machine, _) = used("new-members", &fetched);
+        let mut active: BTreeSet<String> =
+            machine.read("active").lines().map(str::to_owned).collect();
+        active.extend(["1000", "1001"].map(member_socket));
+        if !service_runs {
+            active.remove(SOCKETS);
+        }
+        machine.set("active", &active.into_iter().collect::<Vec<_>>().join("\n"));
+        // 1001 has left the group, and nobody has reloaded the service.
+        machine.set("members", "1000");
+        // The fake asserts on the way that nobody can ask for a launch.
+        machine
+            .installer(&fetched.list)
+            .new_store(false, false)
+            .unwrap();
+        assert_eq!(
+            machine.member_sockets(),
+            [member_socket("1000")],
+            "{service_runs}"
+        );
+        assert!(machine.runs(SOCKETS), "{service_runs}");
+    }
 }
 
 /// How somebody goes on after a kill.
