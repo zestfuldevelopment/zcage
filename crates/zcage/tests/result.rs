@@ -448,6 +448,33 @@ fn a_slow_question_is_not_followed_by_a_burst() {
     assert_eq!(waited.questions, 4);
 }
 
+/// A folder of one test's own, for its socket. It goes with the test, also with
+/// one that fails.
+#[cfg(unix)]
+struct Folder(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Folder {
+    fn new(name: &str) -> Folder {
+        let name = format!("zcage-{name}-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir(&path).unwrap();
+        Folder(path)
+    }
+
+    fn socket(&self) -> std::path::PathBuf {
+        self.0.join("socket")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// SEC-PLAT-002: what bounds a wait. **One question has one limit for all of
 /// it,** also against a collector that never stops giving a little.
 #[cfg(unix)]
@@ -457,8 +484,8 @@ fn a_connection_ends_at_its_limit_however_slowly_the_other_end_writes() {
     use std::os::unix::net::UnixListener;
     use std::time::Instant;
 
-    let socket = std::env::temp_dir().join(format!("zcage-slow-{}", std::process::id()));
-    let _ = std::fs::remove_file(&socket);
+    let folder = Folder::new("slow");
+    let socket = folder.socket();
     let listener = UnixListener::bind(&socket).unwrap();
     let slow = std::thread::spawn(move || {
         let (mut peer, _) = listener.accept().unwrap();
@@ -477,7 +504,6 @@ fn a_connection_ends_at_its_limit_however_slowly_the_other_end_writes() {
     assert!(stream.write_all(&[0]).is_err());
     drop(stream);
     slow.join().unwrap();
-    std::fs::remove_file(&socket).unwrap();
 }
 
 /// A full collector greets, says `busy` and closes, and reads nothing. That
@@ -489,8 +515,8 @@ fn a_collector_that_is_full_is_heard_although_it_has_closed() {
     use std::io::Write;
     use std::os::unix::net::UnixListener;
 
-    let socket = std::env::temp_dir().join(format!("zcage-full-{}", std::process::id()));
-    let _ = std::fs::remove_file(&socket);
+    let folder = Folder::new("full");
+    let socket = folder.socket();
     let listener = UnixListener::bind(&socket).unwrap();
     let (closed, wait) = std::sync::mpsc::channel();
     let full = std::thread::spawn(move || {
@@ -507,7 +533,6 @@ fn a_collector_that_is_full_is_heard_although_it_has_closed() {
     let said = run_around(&["result", ID], &connect);
     assert_eq!(said.err, "zcage: the audit collector is busy. Try again\n");
     full.join().unwrap();
-    std::fs::remove_file(&socket).unwrap();
 }
 
 fn not_seconds(value: &str) -> String {

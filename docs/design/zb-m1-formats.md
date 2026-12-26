@@ -208,7 +208,7 @@ Both take their words from the audit's `execution.outcome`. The code gets one fu
 
 - **`busy` doesn't end a wait.** It says that all places are taken at this moment, and nothing about the launch. If the last question gets it too, the answer is `not_reached`.
 - **Anything else that is no answer ends it at once,** with `not_reached`. The `open` of an earlier question is never the answer.
-- **A wait ends at most 20 seconds after the time that was asked for,** because one question has 20 seconds at most. A caller that sets a limit of its own puts it above that.
+- **A wait ends at most 20 seconds after the time that was asked for,** because one question has 20 seconds at most for what it sends and reads. `connect` isn't part of them, and takes time only while the collector's queue of connections is full. A caller that sets a limit of its own puts it above that.
 
 **After `not_reached`, a caller waits 5 seconds before it asks again.** Such an answer gets no record, so it uses up nothing of the user's allowance.
 

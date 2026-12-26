@@ -340,6 +340,29 @@ fn a_refusal_stands_beside_nothing_and_beside_not_started() {
     assert_eq!(standing(&unsaid), Standing::Ended(unresolved()));
 }
 
+/// Where two rows of the page's table apply, the upper one is taken: here rows
+/// 1 and 3, and rows 4 and 6.
+#[test]
+fn of_two_rows_that_apply_the_upper_one_is_taken() {
+    // A refusal beside two ends that differ, and neither is a run.
+    let cancelled = Outcome::StoppedBeforeStart { cancellation: None };
+    let ends = [outcome(3, NOT_STARTED), outcome(4, cancelled)];
+    let sent = with(with(begun(), ends), [refused_at(4)]);
+    assert_eq!(standing(&sent), Standing::RecordsDisagree);
+    // Only denials of a launcher that has ended, and an end of a whole session
+    // of the helper's, although the intent that it names is not stored.
+    let apart = |one: Sent| Sent { run: 3, ..one };
+    let sent = [
+        started(),
+        denial(2),
+        closed(3),
+        apart(helper_started()),
+        apart(outcome(2, NOT_STARTED)),
+        apart(helper(3, Event::SessionClosed)),
+    ];
+    assert_eq!(standing(&sent), Standing::Ended(not_started()));
+}
+
 /// Rows 4 and 5.
 #[test]
 fn an_end_is_in_doubt_only_where_a_record_is_missing_or_in_question() {
@@ -844,4 +867,99 @@ fn the_causes_and_triggers_are_the_schemas() {
     };
     assert_eq!(values("outcome_body", "cause"), json!(CAUSES));
     assert_eq!(values("cancellation_body", "trigger"), json!(TRIGGERS));
+}
+
+/// SEC-AUD-003: **each word of an outcome comes out as the record has it,** and
+/// the reply takes it to the asker. The command makes its document from these
+/// words by the one table. Every result with every cause, trigger and kind of
+/// status is asked, which is all that the schema allows and more.
+#[test]
+fn every_word_of_an_outcome_comes_out_as_the_record_has_it() {
+    let schema = include_str!("../../../../schemas/audit/event.schema.json");
+    let schema: Value = serde_json::from_str(schema).unwrap();
+    let words = |body: &str, field: &str| -> Vec<String> {
+        let all = &schema["$defs"][body]["properties"][field]["properties"]["value"]["enum"];
+        let all = all.as_array().unwrap().iter();
+        all.map(|word| word.as_str().unwrap().to_owned()).collect()
+    };
+    let or_none = |all: Vec<String>| {
+        let all = all.into_iter().map(Some);
+        all.chain([None]).collect::<Vec<Option<String>>>()
+    };
+    let results = words("outcome_body", "result");
+    assert_eq!(results.len(), 3, "a new result needs its row: {results:?}");
+    let causes = or_none(words("outcome_body", "cause"));
+    let triggers = or_none(words("cancellation_body", "trigger"));
+    let statuses = [
+        None,
+        Some(Status::ExitCode(0)),
+        Some(Status::ExitCode(u32::MAX)),
+        Some(Status::Signal(9)),
+    ];
+    let fact = |status: Status| match status {
+        Status::ExitCode(code) => json!({ "value": { "kind": "exit_code", "code": code } }),
+        Status::Signal(signal) => json!({ "value": { "kind": "signal", "signal": signal } }),
+    };
+    let stop = Event::Stop {
+        launch: launch(),
+        intent: intent_id(),
+    };
+    let stop = written(&helper(3, stop), 100);
+    let ask = |result: &str, cause: &Option<String>, trigger: &Option<String>, status| {
+        let mut sent = begun();
+        let (mut stop, mut sequence) = (stop.clone(), 3);
+        let cancelled = cause.as_deref() == Some("cancelled");
+        let mut answers = stored(&sent);
+        if let (true, Some(trigger)) = (cancelled, trigger) {
+            stop["body"]["trigger"]["value"] = json!(trigger);
+            answers.note(HELPER, &stop);
+            sequence = 4;
+        }
+        sent.push(outcome(sequence, exit(0)));
+        let mut record = written(sent.last().unwrap(), 101);
+        record["body"]["result"] = json!({ "value": result });
+        record["body"]["cause"] = json!({ "value": cause });
+        record["body"]["cancellation_event_id"] = match sequence {
+            4 => json!({ "value": stop["event_id"] }),
+            _ => json!({}),
+        };
+        let (host, workload): (Option<Status>, Option<Status>) = status;
+        record["body"]["exit_status"] = host.map_or(json!({}), fact);
+        record["workload_statements"]["reported_exit_status"] = workload.map_or(json!({}), fact);
+        answers.note(HELPER, &record);
+        answers.result(USER, REQUEST).unwrap()
+    };
+    for result in &results {
+        for cause in &causes {
+            for trigger in &triggers {
+                for (host, workload) in statuses
+                    .iter()
+                    .flat_map(|&host| statuses.iter().map(move |&w| (host, w)))
+                {
+                    let found = ask(result, cause, trigger, (host, workload));
+                    let cancelled = cause.as_deref() == Some("cancelled");
+                    let want = match result.as_str() {
+                        // Nobody can say more of it.
+                        "unresolved" => unresolved(),
+                        result => End {
+                            result: match result {
+                                "terminated" => Ran::Terminated,
+                                "not_started" => Ran::NotStarted,
+                                other => panic!("a new result: {other}"),
+                            },
+                            cause: cause.clone(),
+                            trigger: trigger.clone().filter(|_| cancelled),
+                            exit_status: host,
+                            reported_exit_status: workload,
+                        },
+                    };
+                    let what = (result, cause, trigger, host, workload);
+                    assert_eq!(found.standing, Standing::Ended(want), "{what:?}");
+                    let reply = encode_reply(Ok(&found));
+                    let read = read_reply(&mut reply.as_slice()).unwrap().unwrap();
+                    assert_eq!(read, found, "{what:?}");
+                }
+            }
+        }
+    }
 }

@@ -312,6 +312,59 @@ fn a_foreign_request_and_a_missing_one_get_the_same_answer_and_record() {
     assert_eq!(stored[0], stored[1]);
 }
 
+/// The reply to `user` about `request`, which they are to know nothing of: the
+/// same bytes as about an ID that nobody has used.
+fn as_unused(collector: &Collector, user: u32, request: u128) -> Vec<u8> {
+    let theirs = raw(collector, user, &encode_question(request));
+    assert_eq!(theirs, raw(collector, user, &encode_question(UNUSED)));
+    theirs
+}
+
+/// SEC-AUD-004: another user's ID and one that never was get the same bytes,
+/// with an empty, a damaged and a full store. A new store has its test beside
+/// the allowances'.
+#[test]
+fn a_foreign_request_and_a_missing_one_are_alike_whatever_the_store_holds() {
+    let folder = Folder::new();
+    let collector = try_start(&folder, roomy()).unwrap();
+    let nothing = as_unused(&collector, OTHER, REQUEST);
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let mut helper = Producer::start(&collector, ROOT, 2);
+    helper.keep(2, intended(USER, launcher.event_id(2)));
+    helper.keep(3, exited(USER, helper.event_id(2), 0));
+    assert_eq!(as_unused(&collector, OTHER, REQUEST), nothing);
+    collector.stop();
+
+    // Its last record is cut off.
+    let segment = folder.store().join("segment-0000000000000001");
+    let bytes = fs::read(&segment).unwrap();
+    fs::write(&segment, &bytes[..bytes.len() - 20]).unwrap();
+    let collector = try_start(&folder, roomy()).unwrap();
+    assert!(collector.checked(USER).lost);
+    assert_eq!(as_unused(&collector, OTHER, REQUEST), nothing);
+    collector.stop();
+
+    // No record of a refused question can be kept.
+    let folder = Folder::new();
+    fill(&folder);
+    let collector = try_start(&folder, roomy()).unwrap();
+    let mut launcher = Producer::start(&collector, USER, 1);
+    launcher.keep(2, decided());
+    let mode = |mode| fs::set_permissions(folder.store(), fs::Permissions::from_mode(mode));
+    mode(0o500).unwrap();
+    let mut recorded = 0;
+    while collector.result(OTHER, UNUSED) == Err(Why::NoResult) {
+        recorded += 1;
+        assert!(recorded < 100, "the store does not fill");
+    }
+    let full = as_unused(&collector, OTHER, REQUEST);
+    assert_ne!(full, nothing);
+    assert_eq!(collector.result(OTHER, REQUEST), Err(Why::NotKept));
+    mode(0o700).unwrap();
+    collector.stop();
+}
+
 #[test]
 fn a_refused_question_ends_its_connection() {
     let folder = Folder::new();
