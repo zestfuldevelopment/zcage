@@ -105,8 +105,8 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 
 **The helper asks for room before it makes the launch's file.** This is a new message, `Room`, with the user and the session. The collector sets aside **108 KiB** and answers, or says that there is none. Then nothing was made and nothing is left over. 96 KiB are for the records and 12 KiB for the launch's file, its evidence and the later record that this expired.
 
-- **96 KiB are more than a launch can write.** Each kind of record is written once at most. With the longest names and 64 rules each, a start, an intent, the workload's start, the time limit, a lost launcher, a stop, an unresolved and a final outcome, and the end come to 87 KB. A lost launcher and a stop are not built; each may have 12 KiB and is written once.
-- **40 KiB of the 96 are kept for what ends the launch:** the time limit, an unresolved and a final outcome, each under 12 KiB, and the end of the session, 4 KiB. The other records may use 56 KiB, and more never takes the space of an end.
+- **96 KiB are more than a launch can write.** Each kind of record is written once at most. With the longest names and 64 rules each, a start, an intent, the workload's start, the time limit, a lost launcher, a stop, an unresolved and a final outcome, and the end come to no more than 87 KB. A stop is not built; it may have 12 KiB and is written once.
+- **40 KiB of the 96 are kept for what ends the launch:** why it is ended (the time limit or that its launcher is gone, never both), an unresolved and a final outcome, each under 12 KiB, and the end of the session, 4 KiB. The other records may use 56 KiB, and more never takes the space of an end.
 - **The 96 KiB for records and the 12 KiB beside them are counted apart.** So long evidence takes none of the records' room.
 - **Evidence over 4 KiB** is charged with the intent, by its real size. If there is no room for it, the intent is refused with `OverLimit`. **The collector checks that before it writes the evidence,** at the same place as the grants. So `OverLimit` always means that nothing was written, and the sequence number stays free. Nothing starts.
 - What was not used is free again when the session ends.
@@ -123,7 +123,7 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 - **Nothing begins before that place is in the file.** Otherwise a crash would put it later, and a `Recovered` in the same start of the computer could free the room of a launch that still runs. Until the file is written, the collector refuses as not kept a `Room`, the launcher's question, a decision, a session's start and an intent, so the launcher says `audit_unavailable`. It still takes the ends of launches from before. It tries the file again by itself, and its log says what an administrator has to do. The same holds if the file cannot be read and the new one cannot be written, because then nobody knows that the computer has not started since.
 - A helper's session start names nobody. With room, it is charged to the launch's user and waits in that user's turn.
 - The launcher can ask whether there is room, with a message of its own that records nothing and sets nothing aside. It asks for what `Room` needs. A yes promises nothing: `Room` decides.
-- The audit quota refuses a record of a launch with room that would take its records past 96 KiB, with what is kept for the ends counted as used. It never refuses the time limit, an outcome or the end of the session.
+- The audit quota refuses a record of a launch with room that would take its records past 96 KiB, with what is kept for the ends counted as used. It never refuses the time limit, that a launcher is gone, an outcome or the end of the session.
 
 **Built in the helper:**
 

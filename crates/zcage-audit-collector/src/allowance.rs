@@ -29,9 +29,10 @@ pub(crate) const ROOM: u64 = 108 << 10;
 /// record. The two are counted apart, so long evidence takes none of the
 /// records' room.
 const BESIDE: u64 = ROOM - RECORDS;
-/// What of [`RECORDS`] is kept for what ends a launch: the time limit, an
-/// unresolved and a final outcome, each under 12 KiB with the longest names and
-/// 64 rules, and the end of the session.
+/// What of [`RECORDS`] is kept for what ends a launch: why it is ended (the time
+/// limit or that its launcher is gone, never both), an unresolved and a final
+/// outcome, each under 12 KiB with the longest names and 64 rules, and the end of
+/// the session.
 const ENDS: u64 = 3 * (12 << 10) + RECORD;
 /// As many launches as have room at once: 6 MiB of a segment.
 pub(crate) const ROOMS: usize = 64;
@@ -525,9 +526,7 @@ impl Ledger {
             if let Some(room) = epoch.and_then(|epoch| self.rooms.get_mut(&epoch)) {
                 room.records = room.records.saturating_add(charge(length));
                 room.rest = room.rest.saturating_add(cost - charge(length));
-                let time_limit = kind == "cancellation.request"
-                    && record["body"]["trigger"]["value"] == "wall_time_limit";
-                if time_limit || kind == "execution.outcome" {
+                if matches!(kind, "cancellation.request" | "execution.outcome") {
                     room.ends = room.ends.saturating_add(charge(length));
                 }
             }
@@ -1014,6 +1013,13 @@ mod tests {
                     intent,
                 },
             ),
+            built(
+                later,
+                Event::LauncherGone {
+                    launch: launched(),
+                    intent,
+                },
+            ),
             outcome(Outcome::Unresolved {
                 started: time,
                 cancellation,
@@ -1027,10 +1033,10 @@ mod tests {
         for (_, length) in &ends {
             assert!(*length < 12 << 10, "{length}");
         }
-        // A lost launcher and a stop are not built. Each is taken to be as long
-        // as an end may be.
+        // A stop is not built. It is taken to be as long as an end may be. One
+        // launch has one reason at most, and here it has all three.
         let other = (started.0.clone(), 12 << 10);
-        let rest = [&started, &other, &other, &ends[0], &ends[1], &ends[2]];
+        let rest = [&started, &other, &ends[0], &ends[1], &ends[2], &ends[3]];
         let start = built(1, Event::SessionStarted);
         let closed = built(later, Event::SessionClosed);
         for n in 0..720 {
@@ -1119,6 +1125,23 @@ mod tests {
                 let used = ledger.members[&1001].used;
                 assert!(used <= MOST && ledger.used <= MOST, "{used} {with_room}");
             }
+        }
+    }
+
+    /// SEC-RES-004, SEC-RES-002: the record of why a launch is ended takes from what
+    /// is kept for its ends, whichever the reason is. So it is not kept twice.
+    #[test]
+    fn either_reason_to_end_a_launch_uses_what_is_kept_for_its_ends() {
+        for trigger in ["wall_time_limit", "launcher_gone"] {
+            let mut ledger = Ledger::new(SIZES);
+            ledger.set_room(7, 1001, 1);
+            let mut reason = record("helper", "cancellation.request", Some(1001));
+            reason["body"]["trigger"] = json!({ "value": trigger });
+            ledger.note(HELPER, &reason, 12 << 10, at(0), true);
+            // What is left beside the other ends, to the byte.
+            let free = usize::try_from(RECORDS - ENDS).unwrap();
+            assert!(!ledger.over_quota(7, free), "{trigger}");
+            assert!(ledger.over_quota(7, free + 1), "{trigger}");
         }
     }
 
