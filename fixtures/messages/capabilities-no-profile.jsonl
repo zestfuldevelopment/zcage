@@ -1,0 +1,1 @@
+{"format":1,"document":"zcage.capabilities","product":"zcage","version":"0.1.0","target":"x86_64-unknown-linux-gnu","contracts":{"launch_request":[1],"capabilities":[1],"result":[1],"list":[1],"stop":[1],"audit_schema":["zcage.audit/v1"]},"profiles":[],"unmet":["usable_store"]}

@@ -4,6 +4,7 @@
 
 mod arguments;
 mod audit;
+pub mod documents;
 mod settings;
 mod words;
 

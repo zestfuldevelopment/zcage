@@ -474,6 +474,7 @@ name = "zcage"
 version = "0.0.0"
 dependencies = [
  "rustix",
+ "serde",
  "serde_json",
  "zcage-authorize",
  "zcage-display",

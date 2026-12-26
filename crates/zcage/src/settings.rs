@@ -96,7 +96,7 @@ fn unsupported(store: &Store) -> Vec<String> {
 /// Nothing loads there, so nobody asks.
 #[cfg(not(target_os = "linux"))]
 fn unsupported(_: &Store) -> Vec<String> {
-    vec!["linux".to_owned()]
+    vec![zcage_protocol::names::unmet::LINUX.to_owned()]
 }
 
 /// There is nothing to report but this.
