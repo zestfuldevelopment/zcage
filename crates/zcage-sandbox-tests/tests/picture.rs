@@ -870,6 +870,34 @@ fn a_place_that_changes_by_itself_excuses_no_more_than_it_has_to() {
     }
     let path = "/var/log/a/x";
     assert!(excused(&|old, _| put(old, path, file(0o644))), "removed");
+    // Other content in a file that gives away rights, or did before.
+    let other = |mut thing: Thing| {
+        thing.stamp = "2".to_owned();
+        thing
+    };
+    let with_caps = || Thing {
+        caps: Some("01".to_owned()),
+        ..file(0o755)
+    };
+    for (name, gives) in [
+        ("setuid", file(0o4755)),
+        ("setgid", file(0o2755)),
+        ("capabilities", with_caps()),
+    ] {
+        for (old_side, new_side) in [
+            (gives.clone(), gives.clone()),
+            (gives.clone(), file(0o755)),
+            (file(0o755), gives.clone()),
+        ] {
+            assert!(
+                !excused(&|old, new| {
+                    put(old, path, old_side.clone());
+                    put(new, path, other(new_side.clone()));
+                }),
+                "{name}: {old_side:?} {new_side:?}"
+            );
+        }
+    }
     assert!(
         excused(&|old, new| {
             put(old, path, file(0o664));
@@ -966,7 +994,10 @@ fn names_that_could_tell_the_machine_apart_are_hidden() {
             "/var/log/journal/*/system.journal",
         ),
         ("/etc/x-0123456789ABCDEF", "/etc/x-*"),
-        ("/etc/x-0123456789abcde", "/etc/x-0123456789abcde"),
+        ("/etc/x-0123456789ab", "/etc/x-*"),
+        ("/etc/x-0123456789a", "/etc/x-0123456789a"),
+        // A network card's address without separators.
+        ("/run/net/000d3a1b2c3d.conf", "/run/net/*.conf"),
         (
             "/run/a/12345678-1234-abcd-ef01-123456789abc.ref",
             "/run/a/*.ref",
@@ -1019,6 +1050,7 @@ fn names_that_could_tell_the_machine_apart_are_hidden() {
         "/run/systemd/netif",
         "/run/sudo",
         "/var/lib/dhcp",
+        "/var/spool/cron",
         "/opt/actions-runner",
         "/opt/runner",
         "/opt/runner-cache",

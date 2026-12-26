@@ -48,7 +48,7 @@ pub const BY_ITSELF: &[&str] = &[];
 /// Names below these folders may hold something private to the machine, so only numbers
 /// are said of what is there. The folders with `runner` in their name have the runner's own
 /// program.
-const HELD_BACK: [&str; 17] = [
+const HELD_BACK: [&str; 18] = [
     "/tmp",
     "/var/tmp",
     "/root",
@@ -61,6 +61,7 @@ const HELD_BACK: [&str; 17] = [
     "/run/systemd/netif",
     "/run/sudo",
     "/var/lib/dhcp",
+    "/var/spool/cron",
     "/opt/actions-runner",
     "/opt/runner",
     "/opt/runner-cache",
@@ -218,7 +219,7 @@ impl Names {
             }
         }
         for (start, run) in runs(bytes, |b| b.is_ascii_hexdigit()) {
-            if run.len() >= 16 {
+            if run.len() >= 12 {
                 hidden[start..start + run.len()].fill(true);
             }
         }
@@ -965,10 +966,19 @@ fn account_lines(before: &Picture, after: &Picture) -> Vec<(&'static str, &'stat
 }
 
 /// Whether a place that changes by itself excuses this. It never excuses another owner,
-/// mode, target or capability, nor a new file that gives away rights.
-fn listed(places: &[&str], path: &str, change: &Change, now: Option<&Thing>) -> bool {
+/// mode, target or capability, nor a new file that gives away rights, nor other content in a
+/// file that has them.
+fn listed(
+    places: &[&str],
+    path: &str,
+    change: &Change,
+    old: Option<&Thing>,
+    now: Option<&Thing>,
+) -> bool {
+    let privileged = |thing: &Thing| thing.caps.is_some() || thing.mode & 0o6000 != 0;
     let allowed = match change {
-        Change::Removed | Change::Content => true,
+        Change::Removed => true,
+        Change::Content => ![old, now].into_iter().flatten().any(privileged),
         // The mode of a link means nothing.
         Change::Added => now.is_some_and(|thing| {
             thing.caps.is_none() && (thing.kind == 'l' || thing.mode & 0o6022 == 0)
@@ -1043,7 +1053,8 @@ pub fn odd(
         })
     };
     for (path, change) in changes(before, after) {
-        let added = after.things.get(&path).filter(|_| change == Change::Added);
+        let (old, now) = (before.things.get(&path), after.things.get(&path));
+        let added = now.filter(|_| change == Change::Added);
         let excused = match added {
             _ if expected.contains_key(&path) => true,
             // Its lines are looked at below.
@@ -1062,7 +1073,7 @@ pub fn odd(
                 let secret = path.contains("shadow") && thing.mode & 0o007 != 0;
                 thing.user == 0 && thing.mode & 0o022 == 0 && !secret && thing.caps.is_none()
             }
-            _ => left_by_tools(&path, &change) || listed(by_itself, &path, &change, added),
+            _ => left_by_tools(&path, &change) || listed(by_itself, &path, &change, old, now),
         };
         if !excused {
             odd.push(format!("{}: {change:?}", names.say(&path)));
