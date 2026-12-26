@@ -62,6 +62,25 @@ fn each_limit_is_longer_than_everything_inside_it() {
     }
 }
 
+/// After the launcher's exit, if nothing hangs but a collector that only listens. **Whoever
+/// started zcage is promised that nothing is left 10 seconds later.**
+#[test]
+fn a_collector_that_does_not_answer_keeps_no_launch_for_10_seconds() {
+    let most = Duration::from_secs(10);
+    let busy = Duration::from_secs(1);
+    for after in [
+        // The launcher has its answer, and the helper has nothing more to do.
+        &[RECORD_SETTLED][..],
+        // It is killed while the word of the start is sent.
+        &[NOTE, RECORD_UNHEARD, RECORD_SETTLED],
+        // The helper is killed, and the launcher hears of it only after all of this.
+        &[RECORD_SETTLED],
+    ] {
+        let sum: Duration = after.iter().sum();
+        assert!(sum + busy < most, "{sum:?}");
+    }
+}
+
 #[cfg(unix)]
 mod sockets {
     use super::*;

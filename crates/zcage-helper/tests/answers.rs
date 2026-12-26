@@ -248,6 +248,15 @@ fn ended_says_how_and_what_waits_also_after_the_file_was_cut_down() {
             Ending::TimeLimit,
         ),
         (
+            8,
+            Outcome::LauncherGone {
+                started: STARTED,
+                ended: STARTED,
+                cancellation: None,
+            },
+            Ending::LauncherGone,
+        ),
+        (
             4,
             Outcome::Unknown {
                 started: STARTED,
@@ -312,6 +321,7 @@ fn a_launch_that_was_told_to_end_is_ending_and_one_that_stays_is_unresolved() {
         (4, RUNNING, Kind::WorkloadStarted, Stage::Running),
         (5, RUNNING, Kind::Unresolved, Stage::Unresolved),
         (6, 2, Kind::SessionClosed, Stage::Ending),
+        (7, RUNNING, Kind::LauncherGone, Stage::Ending),
     ] {
         let mut file = w.launch(ANN, id, upto);
         let next = file.state().next_sequence();

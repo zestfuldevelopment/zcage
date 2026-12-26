@@ -16,6 +16,8 @@ mod commands;
 #[cfg(unix)]
 pub mod evidence;
 #[cfg(unix)]
+pub mod expiry;
+#[cfg(unix)]
 mod grants;
 pub mod launchers;
 #[cfg(unix)]

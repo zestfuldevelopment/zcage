@@ -29,9 +29,10 @@ pub(crate) const ROOM: u64 = 108 << 10;
 /// record. The two are counted apart, so long evidence takes none of the
 /// records' room.
 const BESIDE: u64 = ROOM - RECORDS;
-/// What of [`RECORDS`] is kept for what ends a launch: the time limit, an
-/// unresolved and a final outcome, each under 12 KiB with the longest names and
-/// 64 rules, and the end of the session.
+/// What of [`RECORDS`] is kept for what ends a launch: why it is ended (the time
+/// limit or that its launcher is gone, never both), an unresolved and a final
+/// outcome, each under 12 KiB with the longest names and 64 rules, and the end of
+/// the session.
 const ENDS: u64 = 3 * (12 << 10) + RECORD;
 /// As many launches as have room at once: 6 MiB of a segment.
 pub(crate) const ROOMS: usize = 64;
@@ -545,9 +546,7 @@ impl Ledger {
             if let Some(room) = epoch.and_then(|epoch| self.rooms.get_mut(&epoch)) {
                 room.records = room.records.saturating_add(charge(length));
                 room.rest = room.rest.saturating_add(cost - charge(length));
-                let time_limit = kind == "cancellation.request"
-                    && record["body"]["trigger"]["value"] == "wall_time_limit";
-                if time_limit || kind == "execution.outcome" {
+                if matches!(kind, "cancellation.request" | "execution.outcome") {
                     room.ends = room.ends.saturating_add(charge(length));
                 }
             }
@@ -666,6 +665,51 @@ mod tests {
 
     fn at(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
+    }
+
+    /// The intent has paid for the record that its evidence expired. So that
+    /// record takes nothing from anybody, neither now nor after a restart.
+    #[test]
+    fn the_record_that_evidence_expired_was_paid_for_by_its_intent() {
+        let mut ledger = Ledger::new(SIZES);
+        let of = json!({ "value": { "id": "uid-1001" } });
+        let intent = json!({
+            "event_type": "launch.intent",
+            "producer": { "role": "supervisor" },
+            "who": { "caller": of },
+            "body": { "command": { "value": { "size_bytes": 100 } } },
+        });
+        ledger.note(HELPER, &intent, 2000, at(0), true);
+        // Itself, its evidence, the later record and the launch's file.
+        assert_eq!(ledger.used, 4 * RECORD);
+        let own = crate::records::Own {
+            event_id: 1,
+            epoch: 2,
+            sequence: 3,
+            at: at(5),
+            log_position: 4,
+        };
+        let expired = own.expired(6, 7, 8, 30);
+        let length = expired.to_string().len();
+        assert!(charge(length) == RECORD, "it is longer than was paid for");
+        let left = |ledger: &mut Ledger| {
+            let used = ledger.members[&1001].used;
+            let member = ledger.member(1001, at(0));
+            let launches = member.launches.left(SIZES.launches, at(0));
+            (
+                used,
+                launches,
+                member.questions.left(SIZES.questions, at(0)),
+            )
+        };
+        let before = left(&mut ledger);
+        ledger.changed = false;
+        for charged in [true, false] {
+            ledger.note(995, &expired, length, at(0), charged);
+            assert_eq!(left(&mut ledger), before);
+            assert_eq!((ledger.used, ledger.changed), (4 * RECORD, false));
+            assert_eq!(ledger.members.len(), 1);
+        }
     }
 
     #[test]
@@ -1003,6 +1047,13 @@ mod tests {
                     intent,
                 },
             ),
+            built(
+                later,
+                Event::LauncherGone {
+                    launch: launched(),
+                    intent,
+                },
+            ),
             outcome(Outcome::Unresolved {
                 started: time,
                 cancellation,
@@ -1016,10 +1067,10 @@ mod tests {
         for (_, length) in &ends {
             assert!(*length < 12 << 10, "{length}");
         }
-        // A lost launcher and a stop are not built. Each is taken to be as long
-        // as an end may be.
+        // A stop is not built. It is taken to be as long as an end may be. One
+        // launch has one reason at most, and here it has all three.
         let other = (started.0.clone(), 12 << 10);
-        let rest = [&started, &other, &other, &ends[0], &ends[1], &ends[2]];
+        let rest = [&started, &other, &ends[0], &ends[1], &ends[2], &ends[3]];
         let start = built(1, Event::SessionStarted);
         let closed = built(later, Event::SessionClosed);
         for n in 0..720 {
@@ -1108,6 +1159,23 @@ mod tests {
                 let used = ledger.members[&1001].used;
                 assert!(used <= MOST && ledger.used <= MOST, "{used} {with_room}");
             }
+        }
+    }
+
+    /// SEC-RES-004, SEC-RES-002: the record of why a launch is ended takes from what
+    /// is kept for its ends, whichever the reason is. So it is not kept twice.
+    #[test]
+    fn either_reason_to_end_a_launch_uses_what_is_kept_for_its_ends() {
+        for trigger in ["wall_time_limit", "launcher_gone"] {
+            let mut ledger = Ledger::new(SIZES);
+            ledger.set_room(7, 1001, 1);
+            let mut reason = record("helper", "cancellation.request", Some(1001));
+            reason["body"]["trigger"] = json!({ "value": trigger });
+            ledger.note(HELPER, &reason, 12 << 10, at(0), true);
+            // What is left beside the other ends, to the byte.
+            let free = usize::try_from(RECORDS - ENDS).unwrap();
+            assert!(!ledger.over_quota(7, free), "{trigger}");
+            assert!(ledger.over_quota(7, free + 1), "{trigger}");
         }
     }
 

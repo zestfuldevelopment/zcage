@@ -71,7 +71,7 @@ fn same(seen: &str, wanted: &str) -> Outcome<()> {
 
 impl All {
     /// Puts the image with the tools in the place of the other one while `run` runs.
-    fn with_tools<T>(&mut self, run: impl FnOnce(&mut All) -> Outcome<T>) -> Outcome<T> {
+    pub fn with_tools<T>(&mut self, run: impl FnOnce(&mut All) -> Outcome<T>) -> Outcome<T> {
         let names = ["own", "own.sums"];
         for name in names {
             let (here, away) = (

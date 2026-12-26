@@ -245,11 +245,11 @@ jobs:
           sudo useradd --system --no-create-home --shell /usr/sbin/nologin zcage-audit
           sudo usermod -aG zcage "$USER"
           sudo install -m 0755 target/debug/zcage-audit-collector /opt/zcage/
-          sudo install -d -m 0755 /var/lib/zcage
-          sudo install -d -o zcage-audit -g zcage-audit -m 0700 /var/lib/zcage/audit \
-            /var/lib/zcage/evidence /var/lib/zcage/keys
+          sudo install -d -m 0755 /var/lib/zcage /var/lib/zcage/store /var/lib/zcage/old
+          sudo install -d -o zcage-audit -g zcage-audit -m 0700 /var/lib/zcage/store/audit \
+            /var/lib/zcage/store/evidence /var/lib/zcage/keys
           sudo install -d -o root -g root -m 0700 /var/lib/zcage/launches
-          sudo -u zcage-audit /opt/zcage/zcage-audit-collector init /var/lib/zcage/audit /var/lib/zcage/evidence /var/lib/zcage/keys
+          sudo -u zcage-audit /opt/zcage/zcage-audit-collector init /var/lib/zcage/store/audit /var/lib/zcage/store/evidence /var/lib/zcage/keys
           sudo install -m 0644 packaging/units/zcage-audit.service \
             packaging/units/zcage-audit-helper.socket \
             packaging/units/zcage-audit-launcher.socket /etc/systemd/system/
@@ -332,8 +332,10 @@ jobs:
           }
           owned /run/zcage/audit/helper.sock 'root root 600'
           owned /run/zcage/audit/launcher.sock 'root zcage 660'
-          owned /var/lib/zcage/audit 'zcage-audit zcage-audit 700'
-          owned /var/lib/zcage/evidence 'zcage-audit zcage-audit 700'
+          owned /var/lib/zcage/store 'root root 755'
+          owned /var/lib/zcage/store/audit 'zcage-audit zcage-audit 700'
+          owned /var/lib/zcage/store/evidence 'zcage-audit zcage-audit 700'
+          owned /var/lib/zcage/old 'root root 755'
           owned /var/lib/zcage/keys 'zcage-audit zcage-audit 700'
           owned /var/lib/zcage/launches 'root root 700'
 

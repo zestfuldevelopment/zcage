@@ -1,0 +1,38 @@
+{
+  "body": {
+    "evidence": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "object": "00000000000000000000000000000702",
+        "store": "00000000000000000000000000000701"
+      }
+    },
+    "referring_event_id": {
+      "source": "host_observed",
+      "status": "present",
+      "value": "00000000-0000-0000-0000-000000000102"
+    },
+    "retention_days": {
+      "source": "host_observed",
+      "status": "present",
+      "value": 30
+    }
+  },
+  "event_id": "00000000-0000-0000-0000-000000000128",
+  "event_time": "2026-01-31T00:01:40.250000000Z",
+  "event_type": "evidence.expired",
+  "ingestion": {
+    "collector_id": "zcage-collector",
+    "ingested_at": "2026-01-31T00:01:40.250000000Z",
+    "log_position": 57
+  },
+  "phase": "standalone",
+  "producer": {
+    "epoch": "00000000-0000-0000-0000-000000000800",
+    "id": "zcage-collector",
+    "role": "collector",
+    "sequence": 8
+  },
+  "schema_version": "zcage.audit/v1"
+}

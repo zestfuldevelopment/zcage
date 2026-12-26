@@ -110,3 +110,48 @@ fn each_socket_ends_with_the_service_and_is_the_one_that_the_program_expects() {
         holds(&format!("zcage-audit-{role}.socket"), &wanted);
     }
 }
+
+/// SEC-AUD-005: the sandbox jobs make the collector's folders by hand. With another folder
+/// than the unit names, the collector finds no store there and every case fails.
+#[test]
+fn the_sandbox_jobs_use_the_folders_that_the_unit_names() {
+    let start = unit("zcage-audit.service")
+        .into_iter()
+        .find(|setting| setting.1 == "ExecStart")
+        .expect("ExecStart")
+        .2;
+    let folders: Vec<&str> = start.split(' ').skip(1).take(3).collect();
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |file: &str| fs::read_to_string(repository.join(file)).unwrap();
+
+    // A command that goes on in the next line is one line here.
+    let workflow = read(".github/workflows/sandbox.yml")
+        .replace("\r\n", "\n")
+        .replace("\\\n", " ");
+    let lines: Vec<Vec<&str>> = workflow
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect();
+    let after = |words: &str| {
+        let words: Vec<&str> = words.split(' ').collect();
+        let mut found = lines.iter().filter_map(|line| {
+            let at = line.windows(words.len()).position(|w| w == words)?;
+            Some(line[at + words.len()..].to_vec())
+        });
+        let one = found.next().expect("the command");
+        assert_eq!(found.next(), None, "the command is there twice");
+        one
+    };
+    let made = after("sudo install -d -o zcage-audit -g zcage-audit -m 0700");
+    assert_eq!(made, folders, "made");
+    let init = after("/opt/zcage/zcage-audit-collector init");
+    assert_eq!(init, folders, "init");
+    for folder in &folders {
+        let owned = format!("owned {folder} 'zcage-audit zcage-audit 700'");
+        assert!(workflow.lines().any(|l| l.trim() == owned), "{owned}");
+    }
+
+    let cases = read("crates/zcage-sandbox-tests/src/machine.rs");
+    let store = format!("pub const STORE: &str = \"{}\";", folders[0]);
+    assert!(cases.lines().any(|l| l == store), "{store}");
+}

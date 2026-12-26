@@ -1,5 +1,7 @@
 //! The helper's end of the socket to the launcher.
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
 use rustix::net::{
     SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg, sockopt::socket_peercred,
 };
@@ -42,6 +44,21 @@ impl Channel {
     /// The launcher's next message, which has to be there whole in time.
     pub fn ask(&mut self) -> Result<Ask, Unread> {
         read_ask(&mut Until::new(&self.0, Instant::now() + MESSAGE))
+    }
+
+    /// Whether nobody holds the launcher's end any more. **One that is silent, or has only
+    /// said that it sends nothing more, is not gone.** This waits for nothing and reads
+    /// nothing, so what is still there hides nothing and stays there.
+    pub fn is_gone(&self) -> io::Result<bool> {
+        let mut looked = [PollFd::new(&self.0, PollFlags::empty())];
+        // The kernel says these two unasked. The second means that it went without having
+        // read everything.
+        let gone = PollFlags::HUP | PollFlags::ERR;
+        match poll(&mut looked, Some(&Timespec::default())) {
+            Ok(_) => Ok(looked[0].revents().intersects(gone)),
+            Err(Errno::INTR) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// Sends `reply` and a copy of each of `handles` in one message.
@@ -89,6 +106,40 @@ mod tests {
             // What came behind the greeting has not been touched.
             assert_eq!(channel.ask(), Ok(Ask::Go));
         }
+    }
+
+    #[test]
+    fn only_a_launcher_that_closed_its_end_is_gone() {
+        let pair = || {
+            let (ours, launcher) = UnixStream::pair().unwrap();
+            (Channel::new(ours).unwrap(), launcher)
+        };
+        // Silent, and then with something that nobody asked for.
+        let (mut channel, mut launcher) = pair();
+        assert!(!channel.is_gone().unwrap());
+        launcher.write_all(&encode_ask(&Ask::Go).unwrap()).unwrap();
+        assert!(!channel.is_gone().unwrap());
+        // Another holder of the same end keeps it open.
+        let other = launcher.try_clone().unwrap();
+        drop(launcher);
+        assert!(!channel.is_gone().unwrap());
+        drop(other);
+        assert!(channel.is_gone().unwrap());
+        // What was sent before is still there.
+        assert_eq!(channel.ask(), Ok(Ask::Go));
+        assert!(channel.is_gone().unwrap());
+
+        // It says nothing more, but still hears.
+        let (channel, launcher) = pair();
+        launcher.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(!channel.is_gone().unwrap());
+        drop(launcher);
+        assert!(channel.is_gone().unwrap());
+        // It went without having read what it was told.
+        let (channel, launcher) = pair();
+        channel.reply(Reply::Ready, &[]).unwrap();
+        drop(launcher);
+        assert!(channel.is_gone().unwrap());
     }
 
     #[test]

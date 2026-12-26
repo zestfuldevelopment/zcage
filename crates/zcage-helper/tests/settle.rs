@@ -21,7 +21,7 @@ use zcage_helper::stops::Stops;
 use zcage_protocol::message::audit::{self, Event, Launched, Outcome, Redacted, Said, Why};
 use zcage_protocol::message::own::Fate;
 use zcage_protocol::message::{Command, Ending, Label};
-use zcage_protocol::time::RECORD;
+use zcage_protocol::time::{RECORD, RECORD_SETTLED};
 
 const USER: u32 = 1000;
 const SLOT: u16 = 7;
@@ -303,7 +303,8 @@ impl World {
         let mut within = RECORD;
         let end = catch_unwind(AssertUnwindSafe(|| {
             let mut log = Vec::new();
-            self.settler().finish(file, &mut within, &mut log)
+            self.settler()
+                .finish(file, &mut within, RECORD_SETTLED, &mut log)
         }));
         self.steps_left.set(usize::MAX);
         end.map_err(|died| assert!(died.is::<Died>(), "a fault"))
@@ -990,6 +991,29 @@ fn a_collector_that_does_not_answer_is_asked_once_by_recover() {
         .recover(Some(name(4)), usize::MAX, later(), || ())
         .unwrap();
     assert_eq!(w.asked.take().len(), 1);
+}
+
+/// The unit is there until its stop command has ended. Ending comes before the clock.
+#[test]
+fn a_stop_command_gives_the_collector_less_time_once_nothing_is_left() {
+    let w = World::new("short");
+    w.collector.set(Collector::Away);
+    // One that the helper has settled, and one that this has to end first.
+    for (id, steps) in [(1, 1), (2, STARTING)] {
+        w.launch(id, steps);
+        assert_eq!(w.settle(id), End::Records, "{id}");
+        let asked = w.asked.take();
+        assert_eq!(asked.len(), 1, "{id}");
+        assert!(
+            asked[0] <= RECORD_SETTLED && asked[0] > RECORD_SETTLED / 2,
+            "{asked:?}"
+        );
+    }
+    w.group.set(Group::Stuck);
+    w.launch(3, STARTING);
+    assert_eq!(w.settle(3), End::Remains);
+    let asked = w.asked.take();
+    assert!(asked.len() == 1 && asked[0] > RECORD / 2, "{asked:?}");
 }
 
 /// It holds both records then, so the message is not sent again. The rest still is.

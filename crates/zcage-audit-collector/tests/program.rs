@@ -175,7 +175,7 @@ fn it_serves_the_sockets_by_their_names_and_ends_its_session_when_stopped() {
             matches!(collectors[..], [own] if own.complete()),
             "{report:?}"
         );
-        assert_eq!(report.records, 3);
+        assert_eq!(report.records, 4);
         // The check of the evidence says that it began and what came of it.
         let log = String::from_utf8(output.stderr).unwrap();
         assert!(log.contains("evidence is being checked"), "{log}");
@@ -217,8 +217,8 @@ fn a_stop_among_writes_leaves_what_was_answered_and_no_more() {
         let kept: u64 = sender.join().unwrap();
         let report = folder.report();
         assert!(report.interrupted.is_empty(), "{report:?}");
-        // And the start and the end of the collector's session.
-        assert_eq!(report.records, kept + 2, "{report:?}");
+        // And the start and the end of the collector's session, and its clocks.
+        assert_eq!(report.records, kept + 3, "{report:?}");
     }
 }
 
@@ -402,18 +402,18 @@ fn count_gives_the_records_and_the_pieces_and_changes_nothing() {
     let folder = Folder::new();
     folder.counts(Ok((0, 0)));
     folder.served();
-    // The collector's own start and end are records too.
-    folder.counts(Ok((3, 0)));
+    // The collector's own start, clocks and end are records too.
+    folder.counts(Ok((4, 0)));
     let piece = |name: &str| folder.path.join("ev").join(name);
     let (one, other) = ("0".repeat(32), "f".repeat(32));
     fs::write(piece(&one), "made up").unwrap();
     fs::write(piece(&other), "made up").unwrap();
     // A write that was cut off: no record can name it.
     fs::write(piece(&format!("{}.new", "a".repeat(32))), "half").unwrap();
-    folder.counts(Ok((3, 2)));
+    folder.counts(Ok((4, 2)));
     // No key is needed.
     fs::remove_dir_all(folder.path.join("keys")).unwrap();
-    folder.counts(Ok((3, 2)));
+    folder.counts(Ok((4, 2)));
 }
 
 /// SEC-AUD-005: a store that ended without a clean stop is read as it is.
@@ -427,7 +427,7 @@ fn count_needs_no_repair_after_a_write_was_cut_off() {
     file.write_all(&[0, 0, 1]).unwrap();
     fs::write(folder.path.join("s/new-file"), "half").unwrap();
     assert!(!folder.report().interrupted.is_empty());
-    folder.counts(Ok((3, 0)));
+    folder.counts(Ok((4, 0)));
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn count_gives_no_number_for_what_it_cannot_read_whole() {
     fs::write(&segment, damaged).unwrap();
     folder.counts(Err("unreadable audit store"));
     fs::write(&segment, whole).unwrap();
-    folder.counts(Ok((3, 0)));
+    folder.counts(Ok((4, 0)));
 
     fs::rename(folder.path.join("ev"), folder.path.join("gone")).unwrap();
     let output = folder.count();
@@ -473,5 +473,89 @@ fn count_refuses_at_once_while_the_collector_runs() {
     assert_eq!(session(&folder.path.join("l"), 3 << 64), Answer::Kept);
     let output = running.stop();
     assert!(output.status.success(), "{output:?}");
-    folder.counts(Ok((4, 0)));
+    folder.counts(Ok((5, 0)));
+}
+
+/// Stores so many old intents, each with a file of evidence, as a collector that
+/// ran in January 2026 would have.
+fn old_evidence(folder: &Folder, count: u64) {
+    let fixture = include_str!("../../../fixtures/audit/accept/helper-intent.json");
+    let first: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    let (mut store, _) = zcage_audit_store::Store::open(&folder.path.join("s")).unwrap();
+    for n in 1..=count {
+        let content = format!("made up {n}");
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(&content);
+        let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let object = format!("{n:032x}");
+        let path = folder.path.join("ev").join(&object);
+        fs::write(&path, &content).unwrap();
+        let mut record = first.clone();
+        record["event_id"] = format!("00000000-0000-4000-8000-{n:012x}").into();
+        record["producer"]["sequence"] = n.into();
+        record["ingestion"]["log_position"] = store.next_position().into();
+        record["body"]["command"] = serde_json::json!({
+            "status": "present",
+            "source": "host_observed",
+            "value": {
+                "store": "0".repeat(32),
+                "object": object,
+                "digest": format!("sha256:{digest}"),
+                "size_bytes": content.len(),
+                "omissions": [],
+            },
+        });
+        store.append(0, &record).unwrap();
+    }
+}
+
+/// SEC-AUD-006: killed at any moment among old files, the program never leaves a
+/// file gone without its record, and the runs after it write no second one.
+#[test]
+fn a_kill_while_evidence_expires_loses_none_and_records_none_twice() {
+    const MANY: u64 = 60;
+    let folder = Folder::new();
+    old_evidence(&folder, MANY);
+    let held = || {
+        let found =
+            zcage_audit_store::check_evidence(&folder.path.join("s"), &folder.path.join("ev"));
+        let (report, held) = found.unwrap();
+        assert!(held.intact(), "{held:?}");
+        // What came after the kill does not hide it: it had its record first.
+        assert!(held.unfinished.len() <= 1, "{held:?}");
+        assert!(held.unnamed.is_empty(), "{held:?}");
+        (report, held)
+    };
+    let mut kills = 0;
+    let left = || fs::read_dir(folder.path.join("ev")).unwrap().count();
+    for round in 0u64.. {
+        let before = left();
+        let mut running = folder.run(folder.both(), "helper:launcher", "");
+        let until = Instant::now() + Duration::from_secs(30);
+        while left() == before {
+            assert!(Instant::now() < until, "nothing expired");
+            thread::yield_now();
+        }
+        // At another moment each time, among writes that each take a sync.
+        thread::sleep(Duration::from_micros(round % 8 * 900));
+        let child = running.0.as_mut().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        kills += u32::from(left() > 0);
+        let (_, held) = held();
+        assert_eq!(
+            held.kept + held.expired + held.unfinished.len() as u64,
+            MANY
+        );
+        if left() == 0 {
+            break;
+        }
+    }
+    assert!(kills > 3, "only {kills} kills met a round");
+    let (report, held) = held();
+    assert_eq!((held.kept, held.expired), (0, MANY));
+    // The start and the clocks of each of the collector's sessions, and one
+    // record for each file.
+    let starts = report.sessions.iter().filter(|s| s.role == "collector");
+    let own: u64 = starts.clone().map(|s| s.last).sum();
+    assert_eq!(own, 2 * starts.count() as u64 + MANY, "{report}");
 }

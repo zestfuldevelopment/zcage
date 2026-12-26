@@ -49,6 +49,15 @@ impl Runsc {
         self.states.join(id)
     }
 
+    /// What `create` writes into [`state`](Runsc::state) before it has saved the task
+    /// there, apart from the namespace that it mounts: its lock, the file that it saves
+    /// into before that gets its name, and the Sentry's socket
+    /// (`runsc/container/state_file.go`). `delete` knows of no task until it is saved.
+    pub fn unsaved(&self, id: &str) -> [PathBuf; 3] {
+        let note = |end| self.state(id).join(format!("{id}_sandbox:{id}.{end}"));
+        [note("lock"), note("state.tmp"), self.control_socket(id)]
+    }
+
     /// Where the Sentry of the task `id` takes questions (`createControlSocket` in
     /// `runsc/sandbox/sandbox.go`).
     pub fn control_socket(&self, id: &str) -> PathBuf {
