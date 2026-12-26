@@ -43,6 +43,7 @@ use std::time::{Duration, Instant};
 use zcage_artifacts::list::GVISOR;
 use zcage_protocol::message::audit::Outcome;
 use zcage_protocol::message::{Ask, Ending, Label, Launch, Left, Reason, Reply, Unread};
+use zcage_protocol::ranges::{IDS, Lists};
 use zcage_protocol::setting::Limits;
 use zcage_protocol::time::{
     COPY, CREATE, DELETE, GONE, MESSAGE, NOTE, OTHERS, QUESTION, READY, RECORD, RECORD_UNHEARD,
@@ -52,14 +53,9 @@ use zcage_protocol::time::{
 pub const INSTALLED: &str = "/opt/zcage";
 /// What exists only while a task runs.
 pub const RUNNING: &str = "/run/zcage";
-/// The first host user for tasks. Each slot has three.
-const FIRST_USER: u32 = 900_000;
 
-// Neither the helper nor the collector listens to any of them.
-const _: () = {
-    let all = zcage_protocol::members::TASKS;
-    assert!(*all.start() == FIRST_USER && *all.end() >= FIRST_USER + 3 * SLOTS as u32 - 1);
-};
+// Each slot has three user IDs and three group IDs, and the ranges have them all.
+const _: () = assert!(3 * SLOTS as u32 <= IDS);
 
 /// Prints what the helper did. The caller of the helper sees it, never the
 /// workload or the launcher.
@@ -488,6 +484,7 @@ pub fn serve(
     trial: Trial,
     unit: &Unit,
     members: u32,
+    lists: &Lists,
     watch: &mut Watchdog,
 ) -> io::Result<()> {
     let caller = channel.caller()?.user;
@@ -499,7 +496,18 @@ pub fn serve(
         return refuse(&channel, reason);
     }
     // Step 3: every file that will run is the listed one, on a system that was tested.
-    let facts = Facts::of_files_and_system(Path::new(INSTALLED), launch.profile.as_str());
+    // The ranges are from the same reading that let this caller in, and the numbers that
+    // are used below are the ones that are judged here.
+    let facts = Facts {
+        user_ids: Some(lists.user_range()),
+        group_ids: Some(lists.group_range()),
+        ..Facts::of_files_and_system(Path::new(INSTALLED), launch.profile.as_str())
+    };
+    for (which, range) in [("user", facts.user_ids), ("group", facts.group_ids)] {
+        if let Some(Err(wrong)) = range {
+            note("the tasks' IDs", format!("{which}: {}", wrong.name()));
+        }
+    }
     let found = judge(&facts, SYSTEMS);
     for (condition, reason) in found.failed() {
         note(
@@ -510,6 +518,10 @@ pub fn serve(
     if !may_go_on(found.answer()) {
         return channel.reply(Reply::NotReady(found), &[]);
     }
+    // A range that did not pass has refused above, in every build.
+    let (Some(Ok(users)), Some(Ok(groups))) = (facts.user_ids, facts.group_ids) else {
+        return refuse(&channel, Reason::NoIdentity);
+    };
     let name = Name {
         user: caller,
         request_id: launch.request_id,
@@ -568,7 +580,11 @@ pub fn serve(
         }
     };
     report(watch);
-    let mut task = match Task::prepare(unit, name, free.number()) {
+    let Some(ids) = Ids::of(users, groups, free.number()) else {
+        drop(free);
+        return refuse(&channel, Reason::NoIdentity);
+    };
+    let mut task = match Task::prepare(unit, name, free.number(), ids) {
         Ok(task) => task,
         Err(reason) => {
             drop(free);
@@ -764,7 +780,7 @@ fn unresolved(outcome: Outcome) -> Outcome {
 
 impl Task {
     /// Names everything. Nothing exists yet but the helper's own mounts.
-    fn prepare(unit: &Unit, name: Name, slot: u16) -> Result<Task, Reason> {
+    fn prepare(unit: &Unit, name: Name, slot: u16, ids: Ids) -> Result<Task, Reason> {
         // First, because its own view needs it as well and could not name the reason.
         mount::can_do_without_swap()?;
         let view = own_view::enter(unit).map_err(|why| {
@@ -777,14 +793,14 @@ impl Task {
                 _ => Reason::HostFailure,
             }
         })?;
-        Task::named(unit, name, slot, view.clone()).inspect_err(|_| {
+        Task::named(unit, name, slot, ids, view.clone()).inspect_err(|_| {
             if let Err(e) = view.leave() {
                 note("unmount its own view", e);
             }
         })
     }
 
-    fn named(unit: &Unit, whose: Name, slot: u16, view: View) -> Result<Task, Reason> {
+    fn named(unit: &Unit, whose: Name, slot: u16, ids: Ids, view: View) -> Result<Task, Reason> {
         let states = Path::new(WORK).join("state");
         let made = DirBuilder::new().mode(0o755).create(states);
         made.map_err(host("a folder"))?;
@@ -794,17 +810,12 @@ impl Task {
         let part = |part| Group::at(unit.seen_from_inside(part));
 
         let random = fresh_id().map_err(host("an ID"))?;
-        let user = FIRST_USER + 3 * u32::from(slot);
         Ok(Task {
             id: format!("{random:032x}"),
             name: whose,
             slot,
             taken: false,
-            ids: Ids {
-                writer: user,
-                files: user + 1,
-                workload: user + 2,
-            },
+            ids,
             folder: Path::new(WORK).join("task"),
             unit: name,
             view,
@@ -959,7 +970,7 @@ impl Task {
         let mut private = DirBuilder::new();
         private.mode(0o750);
         private.create(&self.folder).map_err(host("a folder"))?;
-        chown(&self.folder, Some(0), Some(self.ids.files)).map_err(host("a folder"))?;
+        chown(&self.folder, Some(0), Some(self.ids.files.group)).map_err(host("a folder"))?;
         fs::create_dir(self.copies()).map_err(host("a folder"))?;
 
         let page = rustix::param::page_size() as u64;
@@ -991,8 +1002,8 @@ impl Task {
             .args([entries, bytes])
             .env_clear()
             // This also empties the groups, because the helper is root.
-            .uid(self.ids.writer)
-            .gid(self.ids.writer)
+            .uid(self.ids.writer.user)
+            .gid(self.ids.writer.group)
             .stdin(input)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1608,6 +1619,19 @@ mod tests {
     use std::io::Write;
     use std::os::unix::fs::symlink;
 
+    /// Some numbers, for a task that none is taken from.
+    fn ids() -> Ids {
+        let id = |number| spec::Id {
+            user: number,
+            group: number,
+        };
+        Ids {
+            writer: id(1),
+            files: id(2),
+            workload: id(3),
+        }
+    }
+
     /// SEC-RES-002: a launcher that was killed in the middle of its input is not told
     /// that the input was bad.
     #[test]
@@ -1681,11 +1705,7 @@ mod tests {
                 },
                 slot: 0,
                 taken: false,
-                ids: Ids {
-                    writer: FIRST_USER,
-                    files: FIRST_USER + 1,
-                    workload: FIRST_USER + 2,
-                },
+                ids: ids(),
                 folder: root.join("task"),
                 unit: "made-up".to_owned(),
                 view: View::default(),
@@ -1781,11 +1801,7 @@ mod tests {
             name,
             slot,
             taken: true,
-            ids: Ids {
-                writer: 1,
-                files: 2,
-                workload: 3,
-            },
+            ids: ids(),
             folder,
             unit: "a-test.service".to_owned(),
             view: View::default(),
@@ -1850,11 +1866,7 @@ mod tests {
                 },
                 slot: 0,
                 taken: false,
-                ids: Ids {
-                    writer: 1,
-                    files: 2,
-                    workload: 3,
-                },
+                ids: ids(),
                 folder: base.join("task"),
                 unit: "a-test.service".to_owned(),
                 view: View::default(),

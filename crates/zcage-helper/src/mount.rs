@@ -3,6 +3,7 @@
 //! Root makes it, gives it to the writer and seals it. **Root opens nothing in
 //! it.**
 
+use crate::spec::Id;
 use rustix::fs::CWD;
 use rustix::io::Errno;
 use rustix::mount::{
@@ -52,7 +53,7 @@ pub fn writer_memory(room: Room) -> u64 {
 ///
 /// `at` is a path, and `mount` would follow a link there. **Only root can change
 /// the folder that it is in,** so nobody can put anything else in its place.
-pub fn make(at: &Path, writer: u32, room: Room) -> Result<(), Reason> {
+pub fn make(at: &Path, writer: Id, room: Room) -> Result<(), Reason> {
     can_do_without_swap()?;
     let guards = MountFlags::NOSUID | MountFlags::NODEV;
     let options = CString::new(asked(writer, room)).map_err(|_| Reason::HostFailure)?;
@@ -60,9 +61,10 @@ pub fn make(at: &Path, writer: u32, room: Room) -> Result<(), Reason> {
     mount("tmpfs", at, "tmpfs", guards, options.as_c_str()).map_err(failed)
 }
 
-fn asked(writer: u32, room: Room) -> String {
+fn asked(writer: Id, room: Room) -> String {
     let Room { bytes, entries } = room;
-    format!("size={bytes},nr_inodes={entries},mode=0755,uid={writer},gid={writer},noswap")
+    let Id { user, group } = writer;
+    format!("size={bytes},nr_inodes={entries},mode=0755,uid={user},gid={group},noswap")
 }
 
 /// Offers `noswap` to a filesystem that is never made or mounted. The kernel
@@ -145,13 +147,16 @@ pub fn options<'a>(mountinfo: &'a str, at: &Path) -> Option<(Vec<&'a str>, Vec<&
 }
 
 /// Whether what the kernel shows is what was asked for, sealed or not.
-pub fn is_as_asked(mountinfo: &str, at: &Path, writer: u32, room: Room, sealed: bool) -> bool {
+pub fn is_as_asked(mountinfo: &str, at: &Path, writer: Id, room: Room, sealed: bool) -> bool {
     let Some((whole, mount)) = options(mountinfo, at) else {
         return false;
     };
     let size = format!("size={}k", room.bytes / 1024);
     let entries = format!("nr_inodes={}", room.entries);
-    let (user, group) = (format!("uid={writer}"), format!("gid={writer}"));
+    let (user, group) = (
+        format!("uid={}", writer.user),
+        format!("gid={}", writer.group),
+    );
     let access = if sealed { "ro" } else { "rw" };
     [access, "noswap", "mode=755", &size, &entries, &user, &group]
         .iter()
@@ -167,13 +172,15 @@ mod tests {
         bytes: 1 << 20,
         entries: 101,
     };
-    const LINE: &str = "99 25 0:55 / /run/zcage/tasks/1/copies rw,nosuid,nodev,relatime shared:9 - tmpfs none rw,size=1024k,nr_inodes=101,mode=755,uid=9,gid=9,noswap,inode64\n";
+    /// Its group has another number than its user.
+    const WRITER: Id = Id { user: 9, group: 7 };
+    const LINE: &str = "99 25 0:55 / /run/zcage/tasks/1/copies rw,nosuid,nodev,relatime shared:9 - tmpfs none rw,size=1024k,nr_inodes=101,mode=755,uid=9,gid=7,noswap,inode64\n";
 
     fn shown(text: &str, sealed: bool) -> bool {
         is_as_asked(
             text,
             Path::new("/run/zcage/tasks/1/copies"),
-            9,
+            WRITER,
             ROOM,
             sealed,
         )
@@ -194,7 +201,7 @@ mod tests {
             "size=1024k,",
             ",mode=755",
             ",uid=9",
-            ",gid=9",
+            ",gid=7",
             ",nosuid",
             ",nodev",
         ] {
@@ -255,8 +262,8 @@ mod tests {
     #[test]
     fn nothing_is_left_out_of_the_mount() {
         assert_eq!(
-            asked(9, ROOM),
-            "size=1048576,nr_inodes=101,mode=0755,uid=9,gid=9,noswap"
+            asked(WRITER, ROOM),
+            "size=1048576,nr_inodes=101,mode=0755,uid=9,gid=7,noswap"
         );
     }
 

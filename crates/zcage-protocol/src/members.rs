@@ -17,8 +17,9 @@ const NOBODY: u32 = 65534;
 
 /// The collector's account. It never asks for a sandbox.
 pub const COLLECTOR: &str = "zcage-audit";
-/// Every number that a task can run as.
-pub const TASKS: RangeInclusive<u32> = 900_000..=929_999;
+/// The account that owns the ranges of numbers that tasks run as
+/// ([`ranges`](crate::ranges)). It never asks either.
+pub const TASKS_ACCOUNT: &str = "zcage-tasks";
 
 /// Who connected, as the kernel saw it at that moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

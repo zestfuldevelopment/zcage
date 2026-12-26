@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use zcage_helper::calls::filter;
 use zcage_helper::runsc::{Runsc, Streams};
-use zcage_helper::spec::{Ids, Place, config, expected_limits};
+use zcage_helper::spec::{Id, Ids, Place, config, expected_limits};
 
 const CGROUP: &str = "/zcage/task-1/sandbox";
 
@@ -27,15 +27,20 @@ struct Told {
     create: Vec<String>,
 }
 
+fn id(user: u32, group: u32) -> Id {
+    Id { user, group }
+}
+
 fn told() -> Told {
     let place = Place {
         image: Path::new("/opt/zcage/image"),
         copies: Path::new("/run/zcage/task-1/copies"),
         cgroup: CGROUP,
+        // The two ranges start at different numbers, so a mix-up shows.
         ids: Ids {
-            writer: 700_001,
-            files: 700_002,
-            workload: 700_003,
+            writer: id(700_001, 800_001),
+            files: id(700_002, 800_002),
+            workload: id(700_003, 800_003),
         },
     };
     let runsc = Runsc {
@@ -329,11 +334,14 @@ fn wrong(told: &Told) -> BTreeSet<&'static str> {
     }
     // A namespace with a path would join one that exists.
     need(spaces.iter().all(|n| n.get("path").is_none()), "other");
-    let ids = json!([
-        { "containerID": 0, "hostID": 700_002, "size": 1 },
-        { "containerID": 1000, "hostID": 700_003, "size": 1 },
-    ]);
-    need(l["uidMappings"] == ids && l["gidMappings"] == ids, "other");
+    let map = |files: u32, workload: u32| {
+        json!([
+            { "containerID": 0, "hostID": files, "size": 1 },
+            { "containerID": 1000, "hostID": workload, "size": 1 },
+        ])
+    };
+    need(l["uidMappings"] == map(700_002, 700_003), "other");
+    need(l["gidMappings"] == map(800_002, 800_003), "other");
     wrong
 }
 

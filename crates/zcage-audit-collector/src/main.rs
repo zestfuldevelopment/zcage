@@ -233,7 +233,7 @@ mod program {
         let host = name.nodename().to_str().ok().and_then(Label::new);
         let host = host.ok_or("the host's name cannot go into a record")?;
         let own = rustix::process::geteuid().as_raw();
-        let launchers = Launchers::new("/etc/passwd".into(), "/etc/group".into(), own);
+        let launchers = Launchers::new("/etc".into(), 0, own);
         let warn = |why: &str| eprintln!("{why}");
         // Said at the start as well, and not only when the first launcher comes.
         let _ = launchers.lists(warn);

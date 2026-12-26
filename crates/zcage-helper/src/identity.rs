@@ -7,18 +7,22 @@ use std::fs;
 pub const SENTRY: u32 = 65534;
 
 /// Whether `status`, the text of `/proc/<pid>/status`, shows a process of the
-/// sandbox as planned: one user throughout, that user's own group, and no other.
-/// Returns that user, or `None`.
+/// sandbox as planned: one user throughout, the group that goes with that user, and
+/// no other. Returns that user, or `None`.
 pub fn planned(status: &str, ids: Ids) -> Option<u32> {
     let numbers = |name: &str| -> Option<Vec<u32>> {
         let line = status.lines().find_map(|l| l.strip_prefix(name))?;
         line.split_whitespace().map(|n| n.parse().ok()).collect()
     };
     let user = *numbers("Uid:")?.first()?;
-    let all_same = numbers("Uid:")? == [user; 4] && numbers("Gid:")? == [user; 4];
+    let group = match user {
+        SENTRY => SENTRY,
+        _ if user == ids.files.user => ids.files.group,
+        _ => return None,
+    };
+    let all_same = numbers("Uid:")? == [user; 4] && numbers("Gid:")? == [group; 4];
     let no_groups = numbers("Groups:")?.is_empty();
-    let known = user == ids.files || user == SENTRY;
-    (all_same && no_groups && known).then_some(user)
+    (all_same && no_groups).then_some(user)
 }
 
 /// The capabilities that `runsc` leaves its file server, in the task's own user
@@ -45,7 +49,7 @@ fn ready(status: &str, user: u32, ids: Ids) -> bool {
         return false;
     };
     let is = |name, want| field(name).is_some_and(|v| v.trim() == want);
-    if user == ids.files {
+    if user == ids.files.user {
         let exact = held == FILE_SERVER && used == FILE_SERVER;
         exact && is("NoNewPrivs:", "1") && is("Seccomp:", "2")
     } else if first_of_its_namespace(status) {
@@ -105,7 +109,7 @@ fn judge(
             continue;
         }
         all_ready &= ready(&status, user, ids);
-        if user == ids.files {
+        if user == ids.files.user {
             servers += 1;
         } else if first_of_its_namespace(&status) {
             sentries += 1;
@@ -122,11 +126,17 @@ fn judge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spec::Id;
 
+    const fn id(user: u32, group: u32) -> Id {
+        Id { user, group }
+    }
+
+    /// The two ranges start at different numbers.
     const IDS: Ids = Ids {
-        writer: 1,
-        files: 700_000,
-        workload: 3,
+        writer: id(1, 4),
+        files: id(700_000, 800_000),
+        workload: id(3, 6),
     };
 
     fn status(uid: &str, gid: &str, groups: &str) -> String {
@@ -136,22 +146,25 @@ mod tests {
     #[test]
     fn only_the_two_planned_users_pass() {
         let four = |n: u32| [n; 4].map(|n| n.to_string()).join("\t");
-        for (user, want) in [
-            (700_000, Some(700_000)),
-            (65534, Some(65534)),
-            (0, None),
-            (1, None),
-            (3, None),
+        for (user, group, want) in [
+            (700_000, 800_000, Some(700_000)),
+            (65534, 65534, Some(65534)),
+            // Each user has one group, and it is not the user's number.
+            (700_000, 700_000, None),
+            (65534, 800_000, None),
+            (0, 0, None),
+            (1, 4, None),
+            (3, 6, None),
         ] {
-            assert_eq!(planned(&status(&four(user), &four(user), ""), IDS), want);
+            assert_eq!(planned(&status(&four(user), &four(group), ""), IDS), want);
         }
-        let files = four(700_000);
+        let (files, its) = (four(700_000), four(800_000));
         // Root's group, as the trial found it, or any other.
-        assert_eq!(planned(&status(&files, &files, "0 "), IDS), None);
-        assert_eq!(planned(&status(&files, &files, "700000 "), IDS), None);
+        assert_eq!(planned(&status(&files, &its, "0 "), IDS), None);
+        assert_eq!(planned(&status(&files, &its, "800000 "), IDS), None);
         assert_eq!(planned(&status(&files, &four(0), ""), IDS), None);
         let saved = "700000\t700000\t0\t700000";
-        assert_eq!(planned(&status(saved, &files, ""), IDS), None);
+        assert_eq!(planned(&status(saved, &its, ""), IDS), None);
         assert_eq!(planned("Name:\tx\n", IDS), None);
     }
 
@@ -163,9 +176,12 @@ mod tests {
 
     /// A process of `user` with the ID `inner` in its own namespace.
     fn process(user: u32, inner: u32, capabilities: &str, no_new: u8, filter: u8) -> String {
-        let four = [user; 4].map(|n| n.to_string()).join("\t");
+        let four = |n: u32| [n; 4].map(|n| n.to_string()).join("\t");
+        let of_the_files = user == IDS.files.user;
+        let group = if of_the_files { IDS.files.group } else { user };
+        let (four, its) = (four(user), four(group));
         format!(
-            "Name:\texe\nState:\tS (sleeping)\nUid:\t{four}\nGid:\t{four}\nGroups:\t \n\
+            "Name:\texe\nState:\tS (sleeping)\nUid:\t{four}\nGid:\t{its}\nGroups:\t \n\
              NSpid:\t4711\t{inner}\nCapPrm:\t{capabilities}\nCapEff:\t{capabilities}\n\
              NoNewPrivs:\t{no_new}\nSeccomp:\t{filter}\n"
         )
@@ -185,7 +201,7 @@ mod tests {
     #[test]
     fn gv22_a_file_server_has_to_be_in_its_last_state() {
         let sentry = process(SENTRY, 1, NONE, 0, 0);
-        let last = process(IDS.files, 1, SERVER, 1, 2);
+        let last = process(IDS.files.user, 1, SERVER, 1, 2);
         assert_eq!(judged(&[&last, &sentry]), Seen::Planned);
         for (capabilities, no_new, filter) in [
             (ALL, 0, 0),
@@ -201,7 +217,7 @@ mod tests {
             (SERVER, 1, 1),
             ("", 1, 2),
         ] {
-            let not_yet = process(IDS.files, 1, capabilities, no_new, filter);
+            let not_yet = process(IDS.files.user, 1, capabilities, no_new, filter);
             assert_eq!(judged(&[&not_yet, &sentry]), Seen::NotReady, "{not_yet}");
             // One that is ready does not speak for another.
             assert_eq!(judged(&[&last, &not_yet, &sentry]), Seen::NotReady);
@@ -232,7 +248,7 @@ mod tests {
 
     #[test]
     fn gv22_the_sentry_has_to_have_given_up_everything() {
-        let last = process(IDS.files, 1, SERVER, 1, 2);
+        let last = process(IDS.files.user, 1, SERVER, 1, 2);
         let sentry = process(SENTRY, 1, NONE, 0, 0);
         let first = process(SENTRY, 1, FIRST, 0, 0);
         assert_eq!(judged(&[&last, &first]), Seen::NotReady);
@@ -251,7 +267,7 @@ mod tests {
 
     #[test]
     fn waiting_does_not_help_a_wrong_user() {
-        let last = process(IDS.files, 1, SERVER, 1, 2);
+        let last = process(IDS.files.user, 1, SERVER, 1, 2);
         let sentry = process(SENTRY, 1, NONE, 0, 0);
         let root = process(0, 7, SERVER, 1, 2);
         assert_eq!(judged(&[&last, &sentry, &root]), Seen::Wrong);

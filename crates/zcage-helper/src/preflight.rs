@@ -14,11 +14,12 @@ use std::path::Path;
 use zcage_artifacts::{Cpu, LIST};
 use zcage_protocol::message::Reason;
 use zcage_protocol::message::needs::{Answer, Condition, Found, State};
+use zcage_protocol::ranges::{Block, Wrong};
+
+pub use zcage_protocol::ranges::IDS;
 
 /// The kinds of namespaces that a sandbox gets.
 pub const NAMESPACES: [&str; 7] = ["cgroup", "ipc", "mnt", "net", "pid", "user", "uts"];
-/// How many user IDs, and how many group IDs, the tasks have together.
-pub const IDS: u32 = 3 * 1024;
 
 /// What was seen of the machine. `None` means that nobody could look, or did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,9 +37,10 @@ pub struct Facts {
     /// What [`Places::find`](crate::places::Places::find) says. If it could not look, it is
     /// not known.
     pub slot: Option<Result<(), Reason>>,
-    /// The number of IDs in each range of the tasks' account.
-    pub user_ids: Option<Vec<u32>>,
-    pub group_ids: Option<Vec<u32>>,
+    /// The ranges of the tasks' account, or what is wrong with them
+    /// ([`ranges`](zcage_protocol::ranges)). A launch takes its numbers from these.
+    pub user_ids: Option<Result<Block, Wrong>>,
+    pub group_ids: Option<Result<Block, Wrong>>,
     /// Whether the collector took a connection.
     pub collector: Option<bool>,
     pub groups: Option<Groups>,
@@ -74,9 +76,9 @@ pub fn judge(facts: &Facts, tested: &[System]) -> Found {
         Some(Ok(())) => State::Holds,
         Some(Err(why)) => State::Fails(why),
     };
-    // The account has exactly one range, so nobody has to choose.
-    let range =
-        |ids: &Option<Vec<u32>>| check(ids.as_ref().map(|r| *r == [IDS]), Reason::NoIdentity);
+    let range = |ids: Option<Result<Block, Wrong>>| {
+        check(ids.map(|range| range.is_ok()), Reason::NoIdentity)
+    };
     let groups = facts.groups.as_ref();
     let version = groups.map(|g| g.only_version_2 && g.kill && g.swap_limit);
     // Version 1 has controllers of the same names, and they say nothing here.
@@ -94,8 +96,8 @@ pub fn judge(facts: &Facts, tested: &[System]) -> Found {
         .with(C::OwnFiles, said(facts.own_files))
         .with(C::TestedSystem, tested_system(facts, tested))
         .with(C::Slot, said(facts.slot))
-        .with(C::UserIds, range(&facts.user_ids))
-        .with(C::GroupIds, range(&facts.group_ids))
+        .with(C::UserIds, range(facts.user_ids))
+        .with(C::GroupIds, range(facts.group_ids))
         .with(
             C::Collector,
             check(facts.collector, Reason::AuditUnavailable),

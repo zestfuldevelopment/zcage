@@ -12,9 +12,9 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use zcage_helper::facts::{call_filter, groups, memory, namespaces, ranges};
+use zcage_helper::facts::{call_filter, groups, memory, namespaces};
 use zcage_helper::group;
-use zcage_helper::preflight::{Facts, Groups, IDS, NAMESPACES, judge};
+use zcage_helper::preflight::{Facts, Groups, NAMESPACES, judge};
 use zcage_protocol::message::Reason;
 use zcage_protocol::message::needs::{Condition as C, State};
 
@@ -101,46 +101,6 @@ fn a_kernel_without_every_answer_to_a_call_fails() {
     assert_eq!(call_filter(&machine), None, "it cannot be read");
     fs::remove_dir_all(machine.join("sys")).unwrap();
     assert_eq!(call_filter(&machine), None, "nothing is shown");
-}
-
-#[test]
-fn only_one_whole_range_of_the_tasks_account_holds() {
-    let file = common::folder("facts-ranges").join("subuid");
-    let seen = |text: &str| {
-        fs::write(&file, text).unwrap();
-        let user_ids = ranges(&file, "zcage-tasks");
-        let facts = Facts {
-            user_ids,
-            ..Facts::default()
-        };
-        state(facts, C::UserIds)
-    };
-    let good = format!("ann:100000:65536\nzcage-tasks:165536:{IDS}\n");
-    assert_eq!(seen(&good), State::Holds);
-    let fails = State::Fails(Reason::NoIdentity);
-    for text in [
-        "".to_owned(),
-        "ann:100000:65536\n".to_owned(),
-        // Another account whose name only begins or ends like it.
-        format!("zcage-tasks2:1:{IDS}\nmy-zcage-tasks:1:{IDS}\n"),
-        format!("zcage-tasks:165536:{}\n", IDS - 1),
-        // Two, of which one would do. One that says nothing is one too.
-        format!("{good}zcage-tasks:300000:{IDS}\n"),
-        format!("{good}zcage-tasks:300000:\n"),
-        format!("{good}zcage-tasks:x\n"),
-        format!("zcage-tasks::{IDS}\n"),
-        format!("zcage-tasks:-1:{IDS}\n"),
-        // It would go past the last number.
-        format!("zcage-tasks:4294967295:{IDS}\n"),
-        format!("zcage-tasks:165536:{IDS}:1\n"),
-    ] {
-        assert_eq!(seen(&text), fails, "{text:?}");
-    }
-    // No file is no range, and one that cannot be read is no answer.
-    fs::remove_file(&file).unwrap();
-    assert_eq!(ranges(&file, "zcage-tasks"), Some(vec![]));
-    fs::create_dir(&file).unwrap();
-    assert_eq!(ranges(&file, "zcage-tasks"), None);
 }
 
 const VERSION_2: &str = "30 24 0:26 / /sys/fs/cgroup rw,nosuid shared:4 - cgroup2 cgroup2 rw\n";

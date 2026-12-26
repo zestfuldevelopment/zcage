@@ -81,10 +81,10 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 | A member, at another member's socket | The kernel refuses the connection |
 | A member, at their own | The kernel gives the user ID, and the socket's name counts for nothing. If the two differ, the helper refuses. The helper also looks for the user in the group as it is now, so somebody who was removed is refused, although their old session still has the group |
 | Root | Refused, because zcage would read task files with root's rights |
-| `zcage-audit`, `zcage-tasks` and every ID of the reserved range | Refused by number, whatever the group says |
+| `zcage-audit`, `zcage-tasks` and every ID of [their ranges](#user-ids) | Refused by number, whatever the group says |
 | The workload | Has no path to the socket, no network and no host sockets |
 
-**Built:** [`members.rs`](../../crates/zcage-protocol/src/members.rs) decides this for the helper and for the collector, from `/etc/passwd` and `/etc/group`. Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
+**Built:** [`members.rs`](../../crates/zcage-protocol/src/members.rs) decides this for the helper and for the collector, from `/etc/passwd`, `/etc/group`, `/etc/subuid` and `/etc/subgid` ([which of their files count](#user-ids)). Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
 
 **A user can put bytes that are no text into these lists and into the table of mounts:** into their own line of `/etc/passwd`, and into the path of a mount of their own. [`text.rs`](../../crates/zcage-protocol/src/text.rs) replaces them, so they cost only the line that they are in, and no line is left out. A name with such a byte is nobody's. Of a mount, only its place is compared.
 
@@ -168,8 +168,31 @@ Reading digests, writing records to disk and making folders have no limit of the
 - **Where.** A system account `zcage-tasks`, which nobody can log in as, owns 3,072 user IDs and 3,072 group IDs in `/etc/subuid` and `/etc/subgid`. The two ranges can start at different numbers, so the helper reads both.
 - **How.** The installer chooses the numbers and gives them to the account with `usermod --add-subuids` and `--add-subgids`, each as [a step of its own](zb-m1-artifacts.md#what-it-asks-of-the-machine). It reads back what was given. `useradd` could do it too, but takes 65,536 IDs by default and chooses them itself.
 - **Why an account of its own.** The owner of such a range may use its IDs. With `zcage-audit` as the owner, the collector could act as a task.
-- Today's fixed range at 900,000 goes away, because systems hand out ranges to ordinary users there.
-- The installer checks that no account, group or other range has any of the numbers. IDs from a company directory that cannot be reached at that moment are not seen. This limit is published.
+- The installer checks that no account, group or other range has any of the numbers.
+
+**The helper takes the numbers that the account really has** (ZCAG-106). There is no fixed range any more. [`ranges.rs`](../../crates/zcage-protocol/src/ranges.rs) reads `/etc/passwd`, `/etc/group`, `/etc/subuid` and `/etc/subgid`, and the helper and the collector both use it. It asks no program and no directory.
+
+- **Only a file that is root's and that nobody else can write is read,** in a folder of which the same is true. A link is not followed. If one of the four is another file than that, nobody is served. `subuid` or `subgid` may be missing, which gives no range.
+- **One reading for each launch.** Who may ask, whether the ranges are good and which numbers the task gets all come from the same text.
+- **A launch needs, for users and for groups on their own,** exactly one range of the account, by its name or its number, of exactly 3,072. Otherwise it is refused with `no_identity`, and the helper's log says which of these it is:
+
+| In the log | The range |
+| --- | --- |
+| `range_missing` | The account has none |
+| `range_wrong_size` | It has not 3,072 numbers, also if it has more |
+| `range_doubled` | The account has more than one |
+| `range_overlapping` | A number of it is in another range, is a user's, a user's first group or a group's, or is 0, 65534, 65535 or 4294967295 |
+| `range_file_unclear` | A line of the file says nothing that is understood, so what it gives is not known |
+
+- **The callers who are refused by number** are those with any number that any line of the account gives, also if no launch may use that range. So a bad range stops launches, and `list`, `stop` and `ended` still work.
+- **A launch's file holds its slot and no user ID.** So a launch that was recorded with other numbers is settled as any other, and a process that survived keeps its slot.
+
+**Published limits.** Numbers that are not in these four files are not seen:
+
+- those of a company directory, also one that the system asks for ranges of user IDs, such as through SSSD;
+- those of `systemd-nspawn`, which takes numbers from 524288 on and writes no line.
+
+A system where one of the four files is a link is refused. **Changing the account's range by hand while a launch runs, or while a process of one survived, is not supported:** a new slot could then get a number that is in use.
 
 **A slot says whose it is.** A launch takes one of 1,024 slots of three IDs, for the writer, the files and the workload. A slot is one symbolic link, `/run/zcage/ids/<number>`, whose target is the launch's name. Making it is one step and fails if the slot is taken. The number goes to the launch's file before that. `settle` removes a slot only if it names its own launch. So a helper that died before it had the slot, or that found it taken, never costs another launch its IDs. Nothing follows the link. It is given back last, when the groups are confirmed empty and the files are gone.
 
@@ -514,7 +537,7 @@ For the security review. **W** is the workload, or a sandbox that it has broken 
 | P5-2b | The helper in a unit: its use of P5-2a, a socket for each member, the collector's access list, mount namespace | Units, group, test users |
 | P5-3a | The launch's file, its lock, and what is still to do after a death. **Built, not used yet** | Nothing |
 | P5-3b (a) | The rules of `settle` and `recover`. **Built** | Nothing |
-| P5-3b (b) | Slots, `settle` in the unit, `zcage-recover.service`. **Built, and has run in the sandbox tests.** The ID range is still to come | `zcage-tasks` with its range |
+| P5-3b (b) | Slots, `settle` in the unit, `zcage-recover.service`. **Built, and has run in the sandbox tests.** | `zcage-tasks` with its range |
 | P5-4 | Delivery to the collector | `zcage-audit` |
 | P5-5a | Used IDs, `list`, `stop` and `ended`: messages, answers and the mark. **Built, not used yet** | Nothing |
 | P5-5b | Their use in the helper and in `settle`, two sessions. **The helper answers, and a running launch acts on a stop** | Nothing new |

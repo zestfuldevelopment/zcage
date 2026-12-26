@@ -2,7 +2,7 @@
 //! it, gives the members their sockets, or ends launches whose helpers are gone. The tests' own program is this with one change
 //! (SEC-NET-001, SEC-ISO-002).
 
-use crate::caller::{self, Accounts, COLLECTOR};
+use crate::caller::{self, Accounts};
 use crate::channel::Channel;
 use crate::connection;
 use crate::machine::{Groups, Held, make_folders};
@@ -18,7 +18,7 @@ use std::io;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
-use zcage_protocol::text;
+use zcage_protocol::ranges::Lists;
 use zcage_protocol::time::{ANSWER, RECOVER, WATCHDOG};
 
 /// Where the collector listens for launchers.
@@ -70,15 +70,11 @@ fn run(
         ["recover"] => return recover(),
         _ => {}
     }
-    let users = text::read(Path::new("/etc/passwd"))?;
-    let groups = text::read(Path::new("/etc/group"))?;
-    let mut reserved = caller::numbers_of(COLLECTOR, &users);
-    reserved.push(caller::TASKS);
-    let accounts = Accounts {
-        users: &users,
-        groups: &groups,
-        reserved: &reserved,
-    };
+    // One reading: who may ask, and the numbers that a launch takes, come from the same.
+    // If it cannot be trusted, nobody is served.
+    let lists = Lists::read(Path::new("/etc"), 0)?;
+    let reserved = lists.reserved();
+    let accounts = lists.accounts(&reserved);
     if let [word @ ("members" | "sockets")] =
         &words.iter().map(String::as_str).collect::<Vec<_>>()[..]
     {
@@ -98,7 +94,7 @@ fn run(
     }
     let mut trial = trial(&words).ok_or_else(|| refused("these arguments mean nothing"))?;
     change(&mut trial);
-    serve(&open, &accounts, trial)
+    serve(&open, &lists, &accounts, trial)
 }
 
 /// What is held for a word that has no launch of its own.
@@ -182,7 +178,7 @@ fn refused(why: &str) -> io::Error {
 }
 
 /// Whoever is refused in here has not been listened to, and hears nothing.
-fn serve(open: &[i32], accounts: &Accounts, trial: Trial) -> io::Result<()> {
+fn serve(open: &[i32], lists: &Lists, accounts: &Accounts, trial: Trial) -> io::Result<()> {
     let variable = |name: &str| std::env::var_os(name);
     let (stream, owner) = connection::take(variable, open).map_err(|why| refused(why.name()))?;
     let caller = caller::of(&stream)?;
@@ -197,7 +193,8 @@ fn serve(open: &[i32], accounts: &Accounts, trial: Trial) -> io::Result<()> {
     }
     let members = caller::members(accounts).map_err(|why| refused(why.name()))?;
     let members = u32::try_from(members.users.len()).map_err(io::Error::other)?;
-    task::serve(Channel::new(stream)?, trial, &unit, members, &mut watch)
+    let channel = Channel::new(stream)?;
+    task::serve(channel, trial, &unit, members, lists, &mut watch)
 }
 
 fn trial(arguments: &[String]) -> Option<Trial> {
