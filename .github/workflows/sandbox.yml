@@ -8,8 +8,9 @@ name: sandbox
 # docs/decisions/0001-linux-backend.md: GitHub's own machines only, no secrets,
 # pinned gVisor, harmless programs, made-up files.
 #
-# It also makes the system account `zcage-audit` and the group `zcage`, installs
-# the units of the audit collector and runs it under that account. The helper's own
+# It also makes the system accounts `zcage-audit` and `zcage-tasks`, with ranges of
+# user and group IDs for the tasks, and the group `zcage`. It installs
+# the units of the audit collector and runs it under its account. The helper's own
 # units are installed as well, and systemd starts a helper for each connection. Two
 # ordinary test users try what they may do.
 #
@@ -251,6 +252,13 @@ jobs:
           touch "$RUNNER_TEMP/before-account"
           sudo groupadd --system zcage
           sudo useradd --system --no-create-home --shell /usr/sbin/nologin zcage-audit
+          # The tasks' numbers (SEC-ISO-005), as an installation gives them, except that
+          # here the two ranges start at different numbers: so a user taken for a group
+          # shows.
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin zcage-tasks
+          sudo usermod --add-subuids 500000000-500003071 \
+            --add-subgids 600000000-600003071 zcage-tasks
+          grep -H '^zcage-tasks:' /etc/subuid /etc/subgid | tee -a "$EVIDENCE/run.txt"
           sudo usermod -aG zcage "$USER"
           sudo install -m 0755 target/debug/zcage-audit-collector /opt/zcage/
           sudo install -d -m 0755 /var/lib/zcage /var/lib/zcage/store /var/lib/zcage/old

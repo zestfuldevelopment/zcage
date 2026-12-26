@@ -1338,7 +1338,7 @@ mod linux {
                 format!("runner:100000:65537\n{tasks}:165536:{IDS}\n"),
                 format!("{good}other:{}:1\n", next - 1),
                 format!("{tasks}:165536:{}\n", IDS - 1),
-                format!("{good}{tasks}:900000:{IDS}\n"),
+                format!("{good}{tasks}:700000:{IDS}\n"),
                 "runner:100000:65536\n".to_owned(),
                 format!("{good}odd line\n"),
             ] {

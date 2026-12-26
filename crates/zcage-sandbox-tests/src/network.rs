@@ -393,7 +393,7 @@ mod tests {
     use crate::machine::Machine;
     use serde_json::json;
     use zcage_helper::calls;
-    use zcage_helper::spec::{Ids, Place, config, config_with};
+    use zcage_helper::spec::{Id, Ids, Place, config, config_with};
     use zcage_sandbox_tests::sockets::with_sockets;
 
     /// For one order, the two whole specifications differ in two rules of the filter.
@@ -405,14 +405,18 @@ mod tests {
         fs::create_dir(&base).unwrap();
         let (order, _) = Machine::order_unrecorded(&Asked::new(&base, &["/probe"])).unwrap();
         fs::remove_dir(&base).unwrap();
+        let id = |number| Id {
+            user: number,
+            group: number,
+        };
         let place = Place {
             image: Path::new("/opt/zcage/own/image"),
             copies: Path::new("/run/zcage/tasks/1/copies"),
             cgroup: "/zcage/1/sandbox",
             ids: Ids {
-                writer: 900_000,
-                files: 900_001,
-                workload: 900_002,
+                writer: id(1),
+                files: id(2),
+                workload: id(3),
             },
         };
         let usual = config(&order, place);

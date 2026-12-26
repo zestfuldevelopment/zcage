@@ -1,8 +1,9 @@
 //! The cases of `sandbox-cases.txt`. Each says what it saw, or fails.
 
 use crate::machine::{
-    Asked, Helper, Host, INSTALLED, Instead, LIMITS, Machine, Mark, Outcome, Ran as Launched,
-    STORE, at, field, group, host, launchers, processes, snapshot, store, task, want,
+    Asked, FILES, Helper, Host, INSTALLED, Instead, LIMITS, Machine, Mark, Outcome,
+    Ran as Launched, STORE, WRITER, at, field, group, host, launchers, processes, slot_of,
+    snapshot, store, task, want,
 };
 use crate::settling::outcome_of;
 use serde_json::{Value, json};
@@ -29,7 +30,7 @@ use zcage_launcher::inputs::{Source, Unsent, Why, send};
 use zcage_protocol::message::{Ask, Ending, Launch, Left, Reason, Reply, VERSION, write_greeting};
 use zcage_protocol::stream::{Caps, Name, Sender, Target};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
-use zcage_sandbox_tests::running::{facts, has_environment, judge as judge_running};
+use zcage_sandbox_tests::running::{FileServer, facts, has_environment, judge as judge_running};
 use zcage_sandbox_tests::trace::{Seen, judge};
 
 /// What the helper has locked in memory, and how long it takes from now until the
@@ -377,15 +378,18 @@ impl All {
             let mut files = 0;
             let mut sentry = 0;
             for status in &h.processes {
-                let users = field(status, "Uid");
-                let mut users = users.split(' ');
-                let user = users.next().and_then(|u| u.parse::<u32>().ok());
-                let same = users.all(|u| u.parse().ok() == user);
+                let (user, group) = (the_one(status, "Uid"), the_one(status, "Gid"));
                 let locked = field(status, "NoNewPrivs") == "1";
                 match user {
-                    Some(65534) if same => sentry += 1,
-                    // The file server's user is the second of the task's three.
-                    Some(u) if same && locked && u >= 900_000 && u % 3 == 1 => files += 1,
+                    Some(65534) if group == user => sentry += 1,
+                    // The file server has the second user of the task's slot, and
+                    // the second group.
+                    Some(u)
+                        if locked
+                            && slot_of(FILES, u).is_ok_and(|(_, g)| group == Some(g[FILES])) =>
+                    {
+                        files += 1;
+                    }
                     _ => return Err(format!("not planned: {all:?}")),
                 }
             }
@@ -441,14 +445,19 @@ impl All {
         let ended = matches!(ran.end, End::Ended(Ending::Exited(0)));
         want(ended, format!("{:?}", ran.end))?;
         // The file server's user is the second of the task's three.
-        let files = all.iter().find_map(|p| {
-            let user = field(p.threads.first()?, "Uid");
-            let user: u32 = user.split(' ').next()?.parse().ok()?;
-            (user >= 900_000 && user % 3 == 1).then_some(user)
+        let found = all.iter().find_map(|p| {
+            let user = the_one(p.threads.first()?, "Uid")?;
+            slot_of(FILES, user).ok()
         });
-        let files = files.ok_or_else(|| format!("no file server: {lines:?}"))?;
-        let map = format!("0 {files} 1 {WORKLOAD} {} 1", files + 1);
-        judge_running(&all, files, &map)
+        let (users, groups) = found.ok_or_else(|| format!("no file server: {lines:?}"))?;
+        let map = |ids: [u32; 3]| format!("0 {} 1 {WORKLOAD} {} 1", ids[FILES], ids[2]);
+        let server = FileServer {
+            user: users[FILES],
+            group: groups[FILES],
+            uid_map: &map(users),
+            gid_map: &map(groups),
+        };
+        judge_running(&all, &server)
     }
 
     fn copies_bounded(&mut self) -> Outcome<String> {
@@ -499,14 +508,13 @@ impl All {
         let [only] = &seen.processes[..] else {
             return Err(format!("{} processes", seen.processes.len()));
         };
-        let user = field(only, "Uid");
-        let user = user.split(' ').next().and_then(|u| u.parse::<u32>().ok());
-        want(
-            user.is_some_and(|u| u >= 900_000 && u % 3 == 0),
-            field(only, "Uid"),
-        )?;
+        let ids = format!("uid {}, gid {}", field(only, "Uid"), field(only, "Gid"));
+        let user = the_one(only, "Uid").ok_or_else(|| ids.clone())?;
+        let (_, groups) = slot_of(WRITER, user)?;
+        let group = the_one(only, "Gid");
+        want(group == Some(groups[WRITER]), &ids)?;
         want(field(only, "Groups").is_empty(), "it has groups")?;
-        Ok(format!("{:?}, uid {}", seen.limits, field(only, "Uid")))
+        Ok(format!("{:?}, {ids}", seen.limits))
     }
 
     /// Launches and wants exactly this refusal, with nothing started.
@@ -1471,6 +1479,14 @@ pub fn nothing_started(log: &str, records: &[Value]) -> Outcome<()> {
         records.iter().find(ran).is_none(),
         "a record says that it ran",
     )
+}
+
+/// The one ID of all four in a `Uid` or `Gid` line of a status. `None` if they differ.
+fn the_one(status: &str, name: &str) -> Option<u32> {
+    let line = field(status, name);
+    let mut ids = line.split_whitespace().map(|id| id.parse::<u32>().ok());
+    let first = ids.next()??;
+    ids.all(|id| id == Some(first)).then_some(first)
 }
 
 #[cfg(test)]
