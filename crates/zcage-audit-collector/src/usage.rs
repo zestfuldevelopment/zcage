@@ -29,6 +29,9 @@ const MOST: u64 = 2 << 20;
 /// these and the rest stay under [`MOST`].
 const MOST_IN_FILE: usize = 8000;
 const FORMAT: u64 = 1;
+/// What a file has for the boot if it names no start of the computer: a first
+/// one, and one that was emptied. A real boot ID is a random UUID and never this.
+const NO_BOOT: u128 = 0;
 const DAY: Duration = Duration::from_secs(86_400);
 /// How often the file is written while nothing happens but time passing, which
 /// a crash must not take from anybody.
@@ -70,7 +73,15 @@ pub fn init(folder: &Path, store: &Path) -> Result<(), Error> {
     }
     let (store, through) = zcage_audit_store::position(store)?;
     let store = u128::from_be_bytes(store);
-    let file = text(0, store, Duration::ZERO, through, [0, 0], None, Vec::new());
+    let file = text(
+        NO_BOOT,
+        store,
+        Duration::ZERO,
+        through,
+        [0, 0],
+        None,
+        Vec::new(),
+    );
     Ok(write(folder, file)?)
 }
 
@@ -182,7 +193,7 @@ pub(crate) fn empty_all(folder: &Path) -> io::Result<()> {
     let empty = json!({ "launches": 0, "questions": 0 });
     // The digest is of the file without it, and writing makes a new one.
     value.as_object_mut().map(|file| file.remove("sum"));
-    value["boot"] = format!("{:032x}", 0).into();
+    value["boot"] = format!("{NO_BOOT:032x}").into();
     // Also for who is not in the file yet.
     value["unknown"] = empty;
     for member in value["members"].as_array_mut().into_iter().flatten() {
@@ -343,8 +354,11 @@ impl Account {
                     ledger.members.insert(user, member);
                 }
                 file_lacks_start = !same_boot;
+                // Without a boot to compare with, nobody knows whether the
+                // computer has started. A position that is taken all the same
+                // would be behind the launches that run.
+                new_boot = !same_boot && stored.boot != NO_BOOT;
                 // Another store's positions say nothing about this one.
-                new_boot = !same_boot;
                 match stored.store == store {
                     true => {
                         ledger.booted = stored.booted;

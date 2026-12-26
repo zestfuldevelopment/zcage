@@ -495,20 +495,25 @@ fn nanos(seconds: u64) -> u64 {
     seconds * 1_000_000_000
 }
 
-/// Puts a new store in the place of the collector's, as `next` makes it and the
-/// installer swaps it, and gives the line of `next`.
-fn replaced(folder: &Folder) -> String {
-    let (new, evidence) = (folder.0.join("new"), folder.0.join("new-evidence"));
+/// `next`, which makes a new store beside the collector's, and its line.
+fn next_store(folder: &Folder) -> String {
     let made = zcage_audit_collector::words::next(
         &folder.store(),
-        &new,
-        &evidence,
+        &folder.0.join("new"),
+        &folder.0.join("new-evidence"),
         &usage(folder),
         false,
         false,
         &mut || Ok(()),
     );
-    let line = made.unwrap().line.clone();
+    made.unwrap().line.clone()
+}
+
+/// Puts a new store in the place of the collector's, as `next` makes it and the
+/// installer swaps it, and gives the line of `next`.
+fn replaced(folder: &Folder) -> String {
+    let line = next_store(folder);
+    let (new, evidence) = (folder.0.join("new"), folder.0.join("new-evidence"));
     fs::rename(folder.store(), folder.0.join("old")).unwrap();
     fs::rename(new, folder.store()).unwrap();
     fs::rename(folder.0.join("ev"), folder.0.join("old-evidence")).unwrap();
@@ -1307,6 +1312,80 @@ fn a_crash_before_the_position_is_written_frees_no_launch_of_this_start() {
     // The old launch's room is free, and the one that can run keeps its own.
     until_rooms(&collector, USER, 100, ROOMS);
     until_rooms(&collector, OTHER, 200, ROOMS - 1);
+    collector.stop();
+}
+
+/// SEC-RES-004: a first file names no start of the computer. One that is written
+/// while a launch runs must not put the start behind it: `recover` passes over a
+/// launch that runs and still says `Recovered`.
+#[test]
+fn a_first_file_that_is_written_beside_a_running_launch_frees_nothing_of_it() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    collector.stop();
+    let file = usage(&folder).join("usage");
+    fs::remove_file(&file).unwrap();
+    init(&usage(&folder), &folder.store()).unwrap();
+    assert_eq!(on_file(&folder)["boot"], format!("{:032x}", 0));
+
+    let collector = start.on(&folder);
+    start.pass(DAY);
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    until_rooms(&collector, USER, 100, ROOMS - 1);
+    collector.stop();
+}
+
+/// SEC-RES-004: and so does a file that `next` emptied, if the new store is not
+/// put in place after all and the old one stays.
+#[test]
+fn an_emptied_file_beside_a_running_launch_frees_nothing_of_it() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    collector.stop();
+    // Behind, so that `next` empties it.
+    let mut file = on_file(&folder);
+    file["through"] = 1.into();
+    file["sum"] = sum(&file).into();
+    fs::write(usage(&folder).join("usage"), file.to_string()).unwrap();
+    let line = next_store(&folder);
+    assert!(line.ends_with(" read empty"), "{line}");
+    assert_eq!(on_file(&folder)["boot"], format!("{:032x}", 0));
+
+    let collector = start.on(&folder);
+    start.pass(DAY);
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    until_rooms(&collector, USER, 100, ROOMS - 1);
+    collector.stop();
+}
+
+/// SEC-RES-004: what that costs. A room of before stays taken until the next
+/// start of the computer that the file can see, and no longer: the collector's
+/// first run puts this start in the file.
+#[test]
+fn after_a_file_that_names_no_start_the_next_start_gives_old_room_back() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    collector.stop();
+    fs::remove_file(usage(&folder).join("usage")).unwrap();
+    init(&usage(&folder), &folder.store()).unwrap();
+    // The computer has started, and nothing can tell that from this file.
+    start.boot = 2;
+    let collector = start.on(&folder);
+    start.pass(DAY);
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    until_rooms(&collector, USER, 100, ROOMS - 1);
+    collector.stop();
+
+    start.boot = 3;
+    let collector = start.on(&folder);
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    until_rooms(&collector, USER, 200, ROOMS);
     collector.stop();
 }
 
