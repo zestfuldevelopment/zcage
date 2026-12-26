@@ -1,11 +1,13 @@
 //! Ends a task at its time limit, whatever the disk does (SEC-AUTH-004, SEC-RES-002).
-//! [The design](../../../docs/design/zb-m1-users.md) says why. **Nothing starts one yet.**
+//! [The design](../../../docs/design/zb-m1-users.md) says why. `task` starts one before
+//! each `runsc start`.
 //!
 //! A second thread does this one thing. It holds the files of the sandbox's group from
 //! before the start, so it opens nothing later and never reaches a group that was made
 //! again under the same name. Once it runs it asks for no memory, writes no record and no
 //! log line, and does not report to the watchdog, which would hide a helper that hangs.
 
+use crate::watchdog::Deadline;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
 use rustix::mm::{MlockAllFlags, mlockall};
@@ -33,6 +35,26 @@ pub trait Alarm: Send + 'static {
     fn now(&self) -> Duration;
     /// A handle that can be read once the clock has reached `at`.
     fn set(&self, at: Duration) -> io::Result<OwnedFd>;
+}
+
+/// A time on the clock of an alarm, as the deadline of a wait.
+#[derive(Debug)]
+pub struct Due<'a, A>(pub &'a A, pub Duration);
+
+impl<A> Clone for Due<'_, A> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<A> Copy for Due<'_, A> {}
+
+impl<A: Alarm> Deadline for Due<'_, A> {
+    fn left(&self) -> Option<Duration> {
+        self.1
+            .checked_sub(self.0.now())
+            .filter(|left| !left.is_zero())
+    }
 }
 
 /// The clock that nobody sets and that goes on while the computer sleeps. The timer does
