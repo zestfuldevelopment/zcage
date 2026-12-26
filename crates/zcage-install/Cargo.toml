@@ -22,3 +22,8 @@ rustix = { version = "1.1", features = ["fs", "rand"] }
 # other package. What is known of it is in docs/design/zb-m1-artifacts.md.
 ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 sha2 = "0.11"
+
+# For a test that looks for what the collector's `init` leaves.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zcage-audit-collector = { path = "../zcage-audit-collector" }
+zcage-audit-store = { path = "../zcage-audit-store" }

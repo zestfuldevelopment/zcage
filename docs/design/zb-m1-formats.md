@@ -103,7 +103,7 @@ All have `format`, `document` (`zcage.launch`), `type`, `request_id` and `correl
 | Who goes away | What happens to the task |
 | --- | --- |
 | The caller, or it closes the pipe after `launching`, while zcage still runs | It goes on to its end or its time limit. `stops_with_caller` says `false` for every launch of ZB-M1. From ZB-M3 on it is `true` for a task with a budget or credentials |
-| zcage's launcher itself, without having asked for a stop, for example after SIGKILL | The helper ends it, whatever `stops_with_caller` says, and the trigger is `launcher_gone`. [Built in ZCAG-93](zb-m1-helper.md#a-launcher-that-is-gone), and run only without root so far |
+| zcage's launcher itself, without having asked for a stop, for example after SIGKILL | The helper ends it, whatever `stops_with_caller` says, and the trigger is `launcher_gone`. [Built in ZCAG-93](zb-m1-helper.md#a-launcher-that-is-gone) |
 
 **What not:** `ended` tells of the workload's end and not of its answers, and `launching` is no promise that the workload starts. Another program of the same user could write into the pipe. This protects against the workload only.
 
@@ -226,7 +226,7 @@ The first row that fits counts.
 | The same, and a process survived | `unresolved`, and the true end once the group is empty | `ended` with `unresolved`, later with the end |
 | The computer | The same, by `zcage-recover.service` at the next start, before anybody can launch. **That unit comes with ZCAG-70 and isn't on main yet** | As above |
 | The collector | The records wait in the launch's file until it is back | `unknown` until then, because nobody answers |
-| zcage's launcher, during the task | The helper ends the task and records `cancelled` with `launcher_gone`. **Built in ZCAG-93, and run only without root so far** | `ended`, cause `cancelled`, trigger `launcher_gone` |
+| zcage's launcher, during the task | The helper ends the task and records `cancelled` with `launcher_gone`. **Built in ZCAG-93** | `ended`, cause `cancelled`, trigger `launcher_gone` |
 | The launcher, after its decisions and before the helper's intent | Nothing, ever | `open` until a start of the computer has been recovered from, then `unknown` with `end_lost` |
 | The helper, and the launch's file is lost or damaged | Nothing, ever | The same |
 

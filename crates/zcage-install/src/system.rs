@@ -48,6 +48,11 @@ pub trait System {
     fn add(&self, kind: Kind, name: &str, number: u32) -> io::Result<()>;
     fn remove(&self, kind: Kind, name: &str) -> io::Result<()>;
 
+    /// Makes the empty store, the folder of evidence and the first key, as this user and
+    /// group. Their folders are there and empty. It gets `lock` as [`ask`](System::ask)
+    /// does, so that no other command begins while it still writes.
+    fn begin_store(&self, ids: (u32, u32), lock: &File) -> io::Result<()>;
+
     /// The unit files have changed.
     fn reload(&self) -> io::Result<()>;
     /// Returns when all are ready, and with them what they need.
