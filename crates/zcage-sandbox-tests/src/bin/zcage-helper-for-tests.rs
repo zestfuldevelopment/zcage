@@ -1,12 +1,13 @@
 //! `zcage-helper-for-tests WORD`: the helper of `zcage_helper::program`, with one thing
-//! that the installed one must never do. A test's own change of the unit starts it.
+//! that the installed one does not do. A test's own change of the unit starts it.
 //!
 //! | Word | Difference |
 //! | --- | --- |
 //! | `more-calls` | The task may make IPv4 and IPv6 sockets (SEC-NET-001) |
 //! | `marked` | A handle with a made-up marker is open, and its children get it (SEC-ISO-002) |
+//! | `slow-record` | Its write of the record of the start takes 20 seconds longer, as on a slow disk (SEC-AUTH-004) |
 //!
-//! It takes no other word and no change of `task::Trial`. The order, its check, the
+//! It takes no other word. The order, its check, the
 //! rest of the specification and the clean-up are the helper's own code.
 //!
 //! **It runs as root and refuses to run anywhere but on a GitHub-hosted machine.**
@@ -32,11 +33,14 @@ mod linux {
     use std::iter::empty;
     use std::os::fd::AsRawFd;
     use std::process::{Command, ExitCode};
+    use std::time::Duration;
     use zcage_helper::{calls, program};
     use zcage_sandbox_tests::sockets::with_sockets;
 
     /// What the handle holds. The tests choose it.
     const HANDLE: &str = "ZCAGE_TEST_HANDLE";
+    /// Less than the watchdog's time, so that only the task's limit is in question.
+    const SLOW: Duration = Duration::from_secs(20);
     /// Only looked at, so that the evidence says that it was there.
     const VARIABLE: &str = "ZCAGE_TEST_VARIABLE";
 
@@ -44,6 +48,7 @@ mod linux {
     enum Word {
         MoreCalls,
         Marked,
+        SlowRecord,
     }
 
     pub fn main() -> ExitCode {
@@ -57,6 +62,7 @@ mod linux {
         let status = program::main(empty(), |trial| match word {
             Word::MoreCalls => trial.calls = Some(with_more),
             Word::Marked => handle = Some(marked()),
+            Word::SlowRecord => trial.slow_note = SLOW,
         });
         match handle {
             Some(Err(e)) => {
@@ -74,6 +80,7 @@ mod linux {
         match word.to_str()? {
             "more-calls" => Some(Word::MoreCalls),
             "marked" => Some(Word::Marked),
+            "slow-record" => Some(Word::SlowRecord),
             _ => None,
         }
     }
@@ -106,11 +113,12 @@ mod linux {
         use super::*;
 
         #[test]
-        fn it_takes_one_of_two_words_only() {
+        fn it_takes_one_of_three_words_only() {
             let all = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
             let taken = |words: &[&str]| read(&all(words));
             assert_eq!(taken(&["more-calls"]), Some(Word::MoreCalls));
             assert_eq!(taken(&["marked"]), Some(Word::Marked));
+            assert_eq!(taken(&["slow-record"]), Some(Word::SlowRecord));
             for wrong in [
                 &[][..],
                 // The installed helper's own.

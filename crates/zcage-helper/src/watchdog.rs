@@ -26,7 +26,20 @@ use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use zcage_protocol::time::REPORT;
+use zcage_protocol::time::{REPORT, left};
+
+/// When a wait is over. An [`Instant`] does not go on while the computer sleeps. A time
+/// limit of a task has one that does: [`Due`](crate::ender::Due).
+pub trait Deadline {
+    /// The time until it, or `None` once it has passed.
+    fn left(&self) -> Option<Duration>;
+}
+
+impl Deadline for Instant {
+    fn left(&self) -> Option<Duration> {
+        left(*self)
+    }
+}
 
 /// Between two looks at what the helper waits for.
 const LOOK: Duration = Duration::from_millis(5);
@@ -109,7 +122,7 @@ impl Watchdog {
     /// `deadline`. systemd hears of it only while this goes on.
     pub fn until<T>(
         &mut self,
-        deadline: Instant,
+        deadline: impl Deadline,
         mut look: impl FnMut() -> io::Result<Option<T>>,
     ) -> io::Result<Option<T>> {
         loop {
@@ -118,7 +131,7 @@ impl Watchdog {
             if found.is_some() {
                 return Ok(found);
             }
-            if Instant::now() >= deadline {
+            if deadline.left().is_none() {
                 return Ok(None);
             }
             sleep(LOOK);

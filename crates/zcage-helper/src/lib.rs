@@ -22,6 +22,7 @@ pub mod channel;
 pub mod connection;
 pub mod copies;
 pub mod delivery;
+pub mod ender;
 pub mod evaluated;
 pub mod facts;
 pub mod group;
