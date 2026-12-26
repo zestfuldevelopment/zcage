@@ -42,7 +42,7 @@ mod linux {
     use zcage_install::Kind;
     use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS, MEMBERS};
     use zcage_sandbox_tests::list::{Ran, faults, parse};
-    use zcage_sandbox_tests::picture::{between_runs, units_at_rest};
+    use zcage_sandbox_tests::picture::{between_runs, says_whole, units_at_rest};
 
     const LIST: &str = include_str!("../../../zcage-install/install-cases.txt");
     const DATA: [&str; 2] = ["/etc/zcage", "/var/lib/zcage"];
@@ -427,7 +427,7 @@ mod linux {
             Ok(all)
         }
 
-        /// A picture from between the runs of the units that tidy up.
+        /// A whole picture from between the runs of the units that tidy up.
         fn take(&mut self) -> Outcome<String> {
             between_runs(
                 at_rest,
@@ -437,7 +437,7 @@ mod linux {
         }
 
         /// Only what differs is kept as evidence. The pictures stay where root alone can look.
-        fn take_now(&mut self) -> Outcome<String> {
+        fn take_now(&mut self) -> Outcome<(String, bool)> {
             self.pictures += 1;
             let file = format!("{PICTURES}/{}", self.pictures);
             let program = self.build.join("zcage-picture");
@@ -445,7 +445,11 @@ mod linux {
             let own = at("HOME", std::env::var("HOME"))?;
             let taken = self.root(&[utf8(&program)?, "take", &file, &own])?.well()?;
             eprintln!("{taken}");
-            Ok(file)
+            let whole = says_whole(&taken);
+            if !whole {
+                eprintln!("a picture that isn't whole is taken again");
+            }
+            Ok((file, whole))
         }
 
         /// `zcage-picture compare` or `changes`, with what it said kept as `name.txt`.
@@ -462,8 +466,8 @@ mod linux {
 
         fn compare(&self, name: &str, before: &str, after: &str, stage: &str) -> Outcome {
             let done = self.pictured(name, &["compare", before, after, stage])?;
-            // Also what each place passed over, which is at most ten lines.
-            let first: Vec<&str> = done.out.lines().take(20).collect();
+            // Also the count of what went or changed, and what each place passed over.
+            let first: Vec<&str> = done.out.lines().take(24).collect();
             let first = first.join("; ");
             want(done.code == Some(0), format!("see {name}.txt: {first}"))?;
             Ok(format!("no finding, {first}"))

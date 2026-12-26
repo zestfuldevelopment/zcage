@@ -16,7 +16,8 @@ use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS};
 use zcage_install::{Kept, Kind, What, all};
 use zcage_sandbox_tests::picture::{
     BY_ITSELF, Change, LINES, Line, Names, Picture, Place, Stage, Step, Thing, UPDATED,
-    between_runs, changes, first, judged, odd, private, report, units_at_rest,
+    between_runs, changes, first, judged, not_whole, odd, private, report, says_whole, taken_line,
+    units_at_rest,
 };
 
 const ANY: &[Change] = &[
@@ -1355,6 +1356,7 @@ fn the_program_fails_on_an_error_and_not_on_a_difference() {
     assert_eq!(
         said,
         "compared: 9 places before, 10 after\n\
+         went or changed during a picture: 0\n\
          passed over in /var/lib/waagent: 1 added\n0 lines:\n"
     );
 }
@@ -1681,7 +1683,7 @@ fn a_picture_is_taken_between_the_runs_of_the_units() {
         let (mut taken, mut waits) = (0, 0);
         let take = || {
             taken += 1;
-            Ok(taken)
+            Ok((taken, true))
         };
         let kept = between_runs(looks(seen), take, || waits += 1);
         (kept, waits)
@@ -1886,4 +1888,135 @@ fn units_are_at_rest_however_their_states_are_laid_out() {
             assert!(!units_at_rest(&states, 2), "{states:?}");
         }
     }
+}
+
+/// What isn't seen can hide anything. So a path that went or changed during a picture is a
+/// finding, and what was seen at and below it is judged like the rest.
+#[test]
+fn nothing_hides_behind_a_path_that_went_or_changed_during_a_picture() {
+    let added = ["/etc/zcage-left", "/usr/bin/other"];
+    let places: [Place; 1] = [("/var/cache/man", ANY)];
+    for stage in STAGES {
+        for (first, went) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (mut old, mut new) = (before(), after(stage));
+            for path in added {
+                new.things.insert(path.to_owned(), thing('-', 0, 0, 0o4755));
+            }
+            let picture = if first { &mut old } else { &mut new };
+            let (set, how) = match went {
+                true => (&mut picture.went, "went"),
+                false => (&mut picture.changed, "changed"),
+            };
+            set.extend(["/etc".to_owned(), "/usr".to_owned()]);
+            let found = judged(&old, &new, stage, &places, (&LIST, Cpu::HERE)).unwrap();
+            assert_eq!(
+                found.odd,
+                [
+                    "/etc/zcage-left: Added".to_owned(),
+                    "/usr/bin/other: Added".to_owned(),
+                    format!("/etc: {how} during a picture"),
+                    format!("/usr: {how} during a picture"),
+                ],
+                "{stage:?} {first} {went}"
+            );
+            assert_eq!(found.unsure, 2);
+        }
+    }
+}
+
+/// Where a place lets things be removed, a path may go or change during a picture. It is
+/// counted, and what was seen below it is judged.
+#[test]
+fn a_path_may_go_during_a_picture_where_it_may_be_removed_and_nothing_of_ours_is_in_it() {
+    let judge = |old: &Picture, new: &Picture| {
+        judged(old, new, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap()
+    };
+    let pictures = || {
+        let (old, mut new) = (before(), before());
+        new.taken = 2;
+        (old, new)
+    };
+    for path in [
+        "/var/lib/waagent/a",
+        "/var/cache/man/a",
+        "/run/systemd/transient/collect-logs.scope",
+    ] {
+        let (mut old, new) = pictures();
+        old.went.insert(path.to_owned());
+        let found = judge(&old, &new);
+        assert_eq!(
+            (found.odd.len(), found.unsure),
+            (0, 1),
+            "{path}: {:?}",
+            found.odd
+        );
+    }
+    // A new file with setuid below it is seen.
+    let (mut old, mut new) = pictures();
+    old.went.insert("/var/lib/waagent/dir".to_owned());
+    new.things.insert(
+        "/var/lib/waagent/dir/a".to_owned(),
+        thing('-', 0, 0, 0o4755),
+    );
+    let found = judge(&old, &new);
+    assert_eq!(found.odd, ["/var/lib/waagent/(a name held back): Added"]);
+    // Our name, something of ours below it, a place whose things may not be removed, what
+    // is below a path that a place names alone, and a path in no place.
+    let (mut old, mut new) = pictures();
+    new.things.insert(
+        "/var/cache/man/dir/zcage-a".to_owned(),
+        thing('-', 0, 0, 0o644),
+    );
+    let paths = [
+        "/var/cache/man/dir",
+        "/var/cache/man/zcage",
+        "/var/lib/systemd/timers/a",
+        "/run/systemd/transient/collect-logs.scope/a",
+        "/var/lib/other",
+    ];
+    old.changed.extend(paths.map(str::to_owned));
+    let torn = not_whole(&[&old, &new], BY_ITSELF);
+    let mut expected = paths.map(|path| (path, "changed during"));
+    expected.sort();
+    assert_eq!(torn, expected);
+    // Nor above a path of the list, whatever place it is in.
+    let (mut old, _) = pictures();
+    old.went.insert("/opt".to_owned());
+    let places: [Place; 1] = [("/opt", ANY)];
+    assert_eq!(not_whole(&[&old], &places), [("/opt", "went during")]);
+}
+
+/// The program takes a picture again that isn't whole, and gives up.
+#[test]
+fn a_picture_that_is_not_whole_is_taken_again_a_few_times() {
+    let run = |whole_at: usize| {
+        let (mut taken, mut waits) = (0, 0);
+        let take = || {
+            taken += 1;
+            Ok((taken, taken == whole_at))
+        };
+        let kept = between_runs(|| Ok(Some("1".to_owned())), take, || waits += 1);
+        (kept, taken, waits)
+    };
+    assert_eq!(run(1), (Ok(1), 1, 0));
+    assert_eq!(run(4), (Ok(4), 4, 3));
+    let (kept, taken, waits) = run(0);
+    assert!(kept.is_err(), "{kept:?}");
+    assert_eq!((taken, waits), (4, 3));
+}
+
+/// One program writes that line and another reads it.
+#[test]
+fn the_line_of_a_picture_says_whether_it_is_whole() {
+    let line = |torn| taken_line("3", 10, 7.25, torn);
+    assert_eq!(
+        line(0),
+        "picture 3: 10 things, walk 7.2 s, not whole at 0\n"
+    );
+    // As the program gets it, without the end of the line.
+    assert!(says_whole(line(0).trim()) && says_whole(&line(0)));
+    for torn in [1, 10, 100] {
+        assert!(!says_whole(line(torn).trim()), "{torn}");
+    }
+    assert!(!says_whole("") && !says_whole("picture 3: 10 things, walk 7.2 s"));
 }

@@ -80,15 +80,19 @@ pub type Place = (&'static str, &'static [Change]);
 /// a folder, where one holds.
 pub const BY_ITSELF: &[Place] = &[
     // Indexes that `mandb` makes and `systemd-tmpfiles` clears. Which languages there are
-    // differs between images.
+    // differs between images. The installation runs showed only removals: `man-db` also
+    // adds and rewrites indexes when its timer fires between two pictures.
     (
         "/var/cache/man",
         &[Change::Added, Change::Removed, Change::Content],
     ),
     // Empty files that say when a timer last ran. Which timers run differs between runs.
+    // A timer's first firing adds its file, which no installation run happened to show.
     ("/var/lib/systemd/timers", &[Change::Added, Change::Content]),
-    // One file for each day of the month, so no single one holds.
+    // One file for each day of the month, so no single one holds, and a new day of a new
+    // machine adds one.
     ("/var/log/sysstat", &[Change::Added, Change::Content]),
+    // snapd writes its state at times of its own.
     ("/var/lib/snapd/state.json", &[Change::Content]),
     (
         "/var/lib/containers/storage/storage.lock",
@@ -103,9 +107,11 @@ pub const BY_ITSELF: &[Place] = &[
         &[Change::Added, Change::Removed, Change::Content],
     ),
     // systemd makes the folder for the first unit that somebody makes while it runs. What
-    // is in it are units that root runs.
+    // is in it are units that root runs. The picture run 51956447430 showed it added on
+    // both CPUs; no installation run passed it over.
     ("/run/systemd/transient/.", &[Change::Added]),
-    // The agent collects its logs in a scope with this name, at times of its own.
+    // The agent collects its logs in a scope with this name, at times of its own. It was
+    // added during the installation run 51958866903 and removed during later ones.
     (
         "/run/systemd/transient/collect-logs.scope/.",
         &[Change::Added, Change::Removed],
@@ -826,13 +832,19 @@ pub enum Change {
     Content,
 }
 
-/// Every path that differs. The times of a folder say only that something in it did.
-/// What [went or changed during a picture](unsure) is left out.
+/// Every path that differs, apart from what is at or below one that
+/// [went or changed during a picture](unsure). A comparison [doesn't leave that out](judged).
 pub fn changes(before: &Picture, after: &Picture) -> BTreeMap<String, Change> {
     let unsure = unsure(before, after);
-    let known = |path: &str| !unsure.keys().any(|u| inside(path, u));
+    let mut changes = differences(before, after);
+    changes.retain(|path, _| !unsure.keys().any(|u| inside(path, u)));
+    changes
+}
+
+/// The same with nothing left out.
+fn differences(before: &Picture, after: &Picture) -> BTreeMap<String, Change> {
     let mut changes = BTreeMap::new();
-    for (path, old) in before.things.iter().filter(|(path, _)| known(path)) {
+    for (path, old) in &before.things {
         let change = match after.things.get(path) {
             None => Change::Removed,
             Some(new) => {
@@ -851,7 +863,7 @@ pub fn changes(before: &Picture, after: &Picture) -> BTreeMap<String, Change> {
         changes.insert(path.clone(), change);
     }
     let new = after.things.keys();
-    let new = new.filter(|path| !before.things.contains_key(*path) && known(path));
+    let new = new.filter(|path| !before.things.contains_key(*path));
     changes.extend(new.map(|path| (path.clone(), Change::Added)));
     changes
 }
@@ -862,16 +874,15 @@ fn facts(t: &Thing) -> (char, u32, u32, u32, &Option<String>, &Option<String>) {
 
 /// The paths that one of the pictures couldn't look at to the end, and why.
 fn unsure<'a>(before: &'a Picture, after: &'a Picture) -> BTreeMap<&'a str, &'static str> {
-    let mut unsure = BTreeMap::new();
-    for picture in [before, after] {
-        let changed = picture
-            .changed
-            .iter()
-            .map(|p| (p.as_str(), "changed during"));
-        let went = picture.went.iter().map(|p| (p.as_str(), "went during"));
-        unsure.extend(changed.chain(went));
-    }
-    unsure
+    unsure_in(before).chain(unsure_in(after)).collect()
+}
+
+/// The same of one picture.
+fn unsure_in(picture: &Picture) -> impl Iterator<Item = (&str, &'static str)> {
+    let changed = picture.changed.iter();
+    let changed = changed.map(|p| (p.as_str(), "changed during"));
+    let went = picture.went.iter().map(|p| (p.as_str(), "went during"));
+    changed.chain(went)
 }
 
 fn in_order(before: &Picture, after: &Picture) -> Result<(), String> {
@@ -1076,14 +1087,44 @@ fn listed(
         }),
         Change::Facts => false,
     };
-    let at = |&(place, kinds): &Place| {
-        let (name, there) = match place.strip_suffix("/.") {
-            Some(alone) => (alone, path == alone),
-            None => (place, inside(path, place)),
-        };
-        (there && kinds.contains(change)).then_some(name)
-    };
+    let at = |&(place, kinds): &Place| covers(place, path).filter(|_| kinds.contains(change));
     places.iter().find_map(at).filter(|_| allowed)
+}
+
+/// The name of the [place](Place) if the path is in it.
+fn covers(place: &'static str, path: &str) -> Option<&'static str> {
+    let (name, there) = match place.strip_suffix("/.") {
+        Some(alone) => (alone, path == alone),
+        None => (place, inside(path, place)),
+    };
+    there.then_some(name)
+}
+
+/// The paths that went or changed while one of these pictures was taken and may not have,
+/// with which of the two. What is below such a path wasn't seen, so it can hide anything.
+/// It may only where a place that changes by itself lets things be removed, and never if
+/// the path has our name or is above something of ours.
+pub fn not_whole<'a>(
+    pictures: &[&'a Picture],
+    by_itself: &[Place],
+) -> Vec<(&'a str, &'static str)> {
+    let ours = |path: &str| {
+        let listed = ENTRIES.iter().any(|line| inside(line.0, path));
+        let mut there = pictures.iter().flat_map(|picture| picture.things.keys());
+        path.contains("zcage") || listed || there.any(|t| t.contains("zcage") && inside(t, path))
+    };
+    let may = |path: &str| {
+        let goes = |&(place, kinds): &Place| {
+            kinds.contains(&Change::Removed) && covers(place, path).is_some()
+        };
+        by_itself.iter().any(goes) && !ours(path)
+    };
+    let mut found = BTreeMap::new();
+    for picture in pictures {
+        found.extend(unsure_in(picture));
+    }
+    found.retain(|path, _| !may(path));
+    found.into_iter().collect()
 }
 
 /// Where the system's own tools wrote what [`left_by_tools`] passes over.
@@ -1135,6 +1176,9 @@ pub struct Judged {
     /// For each place that changes by itself, and for what the system's tools leave, how
     /// many changes were passed over there.
     pub passed: Vec<String>,
+    /// How many paths went or changed while one of the two pictures was taken, in places
+    /// where that is no finding too.
+    pub unsure: usize,
 }
 
 /// The findings of [`judged`].
@@ -1203,7 +1247,8 @@ pub fn judged(
         _ => 0,
     };
     let mut passed: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
-    for (path, change) in changes(before, after) {
+    // Nothing is left out: what was seen is judged, also below a path that went or changed.
+    for (path, change) in differences(before, after) {
         let (old, now) = (before.things.get(&path), after.things.get(&path));
         let added = now.filter(|_| change == Change::Added);
         // The place that passes it over, if it is one that changes without us.
@@ -1269,6 +1314,9 @@ pub fn judged(
             }
         }
     }
+    for (path, why) in not_whole(&[before, after], by_itself) {
+        odd.push(format!("{}: {why} a picture", names.say(path)));
+    }
     accounts(before, after, stage, &names, &mut odd);
     for path in after.mounts.symmetric_difference(&before.mounts) {
         odd.push(format!("{}: a mount that is new or gone", names.say(path)));
@@ -1284,11 +1332,16 @@ pub fn judged(
         return Err("a control group of ours was there before".to_owned());
     }
     // First, so that no limit of lines cuts it off. It takes no other finding's place.
-    if changes(before, after).contains_key(PACKAGES) {
+    if differences(before, after).contains_key(PACKAGES) {
         odd.insert(0, UPDATED.to_owned());
     }
     let passed = said_of(&passed);
-    Ok(Judged { odd, passed })
+    let unsure = unsure(before, after).len();
+    Ok(Judged {
+        odd,
+        passed,
+        unsure,
+    })
 }
 
 /// Whether this is a stream into the journal as journald keeps one: two numbers, and for
@@ -1414,22 +1467,46 @@ pub fn units_at_rest(states: &str, units: usize) -> bool {
 
 /// How often [`between_runs`] waits before it gives up.
 const WAITS: usize = 30;
+/// How many pictures that aren't whole it takes before it gives up.
+const TORN: usize = 4;
+
+/// What `zcage-picture take` says of the picture it took: how large it is, how long that
+/// took and at how many places it isn't [whole](not_whole). Only the numbers.
+pub fn taken_line(name: &str, things: usize, seconds: f64, torn: usize) -> String {
+    format!("picture {name}: {things} things, walk {seconds:.1} s, not whole at {torn}\n")
+}
+
+/// Whether that line says that the picture is whole. A line that says nothing of it doesn't.
+pub fn says_whole(line: &str) -> bool {
+    line.trim_end().ends_with(", not whole at 0")
+}
 
 /// What `take` gives while the units that tidy up are at rest and none of them ran
 /// meanwhile. A running unit has folders, links and a stream in the journal, which would
 /// be in the picture, so the picture is taken again rather than any of those excused.
 ///
 /// `at_rest` gives nothing while such a unit runs, and else when each was last started.
+/// `take` says too whether its picture is [whole](not_whole), and one that isn't is taken
+/// again.
 pub fn between_runs<T>(
     mut at_rest: impl FnMut() -> Result<Option<String>, String>,
-    mut take: impl FnMut() -> Result<T, String>,
+    mut take: impl FnMut() -> Result<(T, bool), String>,
     mut wait: impl FnMut(),
 ) -> Result<T, String> {
+    let mut torn = 0;
     for _ in 0..WAITS {
         if let Some(before) = at_rest()? {
-            let taken = take()?;
+            let (taken, whole) = take()?;
             if at_rest()? == Some(before) {
-                return Ok(taken);
+                if whole {
+                    return Ok(taken);
+                }
+                torn += 1;
+                if torn == TORN {
+                    return Err(format!(
+                        "something went or changed during each of {TORN} pictures"
+                    ));
+                }
             }
         }
         wait();
