@@ -8,6 +8,9 @@
 //!
 //! What was added has to be the list in both directions. Everything else has to be as it
 //! was, except for [what the system's own tools write](left_by_tools).
+//!
+//! **What stays unseen:** outside `/etc`, `/opt/zcage` and `/var/lib/zcage`, a change that
+//! leaves a file's size and times as they were.
 
 use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
@@ -27,7 +30,8 @@ use zcage_install::{Kept, Kind, What, all};
 /// They are no places on a disk. Mounts and control groups are looked at on their own.
 const NO_DISK: [&str; 3] = ["/dev", "/proc", "/sys"];
 /// Content is read here only, and compared. Elsewhere size, number and times say whether a
-/// file is still the same. Only root could make those up, and the kernel sets the last one.
+/// file is still the same, and they can stay as they were: root can make them up, and a
+/// program that has a file in its memory can write to it without a new time for a while.
 const READ: [&str; 3] = ["/etc", "/opt/zcage", "/var/lib/zcage"];
 /// The files that accounts are in. The first two and the last two have a number in the
 /// third field.
@@ -776,10 +780,14 @@ pub fn changes(before: &Picture, after: &Picture) -> BTreeMap<String, Change> {
         let change = match after.things.get(path) {
             None => Change::Removed,
             Some(new) => {
-                let read = old.digest.is_some() && old.digest == new.digest;
+                let other = match (&old.digest, &new.digest) {
+                    // The content was read both times, so size and times have no say.
+                    (Some(old), Some(new)) => old != new,
+                    _ => old.stamp != new.stamp,
+                };
                 match new.kind {
                     _ if facts(old) != facts(new) => Change::Facts,
-                    '-' if old.stamp != new.stamp && !read => Change::Content,
+                    '-' if other => Change::Content,
                     _ => continue,
                 }
             }
