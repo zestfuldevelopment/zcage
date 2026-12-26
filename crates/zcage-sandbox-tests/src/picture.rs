@@ -34,11 +34,14 @@ const NO_DISK: [&str; 3] = ["/dev", "/proc", "/sys"];
 /// program that has a file in its memory can write to it without a new time for a while.
 ///
 /// What is below `/run` here is written anew by each reload of systemd, by its generators,
-/// netplan or systemd itself, so only the content says whether a file is another.
-const READ: [&str; 10] = [
+/// netplan or systemd itself, so only the content says whether a file is another. Of
+/// cloud-init's folder one file is read, the empty one by which its generator says that
+/// cloud-init is on. The folder can hold what the cloud told the machine about itself.
+const READ: [&str; 11] = [
     "/etc",
     "/opt/zcage",
     "/var/lib/zcage",
+    "/run/cloud-init/enabled",
     "/run/systemd/generator",
     "/run/systemd/generator.early",
     "/run/systemd/generator.late",
@@ -111,13 +114,12 @@ pub const BY_ITSELF: &[Place] = &[
         "/run/systemd/units/invocation:collect-logs.scope/.",
         &[Change::Added, Change::Removed],
     ),
-    // The logs of cloud-init's own generator, which each reload of systemd runs again. The
-    // folder is not read: it can hold what the cloud told the machine about itself.
+    // The log of cloud-init's own generator, which each reload of systemd runs again. It
+    // is not read, as the rest of that folder isn't.
     (
         "/run/cloud-init/cloud-init-generator.log/.",
         &[Change::Content],
     ),
-    ("/run/cloud-init/ds-identify.log/.", &[Change::Content]),
 ];
 /// Changes of it say that the system's packages changed.
 const PACKAGES: &str = "/var/lib/dpkg/status";

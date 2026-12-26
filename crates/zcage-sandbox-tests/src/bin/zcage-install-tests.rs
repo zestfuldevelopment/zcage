@@ -559,6 +559,10 @@ mod linux {
 
         /// Whether zcage could be installed.
         fn machine(&mut self) -> Outcome<bool> {
+            // What the machine still owes a reload of systemd, such as the unit of a swap
+            // file that was set up after the boot, is then there before the first picture
+            // and is not taken for something of ours.
+            self.root(&["systemctl", "daemon-reload"])?.well()?;
             let before = self.take()?;
             sleep(Duration::from_secs(60));
             let alone = self.take()?;

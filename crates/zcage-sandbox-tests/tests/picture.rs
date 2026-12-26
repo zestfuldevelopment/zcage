@@ -1375,7 +1375,6 @@ fn the_places_that_change_by_themselves_are_these() {
         ("/run/systemd/transient/collect-logs.scope/.", 2),
         ("/run/systemd/units/invocation:collect-logs.scope/.", 2),
         ("/run/cloud-init/cloud-init-generator.log/.", 1),
-        ("/run/cloud-init/ds-identify.log/.", 1),
     ];
     assert_eq!(listed, expected);
     for (path, kinds) in BY_ITSELF {
@@ -1804,8 +1803,10 @@ fn content_is_read_where_a_reload_writes_anew() {
         "run/systemd/system/a.service.d/10-a.conf",
         "run/systemd/systemd-units-load",
         "run/udev/rules.d/90-a.rules",
+        "run/cloud-init/enabled",
     ];
     let not_read = [
+        "run/cloud-init/disabled",
         "run/cloud-init/ds-identify.log",
         "run/systemd/generator.other/a",
         "run/udev/other",
@@ -1826,6 +1827,18 @@ fn content_is_read_where_a_reload_writes_anew() {
     expected.sort();
     assert_eq!(changed.keys().cloned().collect::<Vec<_>>(), expected);
     assert!(changed.values().all(|change| *change == Change::Content));
+    // The marker of cloud-init is empty. One byte in it is another content.
+    let marker = root.join("run/cloud-init/enabled");
+    fs::write(&marker, "").unwrap();
+    let empty = Picture::take(&root, &[]).unwrap();
+    later(&root);
+    fs::write(&marker, "").unwrap();
+    let anew = Picture::take(&root, &[]).unwrap();
+    assert_eq!(changes(&empty, &anew).keys().count(), 0);
+    fs::write(&marker, "x").unwrap();
+    let one = changes(&empty, &Picture::take(&root, &[]).unwrap());
+    let expected = ("/run/cloud-init/enabled".to_owned(), Change::Content);
+    assert_eq!(one.into_iter().collect::<Vec<_>>(), [expected]);
 }
 
 /// Of a name in cloud-init's folder its ending is said, and nothing else of it.

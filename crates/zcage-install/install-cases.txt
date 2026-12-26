@@ -3,8 +3,10 @@
 # A listed case that did not run fails the job, and so does an unlisted one that did. If
 # `install.works` fails, the run ends there and each case after it fails as not run.
 #
-# NONE OF THEM HAS RUN YET. No case starts a task: an installed helper looks for files
-# that the installation doesn't have.
+# On GitHub's machines all of them ran on both CPUs, and 22 passed on each, in run
+# 51964227608. The three pictures of an installed, uninstalled and removed zcage failed
+# there; a later run says in its evidence whether they pass. No case starts a task: an
+# installed helper looks for files that the installation doesn't have.
 #
 # Where a case says "no picture differs", pictures of the whole machine from before and
 # after are compared, and only the places that it changes by itself are passed over.
