@@ -928,6 +928,123 @@ fn a_folder_with_the_name_of_ours_stays() {
     }
 }
 
+/// The ID is all that tells the two apart. If the store in use has lost it after the swap,
+/// or has another one, the folder in `old` is the store with everything in it.
+#[test]
+fn a_store_in_use_that_is_not_recognised_keeps_the_old_one() {
+    let fetched = fetched("new-unknown");
+    let short = "zcage audit store 1\nrecords 1\nsto";
+    let third = format('c');
+    let lost = "the store in use, /var/lib/zcage/store, has no ID that can be read";
+    for (now, which) in [
+        (None, lost),
+        (Some(short), lost),
+        (Some(&*third), "neither"),
+    ] {
+        for command in ["new-store", "new-store broken", "uninstall"] {
+            let about = format!("{command} {now:?}");
+            let (machine, _, path) = stopped("new-unknown", &fetched, true);
+            match now {
+                Some(now) => fs::write(machine.at(FORMAT), now).unwrap(),
+                None => fs::remove_file(machine.at(FORMAT)).unwrap(),
+            }
+            let of_old = || {
+                let all = machine.picture().into_iter();
+                all.filter(|(at, _)| at.starts_with(&path))
+                    .collect::<Vec<_>>()
+            };
+            let there = of_old();
+            let installer = machine.installer(&fetched.list);
+            let seen = match command {
+                "uninstall" => format!("{:?}", installer.uninstall(true, false)),
+                _ => why(installer.new_store(false, command.ends_with("broken"))),
+            };
+            let kept = format!("{path} can hold everything recorded so far, so don't delete it");
+            assert_eq!(seen.matches(&kept).count(), 1, "{about}: {seen}");
+            assert!(seen.contains(which), "{about}: {seen}");
+            for wrong in ["something else", "still in place"] {
+                assert!(!seen.contains(wrong), "{about}: {seen}");
+            }
+            assert!(machine.at(BEGUN).exists(), "{about}");
+            assert_eq!(of_old(), there, "{about}");
+            // What the answer says is a way on.
+            fs::rename(machine.at(&path), machine.state.join("moved")).unwrap();
+            let broken = which == lost;
+            installer.new_store(false, broken).unwrap();
+            nothing_half_made(&machine);
+        }
+    }
+}
+
+/// If the folder in `old` is gone again, or is the new store, the old one is in place, and
+/// the answer goes on saying so.
+#[test]
+fn the_old_store_is_said_to_be_in_place_where_that_is_known() {
+    let fetched = fetched("new-known");
+    let place = "The old store is still in place";
+    let begun = |machine: &Machine| Record::parse(&fs::read(machine.at(BEGUN)).ok()?).ok();
+    let of = |record: &Record| format!("{}/{}", PLACE_OF[1], record.random);
+
+    // A sync fails after the new one has its name in `old`, so it is removed again, and
+    // then a unit doesn't start.
+    let mut seen_it = false;
+    for bad in 0.. {
+        let (_, at) = used("new-known", &fetched);
+        let machine = Machine {
+            bad: Some(bad),
+            ..Machine::open(&at, None)
+        };
+        machine.set("fails", "unit zcage-audit.service");
+        machine.set("fails after", "next\n");
+        let seen = why(machine.installer(&fetched.list).new_store(false, false));
+        let removed = begun(&machine)
+            .is_some_and(|begun| begun.new.is_some() && !machine.at(&of(&begun)).exists());
+        if removed && !is_whole(&machine, "removed") {
+            assert!(seen.contains(place), "{bad}: {seen}");
+            seen_it = true;
+        }
+        if machine.syncs.get() <= bad {
+            break;
+        }
+    }
+    assert!(seen_it);
+
+    // It is still there and can't be removed, and the store in use has lost its ID.
+    for step in 5.. {
+        let (machine, at) = used("new-known", &fetched);
+        assert!(killed(&at, &fetched, "new-store", step));
+        let Some(record) = begun(&machine).filter(|record| record.new.is_some()) else {
+            continue;
+        };
+        if !machine.at(&of(&record)).exists() {
+            continue;
+        }
+        assert!(!is_whole(&machine, "renamed"));
+        // A folder that can't be opened, where the new one would be moved to.
+        let half = machine.at(&format!("/var/lib/zcage/.zcage-{}", record.random));
+        let shut = half.join("shut");
+        let mode = |mode| fs::set_permissions(&shut, PermissionsExt::from_mode(mode)).unwrap();
+        fs::create_dir_all(&shut).unwrap();
+        mode(0);
+        fs::remove_file(machine.at(FORMAT)).unwrap();
+        let installer = machine.installer(&fetched.list);
+        if fs::read_dir(&shut).is_ok() {
+            eprintln!("not checked: root can look into it all the same");
+            return;
+        }
+        // Not by the rule for every case, because a picture can't look into it either.
+        let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+        machine.is_synced(&File::open(machine.at(BEGUN)).unwrap());
+        let seen = why(installer.0.new_store(false, false));
+        drop(works);
+        mode(0o700);
+        assert!(seen.starts_with("stuck"), "{seen}");
+        assert!(seen.contains(place), "{seen}");
+        installer.new_store(false, true).unwrap();
+        break;
+    }
+}
+
 /// `begun` of a new store has no numbers, so nothing works without the other record.
 #[test]
 fn the_record_of_the_installation_is_needed_to_go_on() {

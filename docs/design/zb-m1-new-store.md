@@ -97,6 +97,8 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 
 **The two are told apart by the ID, not by the step.** After a kill, the command compares the ID in `begun` with the one in `store`. If they are equal, the swap has happened. A folder in `old` is only ever removed as "the empty new one" if it has that ID and `store` has another.
 
+**Sometimes neither is known to be the new one.** The folder in `old` doesn't have the ID in `begun`, and `store` has another one or none that can be read, for instance because its `format` file is damaged. **The folder in `old` can then have everything that was recorded.** So `new-store` and `uninstall` stop and leave it. The answer names it, says which of the two can't be recognised, and says not to delete it but to move it away and keep it. It doesn't say which store is in place.
+
 **What comes after a kill:**
 
 - `new-store` again goes on. Before the swap it begins anew. After it, it only finishes with steps 8 and 9 and begins no further store. It stops nothing and waits for nobody then, because nothing uses the old store any more.
@@ -263,6 +265,7 @@ If the renaming fails, the store is still there as before, and the command says 
 
 - **A kill at each step,** and also at each single change to the disk. After each: `store` is one whole store with its own evidence, the old one is whole and has every byte, and `new-store` and `uninstall` both get to their end from there.
 - A failed sync at each step.
+- A kill after the swap, and then a store in use whose ID is missing, cut off or another one: nothing in `old` is removed, and the answer says not to delete it.
 - Two members with sockets, one of them removed from the group in between, also with the service not running: nobody can ask for a launch while the store changes, and afterwards exactly the member who is left has a socket.
 - A start of the computer after each kill, played with the collector's program: it takes connections, and nothing is written into the wrong store.
 - Folders and records swapped for links, files and pipes at each step.

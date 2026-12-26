@@ -334,10 +334,21 @@ impl<S: System> Installer<'_, S> {
                 format!("{why}. The old store is still in use"),
                 Left::default(),
             ),
-            Err(then) => self.stuck(format!(
-                "{why}, and then {then}. The old store is still in place. \
-                 Repair that, and then run new-store again"
-            )),
+            Err(then) => {
+                // Both can have met the same.
+                let said = match why == then {
+                    true => why,
+                    false => format!("{why}, and then {then}"),
+                };
+                let begun = self.record(BEGUN).ok().flatten();
+                let next = match begun.and_then(|begun| self.unrecognised(&begun)) {
+                    Some(_) => "Then run new-store again",
+                    None => {
+                        "The old store is still in place. Repair that, and then run new-store again"
+                    }
+                };
+                self.stuck(format!("{said}. {next}"))
+            }
         }
     }
 
@@ -360,11 +371,31 @@ impl<S: System> Installer<'_, S> {
             return Ok(());
         }
         if record.new.is_none() || self.id(&old) != record.new {
-            return Err(format!("{old} is something else. Move it away"));
+            let why = self.unrecognised(record);
+            return Err(why.unwrap_or_else(|| format!("{old} is something else. Move it away")));
         }
         self.system.before();
         self.exchange(&old, &half, RenameFlags::NOREPLACE)?;
         gone(&half)
+    }
+
+    /// For a record that isn't swapped: what to say if the folder of its name in `old` isn't
+    /// known to be the new store either. **It can then have everything that was recorded,**
+    /// so nothing may call it something else, or say which store is in place.
+    fn unrecognised(&self, record: &Record) -> Option<String> {
+        let new = record.new.as_ref()?;
+        let old = old_place(record);
+        if matches!(self.facts(&old), Ok(None)) || self.id(&old).as_ref() == Some(new) {
+            return None;
+        }
+        let which = match self.id(STORE) {
+            Some(_) => format!("neither the store in use nor {old} has the ID of the new store"),
+            None => format!("the store in use, {STORE}, has no ID that can be read"),
+        };
+        Some(format!(
+            "{which}. {old} can hold everything recorded so far, so don't delete it. \
+             Move it away and keep it"
+        ))
     }
 
     /// Whether the new store of this record is the one in use.
