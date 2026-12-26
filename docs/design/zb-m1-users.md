@@ -105,7 +105,7 @@ Nothing is given back when evidence expires. That keeps the sum simple and on th
 
 **The helper asks for room before it makes the launch's file.** This is a new message, `Room`, with the user and the session. The collector sets aside **108 KiB** and answers, or says that there is none. Then nothing was made and nothing is left over. 96 KiB are for the records and 12 KiB for the launch's file, its evidence and the later record that this expired.
 
-- **96 KiB are more than a launch can write.** Each kind of record is written once at most. With the longest names and 64 rules each, a start, an intent, the workload's start, the time limit, a lost launcher, a stop, an unresolved and a final outcome, and the end come to no more than 87 KB. A stop is not built; it may have 12 KiB and is written once.
+- **96 KiB are more than a launch can write.** Each kind of record is written once at most. With the longest names and 64 rules each, a start, an intent, the workload's start, the time limit, a lost launcher, a stop, an unresolved and a final outcome, and the end come to no more than 87 KB. A stop may have 12 KiB and is written once.
 - **40 KiB of the 96 are kept for what ends the launch:** why it is ended (the time limit or that its launcher is gone, never both), an unresolved and a final outcome, each under 12 KiB, and the end of the session, 4 KiB. The other records may use 56 KiB, and more never takes the space of an end.
 - **The 96 KiB for records and the 12 KiB beside them are counted apart.** So long evidence takes none of the records' room.
 - **Evidence over 4 KiB** is charged with the intent, by its real size. If there is no room for it, the intent is refused with `OverLimit`. **The collector checks that before it writes the evidence,** at the same place as the grants. So `OverLimit` always means that nothing was written, and the sequence number stays free. Nothing starts.
@@ -277,16 +277,16 @@ The limits inside one task and those of the helper's unit have their own page. S
 
 - The member's own program floods the member's own socket. Ending that program helps, or an administrator who stops the launch's unit.
 - A process that the kernel can't end. The launch is then `unresolved`, as [designed](zb-m1-helper.md#settle).
-- The launch's file is damaged. [What a user can do then](zb-m1-helper.md#request-ids-list-and-stop) is still open in P5-5b.
+- The launch's file is damaged and its helper does not work any more. [`stop` is then not answered](zb-m1-helper.md#request-ids-list-and-stop), and the time limit ends the task.
 - The machine has no memory left to start the helper that takes the question. The time limit still ends the task.
 
 ### A task ends at its time limit on any disk
 
-**Built (ZCAG-96, SEC-AUTH-004, SEC-RES-002).** On GitHub's machines a sandbox case tests it, with only the helper's own write held up. The thread is in [`ender.rs`](../../crates/zcage-helper/src/ender.rs), and [`task.rs`](../../crates/zcage-helper/src/task.rs) starts it. With one thread, a slow or hanging disk held the end back. The second thread gets this one thing to do.
+**Built (ZCAG-96, SEC-AUTH-004, SEC-RES-002).** On GitHub's machines a sandbox case tests it, with only the helper's own write held up. The thread is in [`ender.rs`](../../crates/zcage-helper/src/ender.rs), and [`task.rs`](../../crates/zcage-helper/src/task.rs) starts it. With one thread, a slow or hanging disk held the end back. The second thread only ends the sandbox.
 
 **Before the start.** `runsc create` makes the sandbox's group. Before `runsc start`, the first thread opens that group's `cgroup.kill` and `cgroup.events`, makes a timer and starts the second thread. If any of this fails, nothing starts (`host_failure`). From then on the second thread opens nothing, asks for no memory, and writes no record and no log line. It does not report to the watchdog, which would hide a helper that hangs.
 
-**At the deadline** it writes `1` to `cgroup.kill`, and again every 5 ms until the group is empty, for 10 seconds at most, because one write can pass over a process. **An answer from the task doesn't stop this:** also then it writes at the deadline, unless it was told that the launch is over. The first thread may hang after the answer and before the cleanup. Only what is recorded differs.
+**At the deadline,** and at once [at a stop or when the launcher is gone](zb-m1-helper.md#stop-running), it writes `1` to `cgroup.kill`, and again every 5 ms until the group is empty, for 10 seconds at most, because one write can pass over a process. **An answer from the task doesn't stop this:** also then it writes at the deadline, unless it was told that the launch is over. The first thread may hang after the answer and before the cleanup. Only what is recorded differs.
 
 **If the launch ends first,** the first thread tells it so and waits until it is gone, on every path and before any group is removed. A late write can't hit another launch: the handle belongs to the group that was opened. Tried without root on Linux 7.0: after the group was removed and made again under the same name, the write through the old handle failed, and the process in the new group lived.
 
@@ -300,7 +300,7 @@ The limits inside one task and those of the helper's unit have their own page. S
 
 **If the write to `cgroup.kill` fails,** the thread tries for its 10 seconds and leaves the error for the first thread. That one ends the group as today and names what stays. If it hangs too, the watchdog (about a minute), `ExecStopPost` and `RuntimeMaxSec` are behind it, as today.
 
-**A launcher that is gone, and a stop.** The same thread could wait for both. A launcher that is gone stays with the first thread: the time limit bounds what it can cost, and its reason stays written first. A stop isn't in the running helper yet. When it is, it has to work while the disk hangs, so it goes to this thread.
+**A launcher that is gone, and a stop.** The same thread waits for both (ZCAG-72), because a stop has to work while the disk hangs. It holds the connection to the launcher and the folder of the marks from before the start, waits for the one and looks for the other once a second. A look that fails is no stop. The first thread writes the reason.
 
 **Tests without root.** Plain files stand for the two group files, and a socket for gVisor. What the helper does after `runsc start` is `see_to_the_end`, which [a test](../../crates/zcage-helper/tests/time_limit.rs) calls against a real collector.
 
