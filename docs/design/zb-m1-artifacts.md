@@ -284,13 +284,36 @@ What isn't there can't be started. This is from reading, so the first run with f
 | Something ran | All whole | Uses them |
 | Something ran | One is empty, missing or not whole | Refuses, names it and says to put it back. It doesn't name `--remove-data`, because the others may hold everything that was recorded |
 
-The last row is also what a data disk that isn't mounted looks like, so `init` must not run there.
+The last row is also what a data disk that isn't mounted looks like, so `init` must not run there. **Not every such disk is noticed:** a folder of `evidence` counts as whole as soon as it is there, because expiry can rightly empty it. So if only this folder is on a disk that isn't mounted, and the folder under it has the owner and mode that zcage gave it, `install` goes on. It begins nothing anew and removes nothing, but what is written from then on lands under the disk.
 
-**Published limit:** if a damaged `begun` lost its `never-run` line, stores that were only partly begun get the answer of the last row, although there is nothing to put back. The answer doesn't name `--remove-data`, because zcage can't tell this from lost data. Whoever knows that nothing ran here can remove them with it.
+**Published limit:** if a damaged `begun` lost its `never-run` line, stores that were only partly begun get the answer of the last row, although there is nothing to put back. So do stores that are empty or not made yet, where `install` was killed before `init`. The answer doesn't name `--remove-data`, because zcage can't tell this from lost data. Whoever knows that nothing ran here can remove them with it.
+
+### What it asks of the machine
+
+**Built without root** in [`real.rs`](../../crates/zcage-install/src/real.rs) (ZCAG-86). It starts only programs with an absolute path, with a fixed environment and no shell.
+
+| For | How |
+| --- | --- |
+| Accounts and groups | `groupadd`, `useradd`, `userdel` and `groupdel` of the system. The number is chosen before: the highest free one for system accounts, which no user and no group has. `getent` is asked too, so names from a company directory count |
+| The two ID ranges | `usermod --add-subuids` and `--add-subgids`, the same numbers in both. The lowest 3,072 that no range, user or group has. A line that nobody understands refuses the installation |
+| Store and first key | `zcage-audit-collector init`, as `zcage-audit`. [Only on stores that nothing ran on](#when-init-runs) |
+| How many records an uninstall keeps or removes | `zcage-audit-collector count`, as `zcage-audit`, one call for each store |
+| Units | `systemctl` |
+| Running launches | The slots in `/run/zcage/ids`. A helper without a slot counts too, if it is still there after 5 seconds |
+| Processes that survived | Every process with an ID of `zcage-tasks` or its ranges |
+
+- **`useradd` gets `--no-log-init`.** Without it, it also writes to the machine's log of logins (seen, where it was refused without root). That file isn't on the list.
+- **`init` and `count` get the installer's lock as their input,** which neither reads (a test gives them an input that never ends). So the lock is held until the program has ended, also if the installer is killed before. `new-store`'s own calls need another way, because they read their input (ZCAG-92).
+- **An uninstall closes the helper's socket and asks again which launches run.** If one started in between, it goes on, the socket opens again and the uninstall refuses. A kill between these two steps leaves only the socket closed.
+- **The order at the end:** the members' sockets, then the launches, then the collector, because the launches still have records for it. Afterwards no process may be in `zcage.slice`, except one of a task that survived.
+- **Before an installation** it applies the same rules as a launch to the kernel, the CPU, the namespaces, the call filter and the control groups' version. What needs a unit is left to `check`. The list of reviewed systems is empty, so a release build refuses everywhere.
+- **`new-store` is not offered.** The collector's words for it and the helper's `recover` aren't built, and these two calls say so.
+
+**Tried without root:** the system's own tools for accounts on made-up files, programs of the test's own in the place of the collector and of the tools, and a user's systemd with harmless units under our names. **Not tried:** any of it as root, a company directory, and the real units.
 
 ### Reading archives
 
-**Built** in [`unpack.rs`](../../crates/zcage-install/src/unpack.rs) (ZCAG-86). The steps of an installation use it, and no program calls them yet. Ubuntu's packages and gVisor's archive are compressed with Zstandard. The formats around and inside that, `ar` and `tar`, are read by our own code, which takes only regular files with listed names.
+**Built** in [`unpack.rs`](../../crates/zcage-install/src/unpack.rs) (ZCAG-86). The steps of an installation use it. Ubuntu's packages and gVisor's archive are compressed with Zstandard. The formats around and inside that, `ar` and `tar`, are read by our own code, which takes only regular files with listed names.
 
 - **The digest comes first.** The download is opened once, without following a link, and copied. Only a copy with the listed digest is read. So whoever can change the downloads can only make an installation fail.
 - **Our own limits:** a window of 8 MiB for a package and 128 MiB for gVisor's archive, which is what these files need. At most 64 and 256 MiB may come out. More is an error, and never looks like the end.
@@ -316,7 +339,7 @@ All input has passed its digest before, so a mistake in these readers can't be u
 
 ### If the installer is killed
 
-**The steps are built** in [`steps.rs`](../../crates/zcage-install/src/steps.rs) (ZCAG-86), **but no program calls them yet.** What would touch a real machine is still missing: the calls for accounts, owners, systemd, running launches and the collector's `init`. Only the tests have made-up ones.
+**The steps are built** in [`steps.rs`](../../crates/zcage-install/src/steps.rs) (ZCAG-86). [What they ask of the machine](#what-it-asks-of-the-machine) is behind an interface, and their tests have a made-up one.
 
 Without a trace, a killed `install` would leave files that the next one takes for somebody else's. So it says what it is about to make before it makes it.
 
@@ -410,15 +433,24 @@ The answer says what to do, and it compares the records before it says anything 
 - **Records, evidence and keys stay or go together.** Evidence without its key can't be read, and a key without evidence is of no use. The keys are for the evidence in `old` too. `usage` goes with them, or a new install would give everybody a new allowance.
 - **What was kept is accepted at the next install only if it is exactly as expected:** owner, mode, format, and the numbers in `installed`. Anything else is refused and named. In `/etc/zcage` an administrator may have changed values. They are accepted if the file is valid.
 - **An older zcage is not installed over a newer one's data.** The installer compares its list's number with `/var/lib/zcage/installed` and refuses a smaller one. Otherwise going back would bring back a withdrawn gVisor. Whoever really wants to go back has to remove the data.
-- After `--remove-data` nothing on the list is left, and no process, mount or control group of ours. No file that was there before has changed, except for those that the system's account tools write.
-- **Published limit:** those tools keep a copy of each file from before their last change, such as `/etc/passwd-`, and lock files. These may still name our accounts. The account files themselves may not.
+- <a id="the-count"></a>**An uninstall says how many records and pieces of evidence it kept or removed,** over the store in use and every old one. The collector counts them, as `zcage-audit`, after the units have stopped and before the first thing is removed. Root never reads what is in a store. Where nothing ran, there is nothing to count.
+- **A removal names each store with its size before it stops anything,** because nothing asks in between.
+- **A store that nobody can count is named with its size and why,** and is never counted as none. It doesn't stop `--remove-data`: the administrator asked for the removal by name, and a damaged store has to be removable. The collector isn't asked if its program or its number has changed, or for longer than a minute.
+- **Data that was kept before can't be counted again,** because the collector is gone by then. `--remove-data` says that. The earlier uninstall said the number.
+- After `--remove-data` nothing on the list is left, and no process, mount or control group of ours. No file that was there before has changed, except for what the system's own tools write. **Expected from what the tools do, and not seen in a run as root yet:**
+
+| What the system's tools leave | Why |
+| --- | --- |
+| `/etc/passwd-`, `group-`, `shadow-`, `gshadow-`, `subuid-` and `subgid-` | A copy from before the last change. **It can still name our accounts.** The files without the `-` can't |
+| `/etc/.pwd.lock` | An empty lock file. It stays if it wasn't there before |
+| Lines in the system's journal and in the text files of its log service, such as `/var/log/auth.log` | The tools and systemd say what they did, with the names of our accounts and units |
 - If `multi-user.target.wants` was not there before, the installer makes it, writes that down, and removes it when it is empty. If somebody else uses it by then, it stays and is named.
 
 *Left out:* an update in place. It would need two versions side by side and a way back, and an uninstall that keeps the data does the same with parts that are tested anyway.
 
 ### The installation's own list
 
-**Built** in [`zcage-install`](../../crates/zcage-install/src/lib.rs) (ZCAG-86). The program installs nothing yet.
+**Built** in [`zcage-install`](../../crates/zcage-install/src/lib.rs) (ZCAG-86). **Nothing was installed with it yet,** and until the review of ZB-M1 it goes past the check for root only on GitHub's machines that are deleted afterwards.
 
 - **[`entries.rs`](../../crates/zcage-install/src/entries.rs) is our own part:** each path of the tables above with its kind, owner and mode, and whether an ordinary uninstall keeps it. It holds data only, like the [list of files](#3-the-list-of-files), and will be compiled into the installer.
 - **gVisor's files and the image's come from the list of files.** Each is an entry of its own. So an installation and a launch can't differ.

@@ -137,7 +137,7 @@ fn look(group: &Group, found: &mut Groups) -> io::Result<()> {
 
 /// Whether control groups of version 2 are mounted where they belong, and none of
 /// version 1 is mounted anywhere.
-fn only_version_2(mounts: &str) -> bool {
+pub fn only_version_2(mounts: &str) -> bool {
     // number, parent, device, root, place, options and more, `-`, kind
     let all = mounts.lines().filter_map(|line| {
         let (mount, filesystem) = line.split_once(" - ")?;

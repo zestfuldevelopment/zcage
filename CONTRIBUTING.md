@@ -32,7 +32,7 @@ The zcage maintainers own every crate. Changes to proof files also need the proo
 | `zcage-artifacts` | `crates/zcage-artifacts` | The reviewed [list of files](docs/design/zb-m1-artifacts.md#3-the-list-of-files) from others that zcage runs | Yes |
 | `zcage-helper` | `crates/zcage-helper` | Makes one gVisor sandbox for one launch order. Linux only, and unfinished: its root part is built with the feature `test-only` and runs only on GitHub-hosted machines | Yes, once finished |
 | `zcage-image` | `crates/zcage-image` | Makes the [root image](docs/design/zb-m1-artifacts.md#how-the-image-is-made) from the listed downloads, without root. Linux only | Never |
-| `zcage-install` | `crates/zcage-install` | The [list of everything](docs/design/zb-m1-artifacts.md#the-installations-own-list) that an installation adds. It installs nothing yet | Yes, once finished |
+| `zcage-install` | `crates/zcage-install` | The [list of everything](docs/design/zb-m1-artifacts.md#the-installations-own-list) that an installation adds, and the program that installs and removes it. Unfinished: until it is reviewed, it runs only on GitHub-hosted machines | Yes, once finished |
 | `zcage-launcher` | `crates/zcage-launcher` | Reads the inputs of a launch as the caller and sends them. Linux only, and unfinished | Yes, once finished |
 | `zcage-sandbox-tests` | `crates/zcage-sandbox-tests` | Runs the [listed sandbox cases](crates/zcage-helper/sandbox-cases.txt) in the `sandbox` workflow, and reads the trace of opens | Never |
 | `zcage-probe` | `crates/zcage-probe` | Runs inside a sandbox under test and says what it could do there | Never |

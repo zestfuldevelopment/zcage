@@ -159,7 +159,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 ## User IDs
 
 - **Where.** A system account `zcage-tasks`, which nobody can log in as, owns 3,072 user IDs and 3,072 group IDs in `/etc/subuid` and `/etc/subgid`. The two ranges can start at different numbers, so the helper reads both.
-- **How.** `useradd --system --add-subids-for-system` takes 65,536 IDs by default. The installer sets the count and reads back what was given. If the option is missing, it refuses.
+- **How.** The installer chooses the numbers and gives them to the account with `usermod --add-subuids` and `--add-subgids`, each as [a step of its own](zb-m1-artifacts.md#what-it-asks-of-the-machine). It reads back what was given. `useradd` could do it too, but takes 65,536 IDs by default and chooses them itself.
 - **Why an account of its own.** The owner of such a range may use its IDs. With `zcage-audit` as the owner, the collector could act as a task.
 - Today's fixed range at 900,000 goes away, because systems hand out ranges to ordinary users there.
 - The installer checks that no account, group or other range has any of the numbers. IDs from a company directory that cannot be reached at that moment are not seen. This limit is published.
@@ -513,7 +513,7 @@ The plan's text changes with the part that each of these belongs to.
 - The units anywhere but on GitHub's machines, which have Ubuntu 24.04 and Linux 7.0. There the sandbox tests run them on both CPUs, with gVisor and two test users.
 - `runsc` with fewer rights.
 - A process that survives the first kill, and a kill at each single step with real groups.
-- `useradd` with a set count of IDs.
+- `usermod` giving an account its two ranges, on a whole machine.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
 - The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it.

@@ -249,6 +249,11 @@ impl Places {
         }
     }
 
+    /// The launches that have a slot now.
+    pub fn taken(&self) -> io::Result<Vec<Name>> {
+        Ok(self.slots()?.into_iter().map(|(_, name, _)| name).collect())
+    }
+
     /// Every slot that is taken. One that says nothing, or anything else in the folder, is
     /// an error.
     fn slots(&self) -> io::Result<Vec<(u16, Name, u64)>> {
