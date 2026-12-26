@@ -436,6 +436,32 @@ impl Own {
             .around("requests.counted", "standalone", body)
     }
 
+    /// The collector's clocks at the record's time: which start of the
+    /// computer it is, and how long ago that was on the clock that nobody sets.
+    /// A wrong time of day is corrected by these (SEC-AUD-006).
+    pub fn clock_read(&self, boot: u128, since_boot: Duration) -> Value {
+        // The most that a count of the format holds.
+        let most = (1 << 53) - 1;
+        let milliseconds = u64::try_from(since_boot.as_millis());
+        let body = json!({
+            "boot_id": seen(uuid(boot)),
+            "since_boot_ms": seen(milliseconds.unwrap_or(most).min(most)),
+        });
+        self.envelope().around("clock.read", "standalone", body)
+    }
+
+    /// The collector is about to delete the evidence `object` of `store`, which
+    /// the intent `intent` names, because it is older than `days` days.
+    pub fn expired(&self, store: u128, object: u128, intent: u128, days: u32) -> Value {
+        let body = json!({
+            "evidence": seen(json!({ "store": id(store), "object": id(object) })),
+            "referring_event_id": seen(uuid(intent)),
+            "retention_days": seen(days),
+        });
+        self.envelope()
+            .around("evidence.expired", "standalone", body)
+    }
+
     pub fn closed(&self) -> Value {
         let (kind, phase, body) = closed();
         self.envelope().around(kind, phase, body)

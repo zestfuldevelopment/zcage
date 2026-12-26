@@ -159,6 +159,7 @@ user.stranger-refused       the kernel refuses a user outside the group, the Sen
 user.removed-member-refused  until the sockets follow the group, the kernel still lets them in at their own socket and at the collector's, also with an old session that has the group. The helper and the collector close every new connection without a word and without a record
 user.sockets-follow-the-group  after one step, the removed member has no socket and is not on the collector's list, and the other member's stays. After a second one, they have both again
 user.root-refused           the same for root
+user.result-of-another       another member asks for the result of one of the owner's requests and of a request that nobody has made. Both are answered with the same bytes, and each is recorded as refused to that member. The owner still gets the result, and the collector's log names neither ID
 user.stores-of-another      neither test user can write, replace or remove one of the owner's four files, or add one. No byte changes
 
 # The unit of each launch (SEC-ISO-005, SEC-RES-002)

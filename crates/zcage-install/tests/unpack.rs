@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use zcage_artifacts::{Archive, Artifact, Cpu, LIST, List, State};
 use zcage_image::tar::Refused;
 use zcage_install::unpack::{BUNDLE, Most, PACKAGE, Wrong, artifact, data, decoded};
+use zcage_install::{CPUS, file_name};
 
 fn leak<T>(value: T) -> &'static T {
     Box::leak(Box::new(value))
@@ -534,6 +535,60 @@ fn a_package_has_three_known_parts() {
     }
 }
 
+/// Its digest is the listed one each time, so this is what the reader itself sees.
+#[test]
+fn a_package_ends_with_its_third_part() {
+    let place = Place::new("ends");
+    // Something is behind a part of an odd length already.
+    let even = packed(&inside());
+    let odd = packed(&[inside(), vec![0; 512]].concat());
+    let (even, odd) = match even.len() % 2 {
+        0 => (even, odd),
+        _ => (odd, even),
+    };
+    assert_eq!((even.len() % 2, odd.len() % 2), (0, 1));
+    for files in [even, odd] {
+        let make = |content: Vec<u8>| {
+            let list = listed(&place.downloads, &[("p.deb", content, FILES)], &[]);
+            place.make(&list)
+        };
+        let whole = package(&files);
+        make(whole.clone()).unwrap();
+        fs::remove_dir_all(&place.to).unwrap();
+
+        let end = whole.len() - files.len().next_multiple_of(2) + files.len();
+        let mut odd_end = whole.clone();
+        odd_end.truncate(end);
+        odd_end.resize(whole.len(), b'x');
+        // The part says that it is longer than what is there, and its frame is whole.
+        let mut longer = whole[..end].to_vec();
+        let size = end - files.len() - 60 + 48;
+        let says = format!("{:<10}", files.len() + 1);
+        longer[size..size + 10].copy_from_slice(says.as_bytes());
+        let mut wrong = vec![
+            ("one byte more", [&whole[..], b"\n"].concat()),
+            ("two bytes more", [&whole[..], b"\n\n"].concat()),
+            (
+                "a fourth part",
+                [&whole[..], &part("more", b"any")[..]].concat(),
+            ),
+            ("cut short", whole[..end - 1].to_vec()),
+            ("shorter than it says", longer),
+        ];
+        if files.len() % 2 == 1 {
+            wrong.push(("another last byte", odd_end));
+            wrong.push(("no last byte", whole[..end].to_vec()));
+        }
+        for (about, content) in wrong {
+            let seen = make(content).unwrap_err();
+            let right =
+                matches!(&seen, Wrong::Archive(name, Refused::Unread(_)) if name == "p.deb");
+            assert!(right, "{about}: {seen}");
+            assert!(!place.to.exists(), "{about}");
+        }
+    }
+}
+
 /// SEC-GOV-005: `ruzstd` was approved for the installer only.
 ///
 /// `Cargo.lock` has the packages for every system, also those that were never downloaded
@@ -584,21 +639,22 @@ fn the_real_downloads_give_the_listed_files() {
         println!("NOT RUN: the real downloads, not asked for");
         return;
     };
+    let downloads = Path::new(&downloads);
     let place = Place::new("real");
-    for name in ["gvisor", "image"] {
-        let to = place.to.with_file_name(name);
-        // It ends with the check of a launch, of every file and folder.
-        artifact(
-            &LIST,
-            name,
-            Cpu::HERE,
-            Path::new(&downloads),
-            &place.work,
-            &to,
-        )
-        .unwrap();
-        assert_eq!(fs::read_dir(&place.work).unwrap().count(), 0);
-        fs::remove_dir_all(to).unwrap();
-        println!("ok: {name}");
+    // The other CPU's too if somebody fetched them. Nothing of either is run.
+    for cpu in CPUS {
+        for name in ["gvisor", "image"] {
+            let mut archives = LIST.accepted(name, cpu).unwrap().archives.iter();
+            if cpu != Cpu::HERE && !archives.all(|a| downloads.join(file_name(a)).exists()) {
+                println!("NOT RUN: {name} for {cpu:?}, not all of it is here");
+                continue;
+            }
+            let to = place.to.with_file_name(name);
+            // It ends with the check of a launch, of every file and folder.
+            artifact(&LIST, name, cpu, downloads, &place.work, &to).unwrap();
+            assert_eq!(fs::read_dir(&place.work).unwrap().count(), 0);
+            fs::remove_dir_all(to).unwrap();
+            println!("ok: {name} for {cpu:?}");
+        }
     }
 }

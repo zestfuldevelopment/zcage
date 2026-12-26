@@ -623,6 +623,14 @@ fn others() -> Vec<(&'static str, Value)> {
             run(0x127, 7, 86_446, 56).counted(1001, at(45), 3, 1, 0),
         ),
         (
+            "collector-command-evidence-expired",
+            run(0x128, 8, 2_592_100, 57).expired(0x701, 0x702, INTENT, 30),
+        ),
+        (
+            "collector-clock-read",
+            run(0x129, 9, 2_592_101, 58).clock_read(0x801, Duration::from_millis(86_400_250)),
+        ),
+        (
             "launcher-epoch-started",
             launcher(0x130, 1, Event::SessionStarted),
         ),

@@ -310,7 +310,7 @@ pub fn split(records: &[Value], order: &Launch) -> (Vec<Value>, Vec<Value>) {
 }
 
 /// As the records write an ID.
-fn uuid(id: u128) -> String {
+pub fn uuid(id: u128) -> String {
     let hex = format!("{id:032x}");
     let parts = [
         &hex[..8],

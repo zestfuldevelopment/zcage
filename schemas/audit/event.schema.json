@@ -19,7 +19,8 @@
         "producer.epoch_closed",
         "audit.read",
         "requests.counted",
-        "evidence.expired"
+        "evidence.expired",
+        "clock.read"
       ]
     },
     "phase": true,
@@ -81,6 +82,10 @@
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "evidence.expired" } } },
       "then": { "$ref": "#/$defs/evidence_expired" }
+    },
+    {
+      "if": { "required": ["event_type"], "properties": { "event_type": { "const": "clock.read" } } },
+      "then": { "$ref": "#/$defs/clock_read" }
     }
   ],
   "$defs": {
@@ -1762,6 +1767,40 @@
         "body": { "$ref": "#/$defs/expired_body" },
         "caller_statements": false
       }
+    },
+    "clock_read": {
+      "description": "The collector's two clocks at the record's time, at each of its starts and at each jump. A wrong time of day is corrected by these when the age of evidence is counted.",
+      "properties": {
+        "phase": { "const": "standalone" },
+        "producer": { "properties": { "role": { "const": "collector" } } },
+        "request_id": false,
+        "caused_by": false,
+        "who": false,
+        "where": false,
+        "why": false,
+        "workload_statements": false,
+        "body": { "$ref": "#/$defs/clock_body" },
+        "caller_statements": false
+      }
+    },
+    "clock_body": {
+      "type": "object",
+      "required": ["boot_id", "since_boot_ms"],
+      "properties": {
+        "boot_id": {
+          "description": "Which start of the computer it is.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/uuid" } },
+          "x-sensitivity": "routine"
+        },
+        "since_boot_ms": {
+          "description": "Since the computer started, on a clock that nobody sets and that also runs while it sleeps. The record's event time is the time of day at the same moment.",
+          "$ref": "#/$defs/host_fact",
+          "properties": { "status": { "const": "present" }, "value": { "$ref": "urn:zcage:schema:audit:envelope:v1#/$defs/count" } },
+          "x-sensitivity": "routine"
+        }
+      },
+      "additionalProperties": false
     },
     "requests_counted": {
       "description": "Requests of one user's that were refused because an allowance had no room, and have no records of their own.",

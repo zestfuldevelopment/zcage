@@ -146,7 +146,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 | `zcage-sockets.service` | 60 | Nothing of ours. systemd makes the sockets, and by default such a unit has no limit |
 | `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 17 minutes together |
 | `recover` at the start of the machine: beginning with one more launch | 120 | Nothing. After it, those that are left are named |
-| `TimeoutStartSec` of `zcage-recover.service` | 180 | The 120, and one launch that it began right before: ending the groups 10, delivery 10, small steps 30 |
+| `TimeoutStartSec` of `zcage-recover.service` | 200 | The 120, one launch that it began right before (ending the groups 10, delivery 10, small steps 30), and then the message to the collector 10 |
 | A new launch: beginning with one more launch of others | 10 | Nothing. The one that it has begun is finished, so all together take 30 at most, without small steps |
 | Looking for an answer about one's launches | 5 | Nothing. After it, a list says that it is not whole |
 | A caller that waits for such an answer | 20 | Message 10, looking for the answer 5 |
@@ -340,7 +340,7 @@ A Rust program of its own, `zcage-install`, with `install`, `uninstall` and `che
 
 No program is ever in a data folder. If a path on the list already exists, the installer refuses and names it, except for kept records (below). If others can write to a folder above one of ours, it refuses and does not repair it.
 
-**From a user's folder to root's.** It makes a new folder that only root can enter. It opens each source without following links and copies its bytes once. It compares the SHA-256 of the copy, sets owner and mode, syncs, and renames the folder into place. The source is not read again. Units come last. A failure undoes what this run made, in reverse order.
+**From a user's folder to root's.** It makes a new folder that only root can enter. It opens each source without following links and copies its bytes once. It compares the SHA-256 of the copy, sets owner and mode, syncs, and renames the folder into place. The source is not read again. Units come last. A failure undoes what this run made, in reverse order, and [so does an uninstall after a kill](zb-m1-artifacts.md#if-the-installer-is-killed).
 
 gVisor's digests are compiled in. zcage's own are in a file `sums`, and the administrator gives its digest as an argument until P6 can check the publisher. **The digest must come from another place than the download,** for example the release page, and not from a file in the same folder. Whoever can change the installer that an administrator runs has already won. This cannot be closed here.
 

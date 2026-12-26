@@ -1,8 +1,8 @@
 # Protected evidence
 
-**Design for [SEC-AUD-006](../requirements.md#sec-aud-006) and the reading and keeping of [SEC-AUD-004](../requirements.md#sec-aud-004) · P12 of the [ZB-M1 plan](zb-m1-plan.md#order-after-the-first-slice) · Proposed, 24 December 2026**
+**Design for [SEC-AUD-006](../requirements.md#sec-aud-006) and the reading and keeping of [SEC-AUD-004](../requirements.md#sec-aud-004) · P12 of the [ZB-M1 plan](zb-m1-plan.md#order-after-the-first-slice) · 24 December 2026**
 
-Nothing here is built. No package is added before this page is approved.
+P12a to P12e are built and tested without root ([pull requests](#pull-requests)). The checks on GitHub machines (P12f) are still to come, so the matrix row stays Pending.
 
 ## In short
 
@@ -12,16 +12,17 @@ Nothing here is built. No package is added before this page is approved.
 - `zcage audit read <request ID>` asks the collector, which records every read.
 - After the retention time the file is deleted. The audit record stays, and the check tells "expired" from "lost".
 
-## For the project owner
+## What the project owner decided
 
-These have a product consequence.
+On 24 December 2026, after seeing the other choices (ZCAG-90):
 
-| Choice | Proposed | Other choices |
+| Choice | Decided | Other choices |
 | --- | --- | --- |
-| How long command lines are kept | 30 days | 7 or 90 days |
-| Whether they are recorded at all | Yes, as the plan says, with no switch to turn it off in ZB-M1 | A switch for the administrator. The schema leaves room for it |
-| What a key file protects | A copy of the store, not a removed disk. The plan says both | Also bind the key to the computer's security chip, later (see [The key](#4-the-key)) |
-| Removing old records without content | Not in ZB-M1. They stay for good | Design it as a part of its own |
+| How long command lines are kept | 30 days. An administrator can set 1 to 3650 days, and a user can't | 7 or 90 days |
+| Whether they are recorded at all | Always, and encrypted. There is no switch to turn it off | A switch for the administrator. The schema leaves room for it |
+| Removing old records without content | Not in ZB-M1. They stay | Design it as a part of its own |
+
+**What a key file protects** is a limit of this design: a copy of the store, and not a removed disk. Binding the key to the computer's security chip can come later (see [The key](#4-the-key)).
 
 ## 1. What is protected
 
@@ -175,9 +176,43 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 
 **Writing.** The collector writes the file under a temporary name, syncs it, renames it and syncs the folder. Then it writes the intent. A crash between leaves a file that no record names.
 
-**Expiry.** At its start and once an hour, the collector takes each file whose intent it got longer ago than the retention time. It reads its clock once for the round, and uses that reading for every age and as the time of every expiry record, so a step of the clock during a round cannot make a record that looks early. For each such file it writes `evidence.expired`, with the evidence ID, the event ID of the record that refers to it (the intent) and the retention time in days. When that is on disk, it deletes the file and syncs the folder. After a crash between the two, the next round deletes the file and writes no second record, also if the retention time was raised meanwhile. A file that no record names is deleted once it is older than the retention time. It is not deleted sooner, because after an old copy of the store was put back, it may be newer evidence.
+**Expiry.** At its start and once an hour, the collector takes each file whose intent it got longer ago than the retention time, as [corrected for a wrong clock](#6-retention). It reads its clock once for the round, and uses that reading for every age and as the time of every expiry record, so a step of the clock during a round cannot make a record that looks early. For each such file it writes `evidence.expired`, with the evidence ID, the event ID of the record that refers to it (the intent) and the retention time in days. When that is on disk, it deletes the file and syncs the folder. After a crash between the two, the next round deletes the file and writes no second record, also if the retention time was raised meanwhile. A file that no record names is deleted once it is older than the retention time by its own date, without a record. It can hold a command line too, after a crash between the file and its intent, and so can one that still has its temporary name. It is not deleted sooner, because after an old copy of the store was put back, it may be newer evidence. A file with any other name isn't ours and stays.
 
-**A wrong clock.** A clock that jumped forward would make everything old at once. So before each later round the collector compares how far its own clock has moved since the last round with the clock that nobody sets and that runs during sleep (`CLOCK_BOOTTIME`, as for grants). If its clock has gained more than an hour on that one, it expires nothing until its next start, and writes a line in the log. So a computer that only slept is not mistaken for one whose clock jumped. **Published limit:** at its start the collector has nothing to compare with, so a clock that is far ahead then deletes evidence that is not old. A step of an hour or less between two rounds is not noticed.
+- **A damaged file expires like any other.** What it held was wanted no longer than the rest.
+- **A file that is already gone gets no expiry record.** Nobody saw it expire, so it stays lost.
+- **If two records name the same file,** it stays until both are old enough, and the expiry record names the later one.
+
+**Launches don't wait for a round.** Finding out what is due takes one turn at the store, without reading a file, and each expiry record takes a turn of its own, as a member's record does. The files are deleted outside of these turns, and the folder is synced once at the end of the round. A stop waits for one file at most, and the next start goes on with the rest. The records are charged to nobody: [each intent has paid for its later one](zb-m1-users.md).
+
+**A round that can't go on ends.** If a record can't be written, for example because the disk is full, its file stays, and so do those after it. The same goes for a file that can't be deleted. The log says why and how many are waiting, and the next round tries again. **Published limit:** until then the content stays on the disk for longer than the retention time. Nobody is shown it, because `zcage audit read` goes by the age and answers that it has expired.
+
+**A wrong clock.** An age is counted from when the collector got the record, by its own clock. That clock can be wrong: a computer without a battery for it starts with an old time until the time is set. So the log says what the clock did, and ages are corrected by that.
+
+- **The collector records its clocks** (`clock.read`): the time of day, the time on the clock that nobody sets and that runs during sleep (`CLOCK_BOOTTIME`, as for grants), and the computer's boot ID. It does so at each of its starts, before it serves anybody, and when the two clocks move apart by more than an hour, either way. No round runs before that record is on disk.
+- **After a jump,** all that was recorded since the computer's start counts from the time of the jump. That also covers a clock that was ahead and is set back.
+- **A start of the computer that is behind the log,** by more than an hour, shows that its time may be wrong, also if no jump ever comes. What it records is kept until the collector reads a time that is past the latest one in the log, and counts from then.
+
+Each makes evidence count as newer than it is, so it is kept too long and not too short.
+
+**Evidence also expires once the computer has been on for the retention time since it was recorded.** A clock that was once far ahead, say in 2050, would otherwise keep what came then until 2050, and the log can't tell which of two clocks was wrong. It doesn't have to: the clock that nobody sets shows how much time has passed at least.
+
+- **The time on is added up over all starts of the computer:** for each, from the first reading after the evidence was recorded to the last one of that start. What lies before the first and after the last isn't counted, and neither is the time that the computer is off. So the sum is never more than the time that has passed.
+- **While the log is in doubt,** which is while a start is behind the latest time in the log, the collector also writes `clock.read` once an hour. Without doubt no more records are written than at starts and jumps.
+- **The first of the two measures to say "expired" decides.** A computer that is always on is then late by little.
+- If the hourly record can't be written, such as with a full store, that time is not counted, and the collector says so in its log.
+
+The records stay with their store, so the check of a copy counts ages the same way.
+
+**A jump ahead also stops expiry.** It would make everything old at once. So before each later round the collector compares the two clocks with the round before. If its clock has gained more than an hour on the other one, it expires nothing until its next start, and writes a line in the log. A computer that only slept is not mistaken for one whose clock jumped. A computer that sets its clock after the collector's start looks like a jump too.
+
+**Published limits:**
+
+- A clock that is far ahead when the collector starts deletes evidence of earlier starts of the computer that is not old.
+- A computer that starts with the time at which it was switched off, and never gets the right time, shows nothing in the log. What it records counts as older by the time that the computer was off. The same holds if it is switched off right after the time is set, before the collector has recorded the jump.
+- **A clock that was once ahead, on a computer that was switched off before it was set right,** leaves a time in the log that later starts are behind. What was recorded then and since goes only by the time that the computer was on. A computer that is on for 8 hours and some minutes a day counts 8 of them, so 30 days take 90 days, or 103 if it is switched off just before the eighth hourly reading. **One that is never on for a whole hour counts nothing,** and keeps that evidence until a time past the log's latest is read.
+- A step of an hour or less is not noticed.
+- A file that no record names goes by its own date, which nothing corrects.
+- A store from before these records has none, and counts by the times of its records.
 
 **Expired or lost.** The collector checks this after its start, while it takes connections, and `zcage audit check` does it for a copy when it is given the evidence folder.
 
@@ -190,11 +225,11 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 | There, digest differs | Either | **Damaged** |
 | Named by no record | | Reported |
 
-An expiry record for evidence younger than the time that it states is reported too. Lost or damaged evidence is reported beside the sessions. It does not make a session incomplete, so `result` is as before.
+An expiry record for evidence younger than the time that it states is reported too. **A folder that goes away during the check fails the check,** and none of its files is called lost. Lost or damaged evidence is reported beside the sessions. It does not make a session incomplete, so `result` is as before.
 
 **The setting.** One for the computer, `/etc/zcage/audit.json`, which only root can write: `{"format": 1, "evidence_days": 30}`, with 1 to 3650 days. Without the file it is 30 days. The file is read as [every setting of the computer](zb-m1-users.md) is: it and its folder belong to root, nobody else can write to either, and it is a regular file of at most 4096 bytes. A file that cannot be read or understood, or that names another format, stops new evidence, all expiry and all reading of evidence, and no default is used in its place ([SEC-CFG-002](../requirements.md#sec-cfg-002)). The collector reads it for each new evidence, round and read, so a change needs no restart. It applies by age to all evidence, so a shorter time removes older evidence in the next round. **It is not the user's to set:** a program running as the user could shorten it and erase what it ran.
 
-**Published limits.** Deleting a file does not scrub the disk. A backup made earlier still holds it. Root can set the clock, and a clock that is wrong at the collector's start decides what is expired. Only the content expires: the records stay, so the store still grows and still takes longer to open ([store](../../crates/zcage-audit-store/README.md#opening-takes-longer-as-the-store-grows)).
+**Published limits.** Deleting a file does not scrub the disk. A backup made earlier still holds it. Root can set the clock, and [a wrong clock](#6-retention) is corrected only as far as the log shows it. Only the content expires: the records stay, so the store still grows and still takes longer to open ([store](../../crates/zcage-audit-store/README.md#opening-takes-longer-as-the-store-grows)).
 
 **Left out.** A key for each file, deleted while the encrypted text stays in the record: twice the files, the store grows with dead content, and a backup of the keys keeps them. Removing segments of the store: a removal as planned would look like a cut. Writing the store anew: it is append-only.
 
@@ -239,7 +274,7 @@ All secrets and source text in them are made up.
 | Encryption | A marker is in no byte of the store or evidence. A file moved to another record or store, or to a launch of another user, or with a changed byte or key ID, does not open | Without root |
 | Key and setting | The current key missing, open to others or damaged: intents are refused, and `result` and `check` work. An old key damaged: launches go on. After `new-key`, the next launch uses it and old evidence still reads. A setting of another format: nothing is taken, expired or shown, a recorded expiry still says `Expired`, and another user's ID still gets `NoResult` | Without root |
 | Reads | Allowed and denied, each with its record on disk before the answer. Another user's ID and an unused one look the same. No content when the record cannot be written | Without root, with a made-up sender |
-| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, after which no second record is written, a longer retention time after it, a clock stepped back during a round, and a jump forward between two rounds, after which nothing expires | Without root |
+| Expiry | With clocks that the test sets: kept, expired, lost, damaged, a crash after the expiry record, after which no second record is written, a longer retention time after it, a clock stepped back during a round, a jump forward between two rounds, after which nothing expires, a command recorded before the time was set, a start of the computer that is behind the log, a clock that was ahead and is set back, one that was far ahead when the computer was switched off, where the time on decides, and that the check of a copy says the same | Without root |
 | An intent sent again | After its evidence was lost, damaged or expired, its key was lost or the setting could not be read, it is `Kept` and never `EvidenceUnavailable` | Without root |
 | Only the collector reads the key | A second ordinary user cannot open the key, the evidence or the store | GitHub machine |
 | Source text | A marker in an input file is in no file of the store, the evidence or the launch files after a real launch | GitHub machine |
@@ -255,7 +290,7 @@ All secrets and source text in them are made up.
 | P12b | Evidence: the key folder, the file, encrypt and decrypt, the draft's test vector, `init` and `new-key`. The service does not use it yet | `Cargo.lock` | Approval of this page |
 | P12c | Version 1: all of [the schema changes](#7-the-audit-schema). The collector keeps the command as evidence, refuses an intent without it, and checks evidence | Schema and fixtures | P12a, P12b |
 | P12d | `read`, its records and `zcage audit read` | None | P12c |
-| P12e | Retention: the setting, the hourly round and the expiry record | None | P12c |
+| P12e | Retention: the hourly round, the expiry record, and a check that tells expired from lost (ZCAG-91) | None | P12c |
 | P12f | The checks on GitHub machines | The workflow | P12d, P12e |
 
 The [matrix row](../verification-matrix.md) of SEC-AUD-006 stays Pending until the evidence has been reviewed.

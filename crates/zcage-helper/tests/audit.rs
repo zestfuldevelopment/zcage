@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use zcage_audit_collector::evidence::{Bound, Evidence};
 use zcage_helper::audit::{Audit, SOCKET, only_roots};
 use zcage_helper::delivery::{Collector, NotSaid};
-use zcage_helper::launch_file::{Folder, Look, Name, Taken};
+use zcage_helper::launch_file::{Disk, Folder, Look, Name, Taken};
 use zcage_helper::launch_state::State;
 use zcage_protocol::message::audit::{
     Answer, Event, Outcome, Said, Sent, Why, encode_answer, read_sent,
@@ -71,10 +71,7 @@ impl Launching {
     }
 
     /// As the helper does: the room, the start of the session, the intent.
-    fn intend<D: zcage_helper::launch_file::Disk>(
-        &self,
-        audit: &mut Audit<'_, D>,
-    ) -> Result<(), NotSaid> {
+    fn intend<D: Disk>(&self, audit: &mut Audit<'_, D>) -> Result<(), NotSaid> {
         audit.begin(self.collector().room(USER)?)?;
         audit.intend()
     }
@@ -480,7 +477,7 @@ mod at_the_last_check {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::thread;
-    use zcage_helper::launch_file::{Disk, LaunchFile, Place};
+    use zcage_helper::launch_file::{LaunchFile, Place};
     use zcage_helper::launch_state::Missing;
     use zcage_helper::task::last_check;
 
