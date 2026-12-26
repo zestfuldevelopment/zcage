@@ -29,6 +29,8 @@ pub enum Doing {
     Remove,
     /// A new store takes the place of the one in use. Nothing is installed or removed.
     NewStore,
+    /// An old store goes for good. Nothing else is removed.
+    RemoveStore,
 }
 
 /// What the system's tools change one after another, so each is looked at by itself.
@@ -47,11 +49,12 @@ const KINDS: [(Kind, &str); 4] = [
     (Kind::UserIds, "user-ids"),
     (Kind::GroupIds, "group-ids"),
 ];
-const DOING: [(Doing, &str); 4] = [
+const DOING: [(Doing, &str); 5] = [
     (Doing::Install, "install"),
     (Doing::Uninstall, "uninstall"),
     (Doing::Remove, "remove"),
     (Doing::NewStore, "new-store"),
+    (Doing::RemoveStore, "remove-store"),
 ];
 
 /// The line of [`Record::never_ran`], right after the first.
@@ -102,6 +105,8 @@ pub struct Record {
     /// The ID of the new store, once there is one. Whether it has taken the place of the
     /// old one is seen by the ID that is there.
     pub new: Option<String>,
+    /// The name of the old store that is being removed.
+    pub old: Option<String>,
 }
 
 impl Record {
@@ -139,6 +144,9 @@ impl Record {
         if let Some(new) = &self.new {
             let _ = writeln!(text, "new {new}");
         }
+        if let Some(old) = &self.old {
+            let _ = writeln!(text, "old {old}");
+        }
         text
     }
 
@@ -171,17 +179,23 @@ impl Record {
             kept: Vec::new(),
             made: Vec::new(),
             new: None,
+            old: None,
         };
         let mut lines = lines.peekable();
         record.never_ran = lines.next_if_eq(&NEVER_RAN).is_some();
         for line in lines {
             let (how, what) = line.split_once(' ').ok_or(odd(line))?;
-            // It has one line and no other.
-            if record.doing == Doing::NewStore {
-                if how != "new" || !hex(what, 32) || record.new.is_some() {
+            // Each of these has one line and no other.
+            let (own, place) = match record.doing {
+                Doing::NewStore => ("new", Some(&mut record.new)),
+                Doing::RemoveStore => ("old", Some(&mut record.old)),
+                _ => ("", None),
+            };
+            if let Some(place) = place {
+                if how != own || !hex(what, 32) || place.is_some() {
                     return Err(odd(line));
                 }
-                record.new = Some(what.to_owned());
+                *place = Some(what.to_owned());
                 continue;
             }
             let thing = thing(what).ok_or(odd(line))?;
@@ -194,13 +208,17 @@ impl Record {
                 _ => return Err(odd(line)),
             }
         }
-        // It only begins in a whole installation, where something can have run.
-        let of_store = record.doing == Doing::NewStore;
+        // Both only begin in a whole installation, where something can have run.
+        let of_store = matches!(record.doing, Doing::NewStore | Doing::RemoveStore);
         if of_store && record.over.is_none() {
             return Err("it doesn't say beside which record it was begun".to_owned());
         }
         if of_store && record.never_ran {
             return Err(odd(NEVER_RAN));
+        }
+        // It is written as a whole, so the name is never missing.
+        if record.doing == Doing::RemoveStore && record.old.is_none() {
+            return Err("it doesn't name the old store".to_owned());
         }
         Ok(record)
     }

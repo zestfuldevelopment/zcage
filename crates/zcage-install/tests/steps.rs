@@ -10,6 +10,8 @@
 mod common;
 #[path = "steps/new_store.rs"]
 mod new_store;
+#[path = "steps/old_stores.rs"]
+mod old_stores;
 
 use common::{file, tar};
 use rustix::fs::{CWD, FileType, Mode, OFlags, mknodat};
@@ -29,7 +31,9 @@ use zcage_install::entries::{ACCOUNTS, ENTRIES, NUMBER, THERE_BEFORE};
 use zcage_install::record::{
     BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, Record, Thing, WANTS, accounts,
 };
-use zcage_install::steps::{Installer, Left, NewStore, Sources, Stop, sums};
+use zcage_install::steps::{
+    Installer, Left, NewStore, Removed, Sources, Stop, Stored, Stores, sums,
+};
 use zcage_install::system::{Asked, System, Unsettled};
 use zcage_install::{Kept, Kind, all, tree};
 
@@ -714,6 +718,10 @@ impl System for Machine {
 
     fn tell(&self, what: &str) {
         self.set("told", what);
+        if self.read("fails") == "to move" {
+            let old = self.at("/var/lib/zcage/old");
+            fs::set_permissions(old, Permissions::from_mode(0o555)).unwrap();
+        }
     }
 
     fn survivors(&self, first: Option<u32>) -> io::Result<Vec<String>> {
@@ -839,6 +847,9 @@ fn child() {
             .map(|()| Left::default()),
         "uninstall" => installer.uninstall(false, false),
         "remove" => installer.uninstall(true, false),
+        "remove-store" => installer
+            .remove_store(EARLIER.rsplit('/').next().unwrap())
+            .map(|_| Left::default()),
         "new-store" => installer.new_store(false, false).map(|_| Left::default()),
         _ => unreachable!(),
     };
