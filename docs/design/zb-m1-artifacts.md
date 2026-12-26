@@ -264,7 +264,13 @@ What isn't there can't be started. This is from reading, so the first run with f
 3. The installer runs the machine's part of preflight first. If something is missing, it changes nothing.
 4. It copies each archive into a folder that only root can enter, and checks the copy's digest **before** it reads what is inside. Then it takes out only the listed files, checks each and puts them in place. Then the collector's `init` begins the stores, and only after it come the links that start units at a boot.
 5. It starts the standing units, and says in one sentence what the group `zcage` allows: its members can start sandboxes and read their own records.
-6. **The administrator adds the members.** The installer never does, and says how.
+6. **The administrator adds the members.** The installer never does, and says how. To add one, to remove one, and after each change:
+
+   ```sh
+   usermod --append --groups zcage <name>
+   gpasswd --delete <name> zcage
+   systemctl reload zcage-sockets.service
+   ```
 
 <a id="when-init-runs"></a>**When `init` runs.** It begins the store in `audit`, the folder of `evidence` and the first key in `keys`. A store is whole if `audit` has its file `format`, `keys` has its file `current` and the folder of `evidence` is there, which stays empty until a launch.
 
@@ -417,6 +423,8 @@ The answer says what to do, and it compares the records before it says anything 
 - **[`entries.rs`](../../crates/zcage-install/src/entries.rs) is our own part:** each path of the tables above with its kind, owner and mode, and whether an ordinary uninstall keeps it. It holds data only, like the [list of files](#3-the-list-of-files), and will be compiled into the installer.
 - **gVisor's files and the image's come from the list of files.** Each is an entry of its own. So an installation and a launch can't differ.
 - **[`packaging/admin-install.toml`](../../packaging/admin-install.toml) is written from both,** for people and for other programs. It says what an installation adds to a machine, with each download's address and SHA-256, and nothing else. What only one CPU has says so in `targets`. The installer doesn't read it.
+- **For each member the file has two entries more,** with `{uid}` for their user number: the unit `zcage-helper@{uid}.socket`, which stands, and its socket. `zcage-sockets.service` makes them and not the installer.
+- **The command that makes them after a change of the group isn't in the file,** because whoever reads it refuses the whole list for a key that it doesn't know. A comment names it. A declaration that runs it after somebody joins comes later, with the commands for an installation.
 - **`entries.rs` and `admin-install.toml` are proof files:** every change needs the proof owner's approval (SEC-GOV-004).
 
 **Tests compare in both directions,** each with something that was written separately: the file with what the program prints, the files of others with the list of files, the units with `packaging/units` and the sockets, links, programs and folders that these name, our programs with what we build, and every path, owner and mode with the table above. Another test will compare the list with a machine before and after ([helper's design](zb-m1-helper.md#the-installer)).

@@ -624,6 +624,8 @@ impl System for Machine {
 
     fn start(&self, units: &[&str]) -> io::Result<()> {
         assert!(!units.iter().any(|unit| unit.contains('@')));
+        // The list's entry of a member is for its readers alone.
+        assert!(!units.iter().any(|unit| unit.contains('{')), "{units:?}");
         let mut active: BTreeSet<String> = self.read("active").lines().map(str::to_owned).collect();
         // One that counts as running already isn't started again, as with systemd.
         let members = units.contains(&SOCKETS) && !active.contains(SOCKETS);
@@ -680,6 +682,7 @@ impl System for Machine {
 
     fn stop(&self, units: &[&str]) -> io::Result<()> {
         assert!(!units.is_empty());
+        assert!(!units.iter().any(|unit| unit.contains('{')), "{units:?}");
         self.set("stopped", &units.join("\n"));
         // Only what is named ends, and with the slice everything. A template's name means
         // each of its instances.
@@ -1107,6 +1110,31 @@ fn an_installation_adds_the_list_and_an_uninstall_takes_it_away() {
     // And once more, when nothing is there.
     assert_eq!(installer.uninstall(true, false).unwrap(), Left::default());
     assert_eq!(machine.picture(), before);
+}
+
+/// SEC-GOV-005: a member's socket is on no line of `ENTRIES`. An uninstall stops it all
+/// the same, also if the unit of the service has failed and somebody has started a socket
+/// by hand: then a stop of the service takes none along.
+#[test]
+fn an_uninstall_stops_every_members_socket() {
+    let fetched = fetched("members-go");
+    for service_runs in [true, false] {
+        let (machine, _) = Machine::new("members-go");
+        machine.set("members", "1000\n1001");
+        let installer = machine.installer(&fetched.list);
+        installer.install(&fetched.sources()).unwrap();
+        for user in ["1000", "1001"] {
+            assert!(machine.read("active").contains(&member_socket(user)));
+        }
+        assert!(machine.picture().keys().all(|path| !path.contains('{')));
+        if !service_runs {
+            let active = machine.read("active");
+            let others: Vec<&str> = active.lines().filter(|u| *u != SOCKETS).collect();
+            machine.set("active", &others.join("\n"));
+        }
+        installer.uninstall(false, false).unwrap();
+        no_unit_runs(&machine);
+    }
 }
 
 #[test]
