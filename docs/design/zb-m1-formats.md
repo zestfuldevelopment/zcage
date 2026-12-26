@@ -184,7 +184,7 @@ Both take their words from the audit's `execution.outcome`. The code gets one fu
 
 | `answer` | When | Also has | Code |
 | --- | --- | --- | --- |
-| `refused` | A refusal is recorded. Nothing ran | `reason`, `unmet` | 1 |
+| `refused` | A refusal is recorded. Nothing ran | `reason`, `unmet`, `whole` | 1 |
 | `open` | No end is recorded, and zcage can't rule out that one comes | | 1 |
 | `ended` | An end is recorded, and no record of its sessions is missing or in question | `result` and [what belongs to it](#one-table-for-ended-and-result) | 0 for a success, otherwise 1 |
 | `in_doubt` | An end is recorded, but a record is missing that could say something else | The same as `ended`, and `why`: `records_missing` | 1 |
@@ -279,7 +279,7 @@ No launch survives a start of the computer. After each one, `zcage-recover.servi
 
 ### Message version 16
 
-ZCAG-93 has version 14, with `launcher_gone` as a new end, and ZCAG-72 version 15, with `stopped`. Version 16 is for this page. The collector's answer is one of those above, with the reason and the names of what was unmet, the cause, the trigger, both exit statuses and the correlation ID, in the words of the records. A reader refuses a word that isn't a token or a list that is too long, and never takes a word that it doesn't know for a success. **The collector keeps the unmet names as one bit each,** so that a request takes the same memory whatever a member sends. A name that isn't in zcage's list is not repeated. No zcage of the same release writes one, and the record has it. A stop by the user is recorded by ZCAG-72 with `explicit_request`. If a record lacks one of them, the answer does too. **The correlation ID comes from the launcher's decisions and refusal.** If those name two different ones, it is `null`.
+ZCAG-93 has version 14, with `launcher_gone` as a new end, and ZCAG-72 version 15, with `stopped`. Version 16 is for this page. The collector's answer is one of those above, with the reason and the names of what was unmet, the cause, the trigger, both exit statuses and the correlation ID, in the words of the records. A reader refuses a word that isn't a token or a list that is too long, and never takes a word that it doesn't know for a success. **The collector keeps the unmet names as one bit each,** so that a request takes the same memory whatever a member sends. It works them out from the records at each start, which an older or a newer zcage may have written. **A name that isn't in its list is not repeated, and `whole` is `false`.** A reason that isn't in its list is `not_known_here`, which is in no list itself, so a caller reads it as a reason that it doesn't know. The record has both. The bits are never stored or sent: records and replies hold the names. A stop by the user is recorded by ZCAG-72 with `explicit_request`. If a record lacks one of them, the answer does too. **The correlation ID comes from the launcher's decisions and refusal.** If those name two different ones, it is `null`.
 
 The helper's own message about an end needs the cause and the trigger as well, or `ended` could say less than `result`. **That comes with `ended`.** Its short word gives both, except that it doesn't say whether the record of a stop was kept, without which `result` has the trigger `null`.
 

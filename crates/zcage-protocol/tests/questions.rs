@@ -101,11 +101,13 @@ fn every_answer() -> Vec<Found> {
         Standing::Refused {
             reason: "not_authorized".to_owned(),
             unmet: Vec::new(),
+            whole: true,
         },
         // The longest that the audit's rules allow.
         Standing::Refused {
             reason: most.clone(),
             unmet: vec![most; 64],
+            whole: false,
         },
         Standing::Open,
         Standing::Ended(ended()),
@@ -180,7 +182,11 @@ fn only_a_clean_end_with_the_hosts_code_0_is_a_success() {
 fn a_reply_with_a_word_or_a_list_that_breaks_the_rules_is_refused() {
     let refusal = |reason: &str, unmet: Vec<String>| {
         let reason = reason.to_owned();
-        found(Standing::Refused { reason, unmet })
+        found(Standing::Refused {
+            reason,
+            unmet,
+            whole: true,
+        })
     };
     let long = "a".repeat(65);
     let mut wrong = vec![refusal("linux", vec!["a".to_owned(); 65])];

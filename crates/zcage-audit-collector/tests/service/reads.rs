@@ -173,6 +173,7 @@ fn refused(reason: &str) -> Standing {
     Standing::Refused {
         reason: reason.to_owned(),
         unmet: Vec::new(),
+        whole: true,
     }
 }
 

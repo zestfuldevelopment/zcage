@@ -132,8 +132,12 @@ struct Refusal {
     order: (u128, u64),
     /// The reason's place in [`reason::ALL`].
     reason: Option<u8>,
-    /// One bit for each of [`UNMET`] that it names.
+    /// One bit for each of [`UNMET`] that it names. **The places are those of
+    /// this release's list, so they are only kept in memory:** records and
+    /// replies hold the names.
     unmet: u128,
+    /// It names nothing but what is in [`UNMET`].
+    whole: bool,
 }
 
 /// The body of an outcome that says how the launch ended.
@@ -158,8 +162,9 @@ struct Input {
     granted: bool,
 }
 
-/// Every name that zcage gives to what is unmet. A name that is not one of them
-/// is not repeated: no zcage of this release writes one.
+/// Every name that zcage gives to what is unmet. A name that is not one of them,
+/// as an older or a newer zcage may have written, is not repeated, and the
+/// answer says that one is missing.
 static UNMET: LazyLock<Vec<String>> = LazyLock::new(unmet::all);
 
 /// The audit's `cause`.
@@ -414,8 +419,9 @@ impl Answers {
             }
             (Some("execution.outcome"), HELPER) => match ended(record) {
                 Some(end) => {
+                    // With two that differ, it says that they do.
                     known.disputed |= known.ended.is_some_and(|before| before != end);
-                    known.ended.get_or_insert(end);
+                    known.ended = Some(end);
                 }
                 None => known.unresolved = true,
             },
@@ -464,8 +470,7 @@ impl Answers {
         if let Some(refusal) = &known.refusal
             && (silent || not_started == Some(true))
         {
-            // Never one without its reason.
-            return Some(refused(**refusal).unwrap_or(Standing::RecordsMissing));
+            return Some(refused(**refusal));
         }
         let runs = || known.runs.iter().map(|&run| &self.runs[run]);
         let missing = known.more_runs || runs().any(|run| run.state() == State::Damaged);
@@ -483,6 +488,7 @@ impl Answers {
             return Some(Standing::Refused {
                 reason: reason::NOT_AUTHORIZED.to_owned(),
                 unmet: Vec::new(),
+                whole: true,
             });
         }
         // It has no end, or it would not be here.
@@ -539,27 +545,35 @@ fn place(list: &[&str], value: &Value) -> Option<u8> {
 
 fn refusal(order: (u128, u64), body: &Value) -> Refusal {
     let named = body["unmet"]["value"].as_array();
-    let bits = named.into_iter().flatten().filter_map(|name| {
-        let name = name.as_str()?;
-        let at = UNMET.iter().position(|known| known == name)?;
-        1u128.checked_shl(u32::try_from(at).ok()?)
-    });
+    let (mut unmet, mut whole) = (0, true);
+    for name in named.into_iter().flatten() {
+        let at = name
+            .as_str()
+            .and_then(|name| UNMET.iter().position(|known| known == name));
+        match at.and_then(|at| 1u128.checked_shl(u32::try_from(at).ok()?)) {
+            Some(bit) => unmet |= bit,
+            None => whole = false,
+        }
+    }
     Refusal {
         order,
         reason: place(reason::ALL, &body["reason"]["value"]),
-        unmet: bits.fold(0, |all, bit| all | bit),
+        unmet,
+        whole,
     }
 }
 
-/// `None` if the reason is not one of zcage's.
-fn refused(refusal: Refusal) -> Option<Standing> {
-    let reason = *reason::ALL.get(usize::from(refusal.reason?))?;
+fn refused(refusal: Refusal) -> Standing {
+    let reason = refusal.reason.map(usize::from);
+    let reason = reason.and_then(|at| reason::ALL.get(at).copied());
     let names = UNMET.iter().take(128).enumerate();
     let named = names.filter(|&(at, _)| refusal.unmet & (1 << at) != 0);
-    Some(Standing::Refused {
-        reason: reason.to_owned(),
+    Standing::Refused {
+        // Never a reason that it is not.
+        reason: reason.unwrap_or(reason::NOT_KNOWN_HERE).to_owned(),
         unmet: named.map(|(_, name)| name.clone()).collect(),
-    })
+        whole: refusal.whole,
+    }
 }
 
 /// The true end that an outcome tells of. `None` if it could not be said.

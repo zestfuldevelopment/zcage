@@ -8,7 +8,7 @@ use serde_json::json;
 use std::time::Duration;
 use zcage_protocol::message::audit::{
     Correlation, Decision, Denial, Event, Launched, Outcome, Redacted, Refusal, Refused, Said,
-    Verdict,
+    Verdict, encode_reply, read_reply,
 };
 use zcage_protocol::message::{Command, Holder, Label, Limits, Reason, Rights};
 
@@ -272,6 +272,7 @@ fn refused(reason: &str) -> Standing {
     Standing::Refused {
         reason: reason.to_owned(),
         unmet: Vec::new(),
+        whole: true,
     }
 }
 
@@ -560,19 +561,29 @@ fn a_refusal_gives_its_reason_and_what_is_unmet() {
         Standing::Refused {
             reason: "platform_unsupported".to_owned(),
             unmet: named,
+            whole: true,
         }
     );
-    // A name that zcage does not have is not repeated.
-    let unknown = Refused::ProfileUnsupported {
-        unmet: unmet(&["gvisor_backend", "of_somebody_else"]),
-    };
-    assert_eq!(
-        said(unknown),
-        Standing::Refused {
-            reason: "profile_unsupported".to_owned(),
-            unmet: unmet(&["gvisor_backend"]),
-        }
-    );
+    // A name that zcage does not have is not repeated, and the answer says that
+    // one is missing: alone, and beside one that it has.
+    for (names, kept) in [
+        (&["of_somebody_else"][..], &[][..]),
+        (&["gvisor_backend", "of_somebody_else"], &["gvisor_backend"]),
+        (&["of_somebody_else", "linux", "and_another"], &["linux"]),
+    ] {
+        let reason = Refused::ProfileUnsupported {
+            unmet: unmet(names),
+        };
+        assert_eq!(
+            said(reason),
+            Standing::Refused {
+                reason: "profile_unsupported".to_owned(),
+                unmet: unmet(kept),
+                whole: false,
+            },
+            "{names:?}"
+        );
+    }
     for reason in [
         Refused::InputNotGranted { after: 1 },
         Refused::InputRefused { after: 1 },
@@ -581,6 +592,68 @@ fn a_refusal_gives_its_reason_and_what_is_unmet() {
         let name = reason.name();
         assert_eq!(said(reason), refused(name));
     }
+}
+
+/// SEC-PLAT-002: a record of a zcage with other words. The reason is never taken
+/// for one that this one knows.
+#[test]
+fn a_reason_that_is_not_known_here_stays_a_refusal() {
+    let given = Correlation::NotSupplied;
+    let reason = Refused::PlatformUnsupported {
+        unmet: vec!["linux".to_owned()],
+    };
+    let sent = launcher(2, refusal(reason, given));
+    let mut record = written(&sent, 1);
+    let said = |record: &Value| {
+        let mut answers = Answers::default();
+        answers.note(USER, record);
+        answers.result(USER, REQUEST).unwrap().standing
+    };
+    for (word, named) in [
+        (json!("of_a_newer_zcage"), "linux"),
+        (json!(7), "linux"),
+        (json!(reason::NOT_KNOWN_HERE), "linux"),
+    ] {
+        record["body"]["reason"]["value"] = word;
+        let want = Standing::Refused {
+            reason: reason::NOT_KNOWN_HERE.to_owned(),
+            unmet: vec![named.to_owned()],
+            whole: true,
+        };
+        assert_eq!(said(&record), want);
+    }
+    // And a name that is no text.
+    record["body"]["unmet"]["value"] = json!(["linux", 7]);
+    let Standing::Refused { unmet, whole, .. } = said(&record) else {
+        panic!("not refused");
+    };
+    assert_eq!((unmet, whole), (vec!["linux".to_owned()], false));
+    assert!(!reason::ALL.contains(&reason::NOT_KNOWN_HERE));
+}
+
+/// SEC-PLAT-002: **the place of a name in this release's list is never stored or
+/// sent.** A list in another order would then give other names after an upgrade.
+#[test]
+fn records_and_replies_hold_the_names_and_never_their_places() {
+    let unmet: Vec<String> = [UNMET.last(), UNMET.first()]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    let given = Correlation::NotSupplied;
+    let reason = Refused::PlatformUnsupported {
+        unmet: unmet.clone(),
+    };
+    let sent = [launcher(2, refusal(reason, given))];
+    assert_eq!(written(&sent[0], 1)["body"]["unmet"]["value"], json!(unmet));
+    let reply = encode_reply(Ok(&answer(&sent)));
+    let holds = |text: &str| reply.windows(text.len()).any(|at| at == text.as_bytes());
+    assert!(unmet.iter().all(|name| holds(name)), "{reply:?}");
+    let read = read_reply(&mut reply.as_slice()).unwrap().unwrap();
+    let Standing::Refused { unmet: names, .. } = read.standing else {
+        panic!("not refused");
+    };
+    assert_eq!(names, [unmet[1].clone(), unmet[0].clone()]);
 }
 
 /// The trigger is that of the stop which the end names.
@@ -751,13 +824,13 @@ fn every_unmet_name_has_a_bit_of_its_own() {
         "reason": { "value": reason::PREREQUISITE_UNMET },
         "unmet": { "value": *UNMET },
     });
-    let Some(Standing::Refused { unmet, .. }) = refused_of(&body) else {
+    let Standing::Refused { unmet, whole, .. } = refused_of(&body) else {
         panic!("not refused");
     };
-    assert_eq!(unmet, *UNMET);
+    assert_eq!((unmet, whole), (UNMET.clone(), true));
 }
 
-fn refused_of(body: &Value) -> Option<Standing> {
+fn refused_of(body: &Value) -> Standing {
     super::refused(super::refusal((0, 0), body))
 }
 

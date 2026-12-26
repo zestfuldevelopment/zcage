@@ -7,7 +7,7 @@
 
 use super::super::{Fields, Out};
 use super::decided::{UNMET_MAX, is_token};
-use super::{Answer, STANDING, Why, encode_answer, why};
+use super::{Answer, STANDING, Why, encode_answer, flag, why};
 use std::io::{self, Read};
 
 /// What the store shows of one of the asker's requests.
@@ -40,9 +40,13 @@ impl Found {
 pub enum Standing {
     /// Nothing ran, and the records say why.
     Refused {
+        /// [`NOT_KNOWN_HERE`](crate::names::reason::NOT_KNOWN_HERE) if the record has one
+        /// that the collector doesn't know.
         reason: String,
         /// The names of what is missing.
         unmet: Vec<String>,
+        /// `false` if the record names something that is not in `unmet`.
+        whole: bool,
     },
     /// No end is stored, and one may come.
     Open,
@@ -113,11 +117,16 @@ fn write(found: &Found) -> io::Result<Vec<u8>> {
         Ok(())
     })?;
     match &found.standing {
-        Standing::Refused { reason, unmet } => {
+        Standing::Refused {
+            reason,
+            unmet,
+            whole,
+        } => {
             out.0.push(REFUSED);
             out.text(reason)?;
             out.length(unmet.len())?;
             unmet.iter().try_for_each(|name| out.text(name))?;
+            out.0.push(u8::from(*whole));
         }
         Standing::Open => out.0.push(OPEN),
         Standing::Ended(end) => {
@@ -176,11 +185,11 @@ pub fn read_reply(from: &mut impl Read) -> Result<Result<Found, Why>, super::Unr
 
 fn standing(f: &mut Fields) -> Option<Standing> {
     Some(match f.byte()? {
-        REFUSED => {
-            let reason = word(f)?;
-            let unmet = f.list(UNMET_MAX, word)?;
-            Standing::Refused { reason, unmet }
-        }
+        REFUSED => Standing::Refused {
+            reason: word(f)?,
+            unmet: f.list(UNMET_MAX, word)?,
+            whole: flag(f)?,
+        },
         OPEN => Standing::Open,
         ENDED => Standing::Ended(end(f)?),
         IN_DOUBT => Standing::InDoubt(end(f)?),
