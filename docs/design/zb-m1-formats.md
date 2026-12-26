@@ -385,7 +385,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 | `may_still_run` | A launch, `result` and `stop`; for `list` it is the launches, each with its `stage` or `unknown` | |
 | `success` | A launch and `result` | `true` only if the document says so. `false` doesn't say that the task failed |
 | `stopped`, `trigger` | The same | `yes`, `no` or `unknown`. `yes` only with the cause or reason `cancelled`, and not in doubt. `no` only with another one that the reader knows, and not in doubt. `trigger` is there only with `yes` |
-| `output` | Where `ran` is `yes` | `whole` or `not_whole` on the channel. **Always `unknown` for `result`** |
+| `output` | Where `ran` is `yes` | `whole` or `not_confirmed` on the channel, the second also where zcage can't tell. **Always `unknown` for `result`** |
 | `others_are_over` | `list` | `true`: a launch that isn't named isn't running. `false`: nobody may conclude that |
 | `accepted` | `stop` | `false` doesn't say whether it is running |
 | `available` | `capabilities` | The names of the profiles that are |
@@ -401,7 +401,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 | `launching`, then `ended` with `not_started` | Nothing ran |
 | `ended` with code 0, code 1, a signal, a lost status, a status that only the workload reported | A success only for the first |
 | `ended` with code 0 and no cause, and with a cause that nobody knows | No success |
-| `ended` with code 0 whose output isn't whole, and with a signal | No success, and the output isn't whole |
+| `ended` with code 0 whose output isn't whole, and with a signal | No success, and nothing confirms that the output is whole |
 | `ended` for the time limit, for a stop by the user, for a stop without its trigger | Stopped, each with its trigger or none |
 | `ended` with `unresolved`, and with a `result` that nobody knows | It may still run |
 | A message with one more field | As without it |

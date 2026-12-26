@@ -259,7 +259,11 @@ fn ends(said: &mut Value, document: &Value, output_whole: bool) {
         set(
             said,
             "output",
-            if output_whole { "whole" } else { "not_whole" },
+            if output_whole {
+                "whole"
+            } else {
+                "not_confirmed"
+            },
         );
     }
 }
