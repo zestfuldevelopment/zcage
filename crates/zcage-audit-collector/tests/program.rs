@@ -397,6 +397,41 @@ impl Folder {
 }
 
 /// SEC-AUD-005: what an uninstall is told that it keeps or removes.
+/// **`init` and `count` read nothing from their input.** The installer gives them its lock
+/// there, so that it is held until they have ended. Here the input is a pipe that never
+/// ends and never says anything, so whoever reads from it waits for ever.
+#[test]
+fn init_and_count_read_nothing_from_their_input() {
+    let path = std::env::temp_dir().join(format!("zc-in-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir(&path).unwrap();
+    for word in ["init", "count"] {
+        let mut running = Command::new(PROGRAM)
+            .arg(word)
+            .args([path.join("s"), path.join("ev"), path.join("keys")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Held until it has ended.
+        let input = running.stdin.take().unwrap();
+        let end = Instant::now() + Duration::from_secs(30);
+        let done = loop {
+            match running.try_wait().unwrap() {
+                Some(status) => break status,
+                None if Instant::now() < end => thread::sleep(Duration::from_millis(10)),
+                None => {
+                    running.kill().unwrap();
+                    panic!("{word} waits for its input");
+                }
+            }
+        };
+        assert!(done.success(), "{word}");
+        drop(input);
+    }
+    fs::remove_dir_all(path).unwrap();
+}
+
 #[test]
 fn count_gives_the_records_and_the_pieces_and_changes_nothing() {
     let folder = Folder::new();

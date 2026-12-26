@@ -337,12 +337,12 @@ impl All {
         ))
     }
 
-    /// The installed file knows neither word, and does not hold what a program says that
+    /// The installed file knows none of these words, and does not hold what a program says that
     /// was built to take another filter.
     fn not_in_the_helper(&self) -> Outcome<String> {
         let helper = format!("{INSTALLED}/zcage-helper");
         let [hosted, actions] = crate::machine::hosted();
-        for word in ["more-calls", "marked"] {
+        for word in ["more-calls", "marked", "slow-record"] {
             for arguments in [&[word][..], &[word, "keep-open"], &["keep-open", word]] {
                 let mut words = vec!["env", "-i", &hosted, &actions, &helper];
                 words.extend(arguments);

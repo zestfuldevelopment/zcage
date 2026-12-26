@@ -6,8 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use zcage_artifacts::{Artifact, Cpu, LIST, List};
-use zcage_install::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, MEMBERS};
-use zcage_install::{CPUS, Kept, Kind, Line, What, all, downloads, problems, toml};
+use zcage_install::entries::{ACCOUNTS, AFTER_JOIN, ENTRIES, FROM_OTHERS, MEMBER_SOCKET, MEMBERS};
+use zcage_install::{
+    CPUS, Kept, Kind, Line, What, all, downloads, member_commands, problems, toml,
+};
 
 fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -106,7 +108,7 @@ fn the_number_of_the_list_goes_with_what_is_on_it() {
 
     const LISTS: &[(u32, &str)] = &[(
         1,
-        "abbd6e71973d773058d6caec97e9fbda860abaea62725ec1888c938e1ebe8168",
+        "ea4eb28fc6adf911c7f53bd77bb9185c91be2164b0c03e1753cefb96cf4e71b6",
     )];
     let body = toml(&LIST).unwrap();
     let body: Vec<&str> = body.lines().filter(|l| !l.starts_with('#')).collect();
@@ -216,9 +218,8 @@ fn it_has_exactly_the_accepted_files_of_others() {
     assert_eq!(of_one, libraries);
 }
 
-/// What the units name is on the list, and each unit is there.
-#[test]
-fn it_agrees_with_the_units() {
+/// Each unit of `packaging/units` with its text.
+fn units() -> BTreeMap<String, String> {
     let folder = repository().join("packaging/units");
     let mut units = BTreeMap::new();
     for entry in fs::read_dir(folder).unwrap() {
@@ -226,20 +227,33 @@ fn it_agrees_with_the_units() {
         let text = fs::read_to_string(entry.path()).unwrap();
         units.insert(entry.file_name().into_string().unwrap(), text);
     }
-    let names: BTreeSet<String> = units.keys().cloned().collect();
-    assert_eq!(set(each("unit", "name")), names);
+    units
+}
 
+/// The settings of a unit, without its sections.
+fn settings(unit: &str) -> Vec<(&str, &str)> {
+    unit.lines().filter_map(|l| l.split_once('=')).collect()
+}
+
+/// What the units name is on the list, and each unit is there.
+#[test]
+fn it_agrees_with_the_units() {
+    let units = units();
+    let names: BTreeSet<String> = units.keys().cloned().collect();
+    // What the list has to say of units, from their files.
+    let mut listed_units = BTreeSet::new();
     let (mut links, mut sockets) = (BTreeSet::new(), BTreeSet::new());
     let mut mentioned = BTreeSet::new();
     let programs = set(ENTRIES.iter().filter(|l| l.1 == Kind::Program).map(|l| l.0));
     let kind_of = |path: &str| ENTRIES.iter().find(|l| l.0 == path).map(|l| l.1);
     for (name, text) in &units {
         let place = format!("/etc/systemd/system/{name}");
-        let settings: Vec<_> = text.lines().filter_map(|l| l.split_once('=')).collect();
+        let settings = settings(text);
         let of = |key: &str| settings.iter().find(|s| s.0 == key).map(|s| s.1);
         // One that somebody else starts for each connection stands for no installation.
         let standing = !name.contains('@');
         assert_eq!(kind_of(&place), Some(Kind::Unit { standing }), "{name}");
+        listed_units.insert((name.clone(), standing.to_string()));
         for (key, value) in &settings {
             let mut words = value.split(' ');
             match *key {
@@ -256,6 +270,12 @@ fn it_agrees_with_the_units() {
                     assert_eq!(kind_of(folder), Some(Kind::Data), "{name}");
                     assert_eq!((of("SocketUser"), standing), (Some("%i"), false), "{name}");
                     assert_eq!(of("SocketMode"), Some("0600"), "{name}");
+                    // The same two of one member, whose number is `{uid}` there.
+                    let member = |value: &str| value.replace("%i", "{uid}");
+                    let who =
+                        ["SocketUser", "SocketGroup", "SocketMode"].map(|k| member(of(k).unwrap()));
+                    sockets.insert((member(value), who));
+                    listed_units.insert((name.replace('@', "@{uid}"), true.to_string()));
                 }
                 "ListenStream" => {
                     let who = ["SocketUser", "SocketGroup", "SocketMode"]
@@ -305,8 +325,127 @@ fn it_agrees_with_the_units() {
         )
     });
     assert_eq!(set(found), sockets);
+    let found = each("unit", "name").into_iter();
+    let found: Vec<_> = found.zip(each("unit", "standing")).collect();
+    assert_eq!(found.len(), listed_units.len());
+    assert_eq!(set(found), listed_units);
     let missing: Vec<&String> = mentioned.difference(&names).collect();
     assert_eq!(missing, Vec::<&String>::new());
+}
+
+/// SEC-GOV-005: whoever reads the file refuses all of it for a key that it doesn't know,
+/// and a group has a name and nothing else. So the command after joining isn't a key.
+#[test]
+fn the_file_says_of_a_group_only_its_name() {
+    let tables = tables(&file());
+    let groups = tables.iter().filter(|(kind, _)| kind == "group");
+    let keys: Vec<Vec<&String>> = groups.map(|(_, table)| table.keys().collect()).collect();
+    assert_eq!(keys, vec![vec!["name"]; 3]);
+    // One comment names it, for whoever wonders where `{uid}` comes from.
+    let after = AFTER_JOIN.join(" ");
+    let text = file();
+    let named: Vec<&str> = text.lines().filter(|l| l.contains(&after)).collect();
+    assert_eq!(named.len(), 1);
+    assert!(named[0].starts_with("# `{uid}` "), "{}", named[0]);
+}
+
+/// SEC-GOV-005: what `install` is to print and what the design's page says are the same
+/// commands, word for word.
+#[test]
+fn the_commands_for_a_member_are_those_of_the_design() {
+    let printed = member_commands();
+    let printed: Vec<&str> = printed
+        .lines()
+        .map(|line| line.split_once(": ").unwrap().1)
+        .collect();
+    let after = AFTER_JOIN.join(" ");
+    let wanted = [
+        "usermod --append --groups zcage <name>",
+        "gpasswd --delete <name> zcage",
+        &after,
+    ];
+    assert_eq!(printed, wanted);
+    let page = repository().join("docs/design/zb-m1-artifacts.md");
+    let page = fs::read_to_string(page).unwrap();
+    let (_, part) = page
+        .split_once("**The administrator adds the members.**")
+        .unwrap();
+    let (_, part) = part.split_once("```sh").unwrap();
+    let (block, _) = part.split_once("```").unwrap();
+    let written = block.lines().map(str::trim).filter(|l| !l.is_empty());
+    assert_eq!(written.collect::<Vec<_>>(), printed);
+}
+
+/// The command after joining reloads the unit that makes the members' sockets, which ends
+/// by itself well within the five minutes that whoever runs the command waits.
+#[test]
+fn the_command_after_joining_makes_the_members_sockets() {
+    let [program, word, name] = AFTER_JOIN;
+    assert_eq!([program, word], ["systemctl", "reload"]);
+    let units = units();
+    let unit = settings(&units[name]);
+    let of = |key: &str| unit.iter().find(|s| s.0 == key).map(|s| s.1);
+    assert_eq!(of("ExecReload"), Some("/opt/zcage/zcage-helper sockets"));
+    assert_eq!(of("ExecReload"), of("ExecStart"));
+    // systemd ends a reload after this long too.
+    let seconds: u32 = of("TimeoutStartSec").unwrap().parse().unwrap();
+    assert!(seconds < 5 * 60);
+}
+
+/// The two entries of a member are for whoever reads the file. The installer's steps go
+/// by `ENTRIES`, where nothing has `{uid}`, and such a path would break a rule of it.
+#[test]
+fn nothing_that_the_installer_makes_has_a_members_number_to_fill_in() {
+    for cpu in CPUS {
+        let all = all(ENTRIES, &LIST, cpu).unwrap();
+        assert!(all.keys().all(|path| !path.contains(['{', '}'])));
+    }
+    let line: Line = (MEMBER_SOCKET.0, Kind::Socket, "root:root", 0o600, Kept::No);
+    let wanted = format!("{}: not a plain absolute path", MEMBER_SOCKET.0);
+    assert!(problems(&[line]).contains(&wanted));
+}
+
+/// SEC-AUTH-002: each member owns their socket, so what is above it is root's and only
+/// root can write to it. systemd makes those folders for a socket, and `zcage-helper
+/// recover` makes the members' folder, with a mode that `zcage-helper`'s own tests hold.
+#[test]
+fn only_root_can_change_a_folder_above_a_members_socket() {
+    let path = MEMBER_SOCKET.0;
+    let above = path.match_indices('/').skip(1).map(|(at, _)| &path[..at]);
+    let above: Vec<&str> = above.collect();
+    assert_eq!(above, ["/run", "/run/zcage", "/run/zcage/helper"]);
+    for folder in &above[1..] {
+        let line = ENTRIES.iter().find(|line| line.0 == *folder).unwrap();
+        assert_eq!((line.2, line.3 & 0o022), ("root:root", 0), "{folder}");
+    }
+
+    let units = units();
+    let recover = "ExecStart=/opt/zcage/zcage-helper recover";
+    assert!(units["zcage-recover.service"].lines().any(|l| l == recover));
+    let mut makers = 0;
+    for (name, text) in &units {
+        let unit = settings(text);
+        let listens = |s: &(&str, &str)| s.0 == "ListenStream" && s.1.starts_with("/run/zcage/");
+        let socket = unit.iter().any(listens);
+        if !socket && name != "zcage-recover.service" {
+            continue;
+        }
+        makers += 1;
+        for (key, value) in unit {
+            match key {
+                // It would make the folders somebody else's than root's.
+                "User" | "Group" | "DynamicUser" => panic!("{name}: {key}={value}"),
+                // systemd gives a folder above a socket 0755 unless the unit says more.
+                "DirectoryMode" => {
+                    let mode = u32::from_str_radix(value, 8).unwrap();
+                    assert_eq!(mode & 0o022, 0, "{name}");
+                }
+                _ => {}
+            }
+        }
+    }
+    // The members' socket, the collector's two and the recovery.
+    assert_eq!(makers, 4);
 }
 
 #[test]

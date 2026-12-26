@@ -16,6 +16,7 @@
 #
 # Written by `cargo run -p zcage-install -- list`. Do not change it by hand: a test
 # compares it with the lists that it is written from.
+# `{uid}` is a member's user number. The unit and the socket that have it are there only after `systemctl reload zcage-sockets.service`.
 
 [[path]]
 path = "/opt/zcage/zcage"
@@ -205,6 +206,12 @@ path = "/run/zcage/audit/launcher.sock"
 owner = "root"
 group = "zcage"
 mode = "0660"
+
+[[socket]]
+path = "/run/zcage/helper/{uid}.sock"
+owner = "{uid}"
+group = "root"
+mode = "0600"
 
 [[download]]
 name = "gvisor-aarch64.tar.zstd"
@@ -1449,3 +1456,7 @@ standing = false
 [[unit]]
 name = "zcage-helper@.service"
 standing = false
+
+[[unit]]
+name = "zcage-helper@{uid}.socket"
+standing = true

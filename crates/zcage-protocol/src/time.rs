@@ -34,8 +34,8 @@ pub const OTHER: Duration = Duration::from_secs(30);
 /// From connecting to the audit collector to its answer, for all that one record
 /// of the helper's waits for. `settle` has it once for all that waits.
 pub const RECORD: Duration = Duration::from_secs(10);
-/// The longest that the word of a workload's start holds up the question for its
-/// end. Far less than the 15 seconds that the Sentry waits for it (GV12).
+/// The longest that the word of a workload's start waits for the collector. The
+/// helper does not look at its launcher or read the task's end meanwhile.
 pub const NOTE: Duration = Duration::from_secs(1);
 /// The same for the helper's last words once the launcher is gone. Nobody waits for them,
 /// and what doesn't arrive waits in the launch's file.

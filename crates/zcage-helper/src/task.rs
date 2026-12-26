@@ -10,6 +10,7 @@
 use crate::audit::{self, Audit, LAUNCHES, fresh_id, now};
 use crate::channel::Channel;
 use crate::delivery::{Collector, NotSaid, Room};
+use crate::ender::{self, Alarm, Boot, Due, Ender};
 use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
@@ -24,7 +25,7 @@ use crate::runsc::{Runsc, Streams};
 use crate::settle::BEFORE_A_LAUNCH;
 use crate::spec::{self, Ids, Place};
 use crate::unit_group::{Part, Unit};
-use crate::watchdog::Watchdog;
+use crate::watchdog::{Deadline, Watchdog};
 use crate::{copies, mount, order, release};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use serde_json::Value;
@@ -35,6 +36,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, chown};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 use zcage_artifacts::list::GVISOR;
 use zcage_protocol::message::audit::Outcome;
@@ -94,8 +96,13 @@ fn host(what: &'static str) -> impl FnOnce(io::Error) -> Reason {
 }
 
 fn now_ms() -> Result<u64, Reason> {
-    let now = now().map_err(host("the time"))?;
-    Ok(u64::try_from(now.as_millis()).unwrap_or(u64::MAX))
+    now().map(rounded_up_ms).map_err(host("the time"))
+}
+
+/// **Rounded up,** so that a time limit that is counted from here never ends after a
+/// grant does.
+fn rounded_up_ms(time: Duration) -> u64 {
+    u64::try_from(time.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
 /// What a test changes, to see when a status gets lost. The default changes
@@ -110,6 +117,9 @@ pub struct Trial {
     pub start_fails: bool,
     /// Never closes the connection to the Sentry.
     pub keep_open: bool,
+    /// How long the write of the record of the start takes on top, as on a slow disk.
+    /// It only holds up the helper's own write.
+    pub slow_note: Duration,
     /// The filter for a profile, and not the helper's own.
     #[cfg(feature = "other-calls")]
     pub calls: Option<fn(&str) -> serde_json::Value>,
@@ -169,24 +179,40 @@ struct Task {
     created: bool,
     /// `runsc create` did not end by itself. See [`Task::remove_state`].
     cut_off: bool,
+    /// The thread that ends the task at its time limit, from before the start.
+    ender: Option<Ender>,
     trial: Trial,
 }
 
-/// When a task starts, and when it has to be over.
+/// When a task starts, and when it has to be over. `begin` and `deadline` are on the
+/// clock of the alarm, which goes on while the computer sleeps.
+#[derive(Clone, Copy, Debug)]
 pub struct Timing {
-    /// When it is about to be started, by the clock. This is what the records say.
+    /// When it is about to be started, by the day. This is what the records say.
     pub started: Duration,
-    /// The same moment by the steady clock, from which its run is counted.
-    pub begin: Instant,
-    /// When it has to be over, by the steady clock.
-    pub deadline: Instant,
+    /// The same moment by the alarm's clock, from which its run is counted.
+    pub begin: Duration,
+    /// When it has to be over, by the alarm's clock.
+    pub deadline: Duration,
 }
 
 impl Timing {
-    /// Now, by the clock: the start, and what the steady clock has counted since. So
-    /// setting the clock in between changes nothing.
-    pub fn ended(&self) -> Duration {
-        self.started + self.begin.elapsed()
+    /// The time of the day at `at` by the alarm's clock: the start, and what that clock
+    /// has counted since. So setting the day's clock in between changes nothing.
+    pub fn by_the_day(&self, at: Duration) -> Duration {
+        self.started + at.saturating_sub(self.begin)
+    }
+
+    /// An error if no time is left, and then nothing may be started.
+    fn in_time(&self, clock: &impl Alarm) -> Result<(), Reason> {
+        if clock.now() >= self.deadline {
+            note(
+                "no time is left",
+                "what came before the start took all of it",
+            );
+            return Err(Reason::HostFailure);
+        }
+        Ok(())
     }
 }
 
@@ -198,33 +224,180 @@ impl Timing {
 /// All times are read before the note, in this order. First the deadline, before
 /// the checks, so that it is not after the grant's expiry. Then `begin`, and right
 /// after it `started`, so that an end that is counted from them is not before the
-/// real one, unless the computer slept in between.
+/// real one.
 ///
 /// The note waits for the disk, and that comes out of the task's own time. If none
-/// is left after it, this is an error, and nothing may be started. **So neither the
-/// check nor the note can make a task outlast its grant. What the helper writes
-/// after the start still can:** a published limit, under "Time limits" in
-/// `docs/design/zb-m1-helper.md`.
+/// is left after it, this is an error, and nothing may be started.
 pub fn last_check<D: Disk>(
     order: &Launch,
     audit: &mut Audit<'_, D>,
+    clock: &impl Alarm,
     wanted: impl FnOnce() -> Result<(), Reason>,
 ) -> Result<Timing, Reason> {
-    let deadline = Instant::now() + Duration::from_millis(order.limits.wall_ms.into());
+    let deadline = clock.now() + Duration::from_millis(order.limits.wall_ms.into());
     order::check(order, now_ms()?)?;
     wanted()?;
-    let begin = Instant::now();
+    let begin = clock.now();
     let started = now().map_err(host("the time"))?;
     audit.starting(started).map_err(unrecorded)?;
-    if Instant::now() >= deadline {
-        note("no time is left", "the note of the start took all of it");
-        return Err(Reason::HostFailure);
-    }
-    Ok(Timing {
+    let timing = Timing {
         started,
         begin,
         deadline,
-    })
+    };
+    timing.in_time(clock)?;
+    Ok(timing)
+}
+
+/// What there is once `runsc start` has been called, for [`see_to_the_end`].
+pub struct Begun<'a, A> {
+    pub timing: Timing,
+    /// The clock that the deadline is on.
+    pub clock: &'a A,
+    /// The second thread, which ends the task at the deadline.
+    pub ender: &'a Ender,
+    pub sandbox: &'a Group,
+    pub channel: &'a Channel,
+    /// Whether `runsc start` said that it worked.
+    pub done: bool,
+    pub trial: Trial,
+}
+
+/// Records the start, waits for the task's end and says how it ended. The second
+/// thread ends the task at its time limit, whatever this one waits for. `question` is
+/// the open connection to the Sentry, and `old_way` waits without one, for a test.
+pub fn see_to_the_end<D: Disk, A: Alarm>(
+    begun: Begun<'_, A>,
+    mut question: Option<Question>,
+    audit: &mut Audit<'_, D>,
+    watch: &mut Watchdog,
+    old_way: impl FnOnce(&mut Watchdog) -> Answer,
+) -> Outcome {
+    let Begun {
+        timing,
+        clock,
+        ender,
+        sandbox,
+        channel,
+        done,
+        trial,
+    } = begun;
+    let due = Due(clock, timing.deadline);
+    let started = timing.started;
+    // As late as a test asks.
+    let _ = watch.until::<()>(Instant::now() + trial.late, || Ok(None));
+    // **The question goes out before anything is written,** so that a slow disk neither
+    // moves the end that is recorded nor loses the status.
+    let asked = question
+        .as_mut()
+        .map_or(Ok(()), |question| question.put(due));
+    if done {
+        // Only a test makes this take long.
+        sleep(trial.slow_note);
+        if let Err(why) = audit.started(started, NOTE) {
+            note("the start is not with the collector", format!("{why:?}"));
+            // It would run without a record that it did.
+            if matches!(why, NotSaid::OverQuota) {
+                drop(question.take());
+                let ended = timing.by_the_day(end_now(ender, sandbox, clock, watch));
+                return Outcome::AuditQuota { started, ended };
+            }
+        }
+    }
+    let gone = || channel.is_gone();
+    let mut answer = match (&mut question, asked) {
+        (_, Err(answer)) => answer,
+        (Some(question), Ok(())) => question.answer(due, watch, gone),
+        (None, Ok(())) => old_way(watch),
+    };
+    // **zcage's own launcher is gone, and not the program that started it.** The reason
+    // is in the file before anything is ended. If the task has ended by itself until
+    // then, its own end counts.
+    let launcher_gone = answer == Answer::Unwanted;
+    let mut cancellation = None;
+    if launcher_gone {
+        cancellation = kept("the launcher's end", audit.launcher_gone());
+        if let Some(status) = question.as_mut().and_then(Question::after_all) {
+            answer = Answer::Status(status);
+        }
+    }
+    let read_at = clock.now();
+    let took = read_at.saturating_sub(timing.begin);
+    note("answer", format!("{answer:?} after {took:?}"));
+    // When the task ended by itself, if it did before it was ended at its limit.
+    let own = ender.own_end(read_at);
+    if trial.keep_open {
+        std::mem::forget(question.take());
+    }
+    // The Sentry waits for this before it ends.
+    drop(question);
+    let (status, end) = match (answer, own) {
+        (Answer::Status(status), Some(end)) => (status, timing.by_the_day(end)),
+        (Answer::Unknown(_), Some(end)) => {
+            let ended = timing.by_the_day(end);
+            return Outcome::Unknown { started, ended };
+        }
+        // Ended here, if the second thread has not done it.
+        _ => {
+            let ended = timing.by_the_day(end_now(ender, sandbox, clock, watch));
+            if launcher_gone {
+                return Outcome::LauncherGone {
+                    started,
+                    ended,
+                    cancellation,
+                };
+            }
+            // **The record comes after the end,** with its time.
+            let cancellation = kept("the time limit", audit.time_limit(ended));
+            return Outcome::TimeLimit {
+                started,
+                ended,
+                cancellation,
+            };
+        }
+    };
+    // `clean` ends what is still there, and at once if nobody waits for it.
+    let since = Instant::now();
+    let _ = watch.until(since + GONE, || {
+        Ok((sandbox.is_empty()? || channel.is_gone()?).then_some(()))
+    });
+    let there = match sandbox.is_empty() {
+        Ok(true) => "gone",
+        _ => "still there",
+    };
+    note(
+        "the sandbox",
+        format!("{there} after {:?}", since.elapsed()),
+    );
+    match status {
+        Status::Exited(code) => Outcome::Exited {
+            started,
+            ended: end,
+            code,
+        },
+        Status::Signalled {
+            signal,
+            core_dumped,
+        } => Outcome::Signalled {
+            started,
+            ended: end,
+            signal,
+            core_dumped,
+        },
+    }
+}
+
+/// Ends what the second thread has not ended, and names what stays. Gives when the task
+/// was first told to end, by the alarm's clock.
+fn end_now(ender: &Ender, sandbox: &Group, clock: &impl Alarm, watch: &mut Watchdog) -> Duration {
+    let now = clock.now();
+    if let Some(e) = ender.failed() {
+        note("the second thread could not end the sandbox", e);
+    }
+    if let Err(e) = sandbox.end_all(watch) {
+        note("the sandbox was not ended", e);
+    }
+    ender.killed().map_or(now, |killed| killed.min(now))
 }
 
 /// A record that the launch cannot do without.
@@ -555,6 +728,7 @@ impl Task {
             mounted: false,
             created: false,
             cut_off: false,
+            ender: None,
             trial: Trial::default(),
         })
     }
@@ -667,7 +841,7 @@ impl Task {
     fn step(
         &self,
         mut command: Command,
-        deadline: Instant,
+        deadline: impl Deadline,
         name: &'static str,
         watch: &mut Watchdog,
         unwanted: impl FnMut() -> io::Result<bool>,
@@ -810,7 +984,9 @@ impl Task {
         // It holds the writing ends of the output.
         drop(command);
         let mut child = child.map_err(host("runsc create"))?;
-        let status = finish(&mut child, CREATE, watch, || channel.is_gone());
+        let status = finish(&mut child, Instant::now() + CREATE, watch, || {
+            channel.is_gone()
+        });
         let status = status.map_err(host("runsc create"))?;
         self.cut_off = status.is_none();
         // `runsc create` shares these two with the workload, which has not run
@@ -906,7 +1082,7 @@ impl Task {
 
     /// Steps 12 and 13.
     fn start(
-        &self,
+        &mut self,
         channel: &mut Channel,
         launch: &Launch,
         [output, errors]: [PipeReader; 2],
@@ -916,7 +1092,7 @@ impl Task {
         // Before the task can run, so that the Sentry cannot end unasked (GV12).
         let socket = self.runsc().control_socket(&self.id);
         let within = Instant::now() + QUESTION;
-        let mut question = match self.trial.old_way {
+        let question = match self.trial.old_way {
             true => None,
             false => Some(
                 Question::open(&socket, &self.id, within, watch, || channel.is_gone()).or_else(
@@ -939,118 +1115,46 @@ impl Task {
             Err(Unread::Closed | Unread::Broken) => return Err(Reason::LauncherGone),
             Ok(Ask::Launch(_)) | Err(_) => return Err(Reason::InvalidOrder),
         }
-        let timing = last_check(launch, audit, || still_wanted(channel))?;
-        let Timing {
-            started,
-            begin,
-            deadline,
-        } = timing;
+        let timing = last_check(launch, audit, &Boot, || still_wanted(channel))?;
+        // **Before the start,** so that nothing runs without the thread that ends it.
+        let second = "the thread that ends the task";
+        let answers = question.as_ref().map(Question::watched).transpose();
+        let answers = answers.map_err(host(second))?;
+        let ender = Ender::start(self.sandbox.path(), answers, timing.deadline, Boot);
+        self.ender = Some(ender.map_err(host(second))?);
+        ender::hold_in_memory().map_err(host("keeping the helper in memory"))?;
+        // Both can wait, also for a disk.
+        timing.in_time(&Boot)?;
+        let ender = self.ender.as_ref().ok_or(Reason::HostFailure)?;
+
         // From here on the workload may have run, so nothing is "refused". The
         // question is asked even if the start failed, because it may have ended.
-        let gone = || channel.is_gone();
+        let due = Due(&Boot, timing.deadline);
         let start = self.runsc().start(&self.id);
-        let start = self.step(start, deadline, "runsc start", watch, gone);
+        let start = self.step(start, due, "runsc start", watch, || channel.is_gone());
         let done = matches!(start, Some((true, _))) && !self.trial.start_fails;
         note("start", if done { "done" } else { "failed" });
-        // Briefly, and never past the middle of the time that is left, because
-        // the question for the end comes after it.
-        let spare = deadline.saturating_duration_since(Instant::now()) / 2;
-        if done && let Err(why) = audit.started(started, NOTE.min(spare)) {
-            note("the start is not with the collector", format!("{why:?}"));
-            // It would run without a record that it did.
-            if matches!(why, NotSaid::OverQuota) {
-                drop(question.take());
-                if let Err(e) = self.sandbox.end_all(watch) {
-                    note("the sandbox was not ended", e);
-                }
-                let ended = started + begin.elapsed();
-                return Ok(Outcome::AuditQuota { started, ended });
-            }
-        }
-        let late = Instant::now() + self.trial.late;
-        let nothing = watch.until::<()>(late, || Ok(None));
-        nothing.map_err(host("a wait"))?;
-        let mut answer = match &mut question {
-            Some(question) => question.status(deadline, watch, gone),
-            None => self.wait(channel, deadline, watch),
+        let begun = Begun {
+            timing,
+            clock: &Boot,
+            ender,
+            sandbox: &self.sandbox,
+            channel,
+            done,
+            trial: self.trial,
         };
-        // **zcage's own launcher is gone, and not the program that started it.** The reason
-        // is in the file before anything is ended. If the task has ended by itself until
-        // then, its own end counts.
-        let mut cancellation = None;
-        if answer == Answer::Unwanted {
-            cancellation = kept("the launcher's end", audit.launcher_gone());
-            if let Some(status) = question.as_mut().and_then(Question::after_all) {
-                answer = Answer::Status(status);
-            }
-        }
-        let ended = timing.ended();
-        note("answer", format!("{answer:?} after {:?}", begin.elapsed()));
-        if self.trial.keep_open {
-            std::mem::forget(question.take());
-        }
-        // The Sentry waits for this before it ends.
-        drop(question);
-        let status = match answer {
-            Answer::Status(status) => status,
-            Answer::Unknown(_) => return Ok(Outcome::Unknown { started, ended }),
-            Answer::TooLate | Answer::Unwanted => {
-                let too_late = answer == Answer::TooLate;
-                if too_late {
-                    cancellation = kept("the time limit", audit.time_limit());
-                }
-                // It is ended even if the record could not be written.
-                if let Err(e) = self.sandbox.end_all(watch) {
-                    note("the sandbox was not ended", e);
-                }
-                return Ok(match too_late {
-                    true => Outcome::TimeLimit {
-                        started,
-                        ended: timing.ended(),
-                        cancellation,
-                    },
-                    false => Outcome::LauncherGone {
-                        started,
-                        ended: timing.ended(),
-                        cancellation,
-                    },
-                });
-            }
-        };
-        // `clean` ends what is still there, and at once if nobody waits for it.
-        let since = Instant::now();
-        let _ = watch.until(since + GONE, || {
-            Ok((self.sandbox.is_empty()? || channel.is_gone()?).then_some(()))
-        });
-        let there = match self.sandbox.is_empty() {
-            Ok(true) => "gone",
-            _ => "still there",
-        };
-        note(
-            "the sandbox",
-            format!("{there} after {:?}", since.elapsed()),
-        );
-        Ok(match status {
-            Status::Exited(code) => Outcome::Exited {
-                started,
-                ended,
-                code,
-            },
-            Status::Signalled {
-                signal,
-                core_dumped,
-            } => Outcome::Signalled {
-                started,
-                ended,
-                signal,
-                core_dumped,
-            },
-        })
+        let old_way = |watch: &mut Watchdog| self.wait(channel, due, watch);
+        Ok(see_to_the_end(begun, question, audit, watch, old_way))
     }
 
     /// As it was before the connection: `runsc wait` asks on one of its own. It
     /// says 128 and the number for a signal.
-    fn wait(&self, channel: &Channel, deadline: Instant, watch: &mut Watchdog) -> Answer {
+    fn wait(
+        &self,
+        channel: &Channel,
+        deadline: impl Deadline + Copy,
+        watch: &mut Watchdog,
+    ) -> Answer {
         let gone = || channel.is_gone();
         let said = self.runsc().wait(&self.id);
         let said = self.step(said, deadline, "runsc wait", watch, gone);
@@ -1058,7 +1162,7 @@ impl Task {
         match code {
             Some(code) => Answer::Status(Status::Exited(code)),
             None if matches!(channel.is_gone(), Ok(true)) => Answer::Unwanted,
-            None if Instant::now() >= deadline => Answer::TooLate,
+            None if deadline.left().is_none() => Answer::TooLate,
             None => Answer::Unknown("runsc wait failed".to_owned()),
         }
     }
@@ -1067,12 +1171,13 @@ impl Task {
     /// after a failure, and says at the end what is left, and what `result` is now:
     /// a task whose sandbox may still be there has not ended.
     fn clean(
-        &self,
+        &mut self,
         places: &Places,
         watch: &mut Watchdog,
         result: Result<Outcome, Reason>,
     ) -> (Left, Result<Outcome, Reason>) {
-        self.clean_then(places, watch, result, || self.view.leave())
+        let ender = self.ender.take();
+        self.clean_then(places, watch, result, ender, || self.view.leave())
     }
 
     /// [`clean`](Task::clean), with the step that leaves the helper's own view.
@@ -1081,9 +1186,10 @@ impl Task {
         places: &Places,
         watch: &mut Watchdog,
         result: Result<Outcome, Reason>,
+        ender: Option<Ender>,
         leave: impl FnOnce() -> io::Result<()>,
     ) -> (Left, Result<Outcome, Reason>) {
-        let (left, gone) = self.remove_all(places, watch, leave);
+        let (left, gone) = self.remove_all(places, watch, ender, leave);
         let result = match result {
             // Without this, a sandbox that is still there would count as ended.
             Ok(outcome) if !gone => Ok(unresolved(outcome)),
@@ -1135,6 +1241,7 @@ impl Task {
         &self,
         places: &Places,
         watch: &mut Watchdog,
+        ender: Option<Ender>,
         leave: impl FnOnce() -> io::Result<()>,
     ) -> (Left, bool) {
         let mut left = Left::NOTHING;
@@ -1176,6 +1283,9 @@ impl Task {
         );
         did("remove it", Left::FILES, gone(fs::remove_file(&network)));
         self.remove_state(&self.runsc(), watch, &mut did);
+        // The launch is over. **Before the group and the view go,** of which the second
+        // thread holds two files.
+        drop(ender);
         did(
             "remove the sandbox's group",
             Left::GROUPS,
@@ -1288,7 +1398,8 @@ fn attend<E>(
         let sent = send(&to_writer);
         drop(to_writer);
         match sent {
-            Ok(()) => finish(&mut writer, COPY, watch, wanted).map_err(host("the writer")),
+            Ok(()) => finish(&mut writer, Instant::now() + COPY, watch, wanted)
+                .map_err(host("the writer")),
             Err(_) => Err(Reason::LauncherGone),
         }
     } else {
@@ -1312,11 +1423,11 @@ fn attend<E>(
 /// Waits for `child`, and ends it if it takes longer or if it is `unwanted`. `None` then.
 fn finish(
     child: &mut Child,
-    within: Duration,
+    deadline: impl Deadline,
     watch: &mut Watchdog,
     mut unwanted: impl FnMut() -> io::Result<bool>,
 ) -> io::Result<Option<ExitStatus>> {
-    let ended = watch.until(Instant::now() + within, || match child.try_wait()? {
+    let ended = watch.until(deadline, || match child.try_wait()? {
         Some(status) => Ok(Some(Some(status))),
         None => Ok(unwanted()?.then_some(None)),
     });
@@ -1332,15 +1443,14 @@ fn finish(
 /// it printed. What it says on its error stream is noted.
 fn step(
     child: io::Result<Child>,
-    deadline: Instant,
+    deadline: impl Deadline,
     name: &'static str,
     watch: &mut Watchdog,
     unwanted: impl FnMut() -> io::Result<bool>,
 ) -> Option<(bool, Vec<u8>)> {
-    let within = deadline.saturating_duration_since(Instant::now());
     let result = child.and_then(|mut child| {
         let (out, err) = (child.stdout.take(), child.stderr.take());
-        let status = finish(&mut child, within, watch, unwanted)?;
+        let status = finish(&mut child, deadline, watch, unwanted)?;
         // A few lines at most, which fit in a pipe. The sandbox can hold the
         // other end of neither.
         let mut said = [Vec::new(), Vec::new()];
@@ -1492,6 +1602,7 @@ mod tests {
                 mounted: false,
                 created: false,
                 cut_off: false,
+                ender: None,
                 trial: Trial::default(),
             };
             let places = Places::open(&root).unwrap();
@@ -1504,7 +1615,7 @@ mod tests {
                 ended: started,
                 code: 0,
             };
-            let (kept, result) = task.clean_then(&places, watch, Ok(exited), leave);
+            let (kept, result) = task.clean_then(&places, watch, Ok(exited), None, leave);
             assert!(!task.sandbox.exists(), "the view was not left");
             let unresolved = Outcome::Unresolved {
                 started,
@@ -1514,6 +1625,15 @@ mod tests {
             assert_eq!(result, Ok(said), "{kept:?}");
             assert!(!there || kept != Left::NOTHING);
             fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    /// SEC-AUTH-004: a part of a millisecond counts as a whole one, so that a time limit
+    /// counted from the time of day does not end after a grant.
+    #[test]
+    fn the_time_of_day_is_rounded_up_to_a_millisecond() {
+        for (nanos, ms) in [(0, 0), (1, 1), (999_999, 1), (1_000_000, 1), (1_000_001, 2)] {
+            assert_eq!(rounded_up_ms(Duration::from_nanos(nanos)), ms, "{nanos}");
         }
     }
 
@@ -1561,7 +1681,7 @@ mod tests {
         let mut places = Places::open(&slots).unwrap();
         let free = places.find(name, 1, &shares, Instant::now() + MESSAGE);
         let slot = free.unwrap().take().unwrap();
-        let task = Task {
+        let mut task = Task {
             id: "a-test".to_owned(),
             name,
             slot,
@@ -1582,6 +1702,7 @@ mod tests {
             mounted: false,
             created: false,
             cut_off: false,
+            ender: None,
             trial: Trial::default(),
         };
         let refused = Err(Reason::HostFailure);
@@ -1653,6 +1774,7 @@ mod tests {
                 mounted: false,
                 created: true,
                 cut_off,
+                ender: None,
                 trial: Trial::default(),
             };
             let mut left = Left::NOTHING;
@@ -1693,14 +1815,16 @@ mod tests {
         let watch = &mut Watchdog::unheard();
         let mut slow = Command::new("sleep").arg("60").spawn().unwrap();
         let within = Duration::from_millis(50);
-        assert_eq!(finish(&mut slow, within, watch, wanted).unwrap(), None);
+        let until = Instant::now() + within;
+        assert_eq!(finish(&mut slow, until, watch, wanted).unwrap(), None);
         // At once if nobody waits for it, and also if that can't be seen. It is never left.
         let looks: [fn() -> io::Result<bool>; 2] =
             [|| Ok(true), || Err(io::ErrorKind::OutOfMemory.into())];
         for unwanted in looks {
             let mut slow = Command::new("sleep").arg("60").spawn().unwrap();
             let since = Instant::now();
-            let ended = finish(&mut slow, Duration::from_secs(50), watch, unwanted);
+            let until = since + Duration::from_secs(50);
+            let ended = finish(&mut slow, until, watch, unwanted);
             assert_eq!(ended.ok().flatten(), None);
             assert!(since.elapsed() < Duration::from_secs(20));
             assert!(slow.try_wait().unwrap().is_some());

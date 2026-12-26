@@ -176,7 +176,7 @@ fn stores_are_listed_and_the_named_one_goes() {
     // Before it began, it said what would be gone.
     assert_eq!(
         machine.read("told"),
-        format!("this removes {}", expected[1])
+        format!("this removes {}\n", expected[1])
     );
     assert_eq!(
         fs::metadata(machine.state.join("large")).unwrap().len(),
@@ -205,7 +205,7 @@ fn a_removal_can_be_killed_at_any_step() {
     std::thread::scope(|s| {
         for after in ["remove-store", "uninstall"] {
             let (fetched, clean) = (&fetched, &clean);
-            s.spawn(move || {
+            spawn(s, move || {
                 let gone = AtomicUsize::new(0);
                 let steps = each_step(|step| {
                     let name = format!("old-kill-{after}-{step}");
@@ -365,7 +365,7 @@ fn a_swapped_folder_or_record_is_not_followed_in_a_removal() {
     std::thread::scope(|s| {
         for path in [PLACE_OF[1], EARLIER, BEGUN, INSTALLED] {
             let fetched = &fetched;
-            s.spawn(move || {
+            spawn(s, move || {
                 let swapped = AtomicUsize::new(0);
                 each_step(|step| {
                     let last = path.rsplit('/').next().unwrap();

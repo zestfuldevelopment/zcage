@@ -20,7 +20,7 @@ const USAGE: &str = "/var/lib/zcage/usage";
 pub(super) const COLLECTOR: &str = "zcage-audit:zcage-audit";
 /// Gives each member a socket. A stop of it stops them, and its start makes them anew
 /// from the group's list as it is then.
-const SOCKETS: &str = "zcage-sockets.service";
+pub(super) const SOCKETS: &str = "zcage-sockets.service";
 /// Every member's socket, also one that the service no longer counts as its own.
 const EVERY_SOCKET: &str = "zcage-helper@.socket";
 /// What each connection to the helper runs in.

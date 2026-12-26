@@ -661,7 +661,7 @@ fn a_new_store_can_be_killed_at_any_step() {
     std::thread::scope(|s| {
         for after in AFTER {
             let (fetched, clean) = (&fetched, &clean);
-            s.spawn(move || {
+            spawn(s, move || {
                 let swapped = AtomicUsize::new(0);
                 let steps = each_step(|step| {
                     let name = format!("new-kill-{after}-{step}");
@@ -739,7 +739,10 @@ fn goes_on(
             assert_eq!(stores(machine).len(), usize::from(new), "{about}");
             nothing_half_made(machine);
             if after == "remove" {
-                assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+                assert_eq!(
+                    uncounted(installer.uninstall(true, false)),
+                    Ok(Left::default())
+                );
                 assert_eq!(machine.picture(), *clean, "{about}");
             } else {
                 // The kept data is good for the next installation.
@@ -777,7 +780,7 @@ fn what_goes_on_after_a_kill_can_be_killed_too() {
         for (state, first) in steps {
             for command in ["new-store", "uninstall"] {
                 let (fetched, clean) = (&fetched, &clean);
-                s.spawn(move || {
+                spawn(s, move || {
                     each_step(|step| {
                         let name = format!("new-twice-{first}-{command}-{step}");
                         let (machine, at) = used(&name, fetched);
@@ -1182,7 +1185,7 @@ fn a_folder_or_record_that_is_swapped_is_not_followed() {
                     continue;
                 }
                 let fetched = &fetched;
-                s.spawn(move || swap(fetched, path, how));
+                spawn(s, move || swap(fetched, path, how));
             }
         }
     });

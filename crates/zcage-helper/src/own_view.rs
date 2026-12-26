@@ -145,7 +145,8 @@ impl View {
 /// A control group namespace whose top is the group that this process is in.
 fn own_group() -> io::Result<()> {
     // Not marked as unsafe because of handles, which this flag has nothing to do with.
-    // The helper has one thread.
+    // The helper has one thread here. That stays true with the one that ends a task at
+    // its time limit (`ender`) only because that one starts after the view is entered.
     #[expect(deprecated, reason = "this crate has no unsafe code")]
     rustix::thread::unshare(UnshareFlags::NEWCGROUP).map_err(Into::into)
 }
