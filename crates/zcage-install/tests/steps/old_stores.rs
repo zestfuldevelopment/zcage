@@ -411,6 +411,39 @@ fn a_swapped_folder_or_record_is_not_followed_in_a_removal() {
     });
 }
 
+/// SEC-AUD-005: `install` begins no store beside a removal that did not finish, and names
+/// the command that finishes it.
+#[test]
+fn install_begins_no_store_beside_an_unfinished_removal() {
+    let fetched = fetched("old-install");
+    let refused = |machine: &Machine| {
+        // A call of `begin_store` would fail, and that is no refusal.
+        machine.set("fails", "store");
+        let before = machine.picture();
+        let seen = machine.installer(&fetched.list).install(&fetched.sources());
+        let Err(Stop::Refused(why)) = seen else {
+            panic!("{seen:?}");
+        };
+        let next = format!("Run remove-store {} again", earlier());
+        assert!(why.concat().contains(&next), "{why:?}");
+        assert_eq!(machine.picture(), before, "{why:?}");
+    };
+    for step in 0.. {
+        let (made, at) = old_ones("old-install", &fetched);
+        assert!(killed(&at, &fetched, "remove-store", step));
+        if !made.at(BEGUN).exists() {
+            continue;
+        }
+        refused(&made);
+        // With nothing but this beginning, the machine looks like a new one.
+        let (bare, _) = Machine::new("old-install-bare");
+        bare.make_folder(PLACE, (0, 0), 0o755);
+        bare.put_right(BEGUN, &fs::read_to_string(made.at(BEGUN)).unwrap());
+        refused(&bare);
+        return;
+    }
+}
+
 #[test]
 fn only_the_name_of_an_old_store_is_taken() {
     let fetched = fetched("old-names");
