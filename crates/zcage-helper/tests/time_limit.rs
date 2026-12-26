@@ -198,7 +198,7 @@ impl MadeUp {
         let due = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
         // Far from the real clock, whatever the machine's age, so that the two are
         // never taken for each other.
-        let begin = Duration::from_secs(1 << 40);
+        let begin = Duration::from_secs(1_000_000_000);
         MadeUp(Arc::new((Mutex::new(begin), due)))
     }
 
