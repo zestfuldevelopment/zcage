@@ -294,6 +294,7 @@ A launcher that is killed while the copies are made leaves a cut input behind. T
 
 - **Before the start:** `not_started`, with `launcher_gone` as the detail. Before the intent there is no record.
 - **While the task runs:** the reason is written to the launch's file, and only then is the sandbox ended. The records are a cancellation with the trigger `launcher_gone` and an outcome that names it. The sandbox is ended even if the reason can't be written.
+- **The start itself can be cut off for this.** The Sentry may then say at once that nothing has started. With the launcher gone, that is the launcher's end too, and not `unknown`.
 - **If the task has ended by itself in the same moment, its own end counts.** The helper looks for the Sentry's answer once more after it has written the reason. The outcome then has the exit code, and the cancellation stays as a record that nothing names.
 - **One reason at most.** After a time limit or a stop, this is not written any more, and the other way round.
 

@@ -91,13 +91,8 @@ impl Question {
             id: id.to_owned(),
             said: Vec::new(),
         };
-        let expected = json!({
-            "success": false,
-            "err": format!("container \"{id}\" not started"),
-            "result": null,
-        });
         match question.ask(deadline, watch, unwanted)? {
-            Ok(answer) if answer == expected => Ok(question),
+            Ok(answer) if answer == refusal(id) => Ok(question),
             Ok(answer) => Err(io::Error::other(format!("it said {}", short(&answer)))),
             Err(Silent::TooLate) => Err(io::ErrorKind::TimedOut.into()),
             Err(Silent::Unwanted) => Err(io::ErrorKind::ConnectionAborted.into()),
@@ -108,11 +103,14 @@ impl Question {
     /// task any more. That is asked after each look at the connection, so an answer that is
     /// there always counts. The connection stays open until this is
     /// dropped, and the Sentry stays with it, for as long as its time-out says.
+    ///
+    /// **Nobody waiting also covers a refusal because nothing has started.** `runsc start`
+    /// can have been cut off for that very reason, and then the refusal is there at once.
     pub fn status(
         &mut self,
         deadline: Instant,
         watch: &mut Watchdog,
-        unwanted: impl FnMut() -> io::Result<bool>,
+        mut unwanted: impl FnMut() -> io::Result<bool>,
     ) -> Answer {
         // What came unasked would count as the answer.
         match self.unasked() {
@@ -121,7 +119,10 @@ impl Question {
             Ok(Some(_)) => return Answer::Unknown("it spoke unasked".to_owned()),
             Err(e) => return Answer::Unknown(e.to_string()),
         }
-        match self.ask(deadline, watch, unwanted) {
+        match self.ask(deadline, watch, &mut unwanted) {
+            Ok(Ok(answer)) if answer == refusal(&self.id) && matches!(unwanted(), Ok(true)) => {
+                Answer::Unwanted
+            }
             Ok(Ok(answer)) => Self::read(&answer),
             Ok(Err(Silent::TooLate)) => Answer::TooLate,
             Ok(Err(Silent::Unwanted)) => Answer::Unwanted,
@@ -217,6 +218,15 @@ impl Question {
             }
         }
     }
+}
+
+/// What the Sentry says when it is asked about a task that has not started.
+fn refusal(id: &str) -> Value {
+    json!({
+        "success": false,
+        "err": format!("container \"{id}\" not started"),
+        "result": null,
+    })
 }
 
 fn short(answer: &Value) -> String {
@@ -453,6 +463,39 @@ mod tests {
             Ok(looks > 1)
         });
         assert_eq!((answer, looks), (Answer::Status(Status::Exited(7)), 1));
+    }
+
+    /// SEC-RES-002, SEC-AUD-003: `runsc start` was cut off because the launcher is gone, and
+    /// the Sentry's refusal is there before anybody is found to be gone. That is no riddle.
+    #[test]
+    fn a_refusal_to_nobody_who_waits_is_no_unknown_end() {
+        let other = r#"{"success":false,"err":"unknown method","result":null}"#;
+        for (name, said, gone, wanted) in [
+            ("cut-start", REFUSED, true, Some(Answer::Unwanted)),
+            (
+                "cut-start-ended",
+                SEVEN,
+                true,
+                Some(Answer::Status(Status::Exited(7))),
+            ),
+            ("cut-start-waited", REFUSED, false, None),
+            ("cut-start-other", other, true, None),
+        ] {
+            let (mut question, mut sentry) = opened(name);
+            let mut looks = 0;
+            let answer = question.status(soon(), &mut Watchdog::unheard(), || {
+                looks += 1;
+                if looks == 1 {
+                    sentry.write_all(said.as_bytes())?;
+                    return Ok(false);
+                }
+                Ok(gone)
+            });
+            match wanted {
+                Some(wanted) => assert_eq!(answer, wanted, "{name}"),
+                None => assert!(matches!(answer, Answer::Unknown(_)), "{name}: {answer:?}"),
+            }
+        }
     }
 
     /// The first question too, before anything can run.
