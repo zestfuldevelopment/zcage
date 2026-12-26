@@ -449,9 +449,13 @@ fn is_something_else(path: &str, was: &str, made: &[Record]) -> bool {
 }
 
 /// Fails if a command changed or removed something that isn't ours: whatever is not on
-/// the list, and what has a name of ours and is something else. `after` is the picture
-/// since the command.
-fn others_are_the_same(
+/// the list, and what has a name of ours and is something else.
+fn others_are_the_same(machine: &Machine, before: &BTreeMap<String, String>, made: &[Record]) {
+    others_are_as_before(machine, before, &machine.picture(), made);
+}
+
+/// The same with `after`, a picture that was taken since the command.
+fn others_are_as_before(
     machine: &Machine,
     before: &BTreeMap<String, String>,
     after: &BTreeMap<String, String>,
@@ -546,7 +550,7 @@ impl Commands<'_> {
                 }
             }
         }
-        others_are_the_same(machine, &before, &after, &made);
+        others_are_as_before(machine, &before, &after, &made);
         seen
     }
 
