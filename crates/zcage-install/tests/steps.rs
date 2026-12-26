@@ -22,8 +22,9 @@ use std::io::{self, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, RwLock};
+use std::thread::{Builder, Scope};
 use zcage_artifacts::{Archive, Artifact, Cpu, List, State};
 use zcage_install::entries::{ACCOUNTS, ENTRIES, NUMBER, THERE_BEFORE};
 use zcage_install::record::{
@@ -179,6 +180,7 @@ impl Machine {
 
     fn new(name: &str) -> (Machine, PathBuf) {
         let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("steps-{name}"));
+        claim(&at);
         let _ = fs::remove_dir_all(&at);
         let machine = Machine::open(&at, None);
         fs::create_dir_all(&machine.state).unwrap();
@@ -930,7 +932,7 @@ fn each_step(one: impl Fn(usize) -> bool + Sync) -> usize {
     let (next, end) = (AtomicUsize::new(0), AtomicUsize::new(usize::MAX));
     std::thread::scope(|s| {
         for _ in 0..4 {
-            s.spawn(|| {
+            spawn(s, || {
                 loop {
                     let step = next.fetch_add(1, Ordering::Relaxed);
                     if step >= end.load(Ordering::Relaxed) {
@@ -946,8 +948,40 @@ fn each_step(one: impl Fn(usize) -> bool + Sync) -> usize {
     end.into_inner()
 }
 
+/// **Each folder is one test's.** [`Machine::new`] and [`fetched`] remove what is at their
+/// place, so with a name that two tests use, one takes the other's files away while both
+/// run. The same test may use a name again.
+fn claim(folder: &Path) {
+    static CLAIMED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+    let test = test_name();
+    let mut claimed = CLAIMED.lock().unwrap_or_else(|e| e.into_inner());
+    let first = claimed.entry(folder.to_owned());
+    let first = first.or_insert_with(|| test.clone()).clone();
+    drop(claimed);
+    assert!(
+        first == test,
+        "the tests {first} and {test} both use {folder:?}"
+    );
+}
+
+/// The name of the thread, which the test runner gives the test's.
+fn test_name() -> String {
+    let thread = std::thread::current();
+    let name = thread
+        .name()
+        .expect("a thread of a test carries its name: see `spawn`");
+    name.to_owned()
+}
+
+/// A further thread of a test, with the test's name.
+fn spawn<'scope>(s: &'scope Scope<'scope, '_>, run: impl FnOnce() + Send + 'scope) {
+    let thread = Builder::new().name(test_name());
+    thread.spawn_scoped(s, run).unwrap();
+}
+
 fn fetched(name: &str) -> Fetched {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("steps-{name}-fetched"));
+    claim(&folder);
     let _ = fs::remove_dir_all(&folder);
     Fetched::write(folder)
 }
@@ -1850,7 +1884,8 @@ fn sums_is_only_read_from_a_plain_file() {
         let (say, said) = std::sync::mpsc::channel();
         let folder = fetched.folder.clone();
         // It is left behind if it waits.
-        std::thread::spawn(move || {
+        let thread = Builder::new().name(test_name());
+        let run = move || {
             let fetched = Fetched::open(folder);
             let (machine, _) = Machine::new("pipe");
             let before = machine.picture();
@@ -1860,7 +1895,8 @@ fn sums_is_only_read_from_a_plain_file() {
                 .0
                 .install(&fetched.sources());
             let _ = say.send((seen, machine.picture() == before));
-        });
+        };
+        thread.spawn(run).unwrap();
         let seen = said.recv_timeout(std::time::Duration::from_secs(10));
         assert!(
             matches!(seen, Ok((Err(Stop::Refused(_)), true))),
@@ -2562,7 +2598,7 @@ fn what_is_no_record_of_ours_is_refused_beside_an_unfinished_command() {
     std::thread::scope(|s| {
         for state in states {
             let fetched = &fetched;
-            s.spawn(move || {
+            spawn(s, move || {
                 for what in NO_RECORD {
                     // That is right where there was none, and a removal takes it away.
                     let fits = ["install", "launched", "remove"].contains(&state);
@@ -2907,14 +2943,14 @@ fn a_record_that_is_swapped_at_any_step_is_not_replaced() {
                 (BEGUN, "gone"),
             ] {
                 let fetched = &fetched;
-                s.spawn(move || swap_record(fetched, command, path, how));
+                spawn(s, move || swap_record(fetched, command, path, how));
             }
         }
         // An unfinished installation with a launch: only there a new record takes the
         // place of another `begun`.
         for how in ["link", "plain", "other", "gone"] {
             let fetched = &fetched;
-            s.spawn(move || swap_record(fetched, "launched", BEGUN, how));
+            spawn(s, move || swap_record(fetched, "launched", BEGUN, how));
         }
     });
 }
@@ -3085,7 +3121,7 @@ fn after_a_failed_sync_at_any_step_an_uninstall_goes_on() {
     std::thread::scope(|s| {
         for command in commands {
             let fetched = &fetched;
-            s.spawn(move || bad_disk(fetched, command));
+            spawn(s, move || bad_disk(fetched, command));
         }
     });
 }
@@ -3369,7 +3405,7 @@ fn a_folder_that_is_swapped_at_any_step_is_not_followed() {
     std::thread::scope(|s| {
         for (n, path) in folders.into_iter().enumerate() {
             let (fetched, strange) = (&fetched, &strange);
-            s.spawn(move || {
+            spawn(s, move || {
                 let mut named = 0;
                 for step in 0.. {
                     let (made, at) = Machine::new(&format!("swap-{n}"));
@@ -3456,7 +3492,7 @@ fn each_system_folder(one: impl Fn(&'static str, String) + Sync) {
     std::thread::scope(|s| {
         for path in system_folders() {
             let one = &one;
-            s.spawn(move || one(path, path.replace('/', "-")));
+            spawn(s, move || one(path, path.replace('/', "-")));
         }
     });
 }
@@ -4524,7 +4560,7 @@ fn a_damaged_beginning_never_makes_kept_data_say_that_nothing_ran() {
         // On a new machine, and on kept data that rightly says that nothing ran.
         for on_top in [false, true] {
             let (fetched, link, cases) = (&fetched, &link, &cases);
-            s.spawn(move || {
+            spawn(s, move || {
                 let name = format!("lie-{on_top}");
                 let (base, at) = Machine::new(&name);
                 if on_top {
@@ -5065,7 +5101,7 @@ fn no_data_goes_while_a_boot_link_stays() {
 /// `install` doesn't send to an `uninstall` that would send back.
 #[test]
 fn without_a_record_both_commands_answer_the_same() {
-    let fetched = fetched("no-record");
+    let fetched = fetched("no-record-answers");
     let (machine, _) = Machine::new("no-record");
     let installer = machine.installer(&fetched.list);
     installer.install(&fetched.sources()).unwrap();
