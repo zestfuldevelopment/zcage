@@ -279,7 +279,7 @@ fn seen(all: &[impl Debug]) -> String {
 
 impl All {
     pub fn gone(&mut self) -> Outcome<()> {
-        let folder = self.folder("gone")?;
+        let folder = self.folder("launcher-gone")?;
         let mut killed = Vec::new();
         let copying = self.gone_copying(&folder);
         let preparing = self.gone_preparing(&folder);
