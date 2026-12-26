@@ -7,9 +7,11 @@
 //! Nothing here was run as root yet. The tests use the real tools on made-up files, made-up
 //! programs in their places, and a user's own systemd.
 //!
-//! **It can't ask for a new store.** The words of the collector's program and of the helper
-//! for that aren't built, so [`ask`](System::ask) and [`recover`](System::recover) say so.
+//! **It can't ask for a new store.** The helper's `recover` isn't built, and this side can't
+//! start the collector's words for it yet, so [`ask`](System::ask) and
+//! [`recover`](System::recover) say so.
 
+use crate::answers;
 use crate::entries::{ACCOUNTS, IDS};
 use crate::record::Kind;
 use crate::steps::INIT;
@@ -504,13 +506,8 @@ impl System for Real {
             sleep(Duration::from_millis(20));
         }
         let text = said(COLLECTOR, running.wait_with_output()?)?;
-        let numbers = text
-            .strip_suffix('\n')
-            .and_then(|line| line.split_once(' '));
-        let number = |text: &str| text.parse().ok().filter(|n: &u64| n.to_string() == text);
-        numbers
-            .and_then(|(records, evidence)| Some((number(records)?, number(evidence)?)))
-            .ok_or_else(|| other(format!("{COLLECTOR}: it didn't answer with two numbers")))
+        let numbers = text.strip_suffix('\n').and_then(answers::count);
+        numbers.ok_or_else(|| other(format!("{COLLECTOR}: it didn't answer with two numbers")))
     }
 
     fn close(&self) -> io::Result<bool> {
@@ -532,7 +529,7 @@ impl System for Real {
 
     fn ask<'a>(&'a self, _: &[&OsStr], _: (u32, u32), _: &File) -> io::Result<Box<dyn Asked + 'a>> {
         Err(other(format!(
-            "{NO_NEW_STORE}: the collector's program has no words for it"
+            "{NO_NEW_STORE}: the collector's program can't be asked yet"
         )))
     }
 

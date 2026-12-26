@@ -137,6 +137,15 @@ impl Folder {
         run(&["about".into(), paths[0].clone(), paths[1].clone()])
     }
 
+    /// `count`, which gets the folder of the keys as well and never opens it.
+    fn count(&self, store: &str, evidence: &str) -> Done {
+        let paths = [store, evidence, "keys"].map(|name| self.at(name));
+        let paths = paths.map(|path| path.to_str().unwrap().to_owned());
+        let mut words = vec!["count".to_owned()];
+        words.extend(paths);
+        run(&words)
+    }
+
     /// As the installer leaves the folders of a new store before `next`.
     fn empty_the_new(&self) {
         for name in ["new", "new-evidence"] {
@@ -247,6 +256,7 @@ fn installer_reads(word: &str, line: &str) {
         "space" => answers::space(line).is_some(),
         "next" => answers::next(line).is_some(),
         "about" => answers::about(line).is_some(),
+        "count" => answers::count(line).is_some(),
         _ => line.is_empty(),
     };
     assert!(read, "{word}: {line:?}");
@@ -766,6 +776,131 @@ fn about_says_how_many_records_from_which_days_and_how_much_evidence() {
     );
     let done = folder.about("new", "new-evidence");
     assert_eq!(done.code, 3, "{}", done.messages);
+}
+
+/// What `count` and `about` say of one store, each read as the installer reads
+/// it: the two numbers that both give, or why neither gives any.
+fn both(folder: &Folder, store: &str, evidence: &str) -> Result<(u64, u64), String> {
+    let count = folder.count(store, evidence);
+    let about = folder.about(store, evidence);
+    if count.code == 0 {
+        assert_eq!(about.code, 0, "{}", about.messages);
+        let count = answers::count(&count.said).unwrap();
+        let about = answers::about(&about.said).unwrap();
+        assert_eq!(count, (about.records, about.evidence));
+        return Ok(count);
+    }
+    assert_eq!((count.code, about.code), (1, 3), "{}", about.messages);
+    assert_eq!((count.said.as_str(), about.said.as_str()), ("", ""));
+    assert_eq!(count.messages, about.messages);
+    Err(count.messages)
+}
+
+/// Changes one byte of the record that has `what` in it, so that its sum is
+/// wrong.
+fn damage_record(dir: &Path, what: &str) -> Vec<u8> {
+    let path = dir.join("segment-0000000000000001");
+    let whole = fs::read(&path).unwrap();
+    let mut bytes = whole.clone();
+    let at = bytes.windows(what.len()).position(|w| w == what.as_bytes());
+    bytes[at.unwrap()] ^= 1;
+    fs::write(path, bytes).unwrap();
+    whole
+}
+
+/// SEC-AUD-005: an uninstall counts a store with `count`, and `stores` says with
+/// `about` what is in it. **For the same store both give the same two numbers,
+/// and the same store can't be read by either.**
+#[test]
+fn count_and_about_say_the_same_of_a_store() {
+    let folder = Folder::new();
+    let old = || both(&folder, "old", "old-evidence");
+    let fails = |why: &str| {
+        let said = old().unwrap_err();
+        assert!(said.contains(why), "{said}");
+    };
+    let piece = |name: &str| folder.at("old-evidence").join(name);
+    let named = |n: usize| format!("{n:032x}");
+
+    // An empty store, also with evidence that no record names.
+    assert_eq!(old(), Ok((0, 0)));
+    fs::write(piece(&named(1)), "x").unwrap();
+    assert_eq!(old(), Ok((0, 1)));
+
+    folder.add_the_runs();
+    fs::write(piece(&named(2)), "x").unwrap();
+    // A write that was cut off.
+    fs::write(piece(&format!("{}.new", named(3))), "half").unwrap();
+    assert_eq!(old(), Ok((4, 2)));
+
+    for name in ["notes", &"A".repeat(32), &"0".repeat(31)] {
+        fs::write(piece(name), "x").unwrap();
+        fails("is not a piece of evidence");
+        fs::remove_file(piece(name)).unwrap();
+    }
+    fs::create_dir(piece(&named(4))).unwrap();
+    fails("is not a piece of evidence");
+    fs::remove_dir(piece(&named(4))).unwrap();
+
+    let segment = folder.old().join("segment-0000000000000001");
+    let whole = damage_record(&folder.old(), "authorization.decision");
+    fails("not a record");
+    fs::write(&segment, whole).unwrap();
+
+    let mode = fs::metadata(&segment).unwrap().permissions();
+    fs::set_permissions(&segment, Permissions::from_mode(0o000)).unwrap();
+    fails("denied");
+    fs::set_permissions(&segment, mode).unwrap();
+
+    for part in ["old/format", "old-evidence"] {
+        fs::rename(folder.at(part), folder.at("aside")).unwrap();
+        fails("o such file");
+        fs::rename(folder.at("aside"), folder.at(part)).unwrap();
+    }
+    assert_eq!(old(), Ok((4, 2)));
+
+    // The store that was replaced, with its end, and the new one.
+    folder.next(&[]);
+    assert_eq!(folder.close().code, 0);
+    assert_eq!(old(), Ok((6, 2)));
+    assert_eq!(both(&folder, "new", "new-evidence"), Ok((3, 0)));
+}
+
+/// SEC-AUD-005: **where the two differ.** `count` wants the collector stopped,
+/// and `about` also reads a store in use. And `about` can't say the days of
+/// records that don't say when they came, which no collector writes.
+#[test]
+fn count_and_about_differ_for_a_store_in_use_and_without_days() {
+    let folder = Folder::used();
+    let store = open(&folder.old());
+    let count = folder.count("old", "old-evidence");
+    assert_eq!((count.code, count.said.as_str()), (1, ""));
+    assert!(count.messages.contains("the collector is running"));
+    let about = folder.about("old", "old-evidence");
+    assert_eq!(about.said, "4 2026-03-04 2026-03-04 0");
+    drop(store);
+
+    let folder = Folder::new();
+    let mut store = open(&folder.old());
+    let record = json!({
+        "schema_version": zcage_audit_store::RECORD_SCHEMA,
+        "event_id": "event-1",
+        "event_type": "producer.epoch_started",
+        "producer": {
+            "id": "collector",
+            "role": "collector",
+            "epoch": "00000000-0000-0000-0000-000000000001",
+            "sequence": 1,
+        },
+        "ingestion": { "log_position": 1 },
+        "body": {},
+    });
+    store.append(0, &record).unwrap();
+    drop(store);
+    let count = folder.count("old", "old-evidence");
+    assert_eq!((count.code, count.said.as_str()), (0, "1 0"));
+    let about = folder.about("old", "old-evidence");
+    assert_eq!((about.code, about.said.as_str()), (3, ""));
 }
 
 const KILL: &str = "ZCAGE_WORDS_KILL";

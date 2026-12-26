@@ -307,7 +307,7 @@ The last row is also what a data disk that isn't mounted looks like, so `init` m
 - **An uninstall closes the helper's socket and asks again which launches run.** If one started in between, it goes on, the socket opens again and the uninstall refuses. A kill between these two steps leaves only the socket closed.
 - **The order at the end:** the members' sockets, then the launches, then the collector, because the launches still have records for it. Afterwards no process may be in `zcage.slice`, except one of a task that survived.
 - **Before an installation** it applies the same rules as a launch to the kernel, the CPU, the namespaces, the call filter and the control groups' version. What needs a unit is left to `check`. The list of reviewed systems is empty, so a release build refuses everywhere.
-- **`new-store` is not offered.** The collector's words for it and the helper's `recover` aren't built, and these two calls say so.
+- **`new-store` is not offered.** The collector has [its words](zb-m1-new-store.md) for it, but the installer can't start them yet, and the helper's `recover` isn't built. These two calls say so.
 
 **Tried without root:** the system's own tools for accounts on made-up files, programs of the test's own in the place of the collector and of the tools, and a user's systemd with harmless units under our names. **Not tried:** any of it as root, a company directory, and the real units.
 

@@ -1,5 +1,6 @@
-//! How the installer reads the collector's one line of answer to `space`, `next` and
-//! `about` (SEC-AUD-005, SEC-RES-004). The design is in `docs/design/zb-m1-new-store.md`.
+//! How the installer reads the collector's one line of answer to `space`, `next`, `about`
+//! and `count` (SEC-AUD-005, SEC-RES-004). The design is in
+//! `docs/design/zb-m1-new-store.md`, and `count` in `docs/design/zb-m1-artifacts.md`.
 //!
 //! They are public so that the collector's tests can hold its real answers against them.
 
@@ -37,10 +38,6 @@ pub fn next(line: &str) -> Option<Made> {
 /// `<records> <first day> <last day> <pieces of evidence>`, with `-` for no day.
 pub fn about(line: &str) -> Option<Inside> {
     let [records, first, last, evidence] = line.split(' ').collect::<Vec<_>>().try_into().ok()?;
-    let number = |text: &str| {
-        let number: u64 = text.parse().ok()?;
-        (number.to_string() == text).then_some(number)
-    };
     let records = number(records)?;
     let days = match (records, first, last) {
         (0, "-", "-") => None,
@@ -54,6 +51,18 @@ pub fn about(line: &str) -> Option<Inside> {
         days,
         evidence: number(evidence)?,
     })
+}
+
+/// `<records> <pieces of evidence>`.
+pub fn count(line: &str) -> Option<(u64, u64)> {
+    let (records, evidence) = line.split_once(' ')?;
+    Some((number(records)?, number(evidence)?))
+}
+
+/// A number as the collector writes it: no sign and no zero in front.
+fn number(text: &str) -> Option<u64> {
+    let number: u64 = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
 }
 
 fn day(text: &str) -> bool {
