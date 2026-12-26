@@ -296,7 +296,11 @@ fn ending(body: &Value) -> Standing {
         (Some("unresolved"), _) => Standing::Unresolved,
         (_, Some("exit_code")) => byte("code").map_or(Standing::EndUnknown, Standing::Exited),
         (_, Some("signal")) => byte("signal").map_or(Standing::EndUnknown, Standing::Signalled),
-        _ if body["cause"]["value"] == "cancelled" => Standing::TimeLimit,
+        _ if body["cause"]["value"] == "cancelled" => match body["detail"]["value"].as_str() {
+            Some("wall_ms") => Standing::TimeLimit,
+            Some("launcher_gone") => Standing::LauncherGone,
+            _ => Standing::EndUnknown,
+        },
         _ => Standing::EndUnknown,
     }
 }
@@ -319,5 +323,24 @@ mod tests {
             answers.note(1001, &record);
         }
         assert_eq!(answers.check(1001).listed.len(), LISTED_MAX);
+    }
+
+    /// SEC-RES-002: a task that was cancelled for a reason that this program does
+    /// not know is never reported as one that ran past its time.
+    #[test]
+    fn a_cancellation_is_a_time_limit_only_if_it_says_so() {
+        let ended = |detail: Value| {
+            ending(&json!({
+                "result": { "value": "terminated" },
+                "cause": { "value": "cancelled" },
+                "detail": detail,
+            }))
+        };
+        assert_eq!(ended(json!({ "value": "wall_ms" })), Standing::TimeLimit);
+        let gone = json!({ "value": "launcher_gone" });
+        assert_eq!(ended(gone), Standing::LauncherGone);
+        // A stop by the user could be written like this one day.
+        assert_eq!(ended(json!({ "value": "stop" })), Standing::EndUnknown);
+        assert_eq!(ended(json!({ "absent": "unknown" })), Standing::EndUnknown);
     }
 }

@@ -4,7 +4,8 @@ use crate::machine::{
     Asked, Helper, Host, INSTALLED, LIMITS, Machine, Mark, Outcome, Ran as Launched, STORE, at,
     field, group, host, launchers, processes, snapshot, store, task, want,
 };
-use serde_json::Value;
+use crate::settling::outcome_of;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
@@ -63,6 +64,15 @@ pub fn run_all() -> Outcome<bool> {
             left: Vec::new(),
         })
     };
+    let words: Vec<String> = arguments
+        .iter()
+        .filter_map(|a| a.to_str().map(str::to_owned))
+        .collect();
+    if let [word @ ("as-launcher" | "as-sender" | "as-caller"), ..] =
+        &words.iter().map(String::as_str).collect::<Vec<_>>()[..]
+    {
+        return crate::gone::stand_in(word, &words[1..]).map(|()| true);
+    }
     let (plain, checker, out) = match &arguments[..] {
         [short, count, out] if short == "short-tasks" => {
             let count = count.to_str().and_then(|c| c.parse().ok());
@@ -93,6 +103,10 @@ pub fn run_all() -> Outcome<bool> {
     all.failures()?;
     all.traces()?;
     all.guards(plain)?;
+    all.users()?;
+    all.settling()?;
+    all.gone()?;
+    all.units();
     all.records_valid(checker);
     all.left.sort();
     all.left.dedup();
@@ -306,8 +320,9 @@ impl All {
         let folder = self.folder("host")?;
         let seen = RefCell::new(Err("nobody looked".to_owned()));
         let command = ["/probe", LAST];
+        let root = self.machine.another();
         self.launch(&Asked::new(&folder, &command), || {
-            *seen.borrow_mut() = host("sandbox");
+            *seen.borrow_mut() = host(&root, "sandbox");
         })?;
         let seen: Outcome<Host> = seen.into_inner();
         let limits = seen.clone().and_then(|h| {
@@ -420,8 +435,9 @@ impl All {
         let command = ["/probe", LAST];
         let mut asked = Asked::new(&folder, &command);
         asked.limits.input_entries = CAPS.input_entries;
+        let root = self.machine.another();
         let ran = self.launch(&asked, || {
-            if let Ok(host) = host("sandbox") {
+            if let Ok(host) = host(&root, "sandbox") {
                 *mount.borrow_mut() = host.mount;
             }
         })?;
@@ -442,7 +458,7 @@ impl All {
         let helper = self.machine.helper(&[])?;
         let input = helper.ask(order)?;
         // It has had no input yet.
-        let seen = host("writer");
+        let seen = host(&self.machine, "writer");
         drop(input);
         let (_, status, records) = helper.finish()?;
         self.after(&records, status)?;
@@ -545,12 +561,7 @@ impl All {
 
         // Not the machine's first user namespace, but all of its users.
         let mut asked = Asked::new(&folder, &command);
-        asked.before = &[
-            "sh",
-            "-c",
-            include_str!("in-user-namespace.sh"),
-            "/run/zcage-tests/wait",
-        ];
+        asked.before = &["/bin/sh", "/run/zcage-tests/in-user-namespace.sh"];
         let noswap = self.refused(&asked, Reason::Noswap);
         self.case("deny.noswap", noswap);
 
@@ -839,7 +850,7 @@ impl All {
         let folder = self.machine.base.join("denied");
         let (order, ..) = Machine::order(&Asked::new(&folder, &["/probe"]))?;
         let helper = self.machine.helper(&[])?;
-        // The input is asked for, and nothing is said to the collector yet.
+        // The input is asked for. The collector has the session's start and no more.
         let input = helper.ask(order)?;
         let seen = self
             .machine
@@ -866,7 +877,11 @@ impl All {
             format!("{reply:?}"),
         )?;
         want(status != Some(0), "the helper ended well")?;
-        want(records.is_empty(), "records arrived")?;
+        let arrived = kinds(&records);
+        want(
+            arrived == ["producer.epoch_started"],
+            format!("{arrived:?}"),
+        )?;
         nothing_started(&log, &records)?;
         Ok("audit_unavailable, and only records are left".to_owned())
     }
@@ -875,7 +890,7 @@ impl All {
     fn sink_lost(&mut self, folder: &Path) -> Outcome<String> {
         let command = ["/probe", "ids", "wait=10", "exit=7"];
         let mut asked = Asked::new(folder, &command);
-        asked.left = Left::RECORDS;
+        asked.left = Some(Left::RECORDS);
         let other = self.machine.another();
         let stopped = Mutex::new(Err("the task wrote nothing".to_owned()));
         let ran = self.machine.launch_and_watch(
@@ -887,7 +902,10 @@ impl All {
                 }
             },
         );
+        let mark = self.machine.mark();
         self.machine.collector("start")?;
+        // The recovery has ended by now.
+        let late = self.machine.since(&mark?)?;
         let left = self.machine.left()?;
         self.left.extend(left);
         let ran = ran?;
@@ -900,7 +918,10 @@ impl All {
         let begun = seen.starts_with(&["producer.epoch_started", "launch.intent"]);
         let ended = seen.contains(&"execution.outcome");
         want(begun && !ended, format!("{seen:?}"))?;
-        Ok("exit code 7, and the launcher is told that records are left".to_owned())
+        let body = &outcome_of(&late, &ran.records)?["body"];
+        let code = json!({ "kind": "exit_code", "code": 7 });
+        want(body["exit_status"]["value"] == code, body)?;
+        Ok("exit code 7, and the launcher is told that records are left. With the collector's next start the recovery delivers the outcome, with this code".to_owned())
     }
 
     fn failures(&mut self) -> Outcome<()> {
@@ -1190,9 +1211,10 @@ impl All {
     ) -> Outcome<Seen> {
         let tracing = self.machine.trace(name)?;
         let device = RefCell::new(None);
+        let root = self.machine.another();
         let mut look = || {
             // While the writer waits for its input, there is no sandbox yet.
-            let seen = host("sandbox").or_else(|_| host("writer"));
+            let seen = host(&root, "sandbox").or_else(|_| host(&root, "writer"));
             *device.borrow_mut() = seen.ok().and_then(|h| h.device);
         };
         let launched = launch(self, folder, &mut look);
@@ -1225,7 +1247,7 @@ impl All {
         ] {
             let mut words = vec!["env", "-i"];
             words.extend(variables);
-            words.extend([&helper, "/run/zcage-tests/never"]);
+            words.push(&helper);
             let seen = self.machine.root_status(Path::new("/"), words);
             let seen = seen.and_then(|(status, said)| {
                 let named = said.trim_end() == "helper: refused: not_disposable";
@@ -1298,8 +1320,8 @@ impl All {
         ))
     }
 
-    /// The store's own check of a copy: nothing is missing or in conflict, and one
-    /// intent has no outcome, that of `fail.sink-lost`. The collector is stopped
+    /// The store's own check of a copy: nothing is missing or in conflict, and every
+    /// intent has its outcome. `fail.sink-lost` looks for its own. The collector is stopped
     /// for the copy, because records of a session without its end count as not
     /// covered.
     fn check_store(&self) -> Outcome<String> {
@@ -1317,10 +1339,10 @@ impl All {
             && report.short_segments.is_empty()
             && report.uncovered.is_empty();
         want(
-            whole && report.open_intents.len() == 1,
+            whole && report.open_intents.is_empty(),
             format!("{report:?}"),
         )?;
-        Ok("the store has no gap or conflict, and one open intent".to_owned())
+        Ok("the store has no gap or conflict, and no open intent".to_owned())
     }
 
     fn copy_store(&self, to: &Path) -> Outcome<()> {
@@ -1361,4 +1383,40 @@ pub fn nothing_started(log: &str, records: &[Value]) -> Outcome<()> {
         records.iter().find(ran).is_none(),
         "a record says that it ran",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs;
+
+    /// One name twice stops the whole run, and only as root on GitHub's machines. What
+    /// makes a folder of the caller's by a name that is written out is looked at here.
+    #[test]
+    fn no_two_folders_of_the_cases_have_the_same_name() {
+        let makers = ["folder", "traced", "script", "nothing_arrives"];
+        let mut names = BTreeSet::new();
+        for file in fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let file = file.unwrap().path();
+            if !file.is_file() {
+                continue;
+            }
+            let mut source = fs::read_to_string(&file).unwrap().replace('\r', "");
+            // An owner's folders are others, and `folder` only looks one up there.
+            while let Some(start) = source.find("\nimpl Owner {") {
+                let end = start + source[start..].find("\n}\n").unwrap();
+                source.replace_range(start..end + 2, "");
+            }
+            for (on, maker) in ["self", "all"]
+                .iter()
+                .flat_map(|on| makers.map(|m| (on, m)))
+            {
+                for after in source.split(&format!("{on}.{maker}(\"")).skip(1) {
+                    let name = after.split('"').next().unwrap().to_owned();
+                    assert!(names.insert(name.clone()), "{name:?} again in {file:?}");
+                }
+            }
+        }
+        assert!(names.len() > 30, "{names:?}");
+    }
 }

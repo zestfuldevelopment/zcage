@@ -10,6 +10,8 @@ ExecStart=/opt/zcage/zcage-helper
 ExecStopPost=/opt/zcage/zcage-helper settle
 Slice=zcage.slice
 
+# What it mounts is gone with its last process, and nobody else sees it.
+PrivateMounts=yes
 # The connection is the only handle that comes from outside.
 StandardInput=socket
 StandardOutput=journal
@@ -22,6 +24,6 @@ TimeoutStopSec=60
 KillSignal=SIGKILL
 KillMode=control-group
 
-Delegate=cpu memory pids io
+Delegate=cpu cpuset io memory pids
 # A task at its memory limit must not end its helper.
 OOMPolicy=continue

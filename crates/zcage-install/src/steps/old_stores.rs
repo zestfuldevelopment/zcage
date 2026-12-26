@@ -29,6 +29,9 @@ pub struct Stored {
     pub bytes: Result<u64, String>,
     /// Or why nobody can say it.
     pub inside: Result<Inside, String>,
+    /// A `new-store` isn't finished and neither of its two stores is recognised as the new
+    /// one, so this old one can be the store with all that was recorded.
+    pub may_have_all: bool,
 }
 
 /// **Whatever is wrong with one of them, the others are here too.**
@@ -48,10 +51,13 @@ pub struct Removed {
 
 impl Display for Stored {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        let name = self.name.as_deref().unwrap_or("in use");
+        f.write_str(self.name.as_deref().unwrap_or("in use"))?;
+        if self.may_have_all {
+            f.write_str(", which can hold everything recorded so far")?;
+        }
         match &self.bytes {
-            Ok(bytes) => write!(f, "{name}: {bytes} bytes, ")?,
-            Err(why) => write!(f, "{name}: its size is not known ({why}), ")?,
+            Ok(bytes) => write!(f, ": {bytes} bytes, ")?,
+            Err(why) => write!(f, ": its size is not known ({why}), ")?,
         }
         let Inside {
             records,
@@ -86,16 +92,23 @@ impl<S: System> Installer<'_, S> {
         let ids = ids.ok_or("the collector has no known number")?;
         // Without the lock, because this handle never asked for it.
         let place = self.folder(PLACE).map_err(why(PLACE))?;
-        // A new store that isn't in use yet is no old one.
         let begun = self.record(BEGUN)?;
-        let begun = begun.filter(|begun| begun.doing == Doing::NewStore && !self.is_swapped(begun));
+        let begun = begun.filter(|begun| begun.doing == Doing::NewStore);
+        let of_begun = |name: &str| begun.as_ref().filter(|begun| begun.random == name);
+        // A new store that isn't in use yet is no old one. It has the name of `begun` and
+        // its ID, and before there is an ID, nothing of ours has that name.
+        let is_new = |name: &str| {
+            of_begun(name).is_some_and(|begun| {
+                begun.new.is_none() || self.id(&format!("{OLD}/{name}")) == begun.new
+            })
+        };
         let mut names = Vec::new();
         let read = self.folder(OLD).and_then(|old| {
             for entry in Dir::read_from(old)? {
                 // Anything else is not a store of ours.
                 if let Ok(name) = entry?.file_name().to_str()
                     && hex(name, 32)
-                    && begun.as_ref().is_none_or(|begun| begun.random != name)
+                    && !is_new(name)
                 {
                     names.push(name.to_owned());
                 }
@@ -104,8 +117,15 @@ impl<S: System> Installer<'_, S> {
         });
         names.sort();
         let names = [None].into_iter().chain(names.into_iter().map(Some));
+        let stores = names.map(|name| {
+            let mut stored = self.stored(&place, name, ids);
+            // It is asked after the folder's ID, so a swap in between shows here.
+            let begun = stored.name.as_deref().and_then(of_begun);
+            stored.may_have_all = begun.is_some_and(|begun| !self.is_swapped(begun));
+            stored
+        });
         Ok(Stores {
-            stores: names.map(|name| self.stored(&place, name, ids)).collect(),
+            stores: stores.collect(),
             more: read.map_err(why(OLD)).err(),
         })
     }
@@ -123,6 +143,7 @@ impl<S: System> Installer<'_, S> {
             name,
             bytes: bytes.map_err(why(&path)),
             inside: self.inside(lock, &path, ids),
+            may_have_all: false,
         }
     }
 

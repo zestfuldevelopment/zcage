@@ -1,0 +1,18 @@
+[Unit]
+Description=A socket for each member of zcage
+# What a restart interrupted is settled before anybody can connect.
+Requires=zcage-recover.service
+After=zcage-recover.service
+
+[Service]
+Type=oneshot
+# It counts as running, so that a stop of it stops every socket.
+RemainAfterExit=yes
+ExecStart=/opt/zcage/zcage-helper sockets
+# After a change of the group.
+ExecReload=/opt/zcage/zcage-helper sockets
+Slice=zcage.slice
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

@@ -30,16 +30,19 @@ mod program {
     use signal_hook::consts::{SIGINT, SIGTERM};
     use std::ffi::OsString;
     use std::io::{self, Write};
+    use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
     use std::time::Duration;
     use zcage_audit_collector::evidence::{Evidence, Files, Keys, unused};
-    use zcage_audit_collector::service::{Compared, Limits, start, user_of};
+    use zcage_audit_collector::launchers::Launchers;
+    use zcage_audit_collector::service::{Compared, Limits, start};
     use zcage_audit_collector::setting;
     use zcage_audit_collector::words::{self, Stop};
-    use zcage_audit_store::Store;
+    use zcage_audit_store::{Held, Named, Store};
+    use zcage_protocol::members::Caller;
     use zcage_protocol::message::Label;
 
     pub fn run(arguments: &[OsString]) -> Result<(), (u8, String)> {
@@ -157,33 +160,60 @@ mod program {
         writeln!(io::stdout(), "{records} {pieces}").map_err(|e| format!("the numbers: {e}"))
     }
 
+    /// How many pieces of one kind the log names. The log of the computer
+    /// drops lines that come too fast, so the sum goes first and the names are
+    /// bounded.
+    const NAMED: usize = 100;
+
     fn say(found: &Compared) {
         match found {
-            Compared::Done { held, expired } => {
-                for (what, all) in [("lost", &held.lost), ("damaged", &held.damaged)] {
-                    for named in all {
-                        eprintln!("evidence {} is {what}", named.object);
-                    }
-                }
-                for (named, error) in &held.unread {
-                    eprintln!("evidence {} cannot be read: {error}", named.object);
-                }
-                eprintln!(
-                    "the evidence was checked: {} there and right, {} lost, {} damaged, \
-                     {} that cannot be read, {expired} expired, and {} files that no record \
-                     names",
-                    held.kept,
-                    held.lost.len(),
-                    held.damaged.len(),
-                    held.unread.len(),
-                    held.unnamed.len()
-                );
-            }
+            Compared::Done(held) => lines(held).iter().for_each(|line| eprintln!("{line}")),
             Compared::Stopped => eprintln!(
                 "the check of the evidence was not finished, because the collector was stopped"
             ),
-            Compared::Failed(e) => eprintln!("the folder of evidence cannot be read: {e}"),
+            Compared::Failed(e) => eprintln!(
+                "the check of the folder of evidence failed, so nothing is said about its files: {e}"
+            ),
         }
+    }
+
+    /// What the log says of a check: the sum, and then the pieces that are not
+    /// right, by name.
+    fn lines(held: &Held) -> Vec<String> {
+        let mut lines = vec![format!(
+            "the evidence was checked: {} there and right, {} lost, {} damaged, \
+             {} that cannot be read, {} expired, {} expired and still to be \
+             deleted, and {} files that no record names",
+            held.kept,
+            held.lost.len(),
+            held.damaged.len(),
+            held.unread.len(),
+            held.expired,
+            held.unfinished.len(),
+            held.unnamed.len()
+        )];
+        let named = |what: &'static str| {
+            move |named: &Named| format!("evidence {} is {what}", named.object)
+        };
+        let mut kind = |count: usize, what: &str, all: &mut dyn Iterator<Item = String>| {
+            lines.extend(all.take(NAMED));
+            if let Some(more) = count.checked_sub(NAMED).filter(|&more| more > 0) {
+                lines.push(format!("{more} more pieces of evidence {what}"));
+            }
+        };
+        for (what, all) in [
+            ("lost", &held.lost),
+            ("damaged", &held.damaged),
+            ("recorded as expired before its time", &held.early),
+        ] {
+            let more = format!("are {what}");
+            kind(all.len(), &more, &mut all.iter().map(named(what)));
+        }
+        let unread = held.unread.iter();
+        let mut unread = unread
+            .map(|(named, error)| format!("evidence {} cannot be read: {error}", named.object));
+        kind(held.unread.len(), "cannot be read", &mut unread);
+        lines
     }
 
     fn serve(
@@ -202,6 +232,16 @@ mod program {
         let name = rustix::system::uname();
         let host = name.nodename().to_str().ok().and_then(Label::new);
         let host = host.ok_or("the host's name cannot go into a record")?;
+        let own = rustix::process::geteuid().as_raw();
+        let launchers = Launchers::new("/etc/passwd".into(), "/etc/group".into(), own);
+        let warn = |why: &str| eprintln!("{why}");
+        // Said at the start as well, and not only when the first launcher comes.
+        let _ = launchers.lists(warn);
+        let user_of = move |peer: &UnixStream| {
+            let seen = rustix::net::sockopt::socket_peercred(peer)?;
+            let (user, group) = (seen.uid.as_raw(), seen.gid.as_raw());
+            launchers.user(Caller { user, group }, warn)
+        };
         let limits = Limits::default();
         let running = start(store, evidence, sockets, host, Box::new(user_of), limits)
             .map_err(|e| format!("the store: {e}"))?;
@@ -236,6 +276,32 @@ mod program {
             return Err("the collector can write no more".into());
         }
         stopped.map_err(|e| format!("the end of the session: {e}"))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_sum_comes_first_and_the_names_are_bounded() {
+            let piece = |n: usize| Named {
+                sender: 0,
+                event_id: n.to_string(),
+                object: n.to_string(),
+            };
+            let held = Held {
+                lost: (0..NAMED + 3).map(piece).collect(),
+                damaged: (0..NAMED).map(piece).collect(),
+                unread: vec![(piece(7), "made up".to_owned())],
+                ..Held::default()
+            };
+            let lines = lines(&held);
+            assert!(lines[0].starts_with("the evidence was checked: 0 there and right, 103 lost"));
+            assert_eq!(lines.len(), 1 + (NAMED + 1) + NAMED + 1);
+            assert_eq!(lines[1], "evidence 0 is lost");
+            assert_eq!(lines[NAMED + 1], "3 more pieces of evidence are lost");
+            assert_eq!(lines.last().unwrap(), "evidence 7 cannot be read: made up");
+        }
     }
 }
 

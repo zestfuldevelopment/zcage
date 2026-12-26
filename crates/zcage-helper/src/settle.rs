@@ -8,7 +8,7 @@
 //! twice.** So `settle` can die anywhere, and the next one goes on from there.
 //!
 //! All rules are here. What touches the machine is behind [`Host`], so a test can take
-//! its place. **`settle` and `recover` are not used yet.** The end of the records is
+//! its place. The real one is [`machine`](crate::machine). The end of the records is
 //! also the end of the helper's own launch ([`audit`](crate::audit)).
 
 use crate::delivery::NotSaid;
@@ -19,10 +19,14 @@ use rustix::rand::{GetRandomFlags, getrandom};
 use std::io;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_protocol::message::audit::{Event, Outcome, Said, encode};
-use zcage_protocol::time::{EMPTY, RECORD, left};
+use zcage_protocol::time::{EMPTY, RECORD, RECORD_SETTLED, left};
 
 /// How many launches of others the next launch settles before its own.
 pub const BEFORE_A_LAUNCH: usize = 4;
+
+/// The line of `recover` once the collector has been told that the old rooms are free.
+/// The sandbox tests count it.
+pub const OLD_ROOMS_FREE: &str = "helper: recover: the old rooms are free";
 
 /// What `settle` does to the machine.
 pub trait Host {
@@ -97,8 +101,10 @@ pub struct Settler<'a, H> {
 }
 
 impl<H: Host> Settler<'_, H> {
+    /// For a unit's stop command. **Once nothing of the launch is left, the collector gets
+    /// less time.** The unit is there until this has ended, and the records can wait.
     pub fn settle(&self, name: Name, log: &mut Log) -> End {
-        self.take(name, &mut RECORD.clone(), log)
+        self.take(name, &mut RECORD.clone(), RECORD_SETTLED, log)
     }
 
     /// The launch of a unit, for that unit's own stop command, which knows no request ID.
@@ -129,13 +135,18 @@ impl<H: Host> Settler<'_, H> {
     /// cannot be settled do not always take the places of all others. After an
     /// error it changes nothing more, and says what it had changed before.
     ///
+    /// `before` is called before each. A helper reports to its watchdog there.
+    ///
     /// Then, **only if it looked at every launch and each one from before this start
-    /// of the machine is over,** it says so to the collector (SEC-RES-004).
+    /// of the machine is over,** it says so to the collector (SEC-RES-004). That is
+    /// for `recover`, which has no `from`. The run before a launch has no time for
+    /// it, and `recover` comes again at every start of the collector.
     pub fn recover(
         &self,
         from: Option<Name>,
         most: usize,
         until: Instant,
+        mut before: impl FnMut(),
     ) -> Result<Recovered, Box<Halted>> {
         let mut all = Recovered::default();
         let choice = match self.launches.choose() {
@@ -154,7 +165,8 @@ impl<H: Host> Settler<'_, H> {
         let mut running = Vec::new();
         while all.done.len() < most && Instant::now() < until {
             let Some(name) = names.next() else { break };
-            let end = self.take(name, &mut within, &mut all.log);
+            before();
+            let end = self.take(name, &mut within, RECORD, &mut all.log);
             match end {
                 End::Version(other) => {
                     all.left = names.collect();
@@ -170,9 +182,11 @@ impl<H: Host> Settler<'_, H> {
             all.done.push((name, end));
         }
         all.left = names.collect();
-        match self.free_rooms(&all, &running, until) {
-            Ok(()) => all.rooms_freed = true,
-            Err(why) => all.log.push(format!("the old rooms stay taken: {why}")),
+        if from.is_none() {
+            match self.free_rooms(&all, &running, until) {
+                Ok(()) => all.rooms_freed = true,
+                Err(why) => all.log.push(format!("the old rooms stay taken: {why}")),
+            }
         }
         Ok(all)
     }
@@ -208,11 +222,11 @@ impl<H: Host> Settler<'_, H> {
         }
     }
 
-    fn take(&self, name: Name, within: &mut Duration, log: &mut Log) -> End {
+    fn take(&self, name: Name, within: &mut Duration, gone: Duration, log: &mut Log) -> End {
         let (end, why) = match self.launches.take(name) {
             Taken::Running => return End::Running,
             Taken::Over => return End::Over,
-            Taken::Open(file) => return self.finish(*file, within, log),
+            Taken::Open(file) => return self.finish(*file, within, gone, log),
             Taken::Fault(Fault::Version(other)) => {
                 (End::Version(other), format!("of version {other}"))
             }
@@ -226,16 +240,21 @@ impl<H: Host> Settler<'_, H> {
     }
 
     /// The rest of a launch, for whoever holds its file. `within` is for the collector, and
-    /// zero afterwards if that did not answer.
+    /// zero afterwards if that did not answer. If nothing of the launch is left, it is `gone`
+    /// at most.
     pub fn finish<D: Disk>(
         &self,
         mut file: LaunchFile<D>,
         within: &mut Duration,
+        gone: Duration,
         log: &mut Log,
     ) -> End {
         let name = Name::from(&file.state().opened);
         let mut end = match self.clean(&mut file, name, log) {
-            Ok(true) => End::Over,
+            Ok(true) => {
+                *within = gone.min(*within);
+                End::Over
+            }
             Ok(false) => End::Remains,
             Err(e) => {
                 log.push(format!("{}: {e}", name.text()));

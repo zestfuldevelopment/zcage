@@ -135,8 +135,8 @@ fn a_whole_launch_is_kept_message_by_message() {
     }
     running.stop().unwrap();
     let report = ground.report();
-    // Six, the decision, and the start and end of the collector's own session.
-    assert_eq!(report.records, 9, "{report:?}");
+    // Six, the decision, and the collector's own start, clocks and end.
+    assert_eq!(report.records, 10, "{report:?}");
     assert!(report.open_intents.is_empty(), "{report:?}");
     assert!(report.conflicts.is_empty(), "{report:?}");
 }
@@ -191,7 +191,7 @@ fn what_did_not_arrive_goes_first_when_the_collector_is_back() {
     assert_eq!(waiting(&file), 0);
     running.stop().unwrap();
     let report = ground.report();
-    assert_eq!(report.records, 4, "{report:?}");
+    assert_eq!(report.records, 5, "{report:?}");
     assert!(report.missing.is_empty(), "{report:?}");
 }
 
@@ -214,7 +214,7 @@ fn an_intent_that_is_refused_for_good_is_dropped_and_frees_its_number() {
     say(&to, &mut file, 3, Event::SessionClosed).unwrap();
     running.stop().unwrap();
     let report = ground.report();
-    assert_eq!(report.records, 4, "{report:?}");
+    assert_eq!(report.records, 5, "{report:?}");
 }
 
 /// SEC-AUD-006: no evidence, no launch. SEC-RES-004: and no launch whose
@@ -302,6 +302,7 @@ fn no_refusal_but_of_an_intent_drops_anything() {
         Why::NotDecided,
         Why::EvidenceUnavailable,
         Why::OverLimit(70),
+        Why::StorePartFull,
         Why::Stopping,
         Why::NotKept,
         Why::Invalid,

@@ -345,6 +345,22 @@ fn all() -> Vec<(&'static str, Said)> {
         all.push((name, said(0x104, sequence, 24, event)));
     }
     all.push(("epoch-closed", said(0x111, 15, 25, Event::SessionClosed)));
+    // Of another launch, whose launcher was killed.
+    let gone = Event::LauncherGone {
+        launch: launch(),
+        intent: INTENT,
+    };
+    let end = Event::Outcome {
+        launch: launch(),
+        intent: INTENT,
+        outcome: Outcome::LauncherGone {
+            started,
+            ended: at(24),
+            cancellation: Some(0x106),
+        },
+    };
+    all.push(("launcher-gone", said(0x106, 4, 23, gone)));
+    all.push(("ended-launcher-gone", said(0x107, 5, 24, end)));
     let over_quota = Event::Outcome {
         launch: launch(),
         intent: INTENT,
@@ -367,6 +383,7 @@ fn from<'a>(sender: u32, host: &'a Label) -> Received<'a> {
         log_position: 77,
         host,
         arch: "x86_64",
+        member: None,
     }
 }
 
@@ -609,12 +626,20 @@ fn others() -> Vec<(&'static str, Value)> {
             run(0x127, 7, 86_446, 56).counted(1001, at(45), 3, 1, 0),
         ),
         (
+            "collector-command-evidence-expired",
+            run(0x128, 8, 2_592_100, 57).expired(0x701, 0x702, INTENT, 30),
+        ),
+        (
+            "collector-clock-read",
+            run(0x129, 9, 2_592_101, 58).clock_read(0x801, Duration::from_millis(86_400_250)),
+        ),
+        (
             "collector-epoch-closed-new-store",
-            run(0x128, 8, 46, 57).replaced(),
+            run(0x12b, 8, 46, 57).replaced(),
         ),
         (
             "collector-store-began",
-            run(0x129, 2, 1, 2).began(
+            run(0x12c, 2, 1, 2).began(
                 Some(0x701),
                 LastRecord::At {
                     position: 57,
@@ -624,7 +649,7 @@ fn others() -> Vec<(&'static str, Value)> {
         ),
         (
             "collector-store-began-after-unread",
-            run(0x12a, 2, 1, 2).began(None, LastRecord::Unknown),
+            run(0x12d, 2, 1, 2).began(None, LastRecord::Unknown),
         ),
         (
             "launcher-epoch-started",
@@ -691,9 +716,9 @@ fn the_records_are_those_of_the_checked_fixtures() {
     let host = label("host-fixture");
     for (name, sent) in all() {
         let mut built = record(&sent, &from(0, &host)).unwrap();
-        // It never wrote one of a workload's start, so this one is the collector's.
-        if name == "started" {
-            check_own_fixture("helper-started", &built);
+        // It never wrote these itself, so they are the collector's.
+        if ["started", "launcher-gone", "ended-launcher-gone"].contains(&name) {
+            check_own_fixture(&format!("helper-{name}"), &built);
             continue;
         }
         let mut expected = fixture(name);
@@ -705,11 +730,25 @@ fn the_records_are_those_of_the_checked_fixtures() {
             fs::write(path, format!("{written:#}\n")).unwrap();
             expected = written;
         }
-        let ingestion = json!({
+        let mut ingestion = json!({
             "collector_id": "zcage-collector",
             "ingested_at": "2026-01-01T00:00:30.250000000Z",
             "log_position": 77,
         });
+        // SEC-AUD-003: a start says whose the session is, if there is room for
+        // it, as in the checked fixture.
+        if name == "epoch-started" {
+            ingestion["caller"] = json!({ "status": "absent", "reason": "not_observed" });
+            let with_room = Received {
+                member: Some(1001),
+                ..from(0, &host)
+            };
+            let named = record(&sent, &with_room).unwrap();
+            assert_eq!(
+                named["ingestion"]["caller"],
+                expected["ingestion"]["caller"]
+            );
+        }
         assert_eq!(built["ingestion"], ingestion, "{name}");
         built["ingestion"] = Value::Null;
         expected["ingestion"] = Value::Null;

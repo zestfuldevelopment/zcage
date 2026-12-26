@@ -1,9 +1,9 @@
-//! `zcage-helper-for-tests WORD SOCKET`: the helper of `zcage_helper::alone`, with one
-//! thing that the installed one must never do.
+//! `zcage-helper-for-tests WORD`: the helper of `zcage_helper::program`, with one thing
+//! that the installed one must never do. A test's own change of the unit starts it.
 //!
 //! | Word | Difference |
 //! | --- | --- |
-//! | `sockets` | The task may make IPv4 and IPv6 sockets (SEC-NET-001) |
+//! | `more-calls` | The task may make IPv4 and IPv6 sockets (SEC-NET-001) |
 //! | `marked` | A handle with a made-up marker is open, and its children get it (SEC-ISO-002) |
 //!
 //! It takes no other word and no change of `task::Trial`. The order, its check, the
@@ -29,9 +29,10 @@ mod linux {
     use serde_json::Value;
     use std::ffi::OsString;
     use std::io::{self, PipeReader, Write};
+    use std::iter::empty;
     use std::os::fd::AsRawFd;
     use std::process::{Command, ExitCode};
-    use zcage_helper::{alone, calls};
+    use zcage_helper::{calls, program};
     use zcage_sandbox_tests::sockets::with_sockets;
 
     /// What the handle holds. The tests choose it.
@@ -41,20 +42,20 @@ mod linux {
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Word {
-        Sockets,
+        MoreCalls,
         Marked,
     }
 
     pub fn main() -> ExitCode {
         let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-        let Some((word, socket)) = read(&arguments) else {
+        let Some(word) = read(&arguments) else {
             eprintln!("helper for tests: these arguments mean nothing");
             return ExitCode::from(2);
         };
         let mut handle = None;
         // The guard has been asked by the time that this runs.
-        let status = alone::main([socket.clone()].into_iter(), |trial| match word {
-            Word::Sockets => trial.calls = Some(with_more),
+        let status = program::main(empty(), |trial| match word {
+            Word::MoreCalls => trial.calls = Some(with_more),
             Word::Marked => handle = Some(marked()),
         });
         match handle {
@@ -66,16 +67,15 @@ mod linux {
         }
     }
 
-    fn read(arguments: &[OsString]) -> Option<(Word, &OsString)> {
-        let [word, socket] = arguments else {
+    fn read(arguments: &[OsString]) -> Option<Word> {
+        let [word] = arguments else {
             return None;
         };
-        let word = match word.to_str()? {
-            "sockets" => Word::Sockets,
-            "marked" => Word::Marked,
-            _ => return None,
-        };
-        Some((word, socket))
+        match word.to_str()? {
+            "more-calls" => Some(Word::MoreCalls),
+            "marked" => Some(Word::Marked),
+            _ => None,
+        }
     }
 
     /// Without the one rule that it changes, a filter that lets no program start.
@@ -106,18 +106,19 @@ mod linux {
         use super::*;
 
         #[test]
-        fn it_takes_one_of_two_words_and_a_socket_only() {
+        fn it_takes_one_of_two_words_only() {
             let all = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
-            let taken = |words: &[&str]| read(&all(words)).map(|(word, _)| word);
-            assert_eq!(taken(&["sockets", "/run/x"]), Some(Word::Sockets));
-            assert_eq!(taken(&["marked", "/run/x"]), Some(Word::Marked));
+            let taken = |words: &[&str]| read(&all(words));
+            assert_eq!(taken(&["more-calls"]), Some(Word::MoreCalls));
+            assert_eq!(taken(&["marked"]), Some(Word::Marked));
             for wrong in [
                 &[][..],
+                // The installed helper's own.
                 &["sockets"],
-                &["/run/x"],
-                &["old-way", "/run/x"],
-                &["sockets", "/run/x", "old-way"],
-                &["sockets", "marked", "/run/x"],
+                &["members"],
+                &["old-way"],
+                &["more-calls", "old-way"],
+                &["more-calls", "marked"],
             ] {
                 assert_eq!(taken(wrong), None, "{wrong:?}");
             }

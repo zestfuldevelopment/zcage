@@ -17,7 +17,6 @@ pub const RECORDS: &str = "/var/lib/zcage/store/audit/store";
 const READY: &str = "/var/lib/zcage/store/audit/ready";
 const USAGE: &str = "/var/lib/zcage/usage/usage";
 const OF_COLLECTOR: &str = "zcage-audit.service";
-const OF_HELPER: &str = "zcage-helper.socket";
 const SPACE: &str = "300 0 129";
 
 pub fn format(id: char) -> String {
@@ -87,6 +86,17 @@ impl Machine {
         self.read("active").lines().any(|line| line == unit)
     }
 
+    /// Whether anybody can ask for a launch.
+    fn takes_launches(&self) -> bool {
+        self.runs(SOCKETS) || !self.member_sockets().is_empty()
+    }
+
+    fn member_sockets(&self) -> Vec<String> {
+        let active = self.read("active");
+        let sockets = active.lines().filter(|unit| is_member_socket(unit));
+        sockets.map(str::to_owned).collect()
+    }
+
     /// The collector begins with the store in place, unless somebody has it.
     pub fn made_up_start(&self, units: &[&str]) -> io::Result<()> {
         // Whatever was asked has ended, or it could still write somewhere.
@@ -97,7 +107,10 @@ impl Machine {
             && now
             && units.contains(&unit)
         {
-            let others: Vec<&str> = units.iter().copied().filter(|u| *u != unit).collect();
+            // What the service would have made isn't there either.
+            let gone = |u: &str| u == unit || (unit == SOCKETS && is_member_socket(u));
+            let active = self.read("active");
+            let others: Vec<&str> = active.lines().filter(|u| !gone(u)).collect();
             self.set("active", &others.join("\n"));
             return Err(io::Error::other(format!("{unit} did not start")));
         }
@@ -117,7 +130,7 @@ impl Machine {
         }
         self.fails("stop")?;
         // Each launch gets its outcome, and for that the collector has to run.
-        if units.contains(&"zcage-helper@.service") && !units.contains(&"zcage.slice") {
+        if units == ["zcage-helper@.service"] {
             self.launches_end()?;
             if self.read("fails") == "end" {
                 self.set("running", "1000-9");
@@ -127,7 +140,7 @@ impl Machine {
     }
 
     fn launches_end(&self) -> io::Result<()> {
-        assert!(self.runs(OF_COLLECTOR) && !self.runs(OF_HELPER));
+        assert!(self.runs(OF_COLLECTOR) && !self.takes_launches());
         for name in self.read("running").lines() {
             self.append(&self.at(RECORDS), &format!("end of {name}\n"))?;
         }
@@ -144,7 +157,7 @@ impl Machine {
 
     pub fn made_up_recover(&self) -> io::Result<Unsettled> {
         let dead = self.read("fails") == format!("unit {OF_COLLECTOR}");
-        assert!((dead || self.runs(OF_COLLECTOR)) && !self.runs(OF_HELPER));
+        assert!((dead || self.runs(OF_COLLECTOR)) && !self.takes_launches());
         assert_eq!(self.read("running"), "");
         self.fails("recover")?;
         let text = self.read("unsettled");
@@ -184,7 +197,7 @@ impl Machine {
         *before = now;
         // The two folders of the trial, while nothing has been stopped yet.
         let mut place = fs::read_dir(self.at(PLACE)).into_iter().flatten().flatten();
-        if self.runs(OF_HELPER) && place.any(|half| half.path().join("2").is_dir()) {
+        if self.runs(SOCKETS) && place.any(|half| half.path().join("2").is_dir()) {
             self.set("tried", "yes");
         }
     }
@@ -279,7 +292,7 @@ impl Machine {
         let (old, records) = (Path::new(old), Path::new(records));
         assert_eq!(old, self.at("/var/lib/zcage/store/audit"));
         assert_eq!(Path::new(usage), self.at("/var/lib/zcage/usage"));
-        assert!(!self.runs(OF_COLLECTOR) && !self.runs(OF_HELPER));
+        assert!(!self.runs(OF_COLLECTOR) && !self.takes_launches());
         // What was synced of the folder above says nothing about these two.
         let above = fs::metadata(records.parent().unwrap())?;
         self.synced.borrow_mut().remove(&key(&above));
@@ -435,6 +448,9 @@ impl Commands<'_> {
 }
 
 pub fn all_run(machine: &Machine) {
+    let mut members: Vec<String> = machine.read("members").lines().map(member_socket).collect();
+    members.sort();
+    assert_eq!(machine.member_sockets(), members);
     for line in ENTRIES {
         if line.1 == (Kind::Unit { standing: true }) {
             let unit = line.0.rsplit('/').next().unwrap();
@@ -462,6 +478,8 @@ pub fn used(name: &str, fetched: &Fetched) -> (Machine, PathBuf) {
         .unwrap();
     use_it(&machine);
     fs::write(machine.at(FORMAT), format('a')).unwrap();
+    // The test put another store's ID there, and no command of the installer.
+    machine.in_use.take();
     fs::write(machine.at(RECORDS), "many records\n").unwrap();
     fs::write(machine.at(READY), "").unwrap();
     (machine, at)
@@ -599,6 +617,38 @@ fn a_new_store_takes_the_place_of_the_one_in_use() {
     installer.uninstall(true, false).unwrap();
     assert_eq!(machine.picture(), clean);
     assert!(why(installer.new_store(false, false)).contains("not installed"));
+}
+
+/// Nobody begins a launch while the store is changed: every member's socket stops, also that
+/// of somebody who has been removed from the group. Afterwards the service makes them from
+/// the group's list as it is then. The unit of the service may have failed, and then
+/// somebody has started a socket by hand.
+#[test]
+fn every_members_socket_stops_and_is_made_anew() {
+    let fetched = fetched("new-members");
+    for service_runs in [true, false] {
+        let (machine, _) = used("new-members", &fetched);
+        let mut active: BTreeSet<String> =
+            machine.read("active").lines().map(str::to_owned).collect();
+        active.extend(["1000", "1001"].map(member_socket));
+        if !service_runs {
+            active.remove(SOCKETS);
+        }
+        machine.set("active", &active.into_iter().collect::<Vec<_>>().join("\n"));
+        // 1001 has left the group, and nobody has reloaded the service.
+        machine.set("members", "1000");
+        // The fake asserts on the way that nobody can ask for a launch.
+        machine
+            .installer(&fetched.list)
+            .new_store(false, false)
+            .unwrap();
+        assert_eq!(
+            machine.member_sockets(),
+            [member_socket("1000")],
+            "{service_runs}"
+        );
+        assert!(machine.runs(SOCKETS), "{service_runs}");
+    }
 }
 
 /// How somebody goes on after a kill.
@@ -875,6 +925,139 @@ fn a_folder_with_the_name_of_ours_stays() {
             installer.new_store(false, false).unwrap();
             is_done(&machine, &about);
         }
+    }
+}
+
+/// The ID is all that tells the two apart. If the store in use has lost it after the swap,
+/// or has another one, the folder in `old` is the store with everything in it.
+#[test]
+fn a_store_in_use_that_is_not_recognised_keeps_the_old_one() {
+    let fetched = fetched("new-unknown");
+    let short = "zcage audit store 1\nrecords 1\nsto";
+    let third = format('c');
+    let lost = "the store in use, /var/lib/zcage/store, has no ID that can be read";
+    for (now, which) in [
+        (None, lost),
+        (Some(short), lost),
+        (Some(&*third), "neither"),
+    ] {
+        for command in ["new-store", "new-store broken", "uninstall"] {
+            let about = format!("{command} {now:?}");
+            let (machine, _, path) = stopped("new-unknown", &fetched, true);
+            let installer = machine.installer(&fetched.list);
+            // What `stores` says of the folder in `old`.
+            let listed = || {
+                let mut stores = installer.stores().unwrap().into_iter();
+                let name = path.rsplit('/').next();
+                stores.find(|store| store.name.as_deref() == name).unwrap()
+            };
+            assert!(!listed().may_have_all, "{about}");
+            match now {
+                Some(now) => fs::write(machine.at(FORMAT), now).unwrap(),
+                None => fs::remove_file(machine.at(FORMAT)).unwrap(),
+            }
+            let of_old = || {
+                let all = machine.picture().into_iter();
+                all.filter(|(at, _)| at.starts_with(&path))
+                    .collect::<Vec<_>>()
+            };
+            let there = of_old();
+            let seen = match command {
+                "uninstall" => format!("{:?}", installer.uninstall(true, false)),
+                _ => why(installer.new_store(false, command.ends_with("broken"))),
+            };
+            let kept = format!("{path} can hold everything recorded so far, so don't delete it");
+            assert_eq!(seen.matches(&kept).count(), 1, "{about}: {seen}");
+            assert!(seen.contains(which), "{about}: {seen}");
+            for wrong in ["something else", "still in place"] {
+                assert!(!seen.contains(wrong), "{about}: {seen}");
+            }
+            assert!(machine.at(BEGUN).exists(), "{about}");
+            assert_eq!(of_old(), there, "{about}");
+            let store = listed();
+            let inside = store.inside.as_ref().unwrap();
+            assert_eq!((inside.records, inside.evidence), (1, 1), "{about}");
+            let note = ", which can hold everything recorded so far: ";
+            assert!(store.to_string().contains(note), "{about}: {store}");
+            // What the answer says is a way on.
+            fs::rename(machine.at(&path), machine.state.join("moved")).unwrap();
+            let broken = which == lost;
+            installer.new_store(false, broken).unwrap();
+            nothing_half_made(&machine);
+        }
+    }
+}
+
+/// If the folder in `old` is gone again, or is the new store, the old one is in place, and
+/// the answer goes on saying so.
+#[test]
+fn the_old_store_is_said_to_be_in_place_where_that_is_known() {
+    let fetched = fetched("new-known");
+    let place = "The old store is still in place";
+    let begun = |machine: &Machine| Record::parse(&fs::read(machine.at(BEGUN)).ok()?).ok();
+    let of = |record: &Record| format!("{}/{}", PLACE_OF[1], record.random);
+
+    // A sync fails after the new one has its name in `old`, so it is removed again, and
+    // then a unit doesn't start.
+    let mut seen_it = false;
+    for bad in 0.. {
+        let (_, at) = used("new-known", &fetched);
+        let machine = Machine {
+            bad: Some(bad),
+            ..Machine::open(&at, None)
+        };
+        machine.set("fails", "unit zcage-audit.service");
+        machine.set("fails after", "next\n");
+        let seen = why(machine.installer(&fetched.list).new_store(false, false));
+        let removed = begun(&machine)
+            .is_some_and(|begun| begun.new.is_some() && !machine.at(&of(&begun)).exists());
+        if removed && !is_whole(&machine, "removed") {
+            assert!(seen.contains(place), "{bad}: {seen}");
+            seen_it = true;
+        }
+        if machine.syncs.get() <= bad {
+            break;
+        }
+    }
+    assert!(seen_it);
+
+    // It is still there and can't be removed, and the store in use has lost its ID.
+    for step in 5.. {
+        let (machine, at) = used("new-known", &fetched);
+        assert!(killed(&at, &fetched, "new-store", step));
+        let Some(record) = begun(&machine).filter(|record| record.new.is_some()) else {
+            continue;
+        };
+        if !machine.at(&of(&record)).exists() {
+            continue;
+        }
+        assert!(!is_whole(&machine, "renamed"));
+        fs::remove_file(machine.at(FORMAT)).unwrap();
+        let installer = machine.installer(&fetched.list);
+        // The new one is no old store, whatever has become of the one in use.
+        let names = installer.stores().unwrap().into_iter();
+        let mut names = names.filter_map(|store| store.name);
+        assert!(names.all(|name| name != record.random));
+        // A folder that can't be opened, where the new one would be moved to.
+        let half = machine.at(&format!("/var/lib/zcage/.zcage-{}", record.random));
+        let shut = half.join("shut");
+        let mode = |mode| fs::set_permissions(&shut, PermissionsExt::from_mode(mode)).unwrap();
+        fs::create_dir_all(&shut).unwrap();
+        mode(0);
+        if fs::read_dir(&shut).is_ok() {
+            eprintln!("not checked: root can look into it all the same");
+            return;
+        }
+        // Not by the rule for every case, because a picture can't look into it either.
+        let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+        machine.is_synced(&File::open(machine.at(BEGUN)).unwrap());
+        let seen = why(installer.0.new_store(false, false));
+        drop(works);
+        mode(0o700);
+        assert!(seen.starts_with("stuck"), "{seen}");
+        assert!(seen.contains(place), "{seen}");
+        installer.new_store(false, true).unwrap();
+        break;
     }
 }
 
@@ -1640,6 +1823,12 @@ fn its_record_has_only_the_id_of_the_new_store() {
         format!("{first}\nnew ../../../etc/zcage/0123456789ab\n"),
         format!("{first}\nmake path /etc/zcage\n"),
         format!("{first}\nkept path /etc/zcage\n"),
+        format!("{first}\nnever-run\n"),
+        format!(
+            "{}\nnever-run\nold {}\n",
+            first.replacen("new-store", "remove-store", 1),
+            "b".repeat(32)
+        ),
         format!("{install}\n{new}\n"),
         format!("{}\n", first.replacen("new-store", "newer-store", 1)),
         // It begins only beside the record of an installation.

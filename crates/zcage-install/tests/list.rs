@@ -29,7 +29,14 @@ fn tables(text: &str) -> Vec<(String, BTreeMap<String, String>)> {
             tables.push((kind.to_owned(), BTreeMap::new()));
             continue;
         }
+        // The one comment that stands behind a value, on the path of what is data.
+        let (line, data) = match line.strip_suffix("  # data") {
+            Some(line) => (line, true),
+            None => (line, false),
+        };
         let (key, value) = line.split_once(" = ").unwrap();
+        // It is not a key: whoever reads the file may refuse one that it doesn't know.
+        assert!(key != "data" && (!data || key == "path"), "{line}");
         let value = value.trim_matches(['[', ']']);
         let bare = value.trim_matches('"');
         assert!(
@@ -37,6 +44,9 @@ fn tables(text: &str) -> Vec<(String, BTreeMap<String, String>)> {
             "{line}"
         );
         let table = &mut tables.last_mut().unwrap().1;
+        if data {
+            table.insert("data".to_owned(), "true".to_owned());
+        }
         assert!(
             table.insert(key.to_owned(), bare.to_owned()).is_none(),
             "{line}"
@@ -60,6 +70,51 @@ fn set<T: Ord>(items: impl IntoIterator<Item = T>) -> BTreeSet<T> {
 fn the_file_is_what_the_program_prints() {
     let same = file() == toml(&LIST).unwrap();
     assert!(same, "write it again, as its first lines say");
+}
+
+/// Whoever takes zcage away by hand has to see what stays.
+#[test]
+fn the_file_marks_the_data_and_names_what_else_is_made() {
+    let marked = tables(&file()).into_iter();
+    let marked = marked.filter(|(_, table)| table.get("data").is_some_and(|d| d == "true"));
+    let marked = set(marked.map(|(_, table)| table["path"].clone()));
+    let kept = ENTRIES.iter().filter(|line| line.4 == Kept::Yes);
+    assert_eq!(marked, set(kept.map(|line| line.0.to_owned())));
+    let text = file();
+    let head: Vec<&str> = text.lines().take_while(|l| !l.starts_with('[')).collect();
+    for made in [
+        "begun",
+        ".begun",
+        ".zcage-<random>",
+        "multi-user.target.wants",
+    ] {
+        assert!(head.iter().any(|line| line.contains(made)), "{made}");
+    }
+}
+
+/// **The number grows when the list does.** A program goes on with a killed command only
+/// if it has the number of the record, so two lists must not share one that was released.
+/// If this fails: raise `NUMBER` in `entries.rs` and add its digest here. Only for a list
+/// that was never released may the digest of the same number be replaced.
+///
+/// On Linux only, where the crate has `sha2`. The list is the same everywhere.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_number_of_the_list_goes_with_what_is_on_it() {
+    use sha2::{Digest, Sha256};
+    use zcage_install::entries::NUMBER;
+
+    const LISTS: &[(u32, &str)] = &[(
+        1,
+        "abbd6e71973d773058d6caec97e9fbda860abaea62725ec1888c938e1ebe8168",
+    )];
+    let body = toml(&LIST).unwrap();
+    let body: Vec<&str> = body.lines().filter(|l| !l.starts_with('#')).collect();
+    // The file has no owner or mode of a path.
+    let text = format!("{ENTRIES:?}\n{}", body.join("\n"));
+    let digest = Sha256::digest(text.as_bytes());
+    let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(LISTS.last(), Some(&(NUMBER, digest.as_str())));
 }
 
 #[test]
@@ -194,6 +249,14 @@ fn it_agrees_with_the_units() {
                         place.clone(),
                     ));
                 }
+                // One for each member, in a folder whose content nobody can list before.
+                "ListenStream" if value.contains('%') => {
+                    let (folder, file) = value.rsplit_once('/').unwrap();
+                    assert_eq!(file, "%i.sock", "{name}");
+                    assert_eq!(kind_of(folder), Some(Kind::Data), "{name}");
+                    assert_eq!((of("SocketUser"), standing), (Some("%i"), false), "{name}");
+                    assert_eq!(of("SocketMode"), Some("0600"), "{name}");
+                }
                 "ListenStream" => {
                     let who = ["SocketUser", "SocketGroup", "SocketMode"]
                         .map(|k| of(k).unwrap().to_owned());
@@ -213,7 +276,7 @@ fn it_agrees_with_the_units() {
                     );
                 }
                 "User" | "Group" => assert!(ACCOUNTS.contains(value), "{name}: {value}"),
-                "SocketUser" => assert_eq!(*value, "root"),
+                "SocketUser" => assert!(*value == "root" || *value == "%i" && !standing),
                 "SocketGroup" => assert!(["root", MEMBERS].contains(value), "{name}: {value}"),
                 "Requires" | "Wants" | "After" | "BindsTo" | "Slice" | "Sockets" | "Service" => {
                     let ours = words.filter(|w| w.starts_with("zcage"));
@@ -242,9 +305,8 @@ fn it_agrees_with_the_units() {
         )
     });
     assert_eq!(set(found), sockets);
-    // It comes with ZCAG-71. Then it has to be on the list, and this line goes.
-    let not_yet: Vec<&String> = mentioned.difference(&names).collect();
-    assert_eq!(not_yet, ["zcage-recover.service"]);
+    let missing: Vec<&String> = mentioned.difference(&names).collect();
+    assert_eq!(missing, Vec::<&String>::new());
 }
 
 #[test]

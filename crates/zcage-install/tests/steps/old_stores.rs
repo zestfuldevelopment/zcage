@@ -411,6 +411,39 @@ fn a_swapped_folder_or_record_is_not_followed_in_a_removal() {
     });
 }
 
+/// SEC-AUD-005: `install` begins no store beside a removal that did not finish, and names
+/// the command that finishes it.
+#[test]
+fn install_begins_no_store_beside_an_unfinished_removal() {
+    let fetched = fetched("old-install");
+    let refused = |machine: &Machine| {
+        // A call of `begin_store` would fail, and that is no refusal.
+        machine.set("fails", "store");
+        let before = machine.picture();
+        let seen = machine.installer(&fetched.list).install(&fetched.sources());
+        let Err(Stop::Refused(why)) = seen else {
+            panic!("{seen:?}");
+        };
+        let next = format!("Run remove-store {} again", earlier());
+        assert!(why.concat().contains(&next), "{why:?}");
+        assert_eq!(machine.picture(), before, "{why:?}");
+    };
+    for step in 0.. {
+        let (made, at) = old_ones("old-install", &fetched);
+        assert!(killed(&at, &fetched, "remove-store", step));
+        if !made.at(BEGUN).exists() {
+            continue;
+        }
+        refused(&made);
+        // With nothing but this beginning, the machine looks like a new one.
+        let (bare, _) = Machine::new("old-install-bare");
+        bare.make_folder(PLACE, (0, 0), 0o755);
+        bare.put_right(BEGUN, &fs::read_to_string(made.at(BEGUN)).unwrap());
+        refused(&bare);
+        return;
+    }
+}
+
 #[test]
 fn only_the_name_of_an_old_store_is_taken() {
     let fetched = fetched("old-names");
@@ -729,6 +762,29 @@ fn a_new_store_that_is_not_in_use_yet_is_not_listed() {
         seen.into_inner().unwrap(),
         [(false, 2), (false, 3), (true, 3)].into()
     );
+}
+
+/// A `new-store` writes its new ID before it puts anything in `old`.
+#[test]
+fn a_folder_of_that_name_is_not_listed_before_there_is_a_new_id() {
+    let fetched = fetched("old-early");
+    for step in 5.. {
+        let (machine, at) = old_ones("old-early", &fetched);
+        assert!(killed(&at, &fetched, "new-store", step));
+        let begun = fs::read(machine.at(BEGUN)).ok();
+        let Some(begun) = begun.and_then(|text| Record::parse(&text).ok()) else {
+            continue;
+        };
+        assert_eq!(begun.new, None);
+        let path = format!("{}/{}", PLACE_OF[1], begun.random);
+        machine.make_folder(&path, (0, 0), 0o755);
+        // With an ID of its own, so that only the missing one in `begun` speaks for it.
+        fs::create_dir(machine.at(&format!("{path}/audit"))).unwrap();
+        fs::write(machine.at(&format!("{path}/audit/format")), format('c')).unwrap();
+        let stores = machine.installer(&fetched.list).stores().unwrap();
+        assert_eq!(stores.len(), 3, "{stores:?}");
+        break;
+    }
 }
 
 /// The store can't be moved, so the command is taken back and nothing is missing.

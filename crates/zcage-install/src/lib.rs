@@ -21,8 +21,8 @@ pub mod tree;
 #[cfg(target_os = "linux")]
 pub mod unpack;
 
-use entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, IDS, MEMBERS, THERE_BEFORE};
-use std::collections::BTreeMap;
+use entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, IDS, IMAGE, MEMBERS, THERE_BEFORE};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use zcage_artifacts::{Archive, Artifact, Cpu, List};
 
@@ -40,7 +40,8 @@ pub enum Kind {
     /// Where it leads is on the list too.
     Link(&'static str),
     Socket,
-    /// A standing unit belongs to the installation. Any other belongs to one launch.
+    /// A standing unit belongs to the installation. Any other belongs to one launch
+    /// or to one member.
     Unit {
         standing: bool,
     },
@@ -216,9 +217,10 @@ pub fn toml(list: &List) -> Result<String, String> {
     // For each folder, the CPUs that have it.
     let mut folders: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     let mut fetched = String::new();
-    for &(path, kind, owner, mode, _) in ENTRIES {
+    for &(path, kind, owner, mode, kept) in ENTRIES {
         let (user, group) = owner.split_once(':').ok_or("an owner without a group")?;
-        let mut own_path = || paths += &table("path", &[("path", text(path))]);
+        let here = || marked(path, kept == Kept::Yes);
+        let mut own_path = || paths += &table("path", &[("path", here())]);
         match kind {
             Kind::Program | Kind::Text => own_path(),
             Kind::Unit { standing } => {
@@ -230,7 +232,7 @@ pub fn toml(list: &List) -> Result<String, String> {
                 );
             }
             Kind::Data => {
-                let keys = [("path", text(path)), ("directory", true.to_string())];
+                let keys = [("path", here()), ("directory", true.to_string())];
                 paths += &table("path", &keys);
             }
             Kind::Folder => {
@@ -248,8 +250,12 @@ pub fn toml(list: &List) -> Result<String, String> {
             }
         }
     }
+    let mut images = BTreeSet::new();
     for cpu in CPUS {
-        for (top, artifact) in from_others(list, cpu)? {
+        for (&(name, ..), (top, artifact)) in FROM_OTHERS.iter().zip(from_others(list, cpu)?) {
+            if name == IMAGE {
+                images.insert(top.clone());
+            }
             let below = artifact.all_folders();
             let below = below.iter().map(|folder| format!("{top}/{folder}"));
             for folder in below.chain([top.clone()]) {
@@ -275,10 +281,14 @@ pub fn toml(list: &List) -> Result<String, String> {
         }
     }
     let folders = folders.iter().map(|(path, targets)| {
-        let mut keys = vec![("path", text(path))];
+        let kept = |line: &Line| line.0 == path.as_str() && line.4 == Kept::Yes;
+        let mut keys = vec![("path", marked(path, ENTRIES.iter().any(kept)))];
         // One that every CPU has says nothing about it.
         if let [target] = targets[..] {
             keys.push(("targets", format!("[{}]", text(target))));
+        }
+        if images.contains(path.as_str()) {
+            keys.push(("image", true.to_string()));
         }
         table("folder", &keys)
     });
@@ -317,6 +327,17 @@ const HEAD: &str = "\
 #
 # A proof file: every change needs the proof owner's approval (SEC-GOV-004).
 #
+# A path with the comment `# data` behind it is data. An uninstall leaves it there
+# unless it is told to remove the data, so never remove it by hand.
+#
+# `image = true` is on the folder of the unpacked image. A file that is listed there
+# has to have the listed bytes, and whoever reads this refuses one that differs.
+#
+# Besides what is listed here, the installer makes these:
+#   /var/lib/zcage/begun and .begun, while a command works
+#   .zcage-<random> beside a path, while that path is half made
+#   /etc/systemd/system/multi-user.target.wants, if the machine does not have it
+#
 # Written by `cargo run -p zcage-install -- list`. Do not change it by hand: a test
 # compares it with the lists that it is written from.
 ";
@@ -324,6 +345,15 @@ const HEAD: &str = "\
 fn table(kind: &str, keys: &[(&str, String)]) -> String {
     let keys = keys.iter().map(|(key, value)| format!("{key} = {value}\n"));
     format!("\n[[{kind}]]\n{}", keys.collect::<String>())
+}
+
+/// A path, with a comment if it is data. A comment changes nothing for whoever reads
+/// the file as TOML.
+fn marked(path: &str, data: bool) -> String {
+    match data {
+        true => format!("{}  # data", text(path)),
+        false => text(path),
+    }
 }
 
 /// No name on the lists has a character that would have to be written differently.

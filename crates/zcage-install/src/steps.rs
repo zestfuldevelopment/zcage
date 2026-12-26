@@ -5,7 +5,7 @@
 //! every such state. It removes only what looks as this program would have made it, and
 //! names the rest. The design is in `docs/design/zb-m1-artifacts.md`.
 
-use crate::entries::{ENTRIES, FROM_OTHERS, NUMBER, THERE_BEFORE};
+use crate::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, NUMBER, THERE_BEFORE};
 mod new_store;
 mod old_stores;
 
@@ -14,6 +14,7 @@ pub use old_stores::{Inside, Removed, Stored, Stores};
 
 use crate::record::{
     self, BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, PROGRAMS, Record, TASKS, Thing, WANTS,
+    same,
 };
 use crate::system::System;
 use crate::{Kept, Kind, Line, What, all, tree, unpack};
@@ -35,7 +36,6 @@ use zcage_protocol::setting::{Limits, numbers};
 
 /// Far more than the digests of our own files take.
 const SUMS_MOST: u64 = 1 << 16;
-const LAUNCHES: &str = "/var/lib/zcage/launches";
 /// The normal value of `audit.json`.
 const AUDIT: &str = "{\"format\": 1, \"evidence_days\": 30}\n";
 const UNITS: &str = "/etc/systemd/system/";
@@ -54,7 +54,8 @@ pub enum Stop {
 /// What an uninstall didn't remove.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Left {
-    /// Data that stays because it should.
+    /// Data that stays because it should, also what an unfinished installation made.
+    /// Only the removal of data takes it away.
     pub data: Vec<String>,
     /// It has a name of ours and is something else, or is still in use.
     pub other: Vec<String>,
@@ -184,8 +185,41 @@ fn no_folder_at(path: &str) -> String {
 /// Without its record nobody can say what belongs to an installation.
 fn no_record(odd: String) -> String {
     format!(
-        "{odd}. Put the record back. Without it, remove by hand what `zcage-install list` names"
+        "{odd}. Put the record back. Without it, remove by hand what `zcage-install list` names, \
+         but not what it marks as data: {} stay with all that is in them, and so does the \
+         account {}, which owns records",
+        data_folders().join(" and "),
+        ACCOUNTS[0]
     )
+}
+
+/// The folders that hold all data. No other listed folder above them is kept.
+fn data_folders() -> Vec<&'static str> {
+    let folders = ENTRIES.iter().filter(|line| line.4 == Kept::Yes);
+    let folders = folders.filter(|line| line_of(above(line.0)).is_none());
+    folders.map(|line| line.0).collect()
+}
+
+/// A folder of data, which an ordinary uninstall keeps.
+fn is_store(line: &Line) -> bool {
+    line.1 == Kind::Data && line.4 == Kept::Yes
+}
+
+/// What an uninstall that keeps the data still has in its record that is its own.
+fn of_data(thing: &Thing) -> bool {
+    match thing {
+        Thing::Path(path) => line_of(path).is_some_and(|line| line.4 == Kept::Yes),
+        Thing::Account(..) => true,
+    }
+}
+
+/// Whether one of `said` begins with `name` and says something about it.
+fn is_named(said: &[String], name: &str) -> bool {
+    let about = |l: &String| {
+        l.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with([' ', ':']))
+    };
+    said.iter().any(about)
 }
 
 /// Nobody knows whether it is needed after all, so the advice is never to delete it.
@@ -234,14 +268,15 @@ impl<S: System> Installer<'_, S> {
         let (text, sums) = self.source_sums(from).or_else(refused)?;
         let there = self.place_is_there();
         let there = there.or_else(|why| self.no_place(why, no_folder_at))?;
-        let mut lock = None;
-        if there {
-            lock = Some(self.lock().or_else(refused)?);
-        }
+        let held = match there {
+            true => Some(self.lock().or_else(refused)?),
+            false => None,
+        };
         let (problems, old) = self.obstacles().or_else(refused)?;
         if !problems.is_empty() {
             return Err(Stop::Refused(problems));
         }
+        let begins = self.begins_stores(old.as_ref().map(|old| &old.0))?;
         let mut random = [0; 16];
         getrandom(&mut random, GetRandomFlags::empty()).or_else(|e| refused(e.to_string()))?;
         let mut record = Record {
@@ -249,21 +284,34 @@ impl<S: System> Installer<'_, S> {
             list: NUMBER,
             random: random.iter().map(|b| format!("{b:02x}")).collect(),
             sums: from.sums.to_owned(),
-            kept: old.as_ref().map_or(Vec::new(), |old| self.kept(&old.0)),
+            kept: match &old {
+                Some(old) => self.kept(&old.0).or_else(refused)?,
+                None => Vec::new(),
+            },
+            // Where this installation begins the stores, nothing ran on them. Also where
+            // one isn't there: an earlier installation may have been killed before it
+            // made that one.
+            never_ran: old
+                .as_ref()
+                .is_none_or(|old| old.0.never_ran && (begins || self.stores_are_untouched())),
             over: old.map(|(_, digest)| digest),
             made: Vec::new(),
             new: None,
             old: None,
         };
-        if !there {
-            self.system.before();
-            // Two at once: only one of them makes it.
-            let mut new = DirBuilder::new();
-            let made = new.mode(0o755).create(self.at(PLACE));
-            made.map_err(why(PLACE)).or_else(refused)?;
-            lock = Some(self.lock().map_err(|why| self.stuck(why))?);
-            record.made.push(Thing::Path(PLACE));
-        }
+        let lock = match held {
+            Some(lock) => lock,
+            None => {
+                self.system.before();
+                // Two at once: only one of them makes it.
+                let mut new = DirBuilder::new();
+                let made = new.mode(0o755).create(self.at(PLACE));
+                made.map_err(why(PLACE)).or_else(refused)?;
+                let lock = self.lock().map_err(|why| self.stuck(why))?;
+                record.made.push(Thing::Path(PLACE));
+                lock
+            }
+        };
         let made = match there {
             true => Ok(()),
             // Whatever the caller's `umask` is.
@@ -273,8 +321,12 @@ impl<S: System> Installer<'_, S> {
                     .and_then(|()| self.sync_above(PLACE))
             }
         };
+        // What this run has put into place, known without the record.
+        let mut placed = Vec::new();
         let made = made.and_then(|()| self.begin(&record, None));
-        let made = made.and_then(|()| self.make(&mut record, from, &text, &sums));
+        let init = begins.then_some(&lock);
+        let made =
+            made.and_then(|()| self.make(&mut record, from, (&text, &sums), init, &mut placed));
         let done = match made {
             Ok(()) => Ok(()),
             // Only the sync of the last step failed. Its record is needed from here on.
@@ -282,10 +334,17 @@ impl<S: System> Installer<'_, S> {
                 "{why}. zcage is installed, but it may be half there after a power cut. \
                  Run uninstall, and then install it again"
             ))),
-            Err(why) => match self.clean(&mut record) {
-                Ok(left) => Err(Stop::Failed(why, left)),
-                Err(then) => Err(self.stuck(format!("{why}, and then {then}"))),
-            },
+            Err(why) => {
+                // Once something may have run on a store, this run's memory of having
+                // made it says nothing about what is in it.
+                if placed.iter().any(|path| below(path, WANTS)) {
+                    placed.clear();
+                }
+                match self.clean(&mut record, &placed) {
+                    Ok(left) => Err(Stop::Failed(why, left)),
+                    Err(then) => Err(self.stuck(format!("{why}, and then {then}"))),
+                }
+            }
         };
         drop(lock);
         done
@@ -296,9 +355,17 @@ impl<S: System> Installer<'_, S> {
     pub fn uninstall(&self, data: bool, launches: bool) -> Result<Left, Stop> {
         let there = self.place_is_there();
         if !there.or_else(|why| self.no_place(why, put_back))? {
+            self.nothing_is_there(false)?;
             return Ok(Left::default());
         }
         let _lock = self.lock().or_else(refused)?;
+        let mut left = self.take_away(data, launches)?;
+        self.name_the_rest(&mut left);
+        Ok(left)
+    }
+
+    /// [`Installer::uninstall`], when [`PLACE`] is there and locked.
+    fn take_away(&self, data: bool, launches: bool) -> Result<Left, Stop> {
         self.next_is_ours().or_else(refused)?;
         let running = self.system.launches().map_err(why("the launches"));
         let running = running.or_else(refused)?;
@@ -310,14 +377,15 @@ impl<S: System> Installer<'_, S> {
         let mut finished = None;
         let begun = self.record(BEGUN).map_err(no_record);
         if let Some(mut record) = begun.or_else(refused)? {
+            // This command can replace or remove it. Which of the two records is the
+            // stranger comes before anything about `--remove-data`.
+            let older = self.older(&record).or_else(refused)?;
             if record.doing == Doing::Remove && !data {
                 return refused("half of the data may be gone, so only --remove-data goes on");
             }
             // Also a killed uninstall can have left programs, with the digests of its list.
             same_list(&record)?;
             may_go_on(&running, launches)?;
-            // This command can replace or remove it.
-            let older = self.older(&record).or_else(refused)?;
             changed = true;
             if matches!(record.doing, Doing::NewStore | Doing::RemoveStore) {
                 self.look(&[older.as_ref()])?;
@@ -334,7 +402,7 @@ impl<S: System> Installer<'_, S> {
                 // With `data`, that of an earlier installation goes in the same command.
                 self.look(&[Some(&record), older.as_ref().filter(|_| data)])?;
                 let doing = record.doing;
-                left = self.clean(&mut record).map_err(stuck)?;
+                left = self.clean(&mut record, &[]).map_err(stuck)?;
                 let gone = self.facts(PLACE).map_err(stuck)?.is_none();
                 let waits = self.facts(BEGUN).map_err(stuck)?.is_some();
                 if gone || waits || doing == Doing::Remove {
@@ -375,9 +443,7 @@ impl<S: System> Installer<'_, S> {
             }
             // Nothing was made yet, or nothing is left but the folder.
             Ok(None) => {
-                if !self.place_is_empty().or_else(refused)? {
-                    return refused(no_record(format!("{INSTALLED} is missing")));
-                }
+                self.nothing_is_there(true)?;
                 self.last(&mut left).map_err(stuck)?;
                 return Ok(left);
             }
@@ -402,13 +468,22 @@ impl<S: System> Installer<'_, S> {
         }
         may_go_on(&running, launches).map_err(late)?;
         self.look(&[Some(&record)]).map_err(late)?;
+        // That installation is taken away. Only its data and accounts are still its own, so
+        // a unit or a folder that somebody has made since is not.
+        if record.doing == Doing::Uninstall {
+            record.kept.retain(of_data);
+            record.made.retain(of_data);
+        } else {
+            // A whole installation: something can have run.
+            record.never_ran = false;
+        }
         record.doing = if data {
             Doing::Remove
         } else {
             Doing::Uninstall
         };
         self.begin(&record, None).map_err(stuck)?;
-        let more = self.clean(&mut record).map_err(stuck)?;
+        let more = self.clean(&mut record, &[]).map_err(stuck)?;
         left.other.extend(more.other);
         left.data = more.data;
         Ok(left)
@@ -419,7 +494,118 @@ impl<S: System> Installer<'_, S> {
         match (self.record(BEGUN)?, self.record(INSTALLED)?) {
             (Some(_), _) => Ok(vec!["a command did not finish".to_owned()]),
             (None, Some(record)) if record.doing == Doing::Install => self.differences(&record),
-            _ => Ok(vec!["zcage is not installed".to_owned()]),
+            (None, record) => {
+                let mut said = vec!["zcage is not installed".to_owned()];
+                // Without a record, nothing says that this is all.
+                if record.is_none() {
+                    let found = self.survey(|line| line.0 != PLACE)?.into_iter();
+                    let found = found.chain(self.accounts_there()?);
+                    said.extend(found.map(|name| format!("{name} is there")));
+                }
+                Ok(said)
+            }
+        }
+    }
+
+    /// Whether anything is at `path`. It also looks through a link above it, because it
+    /// only names what it finds.
+    fn seen(&self, path: &str) -> Done<bool> {
+        match fs::symlink_metadata(self.at(path)) {
+            Ok(_) => Ok(true),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Ok(false)
+            }
+            Err(e) => Err(why(path)(e)),
+        }
+    }
+
+    /// Everything of the list that is there and that `about` asks for, and whatever has a
+    /// name under which something is half made.
+    fn survey(&self, about: impl Fn(&Line) -> bool) -> Done<Vec<String>> {
+        let mut found = Vec::new();
+        for line in ENTRIES.iter().filter(|line| about(line)) {
+            if self.seen(line.0)? {
+                found.push(line.0.to_owned());
+            }
+        }
+        for folder in ENTRIES.iter().map(|l| above(l.0)).collect::<BTreeSet<_>>() {
+            let entries = match fs::read_dir(self.at(folder)) {
+                Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                    continue;
+                }
+                entries => entries.map_err(why(folder))?,
+            };
+            for entry in entries {
+                let name = entry.map_err(why(folder))?.file_name();
+                if let Some(name) = name.to_str().filter(|name| name.starts_with(HALF)) {
+                    found.push(format!("{folder}/{name}"));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Which of our group and accounts there are, whatever their numbers.
+    fn accounts_there(&self) -> Done<Vec<String>> {
+        let mut found: Vec<String> = Vec::new();
+        for (kind, account) in record::accounts() {
+            let there = self.system.number(kind, account).map_err(why(account))?;
+            if there.is_some() && !found.iter().any(|f| f == account) {
+                found.push(account.to_owned());
+            }
+        }
+        Ok(found)
+    }
+
+    /// **Without a record, nothing missing shows that all is gone.** So everything on the
+    /// list and our accounts are looked for. If any is there, or [`PLACE`] has something
+    /// in it, this refuses and nothing is changed.
+    fn nothing_is_there(&self, place: bool) -> Result<(), Stop> {
+        let mut found = self.survey(|line| line.0 != PLACE).or_else(refused)?;
+        found.extend(self.accounts_there().or_else(refused)?);
+        if found.is_empty() {
+            // Also our own removal of the records can leave this.
+            if place && !self.place_is_empty().or_else(refused)? {
+                return refused(format!(
+                    "{PLACE} is not empty. Move away what is in it, and then run uninstall"
+                ));
+            }
+            return Ok(());
+        }
+        let first = no_record(format!(
+            "{INSTALLED} is missing. If a removal with --remove-data named what is there, \
+             remove that by hand"
+        ));
+        let found = found.into_iter().map(|name| format!("{name} is there"));
+        Err(Stop::Refused([first].into_iter().chain(found).collect()))
+    }
+
+    /// Names whatever of ours is there, isn't kept data and isn't named yet. **So each run
+    /// says it,** also the one after a kill that came between the last step and the answer.
+    fn name_the_rest(&self, left: &mut Left) {
+        // If nothing is said to stay, then nothing of ours may stay without a name.
+        let all = left.data.is_empty();
+        // With its record, it waits for processes to end.
+        let waits = !matches!(self.facts(BEGUN), Ok(None));
+        let found = self.survey(|line| line.0 != PLACE && (all || line.4 == Kept::No));
+        let found = found.and_then(|found| Ok((found, self.accounts_there()?)));
+        let (found, accounts) = match found {
+            Ok(found) => found,
+            // The command has done its work, so this is only said.
+            Err(why) => return left.other.push(why),
+        };
+        for path in found {
+            if !is_named(&left.other, &path) {
+                left.other.push(format!("{path} is there"));
+            }
+        }
+        // Kept data has its accounts. The tasks' account is only kept for a process.
+        for account in accounts {
+            let kept = !all && account != TASKS;
+            let waiting = waits && account == TASKS;
+            if !kept && !waiting && !is_named(&left.other, &account) {
+                left.other.push(format!("{account} is there"));
+            }
         }
     }
 
@@ -536,14 +722,65 @@ impl<S: System> Installer<'_, S> {
 
     /// Whether a folder has anything in it but `known`.
     fn has_more(&self, path: &str, known: &[&str]) -> io::Result<bool> {
+        let other = |name: &Vec<u8>| !known.iter().any(|k| k.as_bytes() == name);
+        Ok(self.names(path)?.iter().any(other))
+    }
+
+    /// The names in a folder.
+    fn names(&self, path: &str) -> io::Result<Vec<Vec<u8>>> {
+        let mut names = Vec::new();
         for entry in Dir::read_from(self.folder(path)?)? {
-            let entry = entry?;
-            let name = entry.file_name().to_bytes();
-            if ![&b"."[..], b".."].contains(&name) && !known.iter().any(|k| k.as_bytes() == name) {
-                return Ok(true);
+            let name = entry?.file_name().to_bytes().to_vec();
+            if name != b"." && name != b".." {
+                names.push(name);
             }
         }
-        Ok(false)
+        Ok(names)
+    }
+
+    /// Whether a store holds anything that the collector's `init` doesn't leave there, also
+    /// one that was killed. **No record goes into what passes here:** the audit store
+    /// writes records into `segment-…`, and evidence, usage and launches are files of
+    /// their own.
+    fn more_than_init(&self, path: &str) -> io::Result<bool> {
+        match path {
+            STORE => {
+                if self.has_more(path, &MADE_BY_INIT)? {
+                    return Ok(true);
+                }
+                // A new part of the log is made under the same name as `format`, so the
+                // content is looked at too.
+                for name in self.names(path)? {
+                    let file = self.file(&format!("{path}/{}", String::from_utf8_lossy(&name)))?;
+                    let mut text = Vec::new();
+                    file.take(FORMAT_MOST + 1).read_to_end(&mut text)?;
+                    let format =
+                        text.starts_with(FORMAT_BEGINS) || FORMAT_BEGINS.starts_with(&text);
+                    if !format || text.len() as u64 > FORMAT_MOST {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            // One key, perhaps not whole yet. A second one is somebody's work.
+            KEYS => {
+                let mut keys = BTreeSet::new();
+                for name in self.names(path)? {
+                    let name = name.strip_suffix(b".new").unwrap_or(&name);
+                    if name == b"current" {
+                        continue;
+                    }
+                    let id = name.strip_prefix(b"key-");
+                    if !id.is_some_and(|id| id.len() == 32 && id.iter().all(u8::is_ascii_hexdigit))
+                    {
+                        return Ok(true);
+                    }
+                    keys.insert(name.to_vec());
+                }
+                Ok(keys.len() > 1)
+            }
+            _ => self.has_more(path, &[]),
+        }
     }
 
     /// Removes one file, link or empty folder.
@@ -622,9 +859,19 @@ impl<S: System> Installer<'_, S> {
             .map_err(|odd| format!("{path} {odd}"))?;
         let text = self.text(path).map_err(why(path))?;
         let record = Record::parse(&text).map_err(|odd| format!("{path}: {odd}"))?;
-        // Only these two end with one.
-        if path == INSTALLED && !matches!(record.doing, Doing::Install | Doing::Uninstall) {
-            return Err(format!("{path} says something else than ours"));
+        // It gets its name only when it is whole. So unlike `begun`, a cut line or a
+        // missing one isn't what a kill leaves.
+        if path == INSTALLED {
+            // Only these two end with one.
+            if !matches!(record.doing, Doing::Install | Doing::Uninstall) {
+                return Err(format!("{path} says something else than ours"));
+            }
+            if !text.ends_with(b"\n") {
+                return Err(format!("{path} ends in the middle of a line"));
+            }
+            if record.doing == Doing::Install && record.list == NUMBER && lacks_a_line(&record) {
+                return Err(format!("{path} lacks a line"));
+            }
         }
         let digest = unpack::digest(&text[..]).map_err(why(path))?;
         Ok(Some((record, digest)))
@@ -643,10 +890,11 @@ impl<S: System> Installer<'_, S> {
                 return Ok(Some(older));
             }
             // Either can be the stranger. Without `begun`, data goes only with --remove-data,
-            // and without `installed` it could go with a plain uninstall.
-            Ok(Some(_)) if begun.over.is_none() && !removal => {
+            // and without `installed` it could go with a plain uninstall. The `begun` of a
+            // command about a store lists nothing that was there, so it needs the record back.
+            Ok(Some(_)) if !matches!(begun.doing, Doing::NewStore | Doing::RemoveStore) => {
                 return Err(format!(
-                    "{INSTALLED} is another record, and {BEGUN} was begun without one. {}",
+                    "{INSTALLED} is another record than the one that {BEGUN} was begun beside. {}",
                     move_away(BEGUN)
                 ));
             }
@@ -684,6 +932,14 @@ impl<S: System> Installer<'_, S> {
     /// Everything that speaks against an installation, and the record of kept data.
     fn obstacles(&self) -> Done<(Vec<String>, Option<Found>)> {
         let mut problems = Vec::new();
+        // Its range would be given out again, with each of the numbers free.
+        let kept = self.record(INSTALLED).ok().flatten();
+        let range = kept.and_then(|kept| kept.number(Id::UserIds, TASKS));
+        let survivors = self.system.survivors(range).map_err(why("the processes"))?;
+        if !survivors.is_empty() {
+            let who = survivors.join(", ");
+            problems.push(format!("{TASKS} is still used by {who}"));
+        }
         let mut odd = false;
         for (at, facts) in self.system_folders()? {
             match facts {
@@ -727,7 +983,11 @@ impl<S: System> Installer<'_, S> {
             }
             Some(_) => {}
             None if self.facts(PLACE)?.is_some() => {
-                problems.push(format!("{PLACE} is there already. Run uninstall first"));
+                // What `uninstall` would answer, so that the two send nobody in a circle.
+                match self.nothing_is_there(true) {
+                    Err(Stop::Refused(why)) => problems.extend(why),
+                    _ => problems.push(format!("{PLACE} is there already. Run uninstall first")),
+                }
                 return Ok((problems, None));
             }
             None => {}
@@ -736,13 +996,14 @@ impl<S: System> Installer<'_, S> {
             if path == INSTALLED || below(path, PROGRAMS) {
                 continue;
             }
-            match (self.facts(path)?, old) {
+            // Only what the record of kept data has is taken over.
+            let listed =
+                old.filter(|old| kept == Kept::Yes && old.all().any(|t| t == Thing::Path(path)));
+            match (self.facts(path)?, listed) {
                 // A store is never made anew where one should be.
-                (None, Some(_)) if kept == Kept::Yes => {
-                    problems.push(format!("{path} is missing beside kept data"));
-                }
-                (None, _) => {}
-                (Some(facts), Some(old)) if kept == Kept::Yes => {
+                (None, Some(_)) => problems.push(format!("{path} is missing beside kept data")),
+                (None, None) => {}
+                (Some(facts), Some(old)) => {
                     let fits = self.ids(old, owner).ok_or("has no known owner");
                     let fits = fits.and_then(|ids| self.fits(path, &facts, kind, ids, mode));
                     if let Err(odd) = fits {
@@ -754,19 +1015,19 @@ impl<S: System> Installer<'_, S> {
                         }
                     }
                 }
-                (Some(_), _) => problems.push(format!("{path} is there already")),
+                (Some(_), None) => problems.push(format!("{path} is there already")),
             }
         }
         for (kind, name) in record::accounts() {
             let there = self.system.number(kind, name).map_err(why(name))?;
-            let old = old.map(|old| old.number(kind, name));
+            let old = old.and_then(|old| old.number(kind, name));
             match (there, old) {
                 // An uninstall keeps these. The tasks' only if a process survived.
                 (None, Some(_)) if name != TASKS => {
                     problems.push(format!("{name} is missing beside kept data"));
                 }
                 (None, _) => {}
-                (Some(id), Some(Some(old))) if id == old => {}
+                (Some(id), Some(old)) if id == old => {}
                 (Some(_), _) => problems.push(format!("{name} is there already")),
             }
         }
@@ -774,14 +1035,21 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// What of `old` is still there. [`Installer::obstacles`] has looked at all of it.
-    fn kept(&self, old: &Record) -> Vec<Thing> {
-        let there = |thing: &Thing| match *thing {
-            Thing::Path(path) => line_of(path).is_some_and(|line| line.4 == Kept::Yes),
-            Thing::Account(kind, name, _) => {
-                self.system.number(kind, name).is_ok_and(|n| n.is_some())
+    fn kept(&self, old: &Record) -> Done<Vec<Thing>> {
+        let mut kept = Vec::new();
+        for thing in old.all() {
+            let stays = match thing {
+                Thing::Path(path) => line_of(path).is_some_and(|line| line.4 == Kept::Yes),
+                Thing::Account(kind, name, _) => {
+                    let number = self.system.number(kind, name);
+                    number.map_err(why(name))?.is_some()
+                }
+            };
+            if stays {
+                kept.push(thing);
             }
-        };
-        old.all().filter(there).collect()
+        }
+        Ok(kept)
     }
 
     /// Fails unless the record at `path` is `record`, as a whole.
@@ -878,7 +1146,14 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// Every step from the accounts to the end.
-    fn make(&self, record: &mut Record, from: &Sources, text: &[u8], sums: &Sums) -> Done {
+    fn make(
+        &self,
+        record: &mut Record,
+        from: &Sources,
+        (text, sums): (&[u8], &Sums),
+        init: Option<&File>,
+        placed: &mut Vec<&'static str>,
+    ) -> Done {
         for (kind, name) in record::accounts() {
             if record.number(kind, name).is_some() {
                 continue;
@@ -891,42 +1166,22 @@ impl<S: System> Installer<'_, S> {
             self.next(record, Thing::Account(kind, name, id))?;
             self.system.add(kind, name, id).map_err(why(name))?;
         }
-        for line in ENTRIES {
-            let (path, kind, owner, mode, _) = *line;
-            let there = record.all().any(|thing| thing == Thing::Path(path));
-            if there || path == INSTALLED || of_units(path) || below(path, PROGRAMS) {
-                continue;
-            }
-            if above(path) == WANTS && self.facts(WANTS)?.is_none() {
-                self.next(record, Thing::Path(WANTS))?;
-                let half = self.half(record, WANTS);
-                self.new_folder(&half).map_err(why(WANTS))?;
-                self.place(&half, WANTS, (0, 0), Some(0o755))?;
-            }
-            let ids = self
-                .ids(record, owner)
-                .ok_or(format!("{path} has no owner"))?;
-            self.next(record, Thing::Path(path))?;
-            let half = self.half(record, path);
-            let mut mode = Some(mode);
-            match kind {
-                _ if path == PROGRAMS => self.programs(&half, from, text, sums)?,
-                Kind::Folder | Kind::Data => self.new_folder(&half).map_err(why(path))?,
-                Kind::Link(target) => {
-                    symlink(target, &half).map_err(why(path))?;
-                    mode = None;
-                }
-                Kind::Unit { .. } => self.own(line, from, sums, &half)?,
-                Kind::Text => {
-                    let content = normal(path).ok_or(format!("{path} has no maker"))?;
-                    let new = OpenOptions::new().write(true).create_new(true).open(&half);
-                    let made = new.and_then(|mut file| file.write_all(content.as_bytes()));
-                    made.map_err(why(path))?;
-                }
-                // They are in a folder of ours or made by a unit.
-                Kind::Program | Kind::Socket => return Err(format!("{path} has no maker")),
-            }
-            self.place(&half, path, ids, mode)?;
+        // The links that start units at a boot come last.
+        let at_boot = |line: &&Line| below(line.0, WANTS);
+        for line in ENTRIES.iter().filter(|line| !at_boot(line)) {
+            self.put(record, from, (text, sums), line, placed)?;
+        }
+        if let Some(lock) = init {
+            let (_, _, owner, ..) = line_of(STORE).ok_or("no store is on the list")?;
+            let ids = self.ids(record, owner).ok_or("the store has no owner")?;
+            self.system.before();
+            let made = self.system.begin_store(ids, lock);
+            made.map_err(why("the store"))?;
+        }
+        // From here on the record says that something can have run, so the stores are begun
+        // by now.
+        for line in ENTRIES.iter().filter(at_boot) {
+            self.put(record, from, (text, sums), line, placed)?;
         }
         for (path, ..) in ENTRIES.iter().filter(|line| of_units(line.0)) {
             self.next(record, Thing::Path(path))?;
@@ -942,6 +1197,53 @@ impl<S: System> Installer<'_, S> {
             return Err(problems.join(", "));
         }
         self.end(record)
+    }
+
+    /// Makes the thing of one line, if this command has to, and puts it into its place.
+    fn put(
+        &self,
+        record: &mut Record,
+        from: &Sources,
+        (text, sums): (&[u8], &Sums),
+        line: &Line,
+        placed: &mut Vec<&'static str>,
+    ) -> Done {
+        let (path, kind, owner, mode, _) = *line;
+        let there = record.all().any(|thing| thing == Thing::Path(path));
+        if there || path == INSTALLED || of_units(path) || below(path, PROGRAMS) {
+            return Ok(());
+        }
+        if above(path) == WANTS && self.facts(WANTS)?.is_none() {
+            self.next(record, Thing::Path(WANTS))?;
+            let half = self.half(record, WANTS);
+            self.new_folder(&half).map_err(why(WANTS))?;
+            self.place(&half, WANTS, (0, 0), Some(0o755), placed)?;
+        }
+        let ids = self
+            .ids(record, owner)
+            .ok_or(format!("{path} has no owner"))?;
+        self.next(record, Thing::Path(path))?;
+        let half = self.half(record, path);
+        let mut mode = Some(mode);
+        match kind {
+            _ if path == PROGRAMS => self.programs(&half, from, text, sums)?,
+            Kind::Folder | Kind::Data => self.new_folder(&half).map_err(why(path))?,
+            Kind::Link(target) => {
+                symlink(target, &half).map_err(why(path))?;
+                mode = None;
+            }
+            Kind::Unit { .. } => self.own(line, from, sums, &half)?,
+            Kind::Text => {
+                let content = normal(path).ok_or(format!("{path} has no maker"))?;
+                let new = OpenOptions::new().write(true).create_new(true).open(&half);
+                let made = new.and_then(|mut file| file.write_all(content.as_bytes()));
+                made.map_err(why(path))?;
+            }
+            // They are in a folder of ours or made by a unit.
+            Kind::Program | Kind::Socket => return Err(format!("{path} has no maker")),
+        }
+        self.place(&half, path, ids, mode, placed)?;
+        Ok(())
     }
 
     /// What was begun is finished.
@@ -965,7 +1267,14 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// Puts what is whole now into its place. **It replaces nothing.**
-    fn place(&self, half: &Path, path: &str, ids: (u32, u32), mode: Option<u32>) -> Done {
+    fn place(
+        &self,
+        half: &Path,
+        path: &'static str,
+        ids: (u32, u32),
+        mode: Option<u32>,
+        placed: &mut Vec<&'static str>,
+    ) -> Done {
         match mode {
             Some(mode) => self.finish(half, ids, mode),
             None => self.system.give(half, ids.0, ids.1),
@@ -976,6 +1285,7 @@ impl<S: System> Installer<'_, S> {
             // Both are in the same folder.
             let half = half.file_name().unwrap_or_default();
             renameat_with(&folder, half, &folder, name(path), RenameFlags::NOREPLACE)?;
+            placed.push(path);
             self.system.sync(&folder)
         });
         done.map_err(why(path))
@@ -1101,9 +1411,11 @@ impl<S: System> Installer<'_, S> {
     /// The digests of our own files, if `sums` is the one of the record.
     fn sums_there(&self, record: &Record) -> Option<Sums> {
         let facts = self.facts(SUMS).ok()??;
-        let what = What::Ours(Kind::Text);
-        self.is_ours(record, None, SUMS, what, &facts).ok()?;
-        sums(&self.text(SUMS).ok()?).ok()
+        self.fits(SUMS, &facts, Kind::Text, (0, 0), 0o644).ok()?;
+        // Read once: what is compared is what is used.
+        let text = self.text(SUMS).ok()?;
+        let digest = unpack::digest(&text[..]).ok()?;
+        (digest == record.sums).then(|| sums(&text).ok())?
     }
 
     /// What is missing or something else than the list says.
@@ -1145,46 +1457,92 @@ impl<S: System> Installer<'_, S> {
 
     /// Takes away what `record` says, as far as [`Record::doing`] goes. It can be killed
     /// anywhere, and the next time goes on from there. `record` is then what was finished.
-    fn clean(&self, record: &mut Record) -> Done<Left> {
+    ///
+    /// **Without `--remove-data` no store goes that this run didn't make itself,** and
+    /// nothing that is missing, changed or written down decides otherwise. `mine` are the
+    /// stores that a failing installation made before anything could run on them.
+    fn clean(&self, record: &mut Record, mine: &[&str]) -> Done<Left> {
         let mut left = Left::default();
         let sums = self.sums_there(record);
-        // Every unit was in its place before one was started. So from then on one that is
-        // something else was ours, and before that it can be somebody else's.
-        let mut started = record.made.iter();
-        let started = started.any(|thing| matches!(thing, Thing::Path(path) if of_units(path)));
-        let mut changed = false;
+        // Every unit was in its place before one was started, or could start at a boot. So
+        // from then on one that is something else was ours, and before that it can be
+        // somebody else's.
+        let may_run = |path| of_units(path) || below(path, WANTS);
+        let mut made = record.made.iter();
+        let started = made.any(|thing| matches!(thing, Thing::Path(path) if may_run(path)));
         // Nothing of a launch or of the collector may work while files go.
         let mut units = Vec::new();
         for line in ENTRIES {
             let begun = record.all().any(|thing| thing == Thing::Path(line.0));
-            if let (Kind::Unit { .. }, true) = (line.1, begun)
-                && let Some(facts) = self.facts(line.0)?
-            {
+            if let (Kind::Unit { .. }, true) = (line.1, begun) {
                 let what = What::Ours(line.1);
-                let ours = self.is_ours(record, sums.as_ref(), line.0, what, &facts);
-                if ours.is_ok() || started || record.doing != Doing::Install {
+                let ours = match self.facts(line.0)? {
+                    Some(facts) => {
+                        let ours = self.is_ours(record, sums.as_ref(), line.0, what, &facts);
+                        ours.is_ok()
+                    }
+                    None => false,
+                };
+                // Also one without its file can still run.
+                if started || ours {
                     units.push(&line.0[UNITS.len()..]);
                 }
-                changed |= ours.is_err() && started;
             }
         }
         if !units.is_empty() {
             self.system.before();
             self.system.stop(&units).map_err(why("the units"))?;
         }
-        // The collector and the helper may have worked before the end of an installation.
-        // What a changed unit started may even work now.
-        let ours = record.made.contains(&Thing::Path(LAUNCHES));
-        if record.doing == Doing::Install && ours && (changed || self.launched(started)?) {
-            let before = record.clone();
-            // The digest stays. It is `none`, because this run made `launches`.
-            record.doing = Doing::Uninstall;
-            self.begin(record, Some(&before))?;
-            if self.facts(LAUNCHES)?.is_some_and(|facts| !facts.is_dir()) {
-                left.other.push(format!("{LAUNCHES} is something else"));
+        // **Before any line goes.** What is half made in `store` is found by the lines of
+        // the two folders there, and the step below drops the line of one that isn't there.
+        self.half_made(record)?;
+        // An installation that leaves a store ends as an uninstall does, so that its
+        // owners stay with it.
+        if record.doing == Doing::Install {
+            // **A record can have lost a line.** So the stores are looked at, and the record
+            // that this one was begun beside is asked too.
+            let ran = started || self.stores_are_used();
+            let older = self.older(record)?;
+            let says = record.never_ran || older.as_ref().is_some_and(|older| older.never_ran);
+            // The record of kept data also has to say that something can have run now.
+            let mut leaves = ran && says && !record.kept.is_empty();
+            for line in ENTRIES.iter().filter(|line| is_store(line)) {
+                let known = mine.contains(&line.0) || record.kept.contains(&Thing::Path(line.0));
+                leaves |= !known && self.facts(line.0)?.is_some();
+            }
+            // A first `begun` that couldn't be written has nothing of this run to keep.
+            if leaves && !(record.made.is_empty() && self.facts(BEGUN)?.is_none()) {
+                let before = record.clone();
+                // The digest stays. It is `none`, or that of the record of kept data.
+                record.doing = Doing::Uninstall;
+                record.never_ran &= !ran;
+                // It can also have been cut in its lines of what is kept.
+                if let Some(older) = &older {
+                    // Its own lines stay, also one of an owner that was removed by hand:
+                    // only that line still has the number.
+                    let mut kept = self.kept(older)?;
+                    kept.retain(|thing| !record.all().any(|known| same(&known, thing)));
+                    record.kept.extend(kept);
+                }
+                // The next installation would miss what a line names and isn't there. A kill
+                // leaves the last line so. Where this installation started nothing and no
+                // store holds anything, a clean-up that was killed leaves more, and all of
+                // them go.
+                let first = match ran {
+                    false => 0,
+                    true => record.made.len().saturating_sub(1),
+                };
+                for at in (first..record.made.len()).rev() {
+                    if let Thing::Path(path) = record.made[at]
+                        && line_of(path).is_some_and(|line| line.4 == Kept::Yes)
+                        && self.facts(path)?.is_none()
+                    {
+                        record.made.remove(at);
+                    }
+                }
+                self.begin(record, Some(&before))?;
             }
         }
-        self.half_made(record)?;
 
         let goes = |thing: &Thing| match (record.doing, thing) {
             (Doing::Install, thing) => record.made.contains(thing),
@@ -1198,11 +1556,38 @@ impl<S: System> Installer<'_, S> {
         let going: Vec<Thing> = record.all().filter(goes).collect();
         let all = all(ENTRIES, self.list, self.cpu)?;
         let mut unit_files = false;
-        // The digests are needed until every program and unit is gone.
-        for line in ENTRIES.iter().rev() {
+        // The digests are needed until every program and unit is gone. **What starts units
+        // at boot goes first,** so that a power cut doesn't leave them to start on half an
+        // installation. Then the stores, `launches` last of them, and then the rest.
+        let turn = |line: &&Line| match () {
+            () if below(line.0, WANTS) => 0,
+            () if is_store(line) => 1,
+            () => 2,
+        };
+        let mut order: Vec<&Line> = ENTRIES.iter().rev().collect();
+        order.sort_by_key(turn);
+        for line in order {
             let path = line.0;
             if path == PLACE || !going.contains(&Thing::Path(path)) {
                 continue;
+            }
+            // Also a link with another target starts its unit at the next boot.
+            if record.doing == Doing::Remove && is_store(line) && self.facts(path)?.is_some() {
+                // Every one of the list: a record can have lost the line of a link that is
+                // there. It is looked for as a boot would, also behind a link above it, and
+                // **if nobody can look, it is there.**
+                let links = ENTRIES.iter().map(|line| line.0);
+                for link in links.filter(|link| below(link, WANTS)) {
+                    let stays = match self.seen(link) {
+                        Ok(false) => continue,
+                        Ok(true) => format!("{link} stays"),
+                        Err(why) => why,
+                    };
+                    return Err(format!(
+                        "{stays}, so a boot could start its unit while the data goes. \
+                         Remove it, and then run uninstall --remove-data again"
+                    ));
+                }
             }
             unit_files |= path.starts_with(UNITS);
             if path != PROGRAMS {
@@ -1257,20 +1642,86 @@ impl<S: System> Installer<'_, S> {
         }
         if record.doing == Doing::Install && !record.kept.is_empty() {
             left.data = self.data()?;
+            // A beginning that could not be synced is still there.
+            self.take_next(&mut left)?;
         } else if !waits {
             self.last(&mut left)?;
         }
         Ok(left)
     }
 
-    /// Whether the data has a launch in it. If something else is there by now, nobody can
-    /// say so any more. Then it counts as one if there can have been any.
-    fn launched(&self, started: bool) -> Done<bool> {
-        match self.has_more(LAUNCHES, &[]) {
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-            Err(e) if no_folder(&e) => Ok(started),
-            more => more.map_err(why(LAUNCHES)),
+    /// Whether this installation begins the stores, with the collector's `init`. **Only
+    /// where nothing ever ran on them may empty ones be begun.** Otherwise an empty one is
+    /// also what a disk that isn't mounted looks like.
+    fn begins_stores(&self, old: Option<&Record>) -> Result<bool, Stop> {
+        let Some(old) = old else {
+            return Ok(true);
+        };
+        let (mut begun_in, mut broken) = (Vec::new(), Vec::new());
+        for (path, last) in INIT {
+            let facts = self.facts(path).or_else(refused)?;
+            let there = facts.is_some_and(|facts| facts.is_dir());
+            if there
+                && self
+                    .has_more(path, &[])
+                    .map_err(why(path))
+                    .or_else(refused)?
+            {
+                begun_in.push(path);
+            }
+            let whole = match last {
+                Some(last) => {
+                    let facts = self.facts(&format!("{path}/{last}")).or_else(refused)?;
+                    facts.is_some_and(|facts| facts.is_file())
+                }
+                None => there,
+            };
+            if !whole {
+                broken.push(path);
+            }
         }
+        // Where a store holds more than `init` leaves, something ran, whatever is written.
+        if old.never_ran && !self.stores_are_used() {
+            let begun = |path| {
+                format!(
+                    "{path} was begun by an installation that never finished, so no launch \
+                     was possible. Run uninstall --remove-data, and then install"
+                )
+            };
+            return match (begun_in.is_empty(), broken.is_empty()) {
+                (true, _) => Ok(true),
+                // The `init` was finished, and only the installation was not.
+                (false, true) => Ok(false),
+                (false, false) => Err(Stop::Refused(begun_in.into_iter().map(begun).collect())),
+            };
+        }
+        let broken_by = |path| {
+            format!(
+                "{path} is empty or not whole, although something ran on the stores here. \
+                 The others may hold what was recorded, so put it back. Is a disk not mounted?"
+            )
+        };
+        match broken.is_empty() {
+            true => Ok(false),
+            false => Err(Stop::Refused(broken.into_iter().map(broken_by).collect())),
+        }
+    }
+
+    /// Whether every store is there and holds only what `init` leaves. **Only then does
+    /// `never-run` count.**
+    fn stores_are_untouched(&self) -> bool {
+        let mut stores = ENTRIES.iter().filter(|line| is_store(line));
+        stores.all(|line| matches!(self.more_than_init(line.0), Ok(false)))
+    }
+
+    /// Whether a store holds more than `init` leaves. One that nobody can look into counts
+    /// as one that does, and one that isn't there doesn't.
+    fn stores_are_used(&self) -> bool {
+        let mut stores = ENTRIES.iter().filter(|line| is_store(line));
+        stores.any(|line| match self.more_than_init(line.0) {
+            Ok(more) => more,
+            Err(e) => e.kind() != ErrorKind::NotFound,
+        })
     }
 
     /// Whatever has the random name was never finished, so it can have any content.
@@ -1303,6 +1754,10 @@ impl<S: System> Installer<'_, S> {
         match done {
             Err(e) if e.kind() == ErrorKind::DirectoryNotEmpty => {
                 left.other.push(format!("{path} is not empty"));
+            }
+            // For instance a mount point.
+            Err(e) if e.kind() == ErrorKind::ResourceBusy => {
+                left.other.push(format!("{path} is in use"));
             }
             // If it is a folder above, that is named when its own turn comes.
             Err(e) if no_folder(&e) || e.kind() == ErrorKind::NotFound => {
@@ -1355,7 +1810,8 @@ impl<S: System> Installer<'_, S> {
     /// the record stays, or nobody would know later whose they are.
     fn take_accounts(&self, record: &Record, going: &[Thing], left: &mut Left) -> Done<bool> {
         let mut waits = false;
-        let survivors = self.system.survivors().map_err(why("the processes"))?;
+        let range = record.number(Id::UserIds, TASKS);
+        let survivors = self.system.survivors(range).map_err(why("the processes"))?;
         for (kind, name) in record::accounts().into_iter().rev() {
             let number = going.iter().find_map(|thing| match *thing {
                 Thing::Account(k, n, number) if (k, n) == (kind, name) => Some(number),
@@ -1380,7 +1836,11 @@ impl<S: System> Installer<'_, S> {
                 let mut why = format!("{name} is still used by {}", survivors.join(", "));
                 if record.doing != Doing::Uninstall {
                     waits = true;
-                    why += ". Run the same command again when that has ended";
+                    // After a failed `install`, a second one would be refused.
+                    why += match record.doing {
+                        Doing::Install => ". Run uninstall when that has ended",
+                        _ => ". Run the same command again when that has ended",
+                    };
                 }
                 // Once is enough for the account, its group and both ranges.
                 if !left.other.contains(&why) {
@@ -1429,9 +1889,38 @@ impl<S: System> Installer<'_, S> {
     }
 }
 
+/// The stores that the collector's `init` begins, and in each the file that it writes to
+/// make it whole. The folder of evidence stays empty.
+pub const INIT: [(&str, Option<&str>); 3] = [
+    (STORE, Some("format")),
+    ("/var/lib/zcage/store/evidence", None),
+    (KEYS, Some("current")),
+];
+/// Where the collector keeps the records.
+const STORE: &str = "/var/lib/zcage/store/audit";
+/// Where it keeps the keys.
+const KEYS: &str = "/var/lib/zcage/keys";
+/// What the audit store's folder has after `init`, or while it works.
+const MADE_BY_INIT: [&str; 2] = ["format", "new-file"];
+/// How the file `format` begins, and more than it ever has.
+const FORMAT_BEGINS: &[u8] = b"zcage audit store ";
+const FORMAT_MOST: u64 = 256;
+/// Whether the record of a finished installation lacks something of this list.
+fn lacks_a_line(record: &Record) -> bool {
+    let has = |path| record.all().any(|thing| thing == Thing::Path(path));
+    let paths = ENTRIES.iter().map(|line| line.0);
+    let mut paths = paths.filter(|path| *path != INSTALLED && !below(path, PROGRAMS));
+    let accounts = record::accounts();
+    let mut accounts = accounts.into_iter();
+    paths.any(|path| !has(path)) || accounts.any(|(kind, name)| record.number(kind, name).is_none())
+}
+
 /// The digests of our own files.
 const SUMS: &str = "/opt/zcage/sums";
 
+/// How the name of whatever is half made begins.
+const HALF: &str = ".zcage-";
+
 fn half_name(record: &Record) -> String {
-    format!(".zcage-{}", record.random)
+    format!("{HALF}{}", record.random)
 }

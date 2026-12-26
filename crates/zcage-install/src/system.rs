@@ -48,17 +48,24 @@ pub trait System {
     fn add(&self, kind: Kind, name: &str, number: u32) -> io::Result<()>;
     fn remove(&self, kind: Kind, name: &str) -> io::Result<()>;
 
+    /// Makes the empty store, the folder of evidence and the first key, as this user and
+    /// group. Their folders are there and empty. It gets `lock` as [`ask`](System::ask)
+    /// does, so that no other command begins while it still writes.
+    fn begin_store(&self, ids: (u32, u32), lock: &File) -> io::Result<()>;
+
     /// The unit files have changed.
     fn reload(&self) -> io::Result<()>;
     /// Returns when all are ready, and with them what they need.
     fn start(&self, units: &[&str]) -> io::Result<()>;
     /// Returns when these and everything that they started are gone. One that isn't
-    /// running is no error.
+    /// running is no error, and one without its file is stopped all the same. **A
+    /// template's name, as `zcage-helper@.service`, means all of its instances.**
     fn stop(&self, units: &[&str]) -> io::Result<()>;
     /// The launches that run now.
     fn launches(&self) -> io::Result<Vec<String>>;
-    /// Processes that still have one of the tasks' IDs.
-    fn survivors(&self) -> io::Result<Vec<String>>;
+    /// Processes that still have one of the tasks' IDs. `first` is the first of them, if a
+    /// record says it: then it can be found even when the tasks' account is gone.
+    fn survivors(&self, first: Option<u32>) -> io::Result<Vec<String>>;
 
     /// The helper settles every launch that is over and hands its end to the collector.
     fn recover(&self) -> io::Result<Unsettled>;

@@ -145,14 +145,17 @@ struct Found {
     behind: bool,
 }
 
-/// Whether a record may count against a member's allowance: each but those with
-/// which the collector begins and ends its own runs.
+/// Whether a record may count against a member's allowance: each but those of
+/// the collector's about nobody, with which it begins and ends its runs, reads
+/// its clocks and says that evidence expired.
 fn of_a_member(record: &Value) -> bool {
     let kind = record["event_type"].as_str().unwrap_or_default();
     let own = [
         "producer.epoch_started",
         "producer.epoch_closed",
         "store.began",
+        "clock.read",
+        "evidence.expired",
     ];
     !(record["producer"]["role"] == "collector" && own.contains(&kind))
 }

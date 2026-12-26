@@ -4,15 +4,18 @@
 
 use rustix::process::{Signal, getpid, kill_process};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions, Permissions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::ops::{Deref, DerefMut};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 use zcage_audit_collector::records::Own;
 use zcage_audit_collector::usage::init;
 use zcage_audit_collector::words::{self, NEEDED, Stop};
@@ -57,6 +60,12 @@ impl Folder {
     /// a decision and the end of that run, at positions 2 and 3.
     fn used() -> Folder {
         let folder = Folder::new();
+        folder.add_the_runs();
+        folder
+    }
+
+    fn add_the_runs(&self) {
+        let folder = self;
         let mut store = open(&folder.old());
         let mut add = |kind, role, sequence| {
             say(&mut store, kind, role, sequence, "2026-03-04");
@@ -65,13 +74,12 @@ impl Folder {
         add("authorization.decision", "launcher", 1);
         add("producer.epoch_closed", "launcher", 2);
         add("producer.epoch_closed", "collector", 2);
-        folder
     }
 
     /// The file of usage as a collector leaves it that counted `store` up to
     /// `through`, for a member who still has something.
     fn usage(&self, store: u128, through: u64) {
-        let file = json!({
+        let mut file = json!({
             "format": 1,
             "boot": format!("{:032x}", 7),
             "store": format!("{store:032x}"),
@@ -89,11 +97,18 @@ impl Folder {
                 "since_day": 20_000,
             }],
         });
+        // With the digest, without which it is not understood.
+        file["sum"] = sum(&file).into();
         fs::write(self.at("usage/usage"), file.to_string()).unwrap();
     }
 
+    /// The file of usage, which the collector has to understand: its digest is
+    /// of what it says.
     fn file_of_usage(&self) -> Value {
-        serde_json::from_slice(&fs::read(self.at("usage/usage")).unwrap()).unwrap()
+        let bytes = fs::read(self.at("usage/usage")).unwrap();
+        let file: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(file["sum"], sum(&file), "not understood: {file}");
+        file
     }
 
     fn next_words(&self, more: &[&str]) -> Vec<String> {
@@ -138,8 +153,55 @@ impl Drop for Folder {
     }
 }
 
-fn open(dir: &Path) -> Store {
-    Store::open(dir).unwrap().0
+/// A store that is open to write. When it is dropped, its lock is let go of by
+/// name, so that whatever comes next finds it free.
+struct Open(Option<Store>, PathBuf);
+
+impl Deref for Open {
+    type Target = Store;
+
+    fn deref(&self) -> &Store {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl DerefMut for Open {
+    fn deref_mut(&mut self) -> &mut Store {
+        self.0.as_mut().unwrap()
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.0 = None;
+        until_free(&self.1);
+    }
+}
+
+/// The digest of what a file of usage says, without the digest itself.
+fn sum(file: &Value) -> String {
+    let mut said = file.clone();
+    said.as_object_mut().unwrap().remove("sum");
+    let digest = Sha256::digest(said.to_string());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn open(dir: &Path) -> Open {
+    Open(Some(Store::open(dir).unwrap().0), dir.to_owned())
+}
+
+/// A store's lock is a `flock`, which belongs to the open file. Another test
+/// that starts a program copies the file into the child, which holds its copy
+/// until its `exec`. So a lock can stay for a moment after its drop. Once it can
+/// be taken, unlocking by name frees it for every copy.
+fn until_free(dir: &Path) {
+    let format = File::open(dir.join("format")).unwrap();
+    let started = Instant::now();
+    while format.try_lock().is_err() {
+        assert!(started.elapsed() < Duration::from_secs(30), "still locked");
+        thread::sleep(Duration::from_millis(1));
+    }
+    format.unlock().unwrap();
 }
 
 /// Appends a record of one of two runs, the collector's or a member's.
@@ -487,6 +549,17 @@ fn next_keeps_the_allowances_if_the_file_has_every_record_of_a_member() {
         assert!(line.ends_with(" read kept"), "{through}: {line}");
         assert_eq!(folder.file_of_usage(), before);
     }
+    // What the collector writes about nobody doesn't count, however late: its
+    // reading of the clocks at each start, and that evidence expired.
+    let folder = Folder::used();
+    let mut store = open(&folder.old());
+    for (kind, sequence) in [("clock.read", 3), ("evidence.expired", 4)] {
+        say(&mut store, kind, "collector", sequence, "2026-03-04");
+    }
+    drop(store);
+    folder.usage(folder.id(), 4);
+    let line = folder.next(&[]);
+    assert!(line.ends_with(" read kept"), "{line}");
     // A member's record is later, the file is past the store's end, or it is
     // of another store.
     for (store, through) in [(true, 2), (true, 5), (false, 99)] {
@@ -526,9 +599,10 @@ fn next_leaves_a_file_of_usage_that_is_missing_or_not_understood() {
     assert!(line.ends_with(" read empty"), "{line}");
     assert_eq!(fs::read(folder.at("usage/usage")).unwrap(), b"{}");
 
-    // A new installation's: it counts no store yet.
-    folder.empty_the_new();
-    init(&folder.at("usage")).unwrap();
+    // A new installation's, which has taken off none of the records.
+    let folder = Folder::new();
+    init(&folder.at("usage"), &folder.old()).unwrap();
+    folder.add_the_runs();
     let line = folder.next(&[]);
     assert!(line.ends_with(" read empty"), "{line}");
     assert_eq!(folder.file_of_usage()["unknown"]["launches"], 0);

@@ -95,18 +95,20 @@ A file that is missing or not understood stays as it is, and `next` answers `emp
 | | Step | Written before | If it is killed here |
 | --- | --- | --- | --- |
 | 1 | Look: there is a complete installation, no other command was interrupted, `store` and `old` are ours and on the same filesystem, and [there is space](#7-space) | Nothing | Nothing was changed |
-| 2 | Swap two empty folders of our own, to see that the filesystem can. Then stop the helper's sockets, so no launch begins | `begun` with `new-store` | The old store is in place. Until the next start of the computer, no launches |
+| 2 | Swap two empty folders of our own, to see that the filesystem can. Then stop [the members' sockets](#4-open-launches), so no launch begins | `begun` with `new-store` | The old store is in place. Until the next start of the computer, no launches |
 | 3 | Start the collector if it doesn't run, for instance after a kill in step 5. [Wait for the launches](#4-open-launches), and let the helper hand over the ends that still wait | | As 2 |
 | 4 | Stop the collector and its sockets | | As 2 |
 | 5 | Look at the space again. `next` locks the old store and makes the new one beside it, as `.zcage-<number>`. It is synced | | As 2, with something half-made that nobody else has the name of |
 | 6 | Rename it to `old/<number>`, which replaces nothing | The new store's ID | As 2. `old/<number>` is the new store and still empty |
 | 7 | **Swap `store` and `old/<number>`** | | **From here on the new store is in place, and the old one has its final name** |
 | 8 | Let the lock go. `close` writes the last records of the old store and gives back the space behind its end | | The old store ends with the record that the new one names. Nothing is missing |
-| 9 | Start the units. When all of them run, remove `begun` | | All is done but for the file, and maybe some units |
+| 9 | Start the units, which also makes the members' sockets anew. When all of them run, remove `begun` | | All is done but for the file, and maybe some units |
 
 **The new store is never swapped into a half-made name.** The clean-up removes whatever is called `.zcage-<number>`. If the old store ever had such a name, a kill at the wrong moment would delete it. So the new one gets its place in `old` first.
 
 **The two are told apart by the ID, not by the step.** After a kill, the command compares the ID in `begun` with the one in `store`. If they are equal, the swap has happened. A folder in `old` is only ever removed as "the empty new one" if it has that ID and `store` has another.
+
+**Sometimes neither is known to be the new one.** The folder in `old` doesn't have the ID in `begun`, and `store` has another one or none that can be read, for instance because its `format` file is damaged. **The folder in `old` can then have everything that was recorded.** So `new-store` and `uninstall` stop and leave it. The answer names it, says which of the two can't be recognised, and says not to delete it but to move it away and keep it. It doesn't say which store is in place.
 
 **What comes after a kill:**
 
@@ -115,6 +117,8 @@ A file that is missing or not understood stays as it is, and `next` answers `emp
 - `uninstall` works too. It first removes the half-made store or the empty new one, and then does what it always does.
 - `install` and `remove-store` refuse and name `new-store`.
 - **A start of the computer in between is harmless.** It starts the units with the store that is in place, and that one is whole. If that was before the swap, launches may run again, so the next `new-store` stops and waits again.
+
+**Published limit:** what the command has found out on the way is only in its answer. If it is killed after the swap, or a unit doesn't start then, running it again doesn't repeat that allowances began empty, that ends of launches were lost or go into the new store, or that the old store couldn't be read to its end.
 
 **After a failure before the swap** the command removes what it made, starts the units with the old store, says that the old store is still in use and why. After the swap it only goes forward.
 
@@ -142,7 +146,7 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 
 **Nothing is taken away from under a launch that still has to write its end.** So the collector runs until all of them are over.
 
-1. The helper's sockets are stopped. Running launches keep their connection and go on.
+1. `zcage-sockets.service` is stopped, and with it, named for itself, every `zcage-helper@<number>.socket` that is there. That takes in the socket of somebody who has left the group, and one that was started by hand while the service didn't run. Running launches keep their connection and go on. At the end the service makes the sockets again, from the group's list as it is then.
 2. The command waits until no unit of a launch is left. A task has 10 minutes at most, its unit 20, and its clean-up one more. So the wait ends after **21 minutes** at the latest. It says how many are running, for whom, and until when it waits.
 3. `--end-launches` ends them first, as `uninstall --end-launches` does. Each gets its outcome in the old store.
 4. The helper's `recover` hands over every end that still waits in a launch's file.
@@ -156,6 +160,8 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 | A launch's file is of another version | It stops. Another version of zcage has to settle it |
 
 **`--old-store-is-broken` is a word of the administrator's.** Otherwise one error of the disk would be enough to leave a good store behind. If its two folders are right, its records can be read and no end is waiting, the command says so and refuses the word. If the collector didn't start all the same, the answer has the reason, because a new store wouldn't help against it.
+
+**Published limit:** a store that the collector can read but not write to is refused both ways. An example is a last segment with another owner or mode, after somebody has copied a store back as root. The collector doesn't start, and the store counts as readable. The administrator has to put the file right by hand, and no message names it. The collector's `next` is to count such a store as broken (ZCAG-92).
 
 **The answer names the word where it can help:**
 
@@ -226,7 +232,7 @@ It looks **twice**: in step 1, so nobody waits for the launches only to hear thi
 
 ## 8. Listing stores, and removing an old one for good
 
-`zcage-install stores` shows the store in use and then the old ones by their names, each with its size on the disk, its records, their earliest and latest day in UTC, and the pieces of evidence that are left. These are the days of all records and not of the first and the last one, because somebody can set the clock back. The installer finds the size itself. The rest comes from the collector's program. If that can't read a store, the line says why and still has the size. **One odd store never hides the others:** if it is missing, is something else or has another mount in it, its line says why its size isn't known. The list then still comes in full, and the command ends with an error code, as it does if the folder `old` can't be read to its end. `remove-store` refuses such a store. The command takes no lock, so it also works while `new-store` waits for launches. A new store that isn't in use yet isn't shown. Without an installation it refuses, because the collector's program is missing then.
+`zcage-install stores` shows the store in use and then the old ones by their names, each with its size on the disk, its records, their earliest and latest day in UTC, and the pieces of evidence that are left. These are the days of all records and not of the first and the last one, because somebody can set the clock back. The installer finds the size itself. The rest comes from the collector's program. If that can't read a store, the line says why and still has the size. **One odd store never hides the others:** if it is missing, is something else or has another mount in it, its line says why its size isn't known. The list then still comes in full, and the command ends with an error code, as it does if the folder `old` can't be read to its end. `remove-store` refuses such a store. The command takes no lock, so it also works while `new-store` waits for launches. A new store that isn't in use yet isn't shown. That is the folder with the name in `begun`, as long as it has the ID in `begun` or `begun` has none yet. Every other folder of this name is shown, so after the swap the old store is there. If neither it nor the store in use is [recognised as the new one](#3-the-steps), its line says that it can hold everything recorded so far. Without an installation it refuses, because the collector's program is missing then.
 
 `zcage-install remove-store <name>` says how many records and pieces of evidence will be gone, and from which days. Then it does it. It takes only a name from `old`, never the store in use, and needs no stop of zcage. A store that can't be read goes as well, and then it says the size and why nobody knows the rest.
 
@@ -270,6 +276,8 @@ If the renaming fails, the store is still there as before, and the command says 
 
 - **A kill at each step,** and also at each single change to the disk. After each: `store` is one whole store with its own evidence, the old one is whole and has every byte, and `new-store` and `uninstall` both get to their end from there.
 - A failed sync at each step.
+- A kill after the swap, and then a store in use whose ID is missing, cut off or another one: nothing in `old` is removed, and the answer says not to delete it.
+- Two members with sockets, one of them removed from the group in between, also with the service not running: nobody can ask for a launch while the store changes, and afterwards exactly the member who is left has a socket.
 - A start of the computer after each kill, played with the collector's program: it takes connections, and nothing is written into the wrong store.
 - Folders and records swapped for links, files and pipes at each step.
 - **The collector started by hand at each step:** it finds the store in use, or works with the one in place.

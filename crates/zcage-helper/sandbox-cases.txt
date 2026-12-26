@@ -93,7 +93,7 @@ deny.no-greeting            half a greeting: the helper ends by itself, although
 # What fails after it began (SEC-RES-002)
 fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
-fail.sink-lost              the collector is stopped while the task runs: its exit status arrives, and the launcher is told that records are left
+fail.sink-lost              the collector is stopped while the task runs: its exit status arrives, and the launcher is told that records are left. At the next start of the collector its outcome arrives, with that status
 
 # More than one input, asked for from the owner's four files in a made-up home
 # (SEC-CFG-001, SEC-AUTH-005, SEC-AUD-002)
@@ -150,6 +150,41 @@ trace.launcher-gone         the same, when the launcher goes away before the sta
 trace.time-limit            the same, when the time limit ends the task
 trace.several-inputs        the same, for three inputs. The files of all of them count
 trace.tool                  the same, for Python with its libraries, from the image with the tools
+
+# Other users at the sockets, and at the owner's files (SEC-AUTH-002, SEC-CFG-002). One
+# of the two test users is a member of the group.
+user.sockets-shown          exactly the two members have a socket at the helper, which is theirs with mode 0600. The collector's belongs to root with mode 0660. Its access list names exactly the members, its mask is rw, and others have nothing
+user.member-before-new-login  a member whose session does not have the group yet connects to their own socket and to the collector's, and both programs greet
+user.stranger-refused       the kernel refuses a user outside the group, the Sentries' user and two reserved ones at all three sockets, and a member at the other member's. No helper starts
+user.removed-member-refused  until the sockets follow the group, the kernel still lets them in at their own socket and at the collector's, also with an old session that has the group. The helper and the collector close every new connection without a word and without a record
+user.sockets-follow-the-group  after one step, the removed member has no socket and is not on the collector's list, and the other member's stays. After a second one, they have both again
+user.root-refused           the same for root
+user.result-of-another       another member asks for the result of one of the owner's requests and of a request that nobody has made. Both are answered with the same bytes, and each is recorded as refused to that member. The owner still gets the result, and the collector's log names neither ID
+user.stores-of-another      neither test user can write, replace or remove one of the owner's four files, or add one. No byte changes
+
+# The unit of each launch (SEC-ISO-005, SEC-RES-002)
+unit.own-mounts             the machine's mounts are the same before, during and after a launch, and no process has the helper's afterwards. Above the unit, only cpu, cpuset, io, memory and pids are turned on besides what was on before, and nothing new stays on
+unit.recovery-runs          `zcage-recover.service` ended well at each start of the collector and once with the sockets, and ran at no launch or change of the group
+unit.recovery-tells-the-collector  every run of `zcage-recover.service` said that the old rooms are free, which it says only after the collector has answered. No room is given back, because the collector gives no allowances yet
+unit.gone-in-time           after every clean end of a helper, systemd removes the unit and its groups within 10 seconds
+
+# A helper that is killed while its task runs (SEC-RES-002, SEC-AUD-005). A process that
+# survives the first kill is not tested yet.
+settle.helper-killed        the launcher is told that the launch is lost. The unit's stop command ends the rest, gives the slot back and records that the task was ended and how is not known
+settle.by-the-next-launch   the same with a stop command that does nothing: only the slot is left. The next launch settles it before its own, with the same record, and then runs
+
+# zcage's own launcher is killed while its launch goes on (SEC-RES-002, SEC-AUD-005). It is
+# a program of the tests that does what the launcher does, as the same ordinary user. Each
+# launch has one end and one reason at most, and nothing of it is left within 10 seconds.
+gone.while-copying          in the middle of a large input: nothing starts, there is no intent, nothing is left within 10 seconds, the log says that the launcher is gone, and the next launch works
+gone.while-preparing        during and shortly after `runsc create`: the task is not started or is ended, each for `launcher_gone`, and the helper ends well
+gone.after-the-start        at 8 moments up to 0.4 seconds after the launcher is told that all is ready: not started, or ended for `launcher_gone`
+gone.while-running          5 times once the task runs, with a second process of it: ended, `cancelled`, and the record that it names has the trigger `launcher_gone`
+gone.at-the-end             at 10 moments around the task's own end: either that end with its exit code, or `launcher_gone`. Both are seen
+gone.ignores-signals        the same for a shell that ignores HUP, INT, QUIT and TERM, with three children
+gone.collector-away         the same while the collector is stopped: ended in time, and the records come with its next start
+gone.caller-only            **the program that started the launcher is killed, and the launcher is not:** the task goes on to its own end, with its exit code in the records
+gone.times                  5 of each: a normal end, a killed launcher, a killed helper. Helper, stop command, unit and groups are gone within 10 seconds of the first that ends
 
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc

@@ -19,6 +19,11 @@ const EVIDENCE: &str = "/var/lib/zcage/store/evidence";
 pub(super) const OLD: &str = "/var/lib/zcage/old";
 const USAGE: &str = "/var/lib/zcage/usage";
 pub(super) const COLLECTOR: &str = "zcage-audit:zcage-audit";
+/// Gives each member a socket. A stop of it stops them, and its start makes them anew
+/// from the group's list as it is then.
+const SOCKETS: &str = "zcage-sockets.service";
+/// Every member's socket, also one that the service no longer counts as its own.
+const EVERY_SOCKET: &str = "zcage-helper@.socket";
 /// What each connection to the helper runs in.
 const ONE_LAUNCH: &str = "zcage-helper@.service";
 
@@ -143,6 +148,8 @@ impl<S: System> Installer<'_, S> {
             random: random.iter().map(|b| format!("{b:02x}")).collect(),
             sums: installed.sums.clone(),
             over: installed.over.clone(),
+            // It is begun in a whole installation, where something can have run.
+            never_ran: false,
             kept: Vec::new(),
             made: Vec::new(),
             new: None,
@@ -164,10 +171,9 @@ impl<S: System> Installer<'_, S> {
             self.system.before();
             self.system.stop(units).map_err(why("the units"))
         };
-        // Not the slice, because everything that runs is in it.
-        stop(&standing(|unit| {
-            unit.ends_with(".socket") && !of_collector(unit)
-        }))?;
+        // Nobody begins a launch from here on. Not the slice, because everything that runs
+        // is in it.
+        stop(&[SOCKETS, EVERY_SOCKET])?;
         // A killed command can have stopped it, and it takes the ends. One with a broken store
         // may not start, and then the helper says which ends it couldn't hand over.
         self.system.before();
@@ -322,10 +328,21 @@ impl<S: System> Installer<'_, S> {
                 format!("{why}. The old store is still in use"),
                 Left::default(),
             ),
-            Err(then) => self.stuck(format!(
-                "{why}, and then {then}. The old store is still in place. \
-                 Repair that, and then run new-store again"
-            )),
+            Err(then) => {
+                // Both can have met the same.
+                let said = match why == then {
+                    true => why,
+                    false => format!("{why}, and then {then}"),
+                };
+                let begun = self.record(BEGUN).ok().flatten();
+                let next = match begun.and_then(|begun| self.unrecognised(&begun)) {
+                    Some(_) => "Then run new-store again",
+                    None => {
+                        "The old store is still in place. Repair that, and then run new-store again"
+                    }
+                };
+                self.stuck(format!("{said}. {next}"))
+            }
         }
     }
 
@@ -348,11 +365,31 @@ impl<S: System> Installer<'_, S> {
             return Ok(());
         }
         if record.new.is_none() || self.id(&old) != record.new {
-            return Err(format!("{old} is something else. Move it away"));
+            let why = self.unrecognised(record);
+            return Err(why.unwrap_or_else(|| format!("{old} is something else. Move it away")));
         }
         self.system.before();
         self.exchange(&old, &half, RenameFlags::NOREPLACE)?;
         gone(&half)
+    }
+
+    /// For a record that isn't swapped: what to say if the folder of its name in `old` isn't
+    /// known to be the new store either. **It can then have everything that was recorded,**
+    /// so nothing may call it something else, or say which store is in place.
+    fn unrecognised(&self, record: &Record) -> Option<String> {
+        let new = record.new.as_ref()?;
+        let old = old_place(record);
+        if matches!(self.facts(&old), Ok(None)) || self.id(&old).as_ref() == Some(new) {
+            return None;
+        }
+        let which = match self.id(STORE) {
+            Some(_) => format!("neither the store in use nor {old} has the ID of the new store"),
+            None => format!("the store in use, {STORE}, has no ID that can be read"),
+        };
+        Some(format!(
+            "{which}. {old} can hold everything recorded so far, so don't delete it. \
+             Move it away and keep it"
+        ))
     }
 
     /// Whether the new store of this record is the one in use.
@@ -361,7 +398,7 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// The ID of the store below `folder`, if it has one that can be read.
-    fn id(&self, folder: &str) -> Option<String> {
+    pub(super) fn id(&self, folder: &str) -> Option<String> {
         let file = self.file(&format!("{folder}/audit/format")).ok()?;
         let mut text = String::new();
         file.take(FORMAT).read_to_string(&mut text).ok()?;

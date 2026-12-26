@@ -37,6 +37,11 @@ pub const RECORD: Duration = Duration::from_secs(10);
 /// The longest that the word of a workload's start holds up the question for its
 /// end. Far less than the 15 seconds that the Sentry waits for it (GV12).
 pub const NOTE: Duration = Duration::from_secs(1);
+/// The same for the helper's last words once the launcher is gone. Nobody waits for them,
+/// and what doesn't arrive waits in the launch's file.
+pub const RECORD_UNHEARD: Duration = Duration::from_secs(3);
+/// The same for a unit's stop command once nothing of the launch is left.
+pub const RECORD_SETTLED: Duration = Duration::from_secs(2);
 /// The end of a launch: its sandbox and its writer are ended, the sandbox is
 /// deleted and everything else is removed.
 pub const CLEAN: Duration = Duration::from_secs(60);
@@ -49,10 +54,20 @@ pub const REPORT: Duration = Duration::from_secs(5);
 pub const WATCHDOG: Duration = Duration::from_secs(30);
 /// How long systemd lets the stop command settle a launch.
 pub const STOP: Duration = Duration::from_secs(60);
+/// The longest that a stop of the unit can take. systemd waits as long as for the stop
+/// command in each of five stages: after two signals, for the command, and after two
+/// more. Each of the four signals is SIGKILL here, so only a process that the kernel
+/// can't end lets those waits run out.
+pub const STOPPED: Duration = Duration::from_secs(5 * STOP.as_secs());
 /// How long a `recover` at the start of the machine goes on to the next launch.
 pub const RECOVER: Duration = Duration::from_secs(120);
 /// How long systemd lets it run. It can have begun one more right before its time.
 pub const RECOVERED: Duration = Duration::from_secs(200);
+/// How long systemd lets the sockets of all members be made, or follow the group.
+pub const SOCKETS: Duration = Duration::from_secs(60);
+/// How long a helper goes on to the next launch of others before its own. It settles the
+/// one that it has begun, so all of them together have this time, [`EMPTY`] and [`RECORD`].
+pub const OTHERS: Duration = Duration::from_secs(10);
 /// How long one helper may live at all. This stands behind the watchdog.
 pub const RUN: Duration = Duration::from_secs(1200);
 
@@ -63,15 +78,20 @@ pub const STOP_LOOK: Duration = Duration::from_secs(1);
 /// How long a caller waits for the answer to such a question.
 pub const TO_ANSWER: Duration = Duration::from_secs(20);
 
+// The launcher's limits for a helper that has a launch. The connection ends only when
+// systemd has ended the unit. So a helper that hangs at its last moment is still within
+// them, with its watchdog and its stop command.
+
 /// How long the launcher waits for the helper's greeting.
 pub const TO_GREETING: Duration = Duration::from_secs(15);
-/// From the order to the request for the input, or to a refusal. The room for
-/// the launch is asked for in it, and the session's start recorded.
-pub const TO_INPUT: Duration = Duration::from_secs(150);
+/// From the order to the request for the input, or to a refusal. Launches of
+/// others are settled in it, the room for this one is asked for and its
+/// session's start recorded.
+pub const TO_INPUT: Duration = Duration::from_secs(270);
 /// From there until everything is ready, or to a refusal. The input is sent in it.
-pub const TO_READY: Duration = Duration::from_secs(300);
+pub const TO_READY: Duration = Duration::from_secs(420);
 /// From the end of the task's own time to the answer.
-pub const AFTER_TASK: Duration = Duration::from_secs(120);
+pub const AFTER_TASK: Duration = Duration::from_secs(240);
 /// How much longer the launcher waits for the end of the task's output once the
 /// helper has answered or is gone.
 pub const OUTPUT: Duration = Duration::from_secs(5);

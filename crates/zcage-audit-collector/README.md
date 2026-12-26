@@ -4,8 +4,7 @@ Builds zcage's audit records from what producers say (SEC-AUD-002).
 
 **Unfinished.** There is a program and its systemd units, and nothing installs
 them. No producer sends to it yet and no command asks it anything. It keeps each
-command as protected evidence, but nothing reads that evidence or expires it yet
-(the plan's P12).
+command as protected evidence until that expires (the plan's P12).
 
 ## The program
 
@@ -76,10 +75,26 @@ and at the files that were there before the first connection. It writes to its
 log that it began, then the ID of each file that is lost or damaged, and how
 many there are of each kind, also of files that no record names, such as one
 that a crash left before its record. A file that is gone is not lost if its
-expiry is recorded. A stop does not wait for the check, and the log then says
+expiry is recorded, and one that is still there then is counted as still to be
+deleted. A stop does not wait for the check, and the log then says
 that it was not finished. It changes no file. A file that cannot be read is
 named with its error, and the check goes on. Only a folder that cannot be listed
 ends it, and does not stop the start.
+
+## Old evidence is deleted
+
+After that check, and then once an hour, the collector deletes each file whose
+intent it got longer ago than `/etc/zcage/audit.json` allows, which is 30 days
+without that file ([the design](../../docs/design/zb-m1-evidence.md#6-retention)).
+**`evidence.expired` is on disk before the file goes.** After a crash between the
+two, the next round deletes the file and writes no second record. A file that no
+record names goes by its own date.
+
+- Each record takes a turn of its own, so a launch waits for one at most.
+- A setting that cannot be read stops the round. So does a record that cannot be
+  written, and its file stays. The log says how many are waiting.
+- If the clock has gained more than an hour on the one that nobody sets since the
+  last round, nothing expires until the collector starts again.
 
 ## Who starts it
 
@@ -92,7 +107,7 @@ back. The units in [`packaging/units`](../../packaging/units) do that:
 | --- | --- |
 | `zcage-audit.service` | `Restart=no`. It requires both sockets, so it does not run with one. It alone is started at boot. It can write the store and the evidence, not the keys, and dumps no core |
 | `zcage-audit-helper.socket` | `/run/zcage/audit/helper.sock`, root's, mode 0600. It stops with the service |
-| `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. It stops with the service |
+| `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. An access list names each member who has a socket at the helper. It stops with the service |
 
 **Starting a socket starts the collector,** so no other unit may pull one in.
 `tests/units.rs` holds the files to this, without running systemd.
@@ -152,8 +167,7 @@ if the collector got the intent longer ago than the setting allows. It is
 `Unavailable` if the evidence or its key is lost or damaged, the file is not the
 one that the record names, the request has two intents, or the age cannot be
 judged, as when `/etc/zcage/audit.json` cannot be read or understood. Without
-that file it is 30 days. **Nothing writes an expiry yet, and nothing deletes
-evidence.** The setting counts only if it and its folder belong to root and
+that file it is 30 days. The setting counts only if it and its folder belong to root and
 nobody else can write to either, as for
 [every setting of the computer](../../docs/design/zb-m1-users.md).
 

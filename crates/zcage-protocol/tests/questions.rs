@@ -74,6 +74,7 @@ fn a_reply_is_read_as_it_was_sent() {
         Standing::Exited(255),
         Standing::Signalled(64),
         Standing::TimeLimit,
+        Standing::LauncherGone,
         Standing::EndUnknown,
         Standing::Unresolved,
     ];
@@ -118,7 +119,7 @@ fn a_reply_that_this_would_not_write_is_refused() {
         framed(&body)
     };
     // No such standing, and no such state.
-    for bytes in [(1, 11), (2, 0), (2, 5)].map(|(at, to)| changed(&result, at, to)) {
+    for bytes in [(1, 12), (2, 0), (2, 5)].map(|(at, to)| changed(&result, at, to)) {
         refused(read_reply(&mut bytes.as_slice()));
     }
     // The flag, more incomplete than there are, a count past the limit, and in

@@ -6,7 +6,7 @@
       "value": "new_store"
     }
   },
-  "event_id": "00000000-0000-0000-0000-000000000128",
+  "event_id": "00000000-0000-0000-0000-00000000012b",
   "event_time": "2026-01-01T00:00:46.250000000Z",
   "event_type": "producer.epoch_closed",
   "ingestion": {
