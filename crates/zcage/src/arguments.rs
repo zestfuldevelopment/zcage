@@ -19,6 +19,11 @@ Usage: zcage audit read <request ID> [--json]
 
 Shows the command that was recorded for a launch of your own. The collector
 records each such read.
+
+Usage: zcage result <request ID> [--json]
+
+Shows how a launch of your own ended, as far as the audit records tell it. The
+exit status is 0 only if the task ran and ended with the code 0.
 ";
 
 /// What the caller wants.
@@ -34,6 +39,7 @@ pub struct Wanted {
 pub(crate) enum Command {
     Settings(Wanted),
     AuditRead(audit::Wanted),
+    Result(audit::Wanted),
 }
 
 /// `None` if the caller asks for help.
@@ -50,6 +56,9 @@ pub(crate) fn read(arguments: &[OsString]) -> Result<Option<Command>, String> {
     match words.next() {
         Some("settings") => {}
         Some("audit") => return audit_read(words).map(|w| Some(Command::AuditRead(w))),
+        Some("result") => {
+            return one_request("result", words).map(|w| Some(Command::Result(w)));
+        }
         Some(other) => return Err(format!("there is no command {other:?}")),
         None => return Err("no command".to_owned()),
     }
@@ -90,6 +99,14 @@ fn audit_read<'a>(mut words: impl Iterator<Item = &'a str>) -> Result<audit::Wan
         Some(other) => return Err(format!("there is no command \"audit {other}\"")),
         None => return Err("audit what? There is only \"audit read\"".to_owned()),
     }
+    one_request("audit read", words)
+}
+
+/// What a command about one request takes: its ID, and `--json`.
+fn one_request<'a>(
+    command: &str,
+    words: impl Iterator<Item = &'a str>,
+) -> Result<audit::Wanted, String> {
     let (mut request, mut json) = (None, false);
     for word in words {
         match word {
@@ -103,7 +120,7 @@ fn audit_read<'a>(mut words: impl Iterator<Item = &'a str>) -> Result<audit::Wan
             }
         }
     }
-    let request = request.ok_or_else(|| "audit read needs a request ID".to_owned())?;
+    let request = request.ok_or_else(|| format!("{command} needs a request ID"))?;
     Ok(audit::Wanted { request, json })
 }
 

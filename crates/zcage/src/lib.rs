@@ -5,6 +5,7 @@
 mod arguments;
 mod audit;
 pub mod documents;
+mod result;
 mod settings;
 mod words;
 
@@ -15,6 +16,7 @@ pub use zcage_display::Style;
 
 /// What a command says, and the exit status of the program: 0 if it did what it was
 /// asked for, 1 if a launch like this would be refused, and 2 for wrong arguments.
+/// Of `zcage result`, 0 only if the task ended with the code 0.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Said {
     pub out: String,
@@ -34,6 +36,7 @@ pub fn run(
     match arguments::read(arguments) {
         Ok(Some(arguments::Command::Settings(wanted))) => settings::run(&wanted, load),
         Ok(Some(arguments::Command::AuditRead(wanted))) => audit::run(&wanted, around),
+        Ok(Some(arguments::Command::Result(wanted))) => result::run(&wanted, around),
         Ok(None) => Said {
             out: arguments::USAGE.to_owned(),
             err: String::new(),

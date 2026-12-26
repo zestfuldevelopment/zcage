@@ -1,6 +1,6 @@
 //! What zcage tells other programs (SEC-PLAT-002, SEC-PLAT-006, SEC-PLAT-007,
 //! SEC-AUD-003): the documents of `docs/design/zb-m1-formats.md` and their writer.
-//! **No command uses them yet.**
+//! **Only `zcage result` writes one yet.**
 //!
 //! A document is one JSON object on one line, in printable ASCII. No type here has a
 //! place for an argument, a path, a user name, text from a policy or the detailed

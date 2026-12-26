@@ -1,5 +1,6 @@
 //! `zcage`, the program that a user runs. **Unfinished:** its only commands are
-//! `settings` and `audit read`, which start nothing. No release has it.
+//! `settings`, `audit read` and `result`, which start nothing. No release has
+//! it.
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
@@ -34,6 +35,22 @@ fn columns() -> u16 {
     80
 }
 
+/// Writes what a command says. **The library's own standard output takes a
+/// descriptor that cannot be written to for written,** and then the program
+/// would say 0 for an answer that nobody has.
+#[cfg(unix)]
+fn write_out(said: &[u8]) -> io::Result<()> {
+    use std::os::fd::AsFd;
+    let out = io::stdout().as_fd().try_clone_to_owned()?;
+    std::fs::File::from(out).write_all(said)
+}
+
+#[cfg(not(unix))]
+fn write_out(said: &[u8]) -> io::Result<()> {
+    let mut out = io::stdout().lock();
+    out.write_all(said).and_then(|()| out.flush())
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     let terminal = io::stdout().is_terminal();
@@ -48,10 +65,7 @@ fn main() -> ExitCode {
     // The places of the stores and of the collector are fixed. No argument and no
     // variable changes them.
     let said = zcage::run(&arguments, &Store::load, &around);
-    let mut out = io::stdout().lock();
-    let whole = out
-        .write_all(said.out.as_bytes())
-        .and_then(|()| out.flush());
+    let whole = write_out(said.out.as_bytes());
     // There is nobody left to tell if this fails too.
     let _ = io::stderr().write_all(said.err.as_bytes());
     match whole {

@@ -10,7 +10,7 @@ A program that starts zcage has four questions. Can this computer do it? Was my 
 | --- | --- | --- |
 | [Report channel](#the-report-channel) | The launcher's hook right before the start | The channel, its messages, and the check that no task has it |
 | [`zcage capabilities`](#zcage-capabilities) | The 14 conditions with their names, and the message `check` | The helper's answer, the user's own files, the document |
-| [`zcage result`](#zcage-result) | The collector's answer to a request ID: each row of [the table below](#from-the-records-to-the-answer), with the reason and what is unmet, the cause, the trigger, the status and the correlation ID (message version 16) | The command and `--wait`. The installed collector [never says `end_lost`](#open-ends-with-the-computers-next-start) |
+| [`zcage result`](#zcage-result) | The collector's answer to a request ID: each row of [the table below](#from-the-records-to-the-answer), with the reason and what is unmet, the cause, the trigger, the status and the correlation ID (message version 16) | [`--wait`](#waiting-for-the-end): the command has `zcage result <request ID> [--json]` and no other option. The installed collector [never says `end_lost`](#open-ends-with-the-computers-next-start) |
 | [`zcage list`](#zcage-list) and [`zcage stop`](#zcage-stop) | The messages, the answers from the launch files, the mark of a stop, and the helper's use of them (ZCAG-72) | The commands |
 
 ## Rules for all of them
@@ -274,6 +274,8 @@ No launch survives a start of the computer. After each one, `zcage-recover.servi
 | `end_lost` | The asker's own launch. No end is recorded and none will come, because it is from before a start of the computer that has been recovered from. **Nothing of it runs any more.** How it ended, or whether it began, nobody knows |
 | `records_missing` | The asker's own launch. A record of one of its sessions is missing or in question. **With `unknown` it may still run.** `in_doubt` has this word too, and there [the answer inside](#zcage-result) decides |
 | `records_disagree` | The asker's own launch. Its records contradict each other. **Something may still run,** and `zcage list` tells more |
+
+**A user outside the group `zcage` gets `not_reached`, and so does root.** The collector's socket is for that group, and zcage is not for root, so neither is a fault of the collector. An answer of the collector that can't be used whole, such as one with a word that breaks the [rule](#reasons-of-a-refusal), gives `not_reached` too. With `--json` the document says no more. A caller that wants to know why asks [`zcage capabilities`](#zcage-capabilities), which isn't built yet (P8c): it names `helper_access` for a user outside the group, and `audit_unavailable` where the collector takes no connection.
 
 **For an ID without a record, and for another user's, there is no `why`,** and the two answers have the same bytes. `correlation_id` is `null` there, whatever was given. That includes a record that is gone since an administrator began a new store. **`unknown` never means that nothing ran,** also not with `end_lost`.
 
