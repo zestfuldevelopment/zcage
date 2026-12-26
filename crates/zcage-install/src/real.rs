@@ -14,7 +14,7 @@
 use crate::answers;
 use crate::entries::{ACCOUNTS, IDS};
 use crate::record::Kind;
-use crate::steps::INIT;
+use crate::steps::{INIT, WORK};
 use crate::system::{Asked, System, Unsettled};
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -90,7 +90,7 @@ impl Real {
             manager: "--system",
             groups: PathBuf::from(zcage_helper::group::ROOT),
             environment: Vec::new(),
-            patience: Duration::from_secs(60),
+            patience: WORK,
         }
     }
 

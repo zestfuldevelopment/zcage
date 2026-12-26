@@ -32,8 +32,9 @@ const LONGEST: Duration = Duration::from_secs(21 * 60);
 const PAUSE: Duration = Duration::from_secs(1);
 /// For looking at names and sizes.
 const LOOK: Duration = Duration::from_secs(10);
-/// For reading a store and writing a few records.
-pub(super) const WORK: Duration = Duration::from_secs(600);
+/// For reading a store, and for writing a few records after that. An uninstall gives the
+/// count of a store as long.
+pub(crate) const WORK: Duration = Duration::from_secs(600);
 /// More than any answer of the collector's program has.
 const LINE: usize = 200;
 /// More than the three lines of a store's `format` file.
