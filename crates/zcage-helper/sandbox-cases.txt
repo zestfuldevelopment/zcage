@@ -93,6 +93,7 @@ deny.no-greeting            half a greeting: the helper ends by itself, although
 # What fails after it began (SEC-RES-002)
 fail.after-copies           a program that does not exist ends as `unknown`, never as a success, and all is removed
 fail.time-limit             the workload is ended, and the record says why
+fail.time-limit-slow-record the helper's write of the record of the start takes 20 seconds, as on a slow disk: the task with 5 seconds is gone by 7, the record says the time limit and that time, and the helper's memory is locked. **Only its own write is held up**
 fail.sink-lost              the collector is stopped while the task runs: its exit status arrives, and the launcher is told that records are left. At the next start of the collector its outcome arrives, with that status
 
 # More than one input, asked for from the owner's four files in a made-up home

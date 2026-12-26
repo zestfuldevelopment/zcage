@@ -2,7 +2,7 @@
 
 **Design for [SEC-AUD-005](../requirements.md#sec-aud-005) and [SEC-RES-004](../requirements.md#sec-res-004) · ZCAG-84 · Proposed, 24 December 2026**
 
-**Built so far:** the folders `store` and `old`, and the steps of `new-store` in the installer. They are tested without root, and the collector's part is made up there. **`stores` and `remove-store` aren't built.** **The program doesn't offer `new-store` yet,** because the collector can't do its part. It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
+**Built so far:** the folders `store` and `old`, and the steps of the three commands in the installer. They are tested without root, and the collector's part is made up there. **The program doesn't offer the commands yet,** because the collector can't do its part. It has to exist before the [limits for each member](zb-m1-users.md) are switched on: a member whose part of the store is full can start nothing until an administrator begins a new store.
 
 "Tried" marks what was tried on one Linux computer, "read" what was found in our own code or units.
 
@@ -43,8 +43,8 @@ Both are the default until the project owner says otherwise.
 | Command | |
 | --- | --- |
 | `zcage-install new-store [--end-launches] [--old-store-is-broken]` | Begins a new store |
-| `zcage-install stores` | **Not built.** Lists the stores with size, first and last day, and how many pieces of evidence are left. Changes nothing |
-| `zcage-install remove-store <name>` | **Not built.** Removes one old store for good |
+| `zcage-install stores` | Lists the stores with size, first and last day, and how many pieces of evidence are left. Changes nothing |
+| `zcage-install remove-store <name>` | Removes one old store for good |
 
 All of them run without questions, without a terminal and without a network.
 
@@ -79,7 +79,7 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 
 ## 3. The steps
 
-**`install`, `uninstall` and `new-store` never work at the same time,** and `remove-store` won't either. They share the lock on `/var/lib/zcage`, also during the waiting. They also share the file [`begun`](zb-m1-artifacts.md), whose first line gets a new kind, `new-store`, and for `remove-store` another one later. **A program that doesn't know them refuses the file and changes nothing** (read: every unknown word in it is an error). Its first line also has the digest of `installed`, so neither command goes on beside another record. `begun` is replaced as a whole when a line is added that a later step relies on, and each line is synced before its step.
+**`install`, `uninstall`, `new-store` and `remove-store` never work at the same time.** They share the lock on `/var/lib/zcage`, also during the waiting. They also share the file [`begun`](zb-m1-artifacts.md), whose first line gets two new kinds, `new-store` and `remove-store`. **A program that doesn't know them refuses the file and changes nothing** (read: every unknown word in it is an error). Its first line also has the digest of `installed`, so neither command goes on beside another record. `begun` is replaced as a whole when a line is added that a later step relies on, and each line is synced before its step.
 
 | | Step | Written before | If it is killed here |
 | --- | --- | --- | --- |
@@ -97,12 +97,14 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 
 **The two are told apart by the ID, not by the step.** After a kill, the command compares the ID in `begun` with the one in `store`. If they are equal, the swap has happened. A folder in `old` is only ever removed as "the empty new one" if it has that ID and `store` has another.
 
+**Sometimes neither is known to be the new one.** The folder in `old` doesn't have the ID in `begun`, and `store` has another one or none that can be read, for instance because its `format` file is damaged. **The folder in `old` can then have everything that was recorded.** So `new-store` and `uninstall` stop and leave it. The answer names it, says which of the two can't be recognised, and says not to delete it but to move it away and keep it. It doesn't say which store is in place.
+
 **What comes after a kill:**
 
 - `new-store` again goes on. Before the swap it begins anew. After it, it only finishes with steps 8 and 9 and begins no further store. It stops nothing and waits for nobody then, because nothing uses the old store any more.
 - Between the renaming and the end of the command, both folders are synced again. A power cut must not bring the old store back once `begun` is gone.
 - `uninstall` works too. It first removes the half-made store or the empty new one, and then does what it always does.
-- `install` refuses and names `new-store`.
+- `install` and `remove-store` refuse and name `new-store`.
 - **A start of the computer in between is harmless.** It starts the units with the store that is in place, and that one is whole. If that was before the swap, launches may run again, so the next `new-store` stops and waits again.
 
 **Published limit:** what the command has found out on the way is only in its answer. If it is killed after the swap, or a unit doesn't start then, running it again doesn't repeat that allowances began empty, that ends of launches were lost or go into the new store, or that the old store couldn't be read to its end.
@@ -119,7 +121,7 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 - which unit didn't start, and that `journalctl -u` with its name says why
 - that `new-store` is to be run again once that is repaired. It starts what doesn't run yet and removes `begun`.
 
-Until then, `install` refuses, and launches work as far as the units that run allow. The next start of the computer tries the units again, but only the command removes `begun`. The same holds if the old store's units can't be started again after a failure before the swap: then it says that the old store is in place.
+Until then, `install` and `remove-store` refuse, and launches work as far as the units that run allow. The next start of the computer tries the units again, but only the command removes `begun`. The same holds if the old store's units can't be started again after a failure before the swap: then it says that the old store is in place.
 
 **Why the lock is held until the swap.** The collector finds its files by their path (read). If somebody started its unit by hand between steps 4 and 7, it would go on writing into the old folder and make its next segment in the new one. With the lock it finds the store in use and takes nothing.
 
@@ -219,17 +221,33 @@ It looks **twice**: in step 1, so nobody waits for the launches only to hear thi
 
 ## 8. Listing stores, and removing an old one for good
 
-**Not built:** `zcage-install stores`, which lists the store in use and the old ones, and `zcage-install remove-store <name>`, which removes one old store for good. Until then an old store stays in `old`, and only `uninstall --remove-data` removes it.
+`zcage-install stores` shows the store in use and then the old ones by their names, each with its size on the disk, its records, their earliest and latest day in UTC, and the pieces of evidence that are left. These are the days of all records and not of the first and the last one, because somebody can set the clock back. The installer finds the size itself. The rest comes from the collector's program. If that can't read a store, the line says why and still has the size. **One odd store never hides the others:** if it is missing, is something else or has another mount in it, its line says why its size isn't known. The list then still comes in full, and the command ends with an error code, as it does if the folder `old` can't be read to its end. `remove-store` refuses such a store. The command takes no lock, so it also works while `new-store` waits for launches. A new store that isn't in use yet isn't shown. That is the folder with the name in `begun`, as long as it has the ID in `begun` or `begun` has none yet. Every other folder of this name is shown, so after the swap the old store is there. If neither it nor the store in use is [recognised as the new one](#3-the-steps), its line says that it can hold everything recorded so far. Without an installation it refuses, because the collector's program is missing then.
+
+`zcage-install remove-store <name>` says how many records and pieces of evidence will be gone, and from which days. Then it does it. It takes only a name from `old`, never the store in use, and needs no stop of zcage. A store that can't be read goes as well, and then it says the size and why nobody knows the rest.
+
+1. `begun` gets the kind `remove-store` and the name.
+2. The folder is renamed to `.zcage-<number>`. From here on it counts as removed.
+3. It is deleted without following a link and without entering another mount. Then `begun` goes.
+
+After a kill, the same command goes on. `install`, `new-store` and the removal of another store refuse and name it. `uninstall` deletes what was already renamed, and before that it says that this store is in none of its numbers: a part of a store can't be counted. **A store that still has its name stays then,** like all kept data: nothing of it is gone yet, and nobody asked `uninstall` for it.
+
+If somebody has removed `old` itself after a kill, each of these commands still gets to its end. Something else in its place stops them, and the answer names it.
+
+If the renaming fails, the store is still there as before, and the command says so. If both names are there, somebody has put a folder back in the meantime. Then the command stops and removes nothing.
+
+- **The keys stay,** because the store in use needs them. If the old evidence had a key of its own, it stays as well.
+- An administrator can copy an old store elsewhere first and check the copy there. A copy without the keys shows no command line.
+- **Published limit:** deleting doesn't scrub the disk, and a backup still has everything. No record says who removed a store. The journal has a line, and a store that is named by the next one and isn't there shows that it is gone.
 
 | Command | Old stores |
 | --- | --- |
 | `uninstall` | Stay with everything else that is kept, and so does the account `zcage-audit`, which owns them |
-| `uninstall --remove-data` | All go. Before it stops anything it names each store with its size. Before the first thing is removed, and again at the end, it says [how many records and pieces of evidence](zb-m1-artifacts.md#the-count) there are over all stores. One that can't be read is named with its size and doesn't stop it |
+| `uninstall --remove-data` | All go. Before it stops anything it names each store with its size on the disk, as `stores` says it. Before the first thing is removed, and again at the end, it says [how many records and pieces of evidence](zb-m1-artifacts.md#the-count) there are over all stores. One that can't be read is named with its size and doesn't stop it |
 | `install` over kept data | Takes `old` as it is, if owner and mode are the listed ones |
 
 ## 9. Who learns what
 
-**The administrator, in time.** The collector writes to the log once a day when the store **or any member's part** is three quarters full, with the command. `zcage-install stores` shows the same, once it is built. At the highest speed that the allowance permits, a part fills in 6 days, so the last quarter takes a day and a half. **Published limit:** nothing sends a message. Who doesn't read the log hears of it from a member.
+**The administrator, in time.** The collector writes to the log once a day when the store **or any member's part** is three quarters full, with the command. `zcage-install stores` shows the same. At the highest speed that the allowance permits, a part fills in 6 days, so the last quarter takes a day and a half. **Published limit:** nothing sends a message. Who doesn't read the log hears of it from a member.
 
 **There is a second way,** and the message names it: a higher `audit_bytes` in `limits.json`. The store then takes longer to open and needs more memory.
 
@@ -243,10 +261,11 @@ It looks **twice**: in step 1, so nobody waits for the launches only to hear thi
 
 ## 10. Tests
 
-**Without root,** in made-up folders and with a made-up system, as for the installer's steps. Those of `new-store` are built. What needs the collector's real program comes with it: the check of two stores, damaged and full stores of its own making, and what `space` counts.
+**Without root,** in made-up folders and with a made-up system, as for the installer's steps. They are built. What needs the collector's real program comes with it: the check of two stores, damaged and full stores of its own making, and what `space` counts.
 
 - **A kill at each step,** and also at each single change to the disk. After each: `store` is one whole store with its own evidence, the old one is whole and has every byte, and `new-store` and `uninstall` both get to their end from there.
 - A failed sync at each step.
+- A kill after the swap, and then a store in use whose ID is missing, cut off or another one: nothing in `old` is removed, and the answer says not to delete it.
 - Two members with sockets, one of them removed from the group in between, also with the service not running: nobody can ask for a launch while the store changes, and afterwards exactly the member who is left has a socket.
 - A start of the computer after each kill, played with the collector's program: it takes connections, and nothing is written into the wrong store.
 - Folders and records swapped for links, files and pipes at each step.
@@ -284,7 +303,7 @@ It looks **twice**: in step 1, so nobody waits for the launches only to hear thi
 | --- | --- | --- |
 | a | `store` and `old` in the list, the unit and the tests, without a command. A pull request of its own | The steps of the installer on main |
 | b | The collector's `space`, `next`, `close` and `about`, `store.began`, the check of two stores | Version 1 of the schema, and the segments that are allocated whole |
-| c | The commands' steps with a made-up system and a made-up collector. Built for `new-store`, not for `stores` and `remove-store` | a |
+| c | The commands' steps with a made-up system and a made-up collector. Built | a |
 | d | The commands with real units, and the messages. Only then does the program offer them. The count over all stores that `uninstall` says is built with the installer's part for real machines (ZCAG-86) | b, c, the installer's part for real machines, the helper's `recover` in a unit |
 | e | Evidence that expires in old stores | The answer on how long it is kept, and expiry itself |
 | f | `stores` and the collector's message say when the store or a member's part is three quarters full | The count for each member on main |

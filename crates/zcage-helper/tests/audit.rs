@@ -355,7 +355,7 @@ fn reason_and_outcome(gone: bool) {
     audit.starting(started).unwrap();
     let cancellation = match gone {
         true => audit.launcher_gone(),
-        false => audit.time_limit(),
+        false => audit.time_limit(now()),
     };
     let cancellation = Some(cancellation.unwrap());
     // Ending the task does not wait for the collector.
@@ -500,6 +500,7 @@ mod at_the_last_check {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64};
     use std::thread;
+    use zcage_helper::ender::{Alarm, Boot};
     use zcage_helper::launch_file::{LaunchFile, Place};
     use zcage_helper::launch_state::Missing;
     use zcage_helper::task::last_check;
@@ -567,9 +568,9 @@ mod at_the_last_check {
                 Audit::new(collector, file, &launch.order, USER, "release-20261222.0").unwrap();
             launch.intend(&mut audit).unwrap();
             slow.store(sync_ms, Ordering::SeqCst);
-            let before = Instant::now();
-            let checked = last_check(&launch.order, &mut audit, || Ok(()));
-            let after = Instant::now();
+            let before = Boot.now();
+            let checked = last_check(&launch.order, &mut audit, &Boot, || Ok(()));
+            let after = Boot.now();
             slow.store(0, Ordering::SeqCst);
             let wall = Duration::from_millis(wall_ms.into());
             if sync_ms < u64::from(wall_ms) {
@@ -582,7 +583,7 @@ mod at_the_last_check {
                 // As `start` counts the end: not before the real one, so not
                 // before the record of the start either, and not much after it.
                 let real = now();
-                let ended = timing.ended();
+                let ended = timing.by_the_day(Boot.now());
                 assert!(ended >= real, "{:?} early", real - ended);
                 assert!(ended < real + note / 2, "{:?} late", ended - real);
                 running.stop().unwrap();
@@ -623,7 +624,7 @@ mod at_the_last_check {
         let mut audit = launch.audit(PATIENT);
         launch.intend(&mut audit).unwrap();
         let gone = || Err(Reason::LauncherGone);
-        let checked = last_check(&launch.order, &mut audit, gone);
+        let checked = last_check(&launch.order, &mut audit, &Boot, gone);
         assert_eq!(checked.err(), Some(Reason::LauncherGone));
         let to_do = audit.file().state().to_do().outcome;
         assert!(matches!(to_do, Some(Missing::NotStarted)), "{to_do:?}");
@@ -644,7 +645,7 @@ mod at_the_last_check {
         launch.ground.decide();
         let mut audit = launch.audit(PATIENT);
         launch.intend(&mut audit).unwrap();
-        let checked = last_check(&launch.order, &mut audit, || Ok(()));
+        let checked = last_check(&launch.order, &mut audit, &Boot, || Ok(()));
         assert_eq!(checked.err(), Some(Reason::Expired));
         // Nothing notes a start, so nothing is started.
         let to_do = audit.file().state().to_do().outcome;
@@ -722,8 +723,7 @@ fn a_collector_that_only_listens_holds_the_end_no_longer_than_it_is_given() {
     assert!(state.to_do().slot.is_none());
 }
 
-/// The question for the task's end comes after this, and the Sentry waits for it
-/// only so long.
+/// The helper looks at nothing else while this waits.
 #[test]
 fn the_word_of_the_start_waits_no_longer_than_it_is_given() {
     let launch = Launching::new();
@@ -946,7 +946,7 @@ fn a_start_over_the_audit_quota_is_given_up_and_the_outcome_says_why() {
         let said = audit.started(started, PATIENT);
         let outcome = if late {
             assert!(matches!(said, Err(NotSaid::NotYet(_))), "{said:?}");
-            audit.time_limit().unwrap();
+            audit.time_limit(now()).unwrap();
             exited()
         } else {
             assert!(matches!(said, Err(NotSaid::OverQuota)), "{said:?}");

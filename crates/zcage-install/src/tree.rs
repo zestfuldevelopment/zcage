@@ -1,7 +1,10 @@
 //! Removes a folder with everything in it, **without following a link and without
 //! entering another mount** (SEC-GOV-005). The kernel checks both at each step down.
 
-use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, ResolveFlags, openat, openat2, unlinkat};
+use rustix::fs::{
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, ResolveFlags, Stat, fstat, openat, openat2, statat,
+    unlinkat,
+};
 use rustix::io::Errno;
 use std::ffi::CStr;
 use std::fs::File;
@@ -39,6 +42,36 @@ pub fn remove(parent: &File, name: &CStr, before: &dyn Fn()) -> io::Result<()> {
 pub fn remove_folder(parent: &File, name: &CStr, before: &dyn Fn()) -> io::Result<()> {
     before();
     Ok(whole(parent.as_fd(), name, before)?)
+}
+
+/// What a folder with everything in it takes on the disk. It follows no link and enters no
+/// other mount. What goes away meanwhile doesn't count.
+pub fn size(parent: impl AsFd, name: &CStr) -> io::Result<u64> {
+    let folder = enter(parent, name)?;
+    // The kernel counts in units of 512 bytes, whatever the filesystem uses.
+    let mut size = blocks(&fstat(&folder)?);
+    for entry in Dir::read_from(&folder)? {
+        let name = entry?.file_name().to_owned();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let facts = match statat(&folder, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => continue,
+            facts => facts?,
+        };
+        size += match FileType::from_raw_mode(facts.st_mode) {
+            FileType::Directory => match self::size(&folder, &name) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+                size => size?,
+            },
+            _ => blocks(&facts),
+        };
+    }
+    Ok(size)
+}
+
+fn blocks(facts: &Stat) -> u64 {
+    u64::try_from(facts.st_blocks).unwrap_or_default() * 512
 }
 
 fn one(parent: impl AsFd, name: &CStr, before: &dyn Fn()) -> Result<(), Errno> {

@@ -237,6 +237,7 @@ impl Machine {
             "space" => self.space(&words[1..]),
             "next" => self.next(&words[1..], ids),
             "close" => self.close(&words[1..]),
+            "about" => self.about(&words[1..]),
             word => panic!("{word}"),
         };
         let (said, code) = said.inspect_err(|_| {
@@ -349,6 +350,21 @@ impl Machine {
         let read = if text.is_some() { "read" } else { "unread" };
         let kept = if empty { "empty" } else { "kept" };
         Ok((format!("{id} {read} {kept}\n"), 0))
+    }
+
+    /// It asks for no lock, because the collector may work with the store.
+    fn about(&self, words: &[&str]) -> io::Result<(String, i32)> {
+        let [records, evidence] = words else {
+            panic!("{words:?}");
+        };
+        let (records, evidence) = (Path::new(records), Path::new(evidence));
+        assert_eq!(records.parent(), evidence.parent());
+        let text = fs::read_to_string(records.join("store")).unwrap_or_default();
+        if !records.join("format").exists() || text.contains("damaged") {
+            return Ok((String::new(), 3));
+        }
+        let (many, left) = (text.lines().count(), fs::read_dir(evidence)?.count());
+        Ok((format!("{many} 2026-12-01 2026-12-24 {left}\n"), 0))
     }
 
     fn close(&self, words: &[&str]) -> io::Result<(String, i32)> {
@@ -602,40 +618,6 @@ fn a_new_store_takes_the_place_of_the_one_in_use() {
     installer.uninstall(true, false).unwrap();
     assert_eq!(machine.picture(), clean);
     assert!(why(installer.new_store(false, false)).contains("not installed"));
-}
-
-/// An administrator removes `old` by hand after a kill. The command still gets to its end,
-/// and so does `uninstall`.
-#[test]
-fn without_the_folder_of_old_stores_a_killed_command_is_finished() {
-    let fetched = fetched("old-away");
-    let clean = Machine::new("old-away").0.picture();
-    for command in ["new-store", "uninstall", "remove"] {
-        // Killed right after the old store got its new name.
-        let moved = |step| {
-            let (machine, at) = used("old-away", &fetched);
-            assert!(killed(&at, &fetched, "new-store", step));
-            let new = fs::read_to_string(machine.at(FORMAT)).unwrap() == format('b');
-            new.then_some(machine)
-        };
-        let machine = (0..).find_map(moved).unwrap();
-        fs::remove_dir_all(machine.at(PLACE_OF[1])).unwrap();
-        let commands = machine.installer(&fetched.list);
-        if command == "new-store" {
-            // Then nobody knows where the old one is, and the answer says so.
-            let _works = STARTING.read().unwrap_or_else(|e| e.into_inner());
-            machine.is_synced(&File::open(machine.at(BEGUN)).unwrap());
-            let done = commands.0.new_store(false, false).unwrap();
-            assert!(done.notes.concat().contains("is missing"), "{done:?}");
-            all_run(&machine);
-        } else {
-            let left = commands.uninstall(command == "remove", false).unwrap();
-            assert_eq!(left.other, [""; 0]);
-        }
-        nothing_half_made(&machine);
-        commands.uninstall(true, false).unwrap();
-        assert_eq!(machine.picture(), clean, "{command}");
-    }
 }
 
 /// Nobody begins a launch while the store is changed: every member's socket stops, also that
@@ -947,6 +929,139 @@ fn a_folder_with_the_name_of_ours_stays() {
             installer.new_store(false, false).unwrap();
             is_done(&machine, &about);
         }
+    }
+}
+
+/// The ID is all that tells the two apart. If the store in use has lost it after the swap,
+/// or has another one, the folder in `old` is the store with everything in it.
+#[test]
+fn a_store_in_use_that_is_not_recognised_keeps_the_old_one() {
+    let fetched = fetched("new-unknown");
+    let short = "zcage audit store 1\nrecords 1\nsto";
+    let third = format('c');
+    let lost = "the store in use, /var/lib/zcage/store, has no ID that can be read";
+    for (now, which) in [
+        (None, lost),
+        (Some(short), lost),
+        (Some(&*third), "neither"),
+    ] {
+        for command in ["new-store", "new-store broken", "uninstall"] {
+            let about = format!("{command} {now:?}");
+            let (machine, _, path) = stopped("new-unknown", &fetched, true);
+            let installer = machine.installer(&fetched.list);
+            // What `stores` says of the folder in `old`.
+            let listed = || {
+                let mut stores = installer.stores().unwrap().into_iter();
+                let name = path.rsplit('/').next();
+                stores.find(|store| store.name.as_deref() == name).unwrap()
+            };
+            assert!(!listed().may_have_all, "{about}");
+            match now {
+                Some(now) => fs::write(machine.at(FORMAT), now).unwrap(),
+                None => fs::remove_file(machine.at(FORMAT)).unwrap(),
+            }
+            let of_old = || {
+                let all = machine.picture().into_iter();
+                all.filter(|(at, _)| at.starts_with(&path))
+                    .collect::<Vec<_>>()
+            };
+            let there = of_old();
+            let seen = match command {
+                "uninstall" => format!("{:?}", installer.uninstall(true, false)),
+                _ => why(installer.new_store(false, command.ends_with("broken"))),
+            };
+            let kept = format!("{path} can hold everything recorded so far, so don't delete it");
+            assert_eq!(seen.matches(&kept).count(), 1, "{about}: {seen}");
+            assert!(seen.contains(which), "{about}: {seen}");
+            for wrong in ["something else", "still in place"] {
+                assert!(!seen.contains(wrong), "{about}: {seen}");
+            }
+            assert!(machine.at(BEGUN).exists(), "{about}");
+            assert_eq!(of_old(), there, "{about}");
+            let store = listed();
+            let inside = store.inside.as_ref().unwrap();
+            assert_eq!((inside.records, inside.evidence), (1, 1), "{about}");
+            let note = ", which can hold everything recorded so far: ";
+            assert!(store.to_string().contains(note), "{about}: {store}");
+            // What the answer says is a way on.
+            fs::rename(machine.at(&path), machine.state.join("moved")).unwrap();
+            let broken = which == lost;
+            installer.new_store(false, broken).unwrap();
+            nothing_half_made(&machine);
+        }
+    }
+}
+
+/// If the folder in `old` is gone again, or is the new store, the old one is in place, and
+/// the answer goes on saying so.
+#[test]
+fn the_old_store_is_said_to_be_in_place_where_that_is_known() {
+    let fetched = fetched("new-known");
+    let place = "The old store is still in place";
+    let begun = |machine: &Machine| Record::parse(&fs::read(machine.at(BEGUN)).ok()?).ok();
+    let of = |record: &Record| format!("{}/{}", PLACE_OF[1], record.random);
+
+    // A sync fails after the new one has its name in `old`, so it is removed again, and
+    // then a unit doesn't start.
+    let mut seen_it = false;
+    for bad in 0.. {
+        let (_, at) = used("new-known", &fetched);
+        let machine = Machine {
+            bad: Some(bad),
+            ..Machine::open(&at, None)
+        };
+        machine.set("fails", "unit zcage-audit.service");
+        machine.set("fails after", "next\n");
+        let seen = why(machine.installer(&fetched.list).new_store(false, false));
+        let removed = begun(&machine)
+            .is_some_and(|begun| begun.new.is_some() && !machine.at(&of(&begun)).exists());
+        if removed && !is_whole(&machine, "removed") {
+            assert!(seen.contains(place), "{bad}: {seen}");
+            seen_it = true;
+        }
+        if machine.syncs.get() <= bad {
+            break;
+        }
+    }
+    assert!(seen_it);
+
+    // It is still there and can't be removed, and the store in use has lost its ID.
+    for step in 5.. {
+        let (machine, at) = used("new-known", &fetched);
+        assert!(killed(&at, &fetched, "new-store", step));
+        let Some(record) = begun(&machine).filter(|record| record.new.is_some()) else {
+            continue;
+        };
+        if !machine.at(&of(&record)).exists() {
+            continue;
+        }
+        assert!(!is_whole(&machine, "renamed"));
+        fs::remove_file(machine.at(FORMAT)).unwrap();
+        let installer = machine.installer(&fetched.list);
+        // The new one is no old store, whatever has become of the one in use.
+        let names = installer.stores().unwrap().into_iter();
+        let mut names = names.filter_map(|store| store.name);
+        assert!(names.all(|name| name != record.random));
+        // A folder that can't be opened, where the new one would be moved to.
+        let half = machine.at(&format!("/var/lib/zcage/.zcage-{}", record.random));
+        let shut = half.join("shut");
+        let mode = |mode| fs::set_permissions(&shut, PermissionsExt::from_mode(mode)).unwrap();
+        fs::create_dir_all(&shut).unwrap();
+        mode(0);
+        if fs::read_dir(&shut).is_ok() {
+            eprintln!("not checked: root can look into it all the same");
+            return;
+        }
+        // Not by the rule for every case, because a picture can't look into it either.
+        let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
+        machine.is_synced(&File::open(machine.at(BEGUN)).unwrap());
+        let seen = why(installer.0.new_store(false, false));
+        drop(works);
+        mode(0o700);
+        assert!(seen.starts_with("stuck"), "{seen}");
+        assert!(seen.contains(place), "{seen}");
+        installer.new_store(false, true).unwrap();
+        break;
     }
 }
 
@@ -1713,6 +1828,11 @@ fn its_record_has_only_the_id_of_the_new_store() {
         format!("{first}\nmake path /etc/zcage\n"),
         format!("{first}\nkept path /etc/zcage\n"),
         format!("{first}\nnever-run\n"),
+        format!(
+            "{}\nnever-run\nold {}\n",
+            first.replacen("new-store", "remove-store", 1),
+            "b".repeat(32)
+        ),
         format!("{install}\n{new}\n"),
         format!("{}\n", first.replacen("new-store", "newer-store", 1)),
         // It begins only beside the record of an installation.

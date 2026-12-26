@@ -133,7 +133,14 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
-**One of these waits can reach a grant (a known limit).** While a task runs, the helper waits for the disk up to three times: twice after the start, and once before it ends the task at its time limit. Nothing looks at the deadline meanwhile. **So on a slow disk a task can run past its time limit, and past its grant's expiry, by as long as these take.** A review tried the helper's calls without a sandbox, with 1.5 s for each sync: 3.2 s after the expiry. **The watchdog gives this an end:** a write that hangs sends it no report, and 30 seconds after the last one systemd ends the helper with all that runs in its unit. The two writes after the start are one such stretch and the one at the time limit is another, so it is about a minute at most. That hasn't been tried with a slow disk. ZCAG-96 fixes it, before anybody can use zcage. Until then SEC-AUTH-004 isn't fully met here. What is written before the start can't do this: it comes out of the task's own time. **The task's time is also counted on a clock that stops while the computer sleeps,** so a sleep during a task adds to it, and the recorded end is early by as much.
+**No wait for a disk holds a task past its time limit** (ZCAG-96, SEC-AUTH-004). Before `runsc start`, the helper starts [a second thread](zb-m1-users.md#a-task-ends-at-its-time-limit-on-any-disk) that ends the sandbox at the deadline and does nothing else. The deadline is on `CLOCK_BOOTTIME`, which counts the computer's sleep. Tests without root use a slow disk. On GitHub's machines the sandbox case `fail.time-limit-slow-record` tests it, with only the helper's own write held up.
+
+**Published limits:**
+
+- A helper that never gets back from its disk is ended by the watchdog. `settle` then says `unknown`, and no record says that it was the time limit.
+- The second thread depends on the helper's memory staying there. The helper locks what it has mapped when the thread starts. No test shows this on a disk that really hangs.
+- The timer does not wake a computer. After a sleep, the task runs until the thread gets the processor.
+- If the second thread cannot end the sandbox, the first one tries when it gets to it. Behind both are the watchdog, `ExecStopPost` and `RuntimeMaxSec`.
 
 **The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether all of the output was read and taken. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
 

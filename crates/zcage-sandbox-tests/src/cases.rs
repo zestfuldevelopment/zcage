@@ -1,8 +1,8 @@
 //! The cases of `sandbox-cases.txt`. Each says what it saw, or fails.
 
 use crate::machine::{
-    Asked, Helper, Host, INSTALLED, LIMITS, Machine, Mark, Outcome, Ran as Launched, STORE, at,
-    field, group, host, launchers, processes, snapshot, store, task, want,
+    Asked, Helper, Host, INSTALLED, Instead, LIMITS, Machine, Mark, Outcome, Ran as Launched,
+    STORE, at, field, group, host, launchers, processes, snapshot, store, task, want,
 };
 use crate::settling::outcome_of;
 use serde_json::{Value, json};
@@ -31,6 +31,30 @@ use zcage_protocol::stream::{Caps, Name, Sender, Target};
 use zcage_sandbox_tests::list::{Ran, faults, parse};
 use zcage_sandbox_tests::running::{facts, has_environment, judge as judge_running};
 use zcage_sandbox_tests::trace::{Seen, judge};
+
+/// What the helper has locked in memory, and how long it takes from now until the
+/// sandbox has no process.
+fn watched_until_gone() -> Outcome<(String, Duration)> {
+    let since = Instant::now();
+    let list = group("helper")?.join("cgroup.procs");
+    let list = at("the processes", fs::read_to_string(list))?;
+    let helper = list.lines().next().ok_or("no helper")?;
+    let status = at(
+        "the helper",
+        fs::read_to_string(format!("/proc/{helper}/status")),
+    )?;
+    let locked = field(&status, "VmLck");
+    let events = group("sandbox")?.join("cgroup.events");
+    // One that is gone has no process either.
+    while fs::read_to_string(&events).is_ok_and(|e| !e.contains("populated 0")) {
+        want(
+            since.elapsed() < Duration::from_secs(40),
+            "the sandbox stays",
+        )?;
+        sleep(Duration::from_millis(10));
+    }
+    Ok((locked, since.elapsed()))
+}
 
 const LIST: &str = include_str!("../../zcage-helper/sandbox-cases.txt");
 
@@ -953,9 +977,70 @@ impl All {
         });
         self.case("fail.time-limit", limit);
 
+        let slow = self.slow_record(&folder);
+        self.case("fail.time-limit-slow-record", slow);
+
         let lost = self.sink_lost(&folder);
         self.case("fail.sink-lost", lost);
         Ok(())
+    }
+
+    /// SEC-AUTH-004: the helper's write of the record of the start takes 20 seconds, as
+    /// on a slow disk. The task is ended at its limit all the same. **Only the helper's
+    /// own write is held up,** and no real disk hangs.
+    fn slow_record(&mut self, folder: &Path) -> Outcome<String> {
+        /// The limit, and what a busy machine may add.
+        const GONE_BY: Duration = Duration::from_secs(7);
+        let mut asked = Asked::new(folder, &["/probe", "env", "wait=60"]);
+        asked.limits.wall_ms = 5_000;
+        self.machine.instead = Some(Instead {
+            word: "slow-record",
+            variables: Vec::new(),
+        });
+        let seen = Mutex::new(Err("the task wrote nothing".to_owned()));
+        let since = Instant::now();
+        let ran = self.machine.launch_and_watch(
+            &asked,
+            || (),
+            || {
+                if let Ok(mut seen) = seen.lock() {
+                    *seen = watched_until_gone();
+                }
+            },
+        );
+        let took = since.elapsed();
+        self.machine.instead = None;
+        let ran = ran?;
+        self.after(&ran.records, ran.helper)?;
+        let (locked, gone) = seen.into_inner().map_err(|e| e.to_string())??;
+        want(
+            matches!(ran.end, End::Ended(Ending::TimeLimit)),
+            format!("{:?}", ran.end),
+        )?;
+        // From the first thing that the task said, so after its start.
+        want(gone < GONE_BY, format!("the task was there for {gone:?}"))?;
+        want(
+            took > Duration::from_secs(20),
+            format!("the helper was not held up: {took:?}"),
+        )?;
+        let kilobytes = locked.split(' ').next().and_then(|n| n.parse::<u64>().ok());
+        want(kilobytes.is_some_and(|n| n > 0), format!("VmLck: {locked}"))?;
+        let body = &outcome(&ran.records).ok_or("no outcome")?["body"];
+        want(body["cause"]["value"] == "cancelled", body)?;
+        let named = &body["cancellation_event_id"]["value"];
+        let reason = ran.records.iter().find(|r| r["event_id"] == *named);
+        let reason = reason.ok_or("the record of the time limit is missing")?;
+        want(
+            reason["body"]["trigger"]["value"] == "wall_time_limit",
+            reason,
+        )?;
+        let elapsed = body["elapsed_us"]["value"].as_u64().ok_or("no time")?;
+        let elapsed = Duration::from_micros(elapsed);
+        want(elapsed < GONE_BY, format!("the record says {elapsed:?}"))?;
+        Ok(format!(
+            "gone {gone:?} after its first word, and the record says the time limit after \
+             {elapsed:?}. The helper had locked {locked}, and was held up for {took:?} in all"
+        ))
     }
 
     fn traces(&mut self) -> Outcome<()> {
