@@ -4704,6 +4704,54 @@ fn only_stores_that_nothing_ran_on_are_begun() {
     assert!(!why.contains("--remove-data"), "{why}");
 }
 
+/// SEC-AUD-005: two limits of when `init` runs, as the design publishes them.
+#[test]
+fn the_published_limits_of_when_init_runs() {
+    let fetched = fetched("limits");
+    let [_, evidence, keys] = INIT.map(|(path, _)| path);
+    let refused = |machine: &Machine| {
+        let seen = machine.installer(&fetched.list).install(&fetched.sources());
+        let Err(Stop::Refused(why)) = seen else {
+            panic!("{seen:?}");
+        };
+        why.join("\n")
+    };
+    // A damaged `begun` lost `never-run`. Killed before `init`, the stores are empty or not
+    // made yet, and they too are to be put back.
+    for made in ["/var/lib/zcage/launches", keys] {
+        let (machine, at) = Machine::new("limits-lost");
+        let step = first_with(&fetched, made);
+        assert!(killed(&at, &fetched, "install", step));
+        let begun = fs::read_to_string(machine.at(BEGUN)).unwrap();
+        let without = begun.replace("\nnever-run\n", "\n");
+        assert_ne!(without, begun);
+        fs::write(machine.at(BEGUN), without).unwrap();
+        machine.is_synced(&File::open(machine.at(BEGUN)).unwrap());
+        let installer = machine.installer(&fetched.list);
+        installer.uninstall(false, false).unwrap();
+        let why = refused(&machine);
+        assert!(why.contains("put it back"), "{made}: {why}");
+        assert!(!why.contains("--remove-data"), "{made}: {why}");
+    }
+    // Something ran, and the folder of evidence alone is on a disk that isn't mounted.
+    let (machine, _) = Machine::new("limits-evidence");
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    installer.uninstall(false, false).unwrap();
+    fs::write(machine.at(evidence).join("kept"), "evidence").unwrap();
+    fs::rename(machine.at(evidence), machine.state.join("disk")).unwrap();
+    fs::create_dir(machine.at(evidence)).unwrap();
+    // A folder of somebody else there is noticed.
+    machine.dress(evidence, (0, 0), 0o755);
+    let why = refused(&machine);
+    assert!(why.contains(evidence), "{why}");
+    // One as zcage made it, which the disk was mounted over, is not.
+    let collector = [Id::User, Id::Group].map(|k| machine.number(k, ACCOUNTS[0]).unwrap());
+    let collector = (collector[0].unwrap(), collector[1].unwrap());
+    machine.dress(evidence, collector, 0o700);
+    installer.install(&fetched.sources()).unwrap();
+}
+
 /// `begun` can have lost any line or be gone: kept data never says that nothing ran beside
 /// what was recorded.
 #[test]

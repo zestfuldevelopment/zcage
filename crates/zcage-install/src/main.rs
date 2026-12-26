@@ -20,6 +20,7 @@
 //! wants to get around it.
 #![forbid(unsafe_code)]
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 use zcage_artifacts::{Cpu, LIST};
 use zcage_install::{downloads, toml};
@@ -40,13 +41,15 @@ fn main() -> ExitCode {
         [Some("mirrors")] => downloads(&LIST, Cpu::HERE, true),
         _ => machine::run(&words),
     };
+    // **Whoever reads may have gone,** and the command ends as it did all the same.
+    // `print!` would end the program with a status of its own.
     match said {
         Ok(said) => {
-            print!("{said}");
+            let _ = write!(io::stdout(), "{said}");
             ExitCode::SUCCESS
         }
         Err(why) => {
-            eprintln!("zcage-install: {why}");
+            let _ = writeln!(io::stderr(), "zcage-install: {why}");
             ExitCode::FAILURE
         }
     }

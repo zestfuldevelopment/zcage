@@ -698,3 +698,23 @@ fn only_root_can_change_the_machine() {
         assert!(run(words).contains("it takes one of these"), "{words:?}");
     }
 }
+
+/// Whoever reads may have gone, as after `| head -1`. The command ends as it would.
+#[test]
+fn a_reader_that_has_gone_changes_no_exit_status() {
+    assert_ne!(fs::metadata("/proc/self").unwrap().uid(), 0, "not as root");
+    for (word, status) in [("list", 0), ("check", 1)] {
+        let gone = || {
+            let (read, write) = std::io::pipe().unwrap();
+            drop(read);
+            Stdio::from(write)
+        };
+        let program = env!("CARGO_BIN_EXE_zcage-install");
+        let done = Command::new(program)
+            .arg(word)
+            .stdout(gone())
+            .stderr(gone())
+            .status();
+        assert_eq!(done.unwrap().code(), Some(status), "{word}");
+    }
+}

@@ -6,7 +6,13 @@
 //! after it go to the made-up machine again, unless the failure is to stay.
 
 use super::*;
+use std::io::{BufRead, BufReader};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 use zcage_install::real::Real;
+
+/// Where the process that removes finds its machine and its downloads.
+const DEAF: &str = "ZCAGE_TEST_NOBODY_READS";
 
 struct Mixed<'a> {
     machine: &'a Machine,
@@ -198,7 +204,17 @@ impl System for Mixed<'_> {
     }
 
     fn tell(&self, what: &str) {
-        self.machine.tell(what);
+        if !self.is("tell") {
+            return self.machine.tell(what);
+        }
+        self.real.tell(what);
+        // What comes next is written only when the reader is gone.
+        let gone = self.machine.state.join("closed");
+        let end = Instant::now() + Duration::from_secs(20);
+        while !gone.exists() {
+            assert!(Instant::now() < end, "nobody closes it");
+            sleep(Duration::from_millis(10));
+        }
     }
 
     fn before(&self) {
@@ -340,4 +356,53 @@ fn a_failed_call_of_an_uninstall_is_named_and_the_same_command_goes_on() {
     for line in &not {
         names(line, "/opt/zcage/zcage-audit-collector");
     }
+}
+
+/// The uninstall in a process of its own, with [`Real::tell`] writing to its real stderr.
+#[test]
+fn removes_while_somebody_reads_the_first_line() {
+    let Some(what) = std::env::var_os(DEAF) else {
+        return;
+    };
+    let what = what.into_string().unwrap();
+    let (at, fetched) = what.split_once('|').unwrap();
+    let fetched = Fetched::open(fetched.into());
+    let machine = Machine::open(Path::new(at), None);
+    let mut mixed = Mixed::new(&machine, "tell", None);
+    mixed.stays = true;
+    mixed
+        .installer(&fetched.list)
+        .uninstall(true, false)
+        .unwrap();
+}
+
+/// SEC-GOV-005: **as with `uninstall --remove-data 2>&1 | head -1`.** The next line comes
+/// after the units have stopped and before the first removal.
+#[test]
+fn a_removal_goes_to_its_end_when_nobody_reads_any_more() {
+    let fetched = fetched("deaf");
+    let (machine, at) = Machine::new("deaf");
+    let before = machine.picture();
+    let installer = machine.installer(&fetched.list);
+    installer.install(&fetched.sources()).unwrap();
+    let what = format!("{}|{}", at.display(), fetched.folder.display());
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["real_fails::removes_while_somebody_reads_the_first_line"])
+        .args(["--exact", "--nocapture"])
+        .env(DEAF, what)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let starting = STARTING.write().unwrap_or_else(|e| e.into_inner());
+    let mut removing = command.spawn().unwrap();
+    drop(starting);
+    let mut reader = BufReader::new(removing.stderr.take().unwrap());
+    let mut first = String::new();
+    reader.read_line(&mut first).unwrap();
+    let told = "zcage-install: these stores will be removed";
+    assert!(first.starts_with(told), "{first}");
+    drop(reader);
+    fs::write(machine.state.join("closed"), "").unwrap();
+    assert!(removing.wait().unwrap().success());
+    assert_eq!(machine.picture(), before);
 }

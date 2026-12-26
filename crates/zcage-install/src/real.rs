@@ -16,7 +16,7 @@ use crate::steps::INIT;
 use crate::system::{Asked, System, Unsettled};
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -536,11 +536,11 @@ impl System for Real {
         )))
     }
 
+    /// **Whoever reads may have gone,** as after `| head -1`, and the command goes on all
+    /// the same. `eprint!` would end the program there, in the middle of a removal.
     fn tell(&self, what: &str) {
-        eprint!("zcage-install: {what}");
-        if !what.ends_with('\n') {
-            eprintln!();
-        }
+        let end = if what.ends_with('\n') { "" } else { "\n" };
+        let _ = write!(io::stderr(), "zcage-install: {what}{end}");
     }
 
     fn reload(&self) -> io::Result<()> {

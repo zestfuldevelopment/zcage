@@ -284,9 +284,9 @@ What isn't there can't be started. This is from reading, so the first run with f
 | Something ran | All whole | Uses them |
 | Something ran | One is empty, missing or not whole | Refuses, names it and says to put it back. It doesn't name `--remove-data`, because the others may hold everything that was recorded |
 
-The last row is also what a data disk that isn't mounted looks like, so `init` must not run there.
+The last row is also what a data disk that isn't mounted looks like, so `init` must not run there. **Not every such disk is noticed:** a folder of `evidence` counts as whole as soon as it is there, because expiry can rightly empty it. So if only this folder is on a disk that isn't mounted, and the folder under it has the owner and mode that zcage gave it, `install` goes on. It begins nothing anew and removes nothing, but what is written from then on lands under the disk.
 
-**Published limit:** if a damaged `begun` lost its `never-run` line, stores that were only partly begun get the answer of the last row, although there is nothing to put back. The answer doesn't name `--remove-data`, because zcage can't tell this from lost data. Whoever knows that nothing ran here can remove them with it.
+**Published limit:** if a damaged `begun` lost its `never-run` line, stores that were only partly begun get the answer of the last row, although there is nothing to put back. So do stores that are empty or not made yet, where `install` was killed before `init`. The answer doesn't name `--remove-data`, because zcage can't tell this from lost data. Whoever knows that nothing ran here can remove them with it.
 
 ### What it asks of the machine
 
