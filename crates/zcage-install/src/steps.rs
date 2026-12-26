@@ -7,10 +7,8 @@
 
 use crate::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, NUMBER, THERE_BEFORE};
 mod new_store;
-mod old_stores;
 
 pub use new_store::NewStore;
-pub use old_stores::{Inside, Removed, Stored, Stores};
 
 use crate::record::{
     self, BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, PROGRAMS, Record, TASKS, Thing, WANTS,
@@ -239,11 +237,8 @@ fn same_list(record: &Record) -> Result<(), Stop> {
 
 /// What finishes this command, for another one that can't begin before.
 fn go_on_with(begun: &Record) -> String {
-    match (begun.doing, &begun.old) {
-        (Doing::NewStore, _) => "a new store was not finished. Run new-store again".to_owned(),
-        (Doing::RemoveStore, Some(old)) => {
-            format!("an old store was not removed to its end. Run remove-store {old} again")
-        }
+    match begun.doing {
+        Doing::NewStore => "a new store was not finished. Run new-store again".to_owned(),
         _ => "an earlier command did not finish. Run uninstall first".to_owned(),
     }
 }
@@ -293,7 +288,6 @@ impl<S: System> Installer<'_, S> {
             over: old.map(|(_, digest)| digest),
             made: Vec::new(),
             new: None,
-            old: None,
         };
         if !there {
             self.system.before();
@@ -377,15 +371,11 @@ impl<S: System> Installer<'_, S> {
             same_list(&record)?;
             may_go_on(&running, launches)?;
             changed = true;
-            if matches!(record.doing, Doing::NewStore | Doing::RemoveStore) {
+            if record.doing == Doing::NewStore {
                 self.look(&[older.as_ref()])?;
                 // Nothing of the installation was changed. Of the two stores only one that
                 // is new and not in use goes, and then this is an ordinary uninstall.
-                match record.doing {
-                    Doing::NewStore => self.no_new_store(&record),
-                    _ => self.no_removed_store(&record),
-                }
-                .map_err(stuck)?;
+                self.no_new_store(&record).map_err(stuck)?;
                 self.system.before();
                 self.take_begun(&record).map_err(stuck)?;
             } else {
@@ -831,7 +821,7 @@ impl<S: System> Installer<'_, S> {
             // Either can be the stranger. Without `begun`, data goes only with --remove-data,
             // and without `installed` it could go with a plain uninstall. The `begun` of a
             // command about a store lists nothing that was there, so it needs the record back.
-            Ok(Some(_)) if !matches!(begun.doing, Doing::NewStore | Doing::RemoveStore) => {
+            Ok(Some(_)) if begun.doing != Doing::NewStore => {
                 return Err(format!(
                     "{INSTALLED} is another record than the one that {BEGUN} was begun beside. {}",
                     move_away(BEGUN)
@@ -846,9 +836,6 @@ impl<S: System> Installer<'_, S> {
                 let needs = no_record(format!("{odd}. {BEGUN} needs the one that was there"));
                 let next = match begun.doing {
                     Doing::NewStore => "Once it is back, run new-store or uninstall".to_owned(),
-                    Doing::RemoveStore => {
-                        "Once it is back, run remove-store or uninstall".to_owned()
-                    }
                     _ => format!("{BEGUN} lists what was there, with the numbers of its owners"),
                 };
                 format!("{needs}. {next}")
@@ -1458,7 +1445,7 @@ impl<S: System> Installer<'_, S> {
         let goes = |thing: &Thing| match (record.doing, thing) {
             (Doing::Install, thing) => record.made.contains(thing),
             (Doing::Remove, _) => true,
-            (Doing::NewStore | Doing::RemoveStore, _) => false,
+            (Doing::NewStore, _) => false,
             (Doing::Uninstall, Thing::Path(path)) => {
                 line_of(path).is_none_or(|line| line.4 == Kept::No)
             }

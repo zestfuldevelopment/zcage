@@ -108,7 +108,7 @@ impl<S: System> Installer<'_, S> {
         }
     }
 
-    /// What both commands about a store need: a whole installation of this list, and
+    /// What a command about a store needs: a whole installation of this list, and
     /// `begun` only if it is of the same kind. The lock is held until the file is closed.
     /// The installation's record gets its own digest as [`Record::over`].
     pub(super) fn opened(&self, doing: Doing) -> Result<(File, Option<Record>, Record), Stop> {
@@ -159,7 +159,6 @@ impl<S: System> Installer<'_, S> {
             kept: Vec::new(),
             made: Vec::new(),
             new: None,
-            old: None,
         })
     }
 
@@ -431,6 +430,15 @@ impl<S: System> Installer<'_, S> {
         self.exchange(&one, &other, RenameFlags::EXCHANGE)
             .map_err(|e| format!("this filesystem can't swap two folders: {e}"))?;
         self.take_tree(&half, tree::remove).map_err(why(&half))
+    }
+
+    /// The two folders that a store is moved between. If somebody has removed `old`, there
+    /// is nothing left to sync in it, and the way out must not depend on it.
+    fn sync_both(&self) -> Done {
+        if self.facts(OLD)?.is_some() {
+            self.sync_folder(OLD)?;
+        }
+        self.sync_folder(PLACE)
     }
 
     /// Renames, or swaps, without following a link and without replacing anything.
