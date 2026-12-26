@@ -391,6 +391,13 @@
   {"name": "expiry-without-its-record", "base": "collector-evidence-expired", "at": "/body/referring_event_id", "expect": {"path": "/body/referring_event_id", "keyword": "required"}},
   {"name": "expiry-after-no-days", "base": "collector-evidence-expired", "at": "/body/retention_days/value", "set": 0, "expect": {"path": "/body/retention_days/value", "keyword": "minimum"}},
   {"name": "expiry-with-a-digest", "base": "collector-evidence-expired", "at": "/body/evidence/value/digest", "set": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "expect": {"path": "/body/evidence/value", "keyword": "additionalProperties"}},
+  {"name": "count-from-another-role", "base": "collector-requests-counted", "at": "/producer/role", "set": "supervisor", "expect": {"path": "/producer/role", "keyword": "const"}},
+  {"name": "count-about-a-workload", "base": "collector-requests-counted", "at": "/who", "set": {}, "expect": {"path": "/who", "keyword": "falseSchema"}},
+  {"name": "count-of-nobody", "base": "collector-requests-counted", "at": "/body/requester", "expect": {"path": "/body/requester", "keyword": "required"}},
+  {"name": "count-without-its-begin", "base": "collector-requests-counted", "at": "/body/since", "expect": {"path": "/body/since", "keyword": "required"}},
+  {"name": "count-without-reads", "base": "collector-requests-counted", "at": "/body/counts/value/reads", "expect": {"path": "/body/counts/value/reads", "keyword": "required"}},
+  {"name": "count-below-zero", "base": "collector-requests-counted", "at": "/body/counts/value/launches", "set": -1, "expect": {"path": "/body/counts/value/launches", "keyword": "minimum"}},
+  {"name": "count-of-another-kind", "base": "collector-requests-counted", "at": "/body/counts/value/stops", "set": 1, "expect": {"path": "/body/counts/value", "keyword": "additionalProperties"}},
   {"name": "evidence-of-the-draft-version", "base": "command", "at": "/schema_version", "set": "zcage.audit/v1alpha1", "expect": {"path": "/schema_version", "keyword": "const"}},
   {"name": "evidence-without-the-program", "base": "command", "at": "/executable", "expect": {"path": "/executable", "keyword": "required"}},
   {"name": "evidence-without-arguments", "base": "command", "at": "/arguments", "expect": {"path": "/arguments", "keyword": "required"}},
@@ -418,5 +425,8 @@
   {"name": "host-failure-with-no-detail-to-have", "base": "completion-cancelled", "at": "/body/cause/value", "set": "host_failure", "expect": {"path": "/body/detail/reason", "keyword": "const"}},
   {"name": "outcome-without-detail", "base": "completion", "at": "/body/detail", "expect": {"path": "/body/detail", "keyword": "required"}},
   {"name": "outcome-detail-that-is-a-path", "base": "outcome-not-started", "at": "/body/detail/value", "set": "/usr/bin/probe", "expect": {"path": "/body/detail/value", "keyword": "pattern"}},
-  {"name": "outcome-detail-unknown", "base": "completion", "at": "/body/detail/reason", "set": "unknown", "expect": {"path": "/body/detail/reason", "keyword": "enum"}}
+  {"name": "outcome-detail-unknown", "base": "completion", "at": "/body/detail/reason", "set": "unknown", "expect": {"path": "/body/detail/reason", "keyword": "enum"}},
+  {"name": "supervisor-start-that-does-not-say-whose", "base": "helper-epoch-started", "at": "/ingestion/caller", "expect": {"path": "/ingestion/caller", "keyword": "required"}},
+  {"name": "supervisor-start-with-a-plain-user-number", "base": "helper-epoch-started", "at": "/ingestion/caller", "set": 1001, "expect": {"path": "/ingestion/caller", "keyword": "type"}},
+  {"name": "launcher-start-that-names-a-caller", "base": "launcher-epoch-started", "at": "/ingestion/caller", "set": {"status": "absent", "reason": "not_observed"}, "expect": {"path": "/ingestion/caller", "keyword": "falseSchema"}}
 ]

@@ -10,22 +10,25 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zcage_audit_collector::evidence::{Evidence, Files, Keys};
-use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start};
+use zcage_audit_collector::service::{Limits, Running, Sockets, UserOf, start_limited};
+use zcage_audit_collector::usage::{Allowances, init};
 use zcage_audit_store::{Store as AuditStore, check};
 use zcage_authorize::{
     Asked, BACKEND, LaunchOrder, Profile, Refusal, Resource, SomeLimits, Store, authorize,
     authorize_as,
 };
 use zcage_launcher::order;
-use zcage_launcher::records::{NotRecorded, Records, Stopped};
+use zcage_launcher::records::{NotRecorded, Records, SOCKET, Stopped};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
-    Answer, Connection, Event, Launched, Redacted, Said, Why, encode_answer,
+    Answer, Connection, Event, Launched, Redacted, Said, Sent, Standing, State as Session, Why,
+    encode_answer, encode_room_question, read_sent,
 };
 use zcage_protocol::message::needs::{Condition, Found, State};
 use zcage_protocol::message::{Command, Label, Reason as Helper, read_greeting, write_greeting};
@@ -59,6 +62,31 @@ impl Ground {
     }
 
     fn collector(&self) -> Running {
+        self.collector_with(None)
+    }
+
+    /// One whose member has an allowance of 100 KiB for launches, and a clock
+    /// that stands.
+    fn limited_collector(&self) -> Running {
+        self.limited_at(Box::new(|| Duration::from_secs(1000)))
+    }
+
+    /// The same, with the clock that the test gives.
+    fn limited_at(&self, clock: Box<dyn Fn() -> Duration + Send + Sync>) -> Running {
+        let folder = self.0.join("usage");
+        fs::create_dir(&folder).unwrap();
+        init(&folder, &self.0.join("s")).unwrap();
+        self.collector_with(Some(Allowances {
+            folder,
+            audit_bytes: (64 << 20) + (800 << 10),
+            members: 1,
+            boot: 1,
+            clock,
+            every: Duration::from_secs(3600),
+        }))
+    }
+
+    fn collector_with(&self, allowances: Option<Allowances>) -> Running {
         let bound = |name| {
             let path = self.0.join(name);
             let _ = fs::remove_file(&path);
@@ -81,7 +109,8 @@ impl Ground {
             &self.0.join("audit.json"),
         );
         let store = self.0.join("s");
-        start(&store, evidence, sockets, host, user_of, Limits::default()).unwrap()
+        let limits = Limits::default();
+        start_limited(&store, evidence, sockets, host, user_of, limits, allowances).unwrap()
     }
 
     /// The stored records that launchers sent, read without the store's crate.
@@ -755,10 +784,286 @@ fn a_busy_collector_is_asked_again_and_one_that_did_not_keep_is_not() {
         );
         assert_eq!(messages.try_iter().count(), 1, "{why:?}");
     }
+    // SEC-RES-004: asking again at once would only be counted again.
+    let ground = Ground::new();
+    let messages = made_up(&ground, |_| Some(Answer::Refused(Why::OverLimit(70))));
+    let said = ground.records().ordered(&ground.order());
+    assert!(matches!(said, Err(NotRecorded::OverLimit(70))), "{said:?}");
+    assert_eq!(messages.try_iter().count(), 1);
+    let ground = Ground::new();
+    let messages = made_up(&ground, |_| Some(Answer::Refused(Why::StorePartFull)));
+    let said = ground.records().ordered(&ground.order());
+    assert!(matches!(said, Err(NotRecorded::StorePartFull)), "{said:?}");
+    assert_eq!(messages.try_iter().count(), 1);
     let ground = Ground::new();
     let _messages = made_up(&ground, |_| Some(Answer::Conflicting));
     let said = ground.records().ordered(&ground.order());
     assert!(matches!(said, Err(NotRecorded::Disputed)), "{said:?}");
+}
+
+/// SEC-RES-004, SEC-AUD-004: the allowance runs out in the middle of a session.
+/// The session still gets its end, with no gap, and nothing is counted twice.
+#[test]
+fn a_session_over_its_limit_still_ends() {
+    let ground = Ground::new();
+    let running = ground.limited_collector();
+    let order = ground.order();
+    let mut records = ground.records();
+    let mut kept = 0;
+    let said = loop {
+        match records.ordered(&order) {
+            Ok(_) => kept += 1,
+            Err(why) => break why,
+        }
+        assert!(kept < 100, "no limit");
+    };
+    assert!(matches!(said, NotRecorded::OverLimit(_)), "{said:?}");
+    assert!(kept > 1, "{kept}");
+    records.close().unwrap();
+
+    let stream = UnixStream::connect(ground.launcher()).unwrap();
+    let checked = Connection::open(&stream).unwrap().check().unwrap().unwrap();
+    assert_eq!(
+        (checked.sessions, checked.incomplete),
+        (1, 0),
+        "{checked:?}"
+    );
+    let stream = UnixStream::connect(ground.launcher()).unwrap();
+    let mut asked = Connection::open(&stream).unwrap();
+    let found = asked.ask(order.request_id()).unwrap().unwrap();
+    assert_eq!(
+        (found.standing, found.session),
+        (Standing::Decided, Session::Complete)
+    );
+    running.stop().unwrap();
+
+    let stored = ground.stored();
+    let decisions = [GRANTED].repeat(kept);
+    assert_eq!(
+        told(&stored),
+        [&[STARTED][..], &decisions, &[CLOSED]].concat()
+    );
+    for (n, record) in (1..).zip(&stored) {
+        assert_eq!(record["producer"]["sequence"], json!(n));
+    }
+    let file = fs::read(ground.0.join("usage/usage")).unwrap();
+    let file: Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(file["members"][0]["counted"]["launches"], 1, "{file}");
+}
+
+/// SEC-RES-004, SEC-AUD-004: the same when the member's part of the store is full,
+/// in the middle of a session. No time helps, and the end was paid with the start.
+#[test]
+fn a_session_whose_part_fills_up_still_ends() {
+    let ground = Ground::new();
+    let days = Arc::new(AtomicUsize::new(0));
+    let passed = days.clone();
+    let running = ground.limited_at(Box::new(move || {
+        let days = passed.load(Ordering::SeqCst) as u64;
+        Duration::from_secs(1000 + days * 86_400)
+    }));
+    let order = ground.order();
+    // A session each day until one is refused for space, not for the day.
+    let mut sessions = 0;
+    let kept = loop {
+        let mut records = ground.records();
+        let mut kept = 0;
+        let said = loop {
+            match records.ordered(&order) {
+                Ok(_) => kept += 1,
+                Err(why) => break why,
+            }
+            assert!(kept < 100, "no limit");
+        };
+        records.close().unwrap();
+        sessions += 1;
+        match said {
+            NotRecorded::StorePartFull => break kept,
+            NotRecorded::OverLimit(_) => days.fetch_add(1, Ordering::SeqCst),
+            why => panic!("{why:?}"),
+        };
+        assert!(sessions < 40, "never full");
+    };
+    // The session that the part filled up in had started.
+    assert!(kept > 0, "{sessions}");
+    let stream = UnixStream::connect(ground.launcher()).unwrap();
+    let checked = Connection::open(&stream).unwrap().check().unwrap().unwrap();
+    assert_eq!(
+        (checked.sessions, checked.incomplete),
+        (sessions, 0),
+        "{checked:?}"
+    );
+    running.stop().unwrap();
+    let stored = ground.stored();
+    assert_eq!(told(&stored).last().map(|kind| &kind[..]), Some(CLOSED));
+}
+
+/// What the collector was sent: the number of each record, and whether it is the
+/// end of the session.
+fn sent(messages: &[Vec<u8>]) -> Vec<(u64, bool)> {
+    let of = |message: &Vec<u8>| match read_sent(&mut &message[..]) {
+        Ok(Sent::Record(said)) => (said.sequence, matches!(said.event, Event::SessionClosed)),
+        _ => panic!("not a record"),
+    };
+    messages.iter().map(of).collect()
+}
+
+/// SEC-RES-004: only a refusal by a limit drops what waits. Anything else may
+/// have been stored, or may be later, so it is sent again as it was.
+#[test]
+fn a_record_over_a_limit_is_dropped_and_no_other() {
+    for why in [Why::OverLimit(70), Why::StorePartFull] {
+        // The start is kept, the decision is not, and then the end.
+        let ground = Ground::new();
+        let messages = made_up(&ground, move |n| match n {
+            2 => Some(Answer::Refused(why)),
+            _ => Some(Answer::Kept),
+        });
+        let mut records = ground.records();
+        records.ordered(&ground.order()).unwrap_err();
+        // Nothing can follow a decision that is not there.
+        let after = records.stopped(Stopped::Audit, None, None);
+        assert!(
+            matches!(after, Err(NotRecorded::Unfit("no decision"))),
+            "{why:?} {after:?}"
+        );
+        records.close().unwrap();
+        let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+        assert_eq!(sent(&taken), [(1, false), (2, false), (2, true)], "{why:?}");
+
+        // The start itself is refused: there is no session, and so no end.
+        let ground = Ground::new();
+        let messages = made_up(&ground, move |_| Some(Answer::Refused(why)));
+        let mut records = ground.records();
+        records.ordered(&ground.order()).unwrap_err();
+        records.close().unwrap();
+        assert_eq!(messages.try_iter().count(), 1, "{why:?}");
+    }
+    let ground = Ground::new();
+    let messages = made_up(&ground, |n| match n {
+        2 => Some(Answer::Refused(Why::NotKept)),
+        _ => Some(Answer::Kept),
+    });
+    let mut records = ground.records();
+    records.ordered(&ground.order()).unwrap_err();
+    records.close().unwrap();
+    let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+    assert_eq!(taken[1], taken[2]);
+    assert_eq!(
+        sent(&taken),
+        [(1, false), (2, false), (2, false), (3, true)]
+    );
+}
+
+/// SEC-RES-004, SEC-AUD-004: a record that waited for another reason can be
+/// refused by a limit later. What waits behind it is dropped, the end is not.
+#[test]
+fn the_end_still_goes_when_a_waiting_record_is_over_a_limit() {
+    for why in [Why::OverLimit(70), Why::StorePartFull] {
+        let script = move |n| match n {
+            2 => Some(Answer::Refused(Why::NotKept)),
+            3 => Some(Answer::Refused(why)),
+            _ => Some(Answer::Kept),
+        };
+        let limit = |said: &Result<(), NotRecorded>| {
+            matches!(
+                said,
+                Err(NotRecorded::OverLimit(70) | NotRecorded::StorePartFull)
+            )
+        };
+
+        // The end is what waits behind it. The end takes its number.
+        let ground = Ground::new();
+        let messages = made_up(&ground, script);
+        let mut records = ground.records();
+        records.ordered(&ground.order()).unwrap_err();
+        let said = records.close();
+        assert!(limit(&said), "{why:?} {said:?}");
+        let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+        assert_eq!(
+            sent(&taken),
+            [(1, false), (2, false), (2, false), (2, true)],
+            "{why:?}"
+        );
+
+        // Another decision waits behind it, and goes with it.
+        let ground = Ground::new();
+        let messages = made_up(&ground, script);
+        let mut records = ground.records();
+        records.ordered(&ground.order()).unwrap_err();
+        let said = records.ordered(&ground.order()).map(drop);
+        assert!(limit(&said), "{why:?} {said:?}");
+        records.close().unwrap();
+        let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+        assert_eq!(
+            sent(&taken),
+            [(1, false), (2, false), (2, false), (2, true)],
+            "{why:?}"
+        );
+
+        // It is the start that waited: there is no session, and so no end.
+        let ground = Ground::new();
+        let messages = made_up(&ground, move |n| match n {
+            1 => Some(Answer::Refused(Why::NotKept)),
+            _ => Some(Answer::Refused(why)),
+        });
+        let mut records = ground.records();
+        records.ordered(&ground.order()).unwrap_err();
+        let said = records.close();
+        assert!(limit(&said), "{why:?} {said:?}");
+        let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+        assert_eq!(sent(&taken), [(1, false), (1, false)], "{why:?}");
+    }
+}
+
+/// SEC-RES-004: asked before the policy, and nothing is recorded.
+#[test]
+fn whether_there_is_room_is_asked_without_a_record() {
+    let ground = Ground::new();
+    let messages = made_up(&ground, |_| Some(Answer::Granted));
+    ground.records().room().unwrap();
+    let taken: Vec<Vec<u8>> = messages.try_iter().collect();
+    assert_eq!(taken, [encode_room_question()]);
+    for (why, expected) in [
+        (Why::OverLimit(70), "Err(OverLimit(70))"),
+        (Why::StorePartFull, "Err(StorePartFull)"),
+    ] {
+        let ground = Ground::new();
+        let _messages = made_up(&ground, move |_| Some(Answer::Refused(why)));
+        let said = ground.records().room();
+        assert_eq!(format!("{said:?}"), expected);
+    }
+    // No yes, so it is not taken for one.
+    let ground = Ground::new();
+    let _messages = made_up(&ground, |_| Some(Answer::Kept));
+    let said = ground.records().room();
+    assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
+}
+
+/// SEC-RES-004: others in the way are not a no. The question is asked again,
+/// within the call's deadline.
+#[test]
+fn a_busy_collector_is_asked_again_about_room() {
+    let ground = Ground::new();
+    let asked = AtomicUsize::new(0);
+    let messages = made_up(&ground, move |_| {
+        Some(match asked.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => Answer::Refused(Why::Busy),
+            _ => Answer::Granted,
+        })
+    });
+    ground.records().room().unwrap();
+    assert_eq!(messages.try_iter().count(), 3);
+
+    let ground = Ground::new();
+    let _messages = made_up(&ground, |_| Some(Answer::Refused(Why::Busy)));
+    let short = Duration::from_millis(400);
+    let records = Records::new(ground.launcher(), short).unwrap();
+    let since = Instant::now();
+    let said = records.room();
+    assert!(matches!(said, Err(NotRecorded::NotKept(_))), "{said:?}");
+    let took = since.elapsed();
+    assert!(took >= short && took < short * 3, "{took:?}");
 }
 
 #[test]
@@ -783,6 +1088,17 @@ fn nothing_is_said_before_there_is_something_to_say() {
     records.close().unwrap();
     let stopped = records.stopped(Stopped::Order, None, None);
     assert!(matches!(stopped, Err(NotRecorded::Unfit(_))), "{stopped:?}");
+}
+
+#[test]
+fn the_socket_is_the_one_that_the_unit_makes() {
+    let unit = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../packaging/units/zcage-audit-launcher.socket"
+    );
+    let unit = fs::read_to_string(unit).unwrap();
+    let listens = format!("ListenStream={SOCKET}");
+    assert!(unit.lines().any(|line| line == listens), "{unit}");
 }
 
 /// When it was made, as the owner's store says it.

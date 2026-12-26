@@ -9,7 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsFd;
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::path::PathBuf;
-use zcage_helper::connection::{Unusable, open_handles, take_from};
+use zcage_helper::connection::{Unusable, check_from, open_handles};
 
 const THREE: &[i32] = &[0, 1, 2];
 
@@ -30,7 +30,7 @@ fn the_connection_on_its_own_socket_is_taken() {
     let (path, listener) = listen("c-own");
     let mut launcher = UnixStream::connect(&path).unwrap();
     let accepted = listener.accept().unwrap().0;
-    let mut taken = take_from(accepted.as_fd(), &path, nothing, THREE).unwrap();
+    let mut taken = check_from(accepted.as_fd(), &path, nothing, THREE).unwrap();
     launcher.write_all(b"zcage:").unwrap();
     let mut read = [0; 6];
     taken.read_exact(&mut read).unwrap();
@@ -44,7 +44,7 @@ fn a_launcher_that_has_gone_is_still_a_connection() {
     let (path, listener) = listen("c-gone");
     drop(UnixStream::connect(&path).unwrap());
     let accepted = listener.accept().unwrap().0;
-    assert!(take_from(accepted.as_fd(), &path, nothing, THREE).is_ok());
+    assert!(check_from(accepted.as_fd(), &path, nothing, THREE).is_ok());
 }
 
 #[test]
@@ -64,11 +64,11 @@ fn everything_else_is_refused_by_its_name_and_not_read() {
         "LISTEN_PIDFDID",
     ] {
         let set = |asked: &str| (asked == name).then(|| "1".into());
-        let refused = take_from(good, &path, set, THREE).unwrap_err();
+        let refused = check_from(good, &path, set, THREE).unwrap_err();
         assert_eq!(refused.name(), "passed_handles", "{name}");
     }
     for open in [&[0, 1, 2, 3][..], &[0, 1, 2, 9], &[0, 1], &[]] {
-        let refused = take_from(good, &path, nothing, open).unwrap_err();
+        let refused = check_from(good, &path, nothing, open).unwrap_err();
         assert_eq!(refused, Unusable::OtherHandles, "{open:?}");
         assert_eq!(refused.name(), "other_handles");
     }
@@ -98,7 +98,7 @@ fn everything_else_is_refused_by_its_name_and_not_read() {
         // The launcher's own end has no address of ours.
         (launcher.as_fd(), "other_socket"),
     ] {
-        let refused = take_from(input, &path, nothing, THREE).unwrap_err();
+        let refused = check_from(input, &path, nothing, THREE).unwrap_err();
         assert_eq!(refused.name(), name);
     }
 

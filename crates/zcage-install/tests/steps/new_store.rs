@@ -117,7 +117,7 @@ impl Machine {
         }
         self.fails("stop")?;
         // Each launch gets its outcome, and for that the collector has to run.
-        if units.contains(&"zcage-helper@.service") && !units.contains(&"zcage.slice") {
+        if units == ["zcage-helper@.service"] {
             self.launches_end()?;
             if self.read("fails") == "end" {
                 self.set("running", "1000-9");

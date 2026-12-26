@@ -252,6 +252,7 @@ impl State {
             audit::Outcome::Exited { code, .. } => Fate::Ran(Ending::Exited(code)),
             audit::Outcome::Signalled { signal, .. } => Fate::Ran(Ending::Signalled(signal)),
             audit::Outcome::TimeLimit { .. } => Fate::Ran(Ending::TimeLimit),
+            audit::Outcome::AuditQuota { .. } => Fate::Ran(Ending::AuditQuota),
             audit::Outcome::Unknown { .. } | audit::Outcome::Unresolved { .. } => {
                 Fate::Ran(Ending::Unknown)
             }
@@ -285,12 +286,25 @@ impl State {
             }
             Entry::Refused(sequence) => {
                 check(self.is_next(*sequence), "refused out of order")?;
-                let intent = self.messages[self.delivered].kind == Kind::Intent;
-                check(intent, "only an intent can be refused for good")?;
-                // Whatever was written after it is about it, and was never sent. So
-                // the numbers are free again, and there is no gap.
-                self.messages.truncate(self.delivered);
-                self.refused = true;
+                match self.messages[self.delivered].kind {
+                    // Whatever was written after it is about it, and was never
+                    // sent. So the numbers are free again, and there is no gap.
+                    Kind::Intent => {
+                        self.messages.truncate(self.delivered);
+                        self.refused = true;
+                    }
+                    // Over the audit quota of one launch. What follows was never
+                    // sent, so each takes the number before its own. That follows
+                    // from the file alone, and there is no gap.
+                    Kind::WorkloadStarted => {
+                        let after = &self.messages[self.delivered + 1..];
+                        let after = after.iter().map(one_before).collect::<Option<Vec<_>>>();
+                        let after = after.ok_or("a message cannot be read")?;
+                        self.messages.truncate(self.delivered);
+                        self.messages.extend(after);
+                    }
+                    _ => return Err("this message cannot be refused for good"),
+                }
             }
             Entry::Settled => {
                 check(!self.settled, "settled twice")?;
@@ -354,4 +368,17 @@ impl State {
             send,
         }
     }
+}
+
+/// The same message under the number before its own. Only for one that was never
+/// sent.
+fn one_before(message: &Message) -> Option<Message> {
+    let mut said = audit::read(&mut &message.bytes[..]).ok()?;
+    said.sequence = said.sequence.checked_sub(1)?;
+    Some(Message {
+        kind: message.kind,
+        sequence: said.sequence,
+        event_id: message.event_id,
+        bytes: audit::encode(&said).ok()?,
+    })
 }

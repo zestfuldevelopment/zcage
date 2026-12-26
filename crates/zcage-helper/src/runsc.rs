@@ -21,6 +21,7 @@ const FLAGS: &[&str] = &[
     "--sandbox-creation-cpu-policy=1x",  // GV6
     "--sandbox-lifecycle-cpu-policy=1x", // GV6
     "--control-rpc-stop-timeout=15s",    // GV12
+    "--host-settings=check",             // GV23
     "--sidecar-release-enforcement-policy=ALWAYS",
 ];
 

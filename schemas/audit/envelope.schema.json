@@ -33,12 +33,16 @@
       "type": "object",
       "required": ["collector_id", "ingested_at", "log_position"],
       "properties": {
-        "collector_id": { "$ref": "#/$defs/id" },
-        "ingested_at": { "$ref": "#/$defs/timestamp" },
-        "log_position": { "$ref": "#/$defs/positive" }
+        "collector_id": { "$ref": "#/$defs/id", "x-sensitivity": "routine" },
+        "ingested_at": { "$ref": "#/$defs/timestamp", "x-sensitivity": "routine" },
+        "log_position": { "$ref": "#/$defs/positive", "x-sensitivity": "routine" },
+        "caller": {
+          "description": "On the start of a supervisor's session only: whose launch the session is, as far as the collector knows.",
+          "type": "object",
+          "x-sensitivity": "protected"
+        }
       },
-      "additionalProperties": false,
-      "x-sensitivity": "routine"
+      "additionalProperties": false
     },
     "body": { "type": "object" }
   },

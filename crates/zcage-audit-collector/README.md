@@ -70,10 +70,16 @@ or `NotKept` if that cannot be written. It is never answered
 `EvidenceUnavailable`. **The published limit:** if the stored evidence cannot be
 opened, only what the record holds in the clear is compared.
 
-At its start the collector compares the files with the records, and writes to
-its log the ID of each that is lost or damaged, and how many files no record
-names, such as one that a crash left before its record. It changes none of
-them. A folder it cannot read does not stop the start.
+After its start the collector compares the files with the records, **while it
+takes connections.** It looks at the intents that were stored when it started,
+and at the files that were there before the first connection. It writes to its
+log that it began, then the ID of each file that is lost or damaged, and how
+many there are of each kind, also of files that no record names, such as one
+that a crash left before its record. A file that is gone is not lost if its
+expiry is recorded. A stop does not wait for the check, and the log then says
+that it was not finished. It changes no file. A file that cannot be read is
+named with its error, and the check goes on. Only a folder that cannot be listed
+ends it, and does not stop the start.
 
 ## Who starts it
 
@@ -86,7 +92,7 @@ back. The units in [`packaging/units`](../../packaging/units) do that:
 | --- | --- |
 | `zcage-audit.service` | `Restart=no`. It requires both sockets, so it does not run with one. It alone is started at boot. It can write the store and the evidence, not the keys, and dumps no core |
 | `zcage-audit-helper.socket` | `/run/zcage/audit/helper.sock`, root's, mode 0600. It stops with the service |
-| `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. It stops with the service |
+| `zcage-audit-launcher.socket` | `/run/zcage/audit/launcher.sock`, the `zcage` group's, mode 0660. An access list names each member who has a socket at the helper. It stops with the service |
 
 **Starting a socket starts the collector,** so no other unit may pull one in.
 `tests/units.rs` holds the files to this, without running systemd.
@@ -97,8 +103,8 @@ There are two sockets, and a role comes from the socket and the user together:
 
 | Socket | Who may use it | What it takes |
 | --- | --- | --- |
-| The helper's | Root only | Session start and end, intent, workload start, time limit, outcome |
-| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end, decision, refusal |
+| The helper's | Root only | Session start and end, intent, workload start, time limit, outcome, and `Room` |
+| The launcher's | Anyone but root. The installer lets only the `zcage` group open it | Session start and end, decision, refusal, and whether there is room |
 
 A producer sends a message of [`zcage_protocol::message::audit`](../zcage-protocol/src/message/audit.rs).
 It holds only what its sender may say. The collector adds the sender's role,
@@ -192,6 +198,18 @@ A session that is gone whole is not listed, an older copy of the store is not
 seen, and neither is a change to the files while the collector runs. The
 answers are built from what it read at its start and has stored since, and
 take memory for each session, request and event ID.
+
+## Room for a launch
+
+The helper sends `Room` with the user and its session, and is answered `Granted`
+or why not. The launcher can ask first whether there is room. Neither is a
+record. What room is, how long it lasts and what a full part refuses is in
+[the design](../../docs/design/zb-m1-users.md#room-for-the-end-of-a-launch).
+After a start of the computer, the helper sends `Recovered` once it has written
+the ends that it can. It then has back the room of every launch from before
+that start, whether or not its end is there.
+**It holds only for a collector with allowances, started with `start_limited`.**
+The program has none, so it grants all room.
 
 ## When an intent is taken
 

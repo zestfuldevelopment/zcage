@@ -149,6 +149,8 @@ impl<S: System> Installer<'_, S> {
             random: random.iter().map(|b| format!("{b:02x}")).collect(),
             sums: installed.sums.clone(),
             over: installed.over.clone(),
+            // It is begun in a whole installation, where something can have run.
+            never_ran: false,
             kept: Vec::new(),
             made: Vec::new(),
             new: None,

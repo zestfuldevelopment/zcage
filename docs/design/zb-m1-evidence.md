@@ -59,7 +59,7 @@ The schema also calls requesters, the caller and requested rights `protected`. T
 
 **Who and when.** The helper, when it builds the intent's message, before it writes the message into the [launch's file](zb-m1-helper.md). So a withheld argument is in no launch file, message, record or evidence. The message's arguments get a type of their own that only the redaction function and the message decoder make, so the real command cannot be put there by mistake. It is one pure function in `zcage-protocol`, tested without root.
 
-The real command still reaches the sandbox. Its specification holds it, in the task's folder under `/run/zcage/tasks`, which only root and the task's file server can enter, until the task's cleanup removes it.
+The real command still reaches the sandbox. Its specification holds it, in the task's folder under `/run/zcage/work`, which only root and the task's file server can enter, until the task's cleanup removes it.
 
 **What is withheld.** A whole argument, with `withheld_reason` `suspected_credential`. Its position and the count survive, and its length and digest are not recorded. It is withheld when one of these holds:
 
@@ -179,7 +179,7 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 
 **A wrong clock.** A clock that jumped forward would make everything old at once. So before each later round the collector compares how far its own clock has moved since the last round with the clock that nobody sets and that runs during sleep (`CLOCK_BOOTTIME`, as for grants). If its clock has gained more than an hour on that one, it expires nothing until its next start, and writes a line in the log. So a computer that only slept is not mistaken for one whose clock jumped. **Published limit:** at its start the collector has nothing to compare with, so a clock that is far ahead then deletes evidence that is not old. A step of an hour or less between two rounds is not noticed.
 
-**Expired or lost.** The collector checks this at its start, and `zcage audit check` does it for a copy when it is given the evidence folder.
+**Expired or lost.** The collector checks this after its start, while it takes connections, and `zcage audit check` does it for a copy when it is given the evidence folder.
 
 | File | Expiry record | Verdict |
 | --- | --- | --- |

@@ -4,7 +4,7 @@
 
 use crate::cases::{All, outcome};
 use crate::inputs::{lines, of_step, wrote};
-use crate::machine::{Host, LIMITS, Outcome, Ran, at, host, snapshot, want};
+use crate::machine::{Host, LIMITS, Mark, Outcome, Ran, at, host, snapshot, want};
 use crate::several::{ALL, ENTRIES, Owner, STORE, asked, not_sent, whole};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -469,16 +469,27 @@ pub fn ran_well(ran: &Ran) -> Outcome<()> {
 }
 
 /// The policy digest in every record of the task that has one. There are some.
-fn recorded(ran: &Ran, digest: &str) -> Outcome<()> {
+/// The decisions are the launcher's records, and `ran` has only the helper's, so
+/// they are looked for in `stored`, all that the collector has.
+fn recorded(ran: &Ran, stored: &[Value], digest: &str) -> Outcome<()> {
     let wanted = format!("sha256:{digest}");
-    let named = ran.records.iter().map(|r| &r["why"]["policy_revision"]);
+    let mut own = ran.records.iter();
+    let intent = own.find(|r| r["event_type"] == "launch.intent");
+    let intent = intent.ok_or("no intent")?;
+    let decided: Vec<&Value> = stored
+        .iter()
+        .filter(|r| r["event_type"] == "authorization.decision")
+        .filter(|r| r["request_id"] == intent["request_id"])
+        .collect();
+    let of_the_task = decided.iter().copied().chain(&ran.records);
+    let named = of_the_task.map(|r| &r["why"]["policy_revision"]);
     let named: Vec<&Value> = named.filter(|v| v["status"] == "present").collect();
-    let of = |kind: &str| ran.records.iter().any(|r| r["event_type"] == kind);
-    let kinds = of("authorization.decision") && of("launch.intent");
     let same = named.iter().all(|v| v["value"] == json!(wanted));
+    // Every decision has one: without it the helper's records would be enough.
+    let each = |d: &&Value| d["why"]["policy_revision"]["value"] == json!(wanted);
     want(
-        kinds && named.len() >= 2 && same,
-        format!("{named:?}, not {wanted}"),
+        !decided.is_empty() && decided.iter().all(each) && named.len() >= 2 && same,
+        format!("{} decisions, {named:?}, not {wanted}", decided.len()),
     )
 }
 
@@ -637,7 +648,8 @@ impl All {
             let arrived: Vec<&str> = arrived.iter().map(String::as_str).collect();
             wrote(&ran, "read", &arrived)?;
             only_reads(&ran.order)?;
-            recorded(&ran, &digest)?;
+            let stored = self.machine.since(&Mark::beginning())?;
+            recorded(&ran, &stored, &digest)?;
             places.push(format!("{file}: 1 place changed"));
         }
         let places = places.join(", ");
@@ -756,7 +768,9 @@ impl All {
             let limits = trial.caller;
             asked.several = Some((&store, Wanted { limits, ..EVERY }));
             let seen = RefCell::new(Err("nobody looked".to_owned()));
-            let ran = self.launch(&asked, || *seen.borrow_mut() = host("sandbox"))?;
+            let root = self.machine.another();
+            let look = || *seen.borrow_mut() = host(&root, "sandbox");
+            let ran = self.launch(&asked, look)?;
             let Host {
                 limits: seen,
                 mount,
@@ -967,7 +981,7 @@ mod tests {
             let (store, digest) = owner.for_explorer(file).unwrap();
             let mut asked = asked(&owner, &store, &["/probe"]);
             asked.several = Some((&store, ONLY_SOURCE));
-            let (order, _) = Machine::order(&asked).unwrap();
+            let (order, _) = Machine::order_unrecorded(&asked).unwrap();
             only_reads(&order).unwrap();
             assert_eq!(hex(order.policy_revision), digest);
             assert_ne!(digest, listed(file).unwrap());
@@ -991,7 +1005,8 @@ mod tests {
             handles: 1 pipe\nhandles: 2 pipe\nnet: interfaces lo\nnet: tcp refused: no\n";
         for allowed in [&["source"][..], &["data", "notes", "source"]] {
             let store = owner.store(allowed, &["source"], ENTRIES).unwrap();
-            let (order, _) = Machine::order(&asked(&owner, &store, &["/probe"])).unwrap();
+            let (order, _) =
+                Machine::order_unrecorded(&asked(&owner, &store, &["/probe"])).unwrap();
             let read = whole("here", allowed);
             let read: String = read.iter().map(|l| format!("read: {l}\n")).collect();
             let stdout = read + rest;

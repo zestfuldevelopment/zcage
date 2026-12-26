@@ -6,6 +6,9 @@ Description=zcage audit collector
 # Without both sockets it does not run.
 Requires=zcage-audit-helper.socket zcage-audit-launcher.socket
 After=zcage-audit-helper.socket zcage-audit-launcher.socket
+# Each start of the collector also sends it the records that wait. It has an order after
+# this one, and does not start it.
+Wants=zcage-recover.service
 
 [Service]
 User=zcage-audit
@@ -23,7 +26,9 @@ CapabilityBoundingSet=
 ProtectSystem=strict
 ReadWritePaths=/var/lib/zcage/store/audit /var/lib/zcage/store/evidence
 ProtectHome=yes
-PrivateTmp=yes
+# Not PrivateTmp: it makes folders with random names in /tmp and /var/tmp, which
+# no list of an installation can name. The collector needs neither folder.
+InaccessiblePaths=/tmp /var/tmp
 PrivateNetwork=yes
 
 [Install]

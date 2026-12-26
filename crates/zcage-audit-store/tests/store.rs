@@ -11,6 +11,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use zcage_audit_store::{Appended, Error, MAX_RECORD, Store, check};
 
+/// The next segment waits in the folder as `new-file`, where space can be taken
+/// in advance.
+const WAITING: usize = if cfg!(target_os = "linux") { 1 } else { 0 };
+
 fn made() -> Folder {
     let dir = Folder::new();
     Store::init(&dir.0).unwrap();
@@ -81,6 +85,27 @@ fn what_is_written_is_the_documented_format() {
     all.iter().for_each(|f| expected.extend_from_slice(f));
     assert_eq!(written[FIRST], expected);
     assert!(check(&dir.0).unwrap().complete());
+}
+
+/// SEC-RES-004: the ID and the last position are read without opening the
+/// store, also while it is being written.
+#[test]
+fn the_last_position_is_the_last_that_was_given_out() {
+    let dir = made();
+    let position = || zcage_audit_store::position(&dir.0).unwrap();
+    let id = zcage_audit_store::identity(&dir.0).unwrap();
+    assert_eq!(position(), (id, 0));
+    let mut store = open(&dir);
+    keep(
+        &mut store,
+        &[
+            (OWNER, launcher(1, 1, 1, STARTED)),
+            (OWNER, launcher(2, 2, 1, STARTED)),
+        ],
+    );
+    assert_eq!(position(), (id, 2));
+    drop(store);
+    assert_eq!(position(), (id, 2));
 }
 
 #[test]
@@ -165,7 +190,7 @@ fn a_record_that_the_store_does_not_take_writes_nothing() {
         let done = store.append(OWNER, record);
         assert!(matches!(done, Err(Error::Record(_))), "{done:?}");
     }
-    assert_eq!(files(&dir.0).len(), 1);
+    assert_eq!(files(&dir.0).len(), 1 + WAITING);
     assert_eq!(store.next_position(), 1);
 }
 
@@ -181,7 +206,7 @@ fn after_a_cut_the_bytes_are_kept_and_the_next_record_goes_elsewhere() {
     let (mut store, report) = Store::open(&dir.0).unwrap();
     assert_eq!(report.records, 2);
     assert_eq!(report.interrupted.len(), 1);
-    assert_eq!(files(&dir.0).len(), 2, "opening writes nothing");
+    assert_eq!(files(&dir.0).len(), 2 + WAITING, "opening writes no record");
     // The producer had no answer, so it sends the record again.
     keep(&mut store, &[(OWNER, launcher(3, 1, 3, CLOSED))]);
     drop(store);
@@ -193,7 +218,8 @@ fn after_a_cut_the_bytes_are_kept_and_the_next_record_goes_elsewhere() {
     assert!(!report.complete());
     keep(&mut store, &session(11, 2));
     drop(store);
-    assert_eq!(files(&dir.0).len(), 3, "a clean segment is gone on with");
+    let found = files(&dir.0).len();
+    assert_eq!(found, 3 + WAITING, "a clean segment is gone on with");
 }
 
 #[test]
@@ -203,7 +229,9 @@ fn a_file_left_half_made_holds_nothing() {
     let (mut store, report) = Store::open(&dir.0).unwrap();
     assert!(report.interrupted.is_empty() && report.records == 0);
     keep(&mut store, &session(1, 1));
-    assert!(!dir.join("new-file").exists());
+    // What was left is not in the segment that waits now.
+    let waits = files(&dir.0).remove("new-file");
+    assert_eq!(waits, cfg!(target_os = "linux").then(Vec::new));
 }
 
 #[test]
@@ -228,6 +256,8 @@ fn a_store_that_is_not_understood_is_left_as_it_is() {
     ] {
         let dir = made();
         keep(&mut open(&dir), &session(1, 1));
+        // Without the next segment that waits, a file that opening makes shows.
+        let _ = fs::remove_file(dir.join("new-file"));
         fs::write(dir.join(damage.0), damage.1).unwrap();
         let before = files(&dir.0);
         let opened = Store::open(&dir.0).map(|_| ());

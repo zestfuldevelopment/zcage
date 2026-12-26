@@ -7,7 +7,7 @@
 
 use crate::cases::All;
 use crate::inputs::of_step;
-use crate::machine::{Asked, FOR_TESTS, INSTALLED, Instead, MEETING, Outcome, at, processes, want};
+use crate::machine::{Asked, FOR_TESTS, INSTALLED, Instead, Outcome, at, processes, want};
 use crate::peers::prefix;
 use crate::stores::ran_well;
 use std::collections::BTreeMap;
@@ -264,7 +264,7 @@ impl All {
         let explorer = self.nothing_arrives("net-explorer", None);
         self.case("net.explorer", explorer);
         let instead = Instead {
-            word: "sockets",
+            word: "more-calls",
             variables: Vec::new(),
         };
         let allowed = self.nothing_arrives("net-sockets", Some(instead));
@@ -341,16 +341,14 @@ impl All {
     /// was built to take another filter.
     fn not_in_the_helper(&self) -> Outcome<String> {
         let helper = format!("{INSTALLED}/zcage-helper");
-        let socket = format!("{MEETING}/never");
         let [hosted, actions] = crate::machine::hosted();
-        for word in ["sockets", "marked"] {
-            for arguments in [[word, &socket], [&socket, word]] {
+        for word in ["more-calls", "marked"] {
+            for arguments in [&[word][..], &[word, "keep-open"], &["keep-open", word]] {
                 let mut words = vec!["env", "-i", &hosted, &actions, &helper];
                 words.extend(arguments);
                 let (status, said) = self.machine.root_status(Path::new("/"), words)?;
                 let refused = said.trim_end() == "helper: failed: these arguments mean nothing";
                 want(status == Some(1) && refused, format!("{status:?}: {said}"))?;
-                want(!Path::new(&socket).exists(), "it made its socket")?;
             }
         }
         let holds = |file: &str| -> Outcome<bool> {
@@ -405,7 +403,7 @@ mod tests {
         let base = fs::canonicalize(std::env::temp_dir()).unwrap();
         let base = base.join(format!("zcage-other-calls-{}", std::process::id()));
         fs::create_dir(&base).unwrap();
-        let (order, _) = Machine::order(&Asked::new(&base, &["/probe"])).unwrap();
+        let (order, _) = Machine::order_unrecorded(&Asked::new(&base, &["/probe"])).unwrap();
         fs::remove_dir(&base).unwrap();
         let place = Place {
             image: Path::new("/opt/zcage/own/image"),

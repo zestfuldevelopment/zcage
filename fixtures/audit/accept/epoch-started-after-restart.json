@@ -13,7 +13,11 @@
   "ingestion": {
     "collector_id": "collector-fixture",
     "ingested_at": "2026-01-01T00:00:16.750Z",
-    "log_position": 16
+    "log_position": 16,
+    "caller": {
+      "reason": "not_observed",
+      "status": "absent"
+    }
   },
   "body": {
     "previous_epoch": {

@@ -5,6 +5,7 @@
 use std::time::Duration;
 use zcage_helper::launch_state::{Entry, Kind, Message, Missing, Opened, State, UnitGroup, Word};
 use zcage_protocol::message::Label;
+use zcage_protocol::message::audit::{Event, Said, encode, read};
 
 const STARTED: Duration = Duration::from_secs(5);
 
@@ -378,4 +379,52 @@ fn every_death_ends_with_whole_records_and_nothing_left() {
         }
     }
     assert!(tried > 500, "{tried}");
+}
+
+/// A message as the helper writes it, under this number.
+fn message(sequence: u64, kind: Kind) -> Entry {
+    let said = Said {
+        event_id: u128::from(sequence) * 100 + kind as u128,
+        epoch: 9,
+        sequence,
+        at: STARTED,
+        event: Event::SessionClosed,
+    };
+    Entry::Message(Message {
+        kind,
+        sequence,
+        event_id: said.event_id,
+        bytes: encode(&said).unwrap(),
+    })
+}
+
+/// SEC-RES-004: a workload's start that is over the audit quota is given up, and
+/// what was written after it takes the numbers that are free. That follows from
+/// the file alone, so every reading gives the same.
+#[test]
+fn a_refused_start_of_the_workload_leaves_no_gap() {
+    let mut all = entries(whole());
+    all.truncate(5);
+    all.extend([
+        Entry::Starting(STARTED),
+        message(3, Kind::WorkloadStarted),
+        message(4, Kind::TimeLimit),
+        message(5, Kind::Outcome),
+        Entry::Refused(3),
+    ]);
+    let after = state(&all);
+    assert_eq!(after, state(&all));
+    let send = after.to_do().send;
+    let kinds: Vec<_> = send.iter().map(|m| (m.kind, m.sequence)).collect();
+    assert_eq!(kinds, [(Kind::TimeLimit, 3), (Kind::Outcome, 4)]);
+    for (one, sequence) in send.iter().zip(3..) {
+        let said = read(&mut &one.bytes[..]).unwrap();
+        assert_eq!((said.sequence, said.event_id), (sequence, one.event_id));
+    }
+    assert_eq!(after.next_sequence(), 5);
+
+    // Nothing else behind the intent can be refused for good.
+    let mut limit = all[..5].to_vec();
+    limit.extend([Entry::Starting(STARTED), message(3, Kind::TimeLimit)]);
+    assert!(state(&limit).add(&Entry::Refused(3)).is_err());
 }
