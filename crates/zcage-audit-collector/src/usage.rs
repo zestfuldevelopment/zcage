@@ -61,7 +61,8 @@ pub struct Allowances {
 pub fn init(folder: &Path, store: &Path) -> Result<(), Error> {
     match fs::symlink_metadata(folder.join(FILE)) {
         Ok(_) => {
-            let why = "there is a file of usage already";
+            let why = "there is a file of usage already, so none is written. \
+                       An administrator has to look at it";
             return Err(io::Error::new(io::ErrorKind::AlreadyExists, why).into());
         }
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
@@ -564,9 +565,12 @@ mod tests {
     fn a_first_file_replaces_nothing() {
         let folder = installed();
         let (file, store) = (folder.join(FILE), folder.join("s"));
-        fs::write(&file, "of an earlier installation").unwrap();
-        assert!(init(&folder, &store).is_err());
-        assert_eq!(fs::read(&file).unwrap(), b"of an earlier installation");
+        fs::write(&file, "damaged").unwrap();
+        let refused = init(&folder, &store).unwrap_err().to_string();
+        assert!(refused.contains("administrator"), "{refused}");
+        assert_eq!(fs::read(&file).unwrap(), b"damaged");
+        // Nothing was written beside it either.
+        assert!(!folder.join(NEW).exists());
         // A link that leads nowhere is something too.
         fs::remove_file(&file).unwrap();
         std::os::unix::fs::symlink(folder.join("nowhere"), &file).unwrap();
