@@ -101,19 +101,15 @@ impl<S: System> Installer<'_, S> {
                 begun.new.is_none() || self.id(&format!("{OLD}/{name}")) == begun.new
             })
         };
-        let mut names = Vec::new();
-        let read = self.folder(OLD).and_then(|old| {
-            for entry in Dir::read_from(old)? {
-                // Anything else is not a store of ours.
-                if let Ok(name) = entry?.file_name().to_str()
-                    && hex(name, 32)
-                    && !is_new(name)
-                {
-                    names.push(name.to_owned());
-                }
-            }
-            Ok(())
-        });
+        let (all, more) = match self.names(OLD) {
+            Ok(all) => (all, None),
+            Err(e) => (Vec::new(), Some(why(OLD)(e))),
+        };
+        // Anything else is not a store of ours.
+        let all = all
+            .into_iter()
+            .filter_map(|name| String::from_utf8(name).ok());
+        let mut names: Vec<String> = all.filter(|name| hex(name, 32) && !is_new(name)).collect();
         names.sort();
         let names = [None].into_iter().chain(names.into_iter().map(Some));
         let stores = names.map(|name| {
@@ -125,7 +121,7 @@ impl<S: System> Installer<'_, S> {
         });
         Ok(Stores {
             stores: stores.collect(),
-            more: read.map_err(why(OLD)).err(),
+            more,
         })
     }
 
@@ -134,16 +130,18 @@ impl<S: System> Installer<'_, S> {
             Some(name) => format!("{OLD}/{name}"),
             None => STORE.to_owned(),
         };
-        let bytes = self.folder(above(&path)).and_then(|folder| {
-            let name = CString::new(super::name(&path))?;
-            tree::size(&folder, &name)
-        });
         Stored {
             name,
-            bytes: bytes.map_err(why(&path)),
+            bytes: self.on_disk(&path).map_err(why(&path)),
             inside: self.inside(lock, &path, ids),
             may_have_all: false,
         }
+    }
+
+    /// What the folder at `path` takes on the disk. `stores` and an uninstall say the same.
+    pub(super) fn on_disk(&self, path: &str) -> io::Result<u64> {
+        let folder = self.folder(above(path))?;
+        tree::size(&folder, &CString::new(super::name(path))?)
     }
 
     fn inside(&self, lock: &File, store: &str, ids: (u32, u32)) -> Done<Inside> {
@@ -260,6 +258,20 @@ impl<S: System> Installer<'_, S> {
             (Ok(()), Some(then)) => self.half_gone(old, &format!("{why}, and then {then}")),
             (Err(then), _) => self.half_gone(old, &format!("{why}, and then {then}")),
         }
+    }
+
+    /// For an uninstall, before the rest goes. **A part of a store is in no count,** so it is
+    /// named as that.
+    pub(super) fn tell_part_removed(&self, record: &Record) -> Done {
+        if let Some(name) = &record.old
+            && self.facts(&half_of(record))?.is_some()
+        {
+            self.system.tell(&format!(
+                "not counted: the old store {name}. remove-store had begun to remove it, and \
+                 what is left of it goes now"
+            ));
+        }
+        Ok(())
     }
 
     /// What `remove-store` had already moved away. **A store that still has its name

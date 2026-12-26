@@ -1,6 +1,7 @@
 //! SEC-GOV-005, SEC-AUD-004: what an uninstall says about the stores, and that nobody can
 //! start a launch between its question and the end of the units.
 
+use super::old_stores::size;
 use super::*;
 
 const IN_USE: &str = "/var/lib/zcage/store";
@@ -43,6 +44,10 @@ fn told(machine: &Machine) -> Vec<String> {
 fn a_removal_says_what_all_stores_held_and_says_it_first() {
     let fetched = fetched("count-all");
     let (machine, before) = used("count-all", &fetched);
+    // What `stores` says that each takes.
+    let stores = machine.installer(&fetched.list).stores().unwrap();
+    let takes: Vec<u64> = stores.iter().map(|s| s.bytes.clone().unwrap()).collect();
+    assert_eq!(takes[1], size(&machine.at(EARLIER)));
     let left = machine
         .installer(&fetched.list)
         .uninstall(true, false)
@@ -56,14 +61,11 @@ fn a_removal_says_what_all_stores_held_and_says_it_first() {
     assert_eq!(counted.not_counted, Vec::<String>::new());
     let told = told(&machine);
     assert_eq!(told.len(), 2, "{told:?}");
-    // Each store with its place and size.
-    for store in [IN_USE, EARLIER] {
-        assert!(told[0].contains(&format!("{store} (")), "{told:?}");
+    // Each store with its place, and the same size.
+    for (store, bytes) in [IN_USE, EARLIER].into_iter().zip(takes) {
+        let named = format!("{store} ({bytes} bytes)");
+        assert!(told[0].contains(&named), "{named}: {told:?}");
     }
-    assert!(
-        told[0].contains(&format!("{EARLIER} (23 bytes)")),
-        "{told:?}"
-    );
     assert!(told[0].ends_with("once the units have stopped"), "{told:?}");
     assert!(
         told[1].starts_with("Records to be removed: 3. Pieces of evidence to be removed: 2."),
@@ -106,6 +108,7 @@ fn a_store_that_nobody_can_count_is_named_with_its_size() {
                 machine.set("group", &groups.replace("zcage-audit 9", "zcage-audit 8"));
             }
         }
+        let old = format!("{EARLIER} ({} bytes): ", size(&machine.at(EARLIER)));
         let left = machine
             .installer(&fetched.list)
             .uninstall(true, false)
@@ -120,7 +123,6 @@ fn a_store_that_nobody_can_count_is_named_with_its_size() {
         };
         let not = &counted.not_counted;
         assert!(not.iter().all(|line| line.contains(why)), "{odd}: {not:?}");
-        let old = format!("{EARLIER} (23 bytes): ");
         assert!(not.iter().any(|line| line.starts_with(&old)), "{not:?}");
         if odd == "one" {
             assert_eq!((counted.stores, not.len()), (1, 1), "{not:?}");

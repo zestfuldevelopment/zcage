@@ -407,7 +407,9 @@ impl<S: System> Installer<'_, S> {
                 // is new and not in use goes, and then this is an ordinary uninstall.
                 match record.doing {
                     Doing::NewStore => self.no_new_store(&record),
-                    _ => self.no_removed_store(&record),
+                    _ => self
+                        .tell_part_removed(&record)
+                        .and_then(|()| self.no_removed_store(&record)),
                 }
                 .map_err(stuck)?;
                 self.system.before();

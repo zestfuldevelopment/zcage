@@ -3,6 +3,7 @@
 //!
 //! **Nothing here changes anything, and what nobody could count never counts as empty.**
 
+use super::new_store::{OLD, STORE};
 use super::*;
 
 /// What the store in use and the old ones held.
@@ -91,17 +92,22 @@ impl<S: System> Installer<'_, S> {
             Ok(old) => stores = old,
             Err(why) => unknown.push(format!("what is in {OLD}: {why}")),
         }
-        match self.facts(STORES) {
-            Ok(Some(_)) => stores.insert(0, STORES.to_owned()),
+        match self.facts(STORE) {
+            Ok(Some(_)) => stores.insert(0, STORE.to_owned()),
             Ok(None) if stores.is_empty() => {}
-            Ok(None) => unknown.push(format!("{STORES} is not there")),
-            Err(why) => unknown.push(format!("{STORES}: {why}")),
+            Ok(None) => unknown.push(format!("{STORE} is not there")),
+            Err(why) => unknown.push(format!("{STORE}: {why}")),
         }
         (stores, unknown)
     }
 
     fn with_size(&self, store: &str) -> String {
-        match size(&self.at(store)) {
+        // What is no folder has its own length, a link too.
+        let bytes = fs::symlink_metadata(self.at(store)).and_then(|facts| match facts.is_dir() {
+            true => self.on_disk(store),
+            false => Ok(facts.len()),
+        });
+        match bytes {
             Ok(bytes) => format!("{store} ({bytes} bytes)"),
             Err(e) => format!("{store} (size unknown: {e})"),
         }
@@ -152,27 +158,6 @@ impl<S: System> Installer<'_, S> {
     }
 }
 
-/// The sizes of all files below `folder`, without following a link. A running collector
-/// renames files, so one that is gone when it is looked at counts as nothing.
-fn size(folder: &Path) -> io::Result<u64> {
-    let facts = fs::symlink_metadata(folder)?;
-    if !facts.is_dir() {
-        return Ok(facts.len());
-    }
-    let mut all = 0u64;
-    for entry in fs::read_dir(folder)? {
-        match size(&entry?.path()) {
-            Ok(bytes) => all = all.saturating_add(bytes),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(all)
-}
-
 const PROGRAM: &str = "/opt/zcage/zcage-audit-collector";
 /// The stores are this account's.
 const AUDITOR: &str = "zcage-audit";
-/// Where the store in use is.
-const STORES: &str = "/var/lib/zcage/store";
-const OLD: &str = "/var/lib/zcage/old";
