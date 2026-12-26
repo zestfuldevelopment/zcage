@@ -4,7 +4,7 @@
 
 A program that starts zcage has four questions. Can this computer do it? Was my launch refused, or did it run? How did it end? What of mine is still running, and can I stop it? This page defines the answers: one message channel and four commands (SEC-PLAT-002, SEC-PLAT-006, SEC-PLAT-007, SEC-AUD-003, SEC-CFG-002).
 
-**Nothing of it is built as a command yet.** The documents, [the table](#one-table-for-ended-and-result), [the samples](#sample-files) and `texts.json` are in the code (P8a), and no command uses them. The formats are agreed with callers before they count as version 1. Until then they can change.
+**Of the four commands, only [`zcage result`](#zcage-result) is built,** with `--json` and `--wait`. The other three and the report channel aren't. The documents, [the table](#one-table-for-ended-and-result), [the samples](#sample-files) and `texts.json` have been in the code since P8a, and `zcage result` is the one command that uses them. The formats are agreed with callers before they count as version 1. Until then they can change.
 
 | | Built, tested without root | Missing |
 | --- | --- | --- |
