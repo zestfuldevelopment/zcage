@@ -208,9 +208,13 @@ impl Record {
                 _ => return Err(odd(line)),
             }
         }
-        // Both only begin in a whole installation.
-        if matches!(record.doing, Doing::NewStore | Doing::RemoveStore) && record.over.is_none() {
+        // Both only begin in a whole installation, where something can have run.
+        let of_store = matches!(record.doing, Doing::NewStore | Doing::RemoveStore);
+        if of_store && record.over.is_none() {
             return Err("it doesn't say beside which record it was begun".to_owned());
+        }
+        if of_store && record.never_ran {
+            return Err(odd(NEVER_RAN));
         }
         // It is written as a whole, so the name is never missing.
         if record.doing == Doing::RemoveStore && record.old.is_none() {

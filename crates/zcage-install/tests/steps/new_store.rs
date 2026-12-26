@@ -1688,6 +1688,12 @@ fn its_record_has_only_the_id_of_the_new_store() {
         format!("{first}\nnew ../../../etc/zcage/0123456789ab\n"),
         format!("{first}\nmake path /etc/zcage\n"),
         format!("{first}\nkept path /etc/zcage\n"),
+        format!("{first}\nnever-run\n"),
+        format!(
+            "{}\nnever-run\nold {}\n",
+            first.replacen("new-store", "remove-store", 1),
+            "b".repeat(32)
+        ),
         format!("{install}\n{new}\n"),
         format!("{}\n", first.replacen("new-store", "newer-store", 1)),
         // It begins only beside the record of an installation.
