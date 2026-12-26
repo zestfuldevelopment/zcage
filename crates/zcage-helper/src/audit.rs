@@ -191,6 +191,19 @@ impl<'a, D: Disk> Audit<'a, D> {
         self.cancelled(at, Event::LauncherGone { launch, intent })
     }
 
+    /// The same for a launch that its user has stopped, started or not. It needs an
+    /// intent, see [`intended`](Audit::intended).
+    pub fn stop(&mut self) -> Result<u128, NotSaid> {
+        let (launch, intent) = (self.launch.clone(), self.intent);
+        let at = now().map_err(NotSaid::File)?;
+        self.cancelled(at, Event::Stop { launch, intent })
+    }
+
+    /// Whether there is an intent that waits for its outcome.
+    pub fn intended(&self) -> bool {
+        self.file.state().to_do().outcome.is_some()
+    }
+
     fn cancelled(&mut self, at: Duration, event: Event) -> Result<u128, NotSaid> {
         let (id, _) = self.stamp()?;
         write(&mut self.file, id, self.epoch, at, event)?;

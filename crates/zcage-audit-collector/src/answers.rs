@@ -299,6 +299,7 @@ fn ending(body: &Value) -> Standing {
         _ if body["cause"]["value"] == "cancelled" => match body["detail"]["value"].as_str() {
             Some("wall_ms") => Standing::TimeLimit,
             Some("launcher_gone") => Standing::LauncherGone,
+            Some("cancelled") => Standing::Stopped,
             _ => Standing::EndUnknown,
         },
         _ => Standing::EndUnknown,
@@ -339,7 +340,9 @@ mod tests {
         assert_eq!(ended(json!({ "value": "wall_ms" })), Standing::TimeLimit);
         let gone = json!({ "value": "launcher_gone" });
         assert_eq!(ended(gone), Standing::LauncherGone);
-        // A stop by the user could be written like this one day.
+        let stopped = json!({ "value": "cancelled" });
+        assert_eq!(ended(stopped), Standing::Stopped);
+        // A word that no record is written with.
         assert_eq!(ended(json!({ "value": "stop" })), Standing::EndUnknown);
         assert_eq!(ended(json!({ "absent": "unknown" })), Standing::EndUnknown);
     }

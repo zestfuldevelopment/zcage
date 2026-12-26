@@ -15,7 +15,7 @@ use std::fmt::Debug;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -42,14 +42,23 @@ const ABOUT_THE_END: [u64; 10] = [600, 900, 970, 990, 1000, 1010, 1030, 1060, 12
 const LARGE: usize = 8 << 20;
 const SENT: usize = 4 << 20;
 
-/// `as-launcher FOLDER COMMAND...`, `as-sender ...` or `as-caller ...`.
+/// The file whose being there lets the launcher of `as-holder` say go.
+pub(crate) fn go_file(folder: &Path) -> PathBuf {
+    folder.with_extension("go")
+}
+
+/// `as-launcher FOLDER COMMAND...`, `as-holder ...`, `as-sender ...` or `as-caller ...`.
 pub fn stand_in(word: &str, arguments: &[String]) -> Outcome<()> {
     let [folder, command @ ..] = arguments else {
         return Err("no folder".to_owned());
     };
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     match word {
-        "as-launcher" => as_launcher(Path::new(folder), &command),
+        "as-launcher" => as_launcher(Path::new(folder), &command, None),
+        "as-holder" => {
+            let folder = Path::new(folder);
+            as_launcher(folder, &command, Some(go_file(folder)))
+        }
         "as-sender" => as_sender(Path::new(folder), &command),
         _ => as_caller(folder, &command),
     }
@@ -63,7 +72,8 @@ fn say(line: &str) {
         .and_then(|()| out.flush());
 }
 
-fn as_launcher(folder: &Path, command: &[&str]) -> Outcome<()> {
+/// `hold`: it says go only once this file is there. The helper waits 10 seconds for that.
+fn as_launcher(folder: &Path, command: &[&str], hold: Option<PathBuf>) -> Outcome<()> {
     let (order, folders) = Machine::order(&Asked::new(folder, command))?;
     let folders: Vec<_> = folders.iter().map(|(f, o)| (f.as_fd(), o)).collect();
     let stream = connect()?;
@@ -74,6 +84,10 @@ fn as_launcher(folder: &Path, command: &[&str]) -> Outcome<()> {
     };
     let told = launch(stream, WAITS, order, &folders, output, || {
         say("ready");
+        let since = Instant::now();
+        while hold.as_ref().is_some_and(|go| !go.exists()) && since.elapsed() < PATIENCE {
+            sleep(Duration::from_millis(10));
+        }
         Ok(())
     });
     say(&format!("end {:?}", told.end));
@@ -169,8 +183,8 @@ pub(crate) struct Running {
 
 /// What is left of a launch.
 pub(crate) struct Ended {
-    log: String,
-    helper: Option<i32>,
+    pub(crate) log: String,
+    pub(crate) helper: Option<i32>,
     pub(crate) records: Vec<Value>,
     took: Duration,
 }
@@ -187,6 +201,24 @@ impl Running {
     pub(crate) fn until(&mut self, wanted: &str) -> Outcome<()> {
         while self.line()? != wanted {}
         Ok(())
+    }
+
+    /// The launcher's last word, once it says it.
+    pub(crate) fn end_line(&mut self) -> Outcome<String> {
+        loop {
+            let line = self.line()?;
+            if line.starts_with("end ") {
+                return Ok(line);
+            }
+        }
+    }
+
+    /// Waits for a program that ends by itself, and for the unit of its helper.
+    pub(crate) fn finished(mut self) -> Outcome<Ended> {
+        let since = Instant::now();
+        let status = at("the launcher", self.child.wait())?;
+        want(status.success(), format!("the launcher: {status:?}"))?;
+        self.gone(since)
     }
 
     /// Ends the program that this test started, and waits for the unit of its helper.

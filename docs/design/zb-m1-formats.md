@@ -11,7 +11,7 @@ A program that starts zcage has four questions. Can this computer do it? Was my 
 | [Report channel](#the-report-channel) | The launcher's hook right before the start | The channel, its messages, and the check that no task has it |
 | [`zcage capabilities`](#zcage-capabilities) | The 14 conditions with their names, and the message `check` | The helper's answer, the user's own files, the document |
 | [`zcage result`](#zcage-result) | The collector's answer to a request ID | The command. The answer lacks the reason, the cause, the trigger and the correlation ID |
-| [`zcage list`](#zcage-list) and [`zcage stop`](#zcage-stop) | The messages, the answers from the launch files, the mark of a stop | The helper's use of them (ZCAG-72), and the commands |
+| [`zcage list`](#zcage-list) and [`zcage stop`](#zcage-stop) | The messages, the answers from the launch files, the mark of a stop, and the helper's use of them (ZCAG-72) | The commands |
 
 ## Rules for all of them
 
@@ -109,7 +109,7 @@ All have `format`, `document` (`zcage.launch`), `type`, `request_id` and `correl
 
 ### Signals to zcage
 
-**Ctrl-C, SIGTERM and SIGHUP are a stop by the user,** also if they come to a whole process group. zcage asks the helper for the stop, waits for the end as usual and sends `ended`, with the cause `cancelled` and the trigger `explicit_request`. This is the same stop as [`zcage stop`](#zcage-stop). It comes with ZCAG-72 and isn't built yet: until then such a signal just ends the launcher.
+**Ctrl-C, SIGTERM and SIGHUP are a stop by the user,** also if they come to a whole process group. zcage asks the helper for the stop, waits for the end as usual and sends `ended`, with the cause `cancelled` and the trigger `explicit_request`. This is the same stop as [`zcage stop`](#zcage-stop). The signals come with P8e and aren't built yet: until then such a signal just ends the launcher, and the trigger is `launcher_gone`.
 
 - **Before `launching`** nothing starts, and the message is `refused` with `cancelled`.
 - **A second signal ends zcage at once.** The trigger stays `explicit_request` once the helper has the stop. **Limit:** if the second signal is faster than that, it is `launcher_gone`.
@@ -257,9 +257,9 @@ No launch survives a start of the computer. After each one, `zcage-recover.servi
 
 **For an ID without a record, and for another user's, there is no `why`,** and the two answers have the same bytes. `correlation_id` is `null` there, whatever was given. That includes a record that is gone since an administrator began a new store. **`unknown` never means that nothing ran,** also not with `end_lost`.
 
-### Message version 15
+### Message version 16
 
-ZCAG-93 comes first and has version 14, with `launcher_gone` as a new end. Version 15 is for this page. The collector's answer today is a short word, and it takes every stop for the time limit. It gets the reason with the names of what was unmet, the cause, the trigger, who reported the status and the correlation ID. A stop by the user is recorded by ZCAG-72 with `explicit_request`. If a record lacks one of them, the answer does too. **The correlation ID comes from the launcher's decisions and refusal.** If those name two different ones, it is `null`.
+ZCAG-93 has version 14, with `launcher_gone` as a new end, and ZCAG-72 version 15, with `stopped`. The next one is for this page. The collector's answer today is a short word. It gets the reason with the names of what was unmet, the cause, the trigger, who reported the status and the correlation ID. A stop by the user is recorded by ZCAG-72 with `explicit_request`. If a record lacks one of them, the answer does too. **The correlation ID comes from the launcher's decisions and refusal.** If those name two different ones, it is `null`.
 
 The helper's own message about an end needs the cause and the trigger as well, or `ended` could say less than `result`.
 
@@ -416,7 +416,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 | Part | What | Waits for |
 | --- | --- | --- |
 | P8a | The documents, one table, samples, `texts.json` and their tests, without a command that uses them. What may be added to policy and request | The agreement of callers |
-| P8b | Message version 15: the reason, cause and trigger in the collector's answer. `zcage result`, with `end_lost` once the position is certain | ZCAG-70, ZCAG-88, ZCAG-89 and ZCAG-93 on main. For `end_lost` also the file of usage (ZCAG-84) |
+| P8b | Message version 16: the reason, cause and trigger in the collector's answer. `zcage result`, with `end_lost` once the position is certain | ZCAG-70, ZCAG-88, ZCAG-89 and ZCAG-93 on main. For `end_lost` also the file of usage (ZCAG-84) |
 | P8c | The helper answers `check`, and `zcage capabilities` | ZCAG-70, ZCAG-78 |
 | P8d | `zcage list` and `zcage stop` | ZCAG-72 |
 | P8e | The page with the options of a launch, the command that launches, the report channel, and signals | P8a, ZCAG-70, ZCAG-71, ZCAG-72 |

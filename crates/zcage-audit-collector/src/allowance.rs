@@ -1054,6 +1054,13 @@ mod tests {
                     intent,
                 },
             ),
+            built(
+                later,
+                Event::Stop {
+                    launch: launched(),
+                    intent,
+                },
+            ),
             outcome(Outcome::Unresolved {
                 started: time,
                 cancellation,
@@ -1067,10 +1074,8 @@ mod tests {
         for (_, length) in &ends {
             assert!(*length < 12 << 10, "{length}");
         }
-        // A stop is not built. It is taken to be as long as an end may be. One
-        // launch has one reason at most, and here it has all three.
-        let other = (started.0.clone(), 12 << 10);
-        let rest = [&started, &other, &ends[0], &ends[1], &ends[2], &ends[3]];
+        // One launch has one reason at most, and here it has all three.
+        let rest = [&started, &ends[0], &ends[1], &ends[2], &ends[3], &ends[4]];
         let start = built(1, Event::SessionStarted);
         let closed = built(later, Event::SessionClosed);
         for n in 0..720 {

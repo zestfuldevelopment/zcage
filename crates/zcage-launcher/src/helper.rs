@@ -1,5 +1,6 @@
 //! One launch through the helper, seen from the caller's side (SEC-ISO-005,
-//! SEC-PLAT-006), and the caller's questions about their launches (SEC-PLAT-007).
+//! SEC-PLAT-006), the caller's questions about their launches (SEC-PLAT-007) and their
+//! stop of one (SEC-RES-002).
 //!
 //! **It never waits for the helper for ever.** Each wait has a deadline from
 //! `zcage_protocol::time`, which leaves the helper room for all of its own. What
@@ -261,6 +262,19 @@ pub fn list(helper: UnixStream, within: Duration) -> Result<Answer, Silent> {
 pub fn ended(helper: UnixStream, request_id: u128, within: Duration) -> Result<Answer, Silent> {
     match ask(&helper, Question::Ended(request_id), within)? {
         answer @ (Answer::There(_) | Answer::Over(..) | Answer::Unknown | Answer::NotAnswered) => {
+            Ok(answer)
+        }
+        _ => Err(Silent::NoAnswer),
+    }
+}
+
+/// Asks for one of the caller's own launches to be ended: [`Answer::Accepted`],
+/// [`Answer::Over`], [`Answer::Unknown`] or [`Answer::NotAnswered`]. **`Accepted` means
+/// that it ends**, and never that the task hasn't started. It waits for `within` at
+/// most.
+pub fn stop(helper: UnixStream, request_id: u128, within: Duration) -> Result<Answer, Silent> {
+    match ask(&helper, Question::Stop(request_id), within)? {
+        answer @ (Answer::Accepted | Answer::Over(..) | Answer::Unknown | Answer::NotAnswered) => {
             Ok(answer)
         }
         _ => Err(Silent::NoAnswer),
