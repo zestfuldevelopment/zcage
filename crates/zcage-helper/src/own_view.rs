@@ -21,6 +21,7 @@ use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::Path;
+use zcage_protocol::text;
 
 /// The files of one launch. Outside of it, this folder is empty.
 pub const WORK: &str = "/run/zcage/work";
@@ -57,8 +58,14 @@ fn numbers(mountinfo: &str) -> Vec<String> {
     at_our_places(mountinfo).into_iter().map(number).collect()
 }
 
-fn mountinfo() -> io::Result<String> {
-    fs::read_to_string("/proc/self/mountinfo")
+/// The mounts as this process sees them. A user can mount at a path of their own with
+/// any bytes in it, and the unit's mounts are a copy of the machine's.
+pub(crate) fn mountinfo() -> io::Result<String> {
+    mountinfo_in(Path::new("/proc/self/mountinfo"))
+}
+
+fn mountinfo_in(file: &Path) -> io::Result<String> {
+    text::read(file)
 }
 
 /// `what` failed, and what is at the two places now.
@@ -148,6 +155,19 @@ fn own_group() -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::unit_group::SLICE;
+
+    /// SEC-FS-002: a path of a user's own mount is any bytes, and it stops nobody
+    /// from reading the other lines.
+    #[test]
+    fn a_mount_with_any_bytes_in_its_path_hides_no_line() {
+        let file = std::env::temp_dir().join(format!("zc-mountinfo-{}", std::process::id()));
+        let bytes = b"1 1 0:1 / /a\xff rw - t t rw\n2 1 0:2 / /run/zcage/work rw - t t rw\n";
+        std::fs::write(&file, bytes).unwrap();
+        let text = mountinfo_in(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        assert!(text.lines().nth(1).unwrap().contains(" /run/zcage/work "));
+    }
 
     #[test]
     fn the_mounts_at_both_places_are_found_by_their_numbers() {

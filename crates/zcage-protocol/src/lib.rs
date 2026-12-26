@@ -11,4 +11,5 @@ pub mod members;
 pub mod message;
 pub mod setting;
 pub mod stream;
+pub mod text;
 pub mod time;

@@ -86,16 +86,18 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 **Built:** [`members.rs`](../../crates/zcage-protocol/src/members.rs) decides this for the helper and for the collector, from `/etc/passwd` and `/etc/group`. Only the group's own list of members counts, and not that somebody has it as their first group. A number with no name or with two is refused, and so is everybody if the group is missing or there twice. **Published limit:** a user that only a company directory knows is refused as unknown.
 
+**A user can put bytes that are no text into these lists and into the table of mounts:** into their own line of `/etc/passwd`, and into the path of a mount of their own. [`text.rs`](../../crates/zcage-protocol/src/text.rs) replaces them, so they cost only the line that they are in, and no line is left out. A name with such a byte is nobody's. Of a mount, only its place is compared.
+
 **One socket for each member.** With one for all, a member who connects all the time held up everybody. Tried with systemd 255 without root: during such a flood, an answer on the same socket took 8 to 12 seconds, and then systemd closed it without a word. On a second socket it took 6 to 33 ms. systemd can count the users of a local socket itself only since version 256.
 
 - **It is theirs, so nobody has to log in again** after they were added to the group. Root can connect too, and the helper refuses.
 - [`sockets.rs`](../../crates/zcage-helper/src/sockets.rs) starts the units of all members and stops those of everybody else. It calls `/usr/bin/systemctl` with fixed words and numbers, and with an empty environment. A socket that fails is named in the log and keeps nobody else out.
-- **After a change of the group, an administrator runs `systemctl reload zcage-sockets.service`.** Until then a new member has no socket. A removed one still has theirs, and the helper closes each new connection without a word, because it reads the group each time.
+- **After a change of the group, an administrator runs `systemctl reload zcage-sockets.service`.** Until then a new member has no socket. A removed one still has theirs, and the helper closes each new connection without a word, because it reads the group each time. A reload while `zcage-recover.service` runs waits for it and can run out of its own 60 seconds. It then says that it failed, and nobody new gets in at the collector until the next reload.
 - Launches that run go on, and so do the sockets of the others (seen without root).
 
 **The collector's socket is still one for all,** `root:zcage` with mode 0660. The collector takes the connections itself and refuses at once. A session gets its groups at login, so a user who was just added could not connect yet. A POSIX access list on it names each member, and the kernel checks that at each connection, also for old sessions.
 
-- **It names only members who have a socket at the helper,** and others have no rights. So nobody gets further at the collector than at the helper. A member who cannot be resolved is left out and named in the unit's log, and the others get in.
+- **It names only members who have a socket at the helper,** and others have no rights. So nobody gets further at the collector than at the helper, except that a stop of `zcage-sockets.service` leaves the list as it was, and the collector then checks each member itself. A member who cannot be resolved is left out and named in the unit's log, and the others get in.
 - The list disappears whenever the socket is made again (seen). So the collector's unit sets it at each start: `ExecStartPost=`, the helper with the one word `members`. At boot the collector comes first and nobody has a socket yet, so the list is empty until `zcage-sockets.service` has made them. **`members` starts no unit,** because the helper's sockets wait for the collector.
 - Before anything else, a change takes everybody off the list. Somebody who left is not on it whatever fails afterwards.
 - It uses the system call and not the `setfacl` program, which may not be installed. [`access.rs`](../../crates/zcage-helper/src/access.rs) sets it and reads it back. The mode that is shown stays 0660 (seen).
@@ -131,6 +133,8 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
+**One of these waits can reach a grant (a known limit).** While a task runs, the helper waits for the disk up to three times: twice after the start, and once before it ends the task at its time limit. Nothing looks at the deadline meanwhile. **So on a slow disk a task can run past its time limit, and past its grant's expiry, by as long as these take.** A review tried the helper's calls without a sandbox, with 1.5 s for each sync: 3.2 s after the expiry. **The watchdog gives this an end:** a write that hangs sends it no report, and 30 seconds after the last one systemd ends the helper with all that runs in its unit. The two writes after the start are one such stretch and the one at the time limit is another, so it is about a minute at most. That hasn't been tried with a slow disk. ZCAG-96 fixes it, before anybody can use zcage. Until then SEC-AUTH-004 isn't fully met here. What is written before the start can't do this: it comes out of the task's own time. **The task's time is also counted on a clock that stops while the computer sleeps,** so a sleep during a task adds to it, and the recorded end is early by as much.
+
 **The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether all of the output was read and taken. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
 
 **Planned with the units.** These are in the table and its test since P5-2a.
@@ -142,7 +146,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 | `zcage-sockets.service` | 60 | Nothing of ours. systemd makes the sockets, and by default such a unit has no limit |
 | `RuntimeMaxSec` | 20 min | All steps before the task, a task of 10 minutes and all steps after it. These are about 17 minutes together |
 | `recover` at the start of the machine: beginning with one more launch | 120 | Nothing. After it, those that are left are named |
-| `TimeoutStartSec` of `zcage-recover.service` | 180 | The 120, and one launch that it began right before: ending the groups 10, delivery 10, small steps 30 |
+| `TimeoutStartSec` of `zcage-recover.service` | 200 | The 120, one launch that it began right before (ending the groups 10, delivery 10, small steps 30), and then the message to the collector 10 |
 | A new launch: beginning with one more launch of others | 10 | Nothing. The one that it has begun is finished, so all together take 30 at most, without small steps |
 | Looking for an answer about one's launches | 5 | Nothing. After it, a list says that it is not whole |
 | A caller that waits for such an answer | 20 | Message 10, looking for the answer 5 |
@@ -211,7 +215,7 @@ This file is also the spool, so the plan's `zcage-spool.service` is not needed. 
 
 The unit's stop command knows no request ID. It finds the launch by the unit's name, the boot ID and the inode number of the group, among the files of the user in the unit's name. If one of these files cannot be read, it does not say that there is no launch.
 
-If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
+If a process survives, or the group cannot be looked at, the outcome is `unresolved`, and that is said once. The process is named in the log, the slot is kept and `settled` is not written. **The helper keeps the lock of the launch's file until it has answered its launcher** (since ZCAG-93). Without that, another launch could begin to settle this one and end the helper, and the launcher would be told neither how the task ended nor what is left. The producer's session stays open, because the [audit format](audit-schema.md) lets the true outcome follow. That is written when the group is empty at last, or has gone with a restart. The next launch settles up to 4 such files before its own, and the boot unit all of them.
 
 **Built without root in P5-3b (b):** [`machine.rs`](../../crates/zcage-helper/src/machine.rs) is the real side of that interface. The words `settle` and `recover` use it, and so does the helper before its own launch. **It has run with real groups,** in the sandbox tests on both CPUs: a helper was killed while its task ran, and once the stop command ended and recorded the launch, once the next launch did.
 
@@ -276,7 +280,9 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 
 ### A launcher that is gone
 
-**Built in ZCAG-93, and run only without root so far.** The cases `gone.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) are written for GitHub's machines and have not run there yet.
+**Built in ZCAG-93.** The nine cases `gone.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) passed on GitHub's machines on 26 December 2026, on x86-64 and on ARM, in [the run at `ae76e1b`](https://github.com/zestfuldevelopment/zcage/actions/runs/51887181537). On each, `gone.while-preparing` ended twice as `not_started` and three times as `launcher_gone`, and nothing was left.
+
+[The run before it](https://github.com/zestfuldevelopment/zcage/actions/runs/51884807206) had found two faults. A case named `sleep` without its folder, which a task doesn't find. And a launcher that was killed during `runsc create` left a file in `runsc`'s folder, and the helper failed with it. See [below](#create-cut-off).
 
 **"Gone" means that nobody holds the launcher's end of the connection any more.** The kernel says so, also after a kill. The helper only asks for that and reads nothing.
 
@@ -290,8 +296,28 @@ A launcher that is killed while the copies are made leaves a cut input behind. T
 
 - **Before the start:** `not_started`, with `launcher_gone` as the detail. Before the intent there is no record.
 - **While the task runs:** the reason is written to the launch's file, and only then is the sandbox ended. The records are a cancellation with the trigger `launcher_gone` and an outcome that names it. The sandbox is ended even if the reason can't be written.
+- **The start itself can be cut off for this.** The Sentry may then say at once that nothing has started. With the launcher gone, that is the launcher's end too, and not `unknown`.
 - **If the task has ended by itself in the same moment, its own end counts.** The helper looks for the Sentry's answer once more after it has written the reason. The outcome then has the exit code, and the cancellation stays as a record that nothing names.
 - **One reason at most.** After a time limit or a stop, this is not written any more, and the other way round.
+
+<a id="create-cut-off"></a>
+
+### A `runsc create` that is cut off
+
+The helper ends `runsc create` if nobody waits any more, or after its 60 seconds. `runsc` saves a task only at the end of `create`, and `runsc delete --force` knows of no task that isn't saved: it removes nothing and reports success. By then `create` can have put these into the task's state folder:
+
+| Name | What writes it |
+| --- | --- |
+| `<id>_sandbox:<id>.lock` | `StateFile.LockForNew`, which `container.New` calls first |
+| `null-netns` | `pinNullNetNS`, as the file server starts. The namespace is mounted on it |
+| `runsc-<id>.sock` | `createControlSocket`, as the Sentry starts |
+| `<id>_sandbox:<id>.state.tmp` | `StateFile.SaveLocked`, before the file gets the name that ends in `.state` |
+
+This was read in gVisor's source at `release-20261222.0`: `runsc/container/container.go`, `state_file.go` and `null_netns.go`, `runsc/sandbox/sandbox.go` and `runsc/cmd/delete.go`.
+
+- **After a `create` that it cut off, the helper removes these,** once nothing in the groups `setup` and `sandbox` runs any more. It removes the names and follows no link.
+- **After a `create` that ended by itself, anything in the folder is news** and counts as left. That is also so if something other than the helper ended it, such as the kernel for lack of memory.
+- If the folder still isn't empty, the log names what is in it, at most five names.
 
 ### How long an end takes
 
@@ -303,7 +329,13 @@ A launcher that is killed while the copies are made leaves a cut input behind. T
 | Launcher killed while the task runs | Its kill | The word of the start 1 s, the last records 3 s, the stop command 2 s |
 | Helper killed | Its kill | The stop command 2 s |
 
-The measured times for both CPUs come here with the first run.
+Measured on GitHub's machines on 26 December 2026, 5 times each, in milliseconds. The [first](https://github.com/zestfuldevelopment/zcage/actions/runs/51884807206) and the [second run](https://github.com/zestfuldevelopment/zcage/actions/runs/51887181537) got other processors:
+
+| End | x86-64, AMD EPYC 7763 (first) | x86-64, Intel Xeon 6975P-C (second) | ARM, Neoverse-V3 (first) | ARM, Neoverse-N2 (second) |
+| --- | --- | --- | --- | --- |
+| Normal | 36 | 26 to 28 | 19 to 24 | 28 |
+| Launcher killed while the task runs | 56 to 62 | 46 to 52 | 40 to 50 | 54 to 59 |
+| Helper killed | 49 to 54 | 34 to 39 | 31 to 36 | 41 to 51 |
 
 **Published limits. These waits can take longer:**
 
@@ -313,7 +345,7 @@ The measured times for both CPUs come here with the first run.
 - A launcher that is killed after its task has ended, while the helper waits for a collector that doesn't answer with the last records: 10 seconds, and then the stop command's 2.
 - `runsc delete` that hangs: 30 seconds. Wherever the kernel can't end a process, the 10 seconds don't hold: each group is waited for 10 seconds. A folder or a disk that doesn't answer has no limit but the watchdog's 30 seconds.
 - **If something of the launch is left, ending it comes before the clock.** The stop command then keeps its 60 seconds.
-- A helper that hangs: up to 30 seconds until the watchdog ends it.
+- A helper that hangs: up to 30 seconds until the watchdog ends it. **No case shows this for zcage's helper.** It needs the helper's process to be stopped as root on GitHub's machines, which isn't allowed yet. The stopped program that was [seen to be ended](#settings-of-an-instance) was another one.
 
 **What the short waits cost: a record can come later.** It is in the launch's file. The next launches send such records before their own, up to 4 each and whoever they belong to. So does `zcage-recover.service`, which runs at each start of the collector. If neither comes, it can wait for days. Until then the audit has an intent without an outcome, and a question about that launch gets the answer that it is open. The tests count how many launches of a run had such a record while the collector was well.
 
@@ -336,7 +368,7 @@ A Rust program of its own, `zcage-install`, with `install`, `uninstall` and `che
 
 No program is ever in a data folder. If a path on the list already exists, the installer refuses and names it, except for kept records (below). If others can write to a folder above one of ours, it refuses and does not repair it.
 
-**From a user's folder to root's.** It makes a new folder that only root can enter. It opens each source without following links and copies its bytes once. It compares the SHA-256 of the copy, sets owner and mode, syncs, and renames the folder into place. The source is not read again. Units come last. A failure undoes what this run made, in reverse order.
+**From a user's folder to root's.** It makes a new folder that only root can enter. It opens each source without following links and copies its bytes once. It compares the SHA-256 of the copy, sets owner and mode, syncs, and renames the folder into place. The source is not read again. Units come last. A failure undoes what this run made, in reverse order, and [so does an uninstall after a kill](zb-m1-artifacts.md#if-the-installer-is-killed).
 
 gVisor's digests are compiled in. zcage's own are in a file `sums`, and the administrator gives its digest as an argument until P6 can check the publisher. **The digest must come from another place than the download,** for example the release page, and not from a file in the same folder. Whoever can change the installer that an administrator runs has already won. This cannot be closed here.
 

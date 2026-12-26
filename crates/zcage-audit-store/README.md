@@ -2,7 +2,7 @@
 
 zcage's audit store: append-only files that one user owns, and the check that says what is missing from them ([SEC-AUD-004](../../docs/requirements.md#sec-aud-004), [SEC-AUD-008](../../docs/requirements.md#sec-aud-008), [SEC-CFG-002](../../docs/requirements.md#sec-cfg-002)). It is the first part of P4 in the [build plan](../../docs/design/zb-m1-plan.md#4-the-audit-store).
 
-**There is no collector yet, so nothing writes a store in use.** This crate takes records that its caller built and names a sending user for each. It does not ask the kernel who that is, and it does not judge a record against the [audit schema](../../docs/design/audit-schema.md). No matrix row is met by it.
+**The [collector](../zcage-audit-collector/README.md) writes it.** This crate takes records that its caller built and names a sending user for each. It does not ask the kernel who that is, and it does not judge a record against the [audit schema](../../docs/design/audit-schema.md). No matrix row is met by it.
 
 ## Format 1
 
@@ -60,10 +60,10 @@ The writer takes space on the disk before it writes into it (SEC-RES-004). This 
 - **The segment that is written to and the next one are allocated whole**, 64 MiB each. So an open store takes up to 128 MiB, also while it holds little. A store that is closed keeps what it took.
 - **When a segment is left, what was taken behind its end is given back**, and no byte changes. Opening does it again for every segment but the last.
 - **A caller can set bytes aside** (`set_aside`). Then `append` writes into a segment only while they still fit behind the record. `append_end` may use them.
-- **On a full disk or a quota** there is no next segment, and `room` says so. With bytes set aside, `append` then refuses a record that would use them, also after a write that failed, and `append_end` still has its place. Any other failure to allocate counts as a full disk. Part of an allocation that failed is given back with its file.
-- **A next segment that could not be had is tried for again** when `room` is asked or a segment is begun, and else after 256 records. On a disk that is nearly full, one try can take all that is left for a moment, from other programs too. So `room` and the beginning of a segment try at most once in 5 seconds after a try that failed, and until then the answer stays.
+- **On a full disk or a quota** there is no next segment, and `room` says so. With bytes set aside, `append` then refuses a record that would use them, also after a write that failed, and `append_end` goes on in the segment that is there, or in the one that is ready. A write that failed leaves a segment that nothing more is added to, so its room is lost. **With no next segment ready, the end then goes into one for which no space is kept,** and a full disk can refuse it. Any other failure to allocate counts as a full disk. Part of an allocation that failed is given back with its file.
+- **A next segment that could not be had is tried for again** when `room` is asked or a segment is begun, and else after 256 records. On a disk that is nearly full, one try can take all that is left for a moment, from other programs too. So `room` and the beginning of a segment try at most once in 5 seconds after a try that failed, and until then the answer stays. So after space was freed, the next try comes with the first `room` or beginning of a segment that is 5 seconds or more after the last failed one, or after 256 records.
 - **A segment that isn't allocated**, such as one from before or one made while the disk was full, is left as soon as there is one that is.
-- **Published limit:** some filesystems can't allocate in advance. The store works there without this promise, and `room` says yes. Nothing tells the user yet.
+- **Published limit:** some filesystems can't allocate in advance. The store works there without this promise, and `room` says yes. On a copy-on-write filesystem, such as btrfs, the allocation can succeed and still promise less, because a block that is written again may need new space. We haven't tested one. Nothing tells the user yet.
 
 ## Checking
 
@@ -80,8 +80,18 @@ evidence ([SEC-AUD-006](../../docs/requirements.md#sec-aud-006)). A
 `launch.intent` names a file by its ID, which is 32 hex digits, with the digest
 and size of the stored, encrypted bytes, so no key is needed. It reports the
 files that are **lost**, those that are **damaged** and the names that **no
-record holds**. None of these makes a session incomplete. It says nothing of
-expiry, which nothing does yet. There is no command for either check yet.
+record holds**. A file that is gone has **expired** if a later `evidence.expired`
+names it. One that is still there beside such a record is **still to be deleted**,
+as a crash between the two leaves it. An expiry that was recorded sooner than the
+days that it states allow is reported too. A file that **can't be read** is
+reported with the error, and isn't called lost. **A check whose folder goes away
+meanwhile fails** and calls no file lost. None of these makes a session
+incomplete.
+
+The days count from when the collector got the intent, **corrected by its
+`clock.read` records** where its clock was wrong, or by how long the computer
+has been on since, whichever says first that they have passed
+([retention](../../docs/design/zb-m1-evidence.md#6-retention)). There is no command for either check yet.
 
 ## What is not seen
 
@@ -100,7 +110,7 @@ A writer reads every record when it opens, and keeps every event ID in memory. O
 | 100,000 | 397 MiB | 2.2 s | 173 MiB |
 | 300,000 | 1.2 GiB | 6.8 s | 272 MiB |
 
-So past about 100,000 records the start takes more than a few seconds, and a cold disk adds its own reading time. Nothing removes old records until retention exists ([P12](../../docs/design/zb-m1-plan.md#order-after-the-first-slice)). To measure again:
+So past about 100,000 records the start takes more than a few seconds, and a cold disk adds its own reading time. Nothing removes old records: only the content of a command expires ([retention](../../docs/design/zb-m1-evidence.md#6-retention)). To measure again:
 
 ```sh
 cargo run --release -p zcage-audit-store --example start_time -- 100000

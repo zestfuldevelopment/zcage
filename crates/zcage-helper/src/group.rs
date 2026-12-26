@@ -38,6 +38,12 @@ impl Group {
         self.0.exists()
     }
 
+    /// Whether it is known that there is no such group. **If nobody can look, it may
+    /// be there,** which [`exists`](Group::exists) does not tell apart.
+    pub fn is_gone(&self) -> bool {
+        matches!(self.0.try_exists(), Ok(false))
+    }
+
     /// Lets the groups below this one have limits.
     pub fn share_controllers(&self) -> io::Result<()> {
         let all = CONTROLLERS.map(|name| format!("+{name}")).join(" ");
@@ -125,6 +131,27 @@ pub fn own(text: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEC-RES-002: if nobody can look for a group, it may be there.
+    #[test]
+    fn a_group_that_nobody_can_look_for_is_not_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("zc-gone-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let group = Group::at(folder.join("group"));
+        assert!(group.is_gone());
+        let set = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o000);
+        // Root can search any folder.
+        let looked = group.path().try_exists().is_ok();
+        let gone = group.is_gone();
+        set(0o700);
+        fs::remove_dir_all(&folder).unwrap();
+        match looked {
+            true => eprintln!("NOT RUN: this user can search every folder"),
+            false => assert!(!gone),
+        }
+    }
 
     #[test]
     fn its_own_group_is_found() {

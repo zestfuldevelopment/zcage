@@ -13,6 +13,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use zeroize::Zeroizing;
 
 /// The most bytes of content in one file.
@@ -266,19 +267,57 @@ impl Files {
     /// a file is refused.
     pub fn write(&self, evidence: u128, content: &[u8]) -> Result<(), Error> {
         private_folder(&self.folder)?;
-        put(
-            &self.folder,
-            &format!("{evidence:032x}"),
-            content,
-            Over::Never,
-        )
+        put(&self.folder, &name_of(evidence), content, Over::Never)
     }
 
     pub fn read(&self, evidence: u128) -> Result<Vec<u8>, Error> {
         private_folder(&self.folder)?;
-        let path = self.folder.join(format!("{evidence:032x}"));
+        let path = self.folder.join(name_of(evidence));
         let content = private_file(&path, HEADER + CONTENT_MAX + TAG)?;
         Ok(content.to_vec())
+    }
+
+    /// The evidence that has a file here, and what writes that were cut off left.
+    /// Anything else in the folder is left out, and so is what is not a file.
+    pub(crate) fn there(&self) -> Result<There, Error> {
+        private_folder(&self.folder)?;
+        let mut there = There::default();
+        for entry in fs::read_dir(&self.folder)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|_| {
+                // Nobody can say what it is if this fails.
+                entry.file_type().is_ok_and(|kind| kind.is_file())
+            }) else {
+                continue;
+            };
+            if let Some(piece) = piece_of(name) {
+                there.pieces.push(piece);
+            } else if name.strip_suffix(HALF).and_then(piece_of).is_some() {
+                there.halves.push(name.to_owned());
+            }
+        }
+        Ok(there)
+    }
+
+    /// When the file `name` was written. `None` if there is none.
+    pub(crate) fn modified(&self, name: &str) -> Option<SystemTime> {
+        let found = fs::symlink_metadata(self.folder.join(name)).ok()?;
+        found.modified().ok().filter(|_| found.is_file())
+    }
+
+    /// Takes the file `name` away. It is gone for good once
+    /// [`sync`](Self::sync) has returned. `false` if it was gone already.
+    pub(crate) fn remove(&self, name: &str) -> Result<bool, Error> {
+        match fs::remove_file(self.folder.join(name)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), Error> {
+        Ok(File::open(&self.folder)?.sync_all()?)
     }
 }
 
@@ -357,6 +396,29 @@ impl Evidence {
         }
         self.keys.open(bound, &file)
     }
+}
+
+/// What a folder of evidence holds.
+#[derive(Debug, Default)]
+pub(crate) struct There {
+    pub pieces: Vec<u128>,
+    /// By their names.
+    pub halves: Vec<String>,
+}
+
+/// What a file is called while it is written.
+const HALF: &str = ".new";
+
+/// The name of the file of `evidence`.
+pub(crate) fn name_of(evidence: u128) -> String {
+    format!("{evidence:032x}")
+}
+
+/// The evidence whose file has this name, if it is one.
+fn piece_of(name: &str) -> Option<u128> {
+    let piece = u128::from_str_radix(name, 16).ok()?;
+    // Neither a sign, nor an upper case letter, nor another length.
+    (name_of(piece) == name).then_some(piece)
 }
 
 fn key_name(id: u128) -> String {
@@ -452,7 +514,7 @@ fn put(folder: &Path, name: &str, content: &[u8], over: Over) -> Result<(), Erro
     if over == Over::Never && fs::symlink_metadata(&path).is_ok() {
         return Err(Error::Unusable("the name is taken"));
     }
-    let new = folder.join(format!("{name}.new"));
+    let new = folder.join(format!("{name}{HALF}"));
     match fs::remove_file(&new) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}

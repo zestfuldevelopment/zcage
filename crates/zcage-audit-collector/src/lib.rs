@@ -16,6 +16,8 @@ mod commands;
 #[cfg(unix)]
 pub mod evidence;
 #[cfg(unix)]
+pub mod expiry;
+#[cfg(unix)]
 mod grants;
 pub mod launchers;
 #[cfg(unix)]
@@ -29,3 +31,5 @@ pub mod setting;
 mod turns;
 #[cfg(unix)]
 pub mod usage;
+#[cfg(unix)]
+mod watched;

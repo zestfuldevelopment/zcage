@@ -87,10 +87,13 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
 | `requests.counted` | standalone | Requester, since, counts | |
 | `evidence.expired` | standalone | Evidence, referring event, retention days | |
+| `clock.read` | standalone | Boot ID, time since the boot | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
-See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last five types are not workload events.
+**The start of a supervisor's session also has `ingestion.caller`,** present, or absent as `not_observed`, and no other record has it. It is the user whose launch the session is, as far as the collector knows: the one it set room aside for. The session's records name nobody before the intent. Being in `ingestion`, it is the collector's and not part of what was sent, so a start that is sent again is the same record.
+
+See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last six types are not workload events.
 
 The contract's dimensions map to the record as follows.
 
@@ -123,7 +126,7 @@ A refused launch does not always produce an `authorization.decision`. The policy
 - **Each decision can have a parent of its own**, because a root authority covers one resource. A record of a launch (the intent and what follows it) names a parent, in `who.parent`, only if every decision the launch acts on names that one. If they differ, `who.parent` and `why.delegation_chain` are both absent with `not_applicable`. **Here that does not mean that no authority was needed. It means that the decisions name different ones: see each of them**, through the intent's `authorization_event_ids`. An intent without a parent therefore names two decisions at least. Later events of the launch say what their intent says.
 - A decision does not say that it was replaced. If a grant is the last record of its request, a reader cannot tell a lost record from a launch that never went ahead, and must treat it as a gap.
 
-`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. A later name needs no new version, and a reader that doesn't know one relies on the type of the event. zcage writes only these. The last three come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, or that a repository file left out an input that nothing starts without. It names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1. For the inputs of a launch, `prerequisite_unmet` has four: `input_outside_zcage` and `input_without_other_resource` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)), and `inputs_within_limit` and `rules_within_limit` ([their design](zb-m1-inputs.md#one-limit-for-the-rules)).
+`launch.refused` gives one reason: `caller_not_authenticated`, `invalid_request`, `platform_unsupported`, `profile_unsupported`, `prerequisite_unmet`, `audit_unavailable`, `input_not_granted`, `input_refused` or `order_refused`. A later name needs no new version, and a reader that doesn't know one relies on the type of the event. zcage writes only these. With ZCAG-72, which isn't built yet, it also writes `cancelled`, for a launch that was stopped before the start. `input_not_granted`, `input_refused` and `order_refused` come after a decision, which `authorization_event_id` must name. `input_not_granted` says that a required input was not granted in full, and names the decision about that input. `input_refused` says that the files of an input were refused, or that a repository file left out an input that nothing starts without. It names the decision about that input. `order_refused` says that the order to the helper was refused, and names the last decision of the request. `request_id` finds the others. For `platform_unsupported`, `profile_unsupported` and `prerequisite_unmet`, `unmet` must name every missing item, as SEC-PLAT-002 requires. The names are not a closed list until preflight exists at ZB-M1. For the inputs of a launch, `prerequisite_unmet` has four: `input_outside_zcage` and `input_without_other_resource` ([the owner's stores](zb-m1-stores.md#a-resource-that-touches-a-store)), and `inputs_within_limit` and `rules_within_limit` ([their design](zb-m1-inputs.md#one-limit-for-the-rules)).
 
 Two limits apply. While the audit store is down, a refusal can be recorded only after recovery, and only if the launcher still holds it. Neither a denial nor a refusal records the command that was asked for.
 
@@ -192,6 +195,8 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 
 A request that is refused because its user's [allowance](zb-m1-users.md#4-the-allowance) has no room gets no record of its own. The collector counts it, and once a day writes `requests.counted` for each user with a count. `requester` is the user, protected. `since` is when the first of them was refused. `counts` has `launches`, `results` and `reads`, each of which means at least that many: a crash can lose the counts of its last seconds.
 
+`clock.read` records the collector's two clocks: the time of day, which is the record's event time, and the time since the computer started, on a clock that nobody sets and that also runs while the computer sleeps. `boot_id` says which start of the computer it is. The collector writes one at each of its starts, before it serves anybody, and one when the first clock moved by more than an hour against the second. While a start is behind the latest time in the log, it also writes one each hour. [Retention](zb-m1-evidence.md#6-retention) says how ages are corrected by them.
+
 ## Reads of the store
 
 `audit.read` records a request to read the audit store or protected evidence. The collector writes it, so its producer's role is `collector`. So far the collector writes one for each `result` that it refuses, and there is no `read` yet. A user's own result and a `check` of the user's own sessions are not protected evidence, and are not recorded.
@@ -254,7 +259,7 @@ Detecting credentials in arguments is best effort. An undetected one will be kep
 Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it. `fixtures/audit/protected-fields.json` lists the protected fields, and the checker fails if the schema differs.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester (of a decision, a cancellation or a read), snapshot digest, destination, working directory, command, prompt and tool input references, requested rights, and all caller and workload statements.
+- `protected` fields stay in the evidence store: caller (also in the `ingestion` of a supervisor's session start, where it is the collector's knowledge of whose launch the session is), requester (of a decision, a cancellation or a read), snapshot digest, destination, working directory, command, prompt and tool input references, requested rights, and all caller and workload statements.
 
 Credentials belong in neither class.
 

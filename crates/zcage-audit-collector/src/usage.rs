@@ -5,22 +5,29 @@
 //! [The design](../../../docs/design/zb-m1-users.md#the-count).
 //!
 //! **A start never gives more than was there.** Without the file, or with one
-//! that is not understood, every allowance is empty.
+//! that is not understood, every allowance is empty. The file carries a digest of
+//! what it says, so one that a damaged disk changed is not understood. **The
+//! digest is no defence against whoever can write the file.**
 
 use crate::allowance::{Balance, Counted, Ledger, Member, Need, Short, Sizes};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use zcage_audit_store::Error;
 use zcage_protocol::message::audit::Why;
 
 const FILE: &str = "usage";
 /// What the next file is written to before it gets the name of the last one.
 const NEW: &str = "usage.new";
-/// Far more than 4096 members need.
+/// The longest file that is read, and so the longest that is written.
 const MOST: u64 = 2 << 20;
+/// The most members that the file holds. An entry has 256 bytes at most, so
+/// these and the rest stay under [`MOST`].
+const MOST_IN_FILE: usize = 8000;
 const FORMAT: u64 = 1;
 const DAY: Duration = Duration::from_secs(86_400);
 /// How often the file is written while nothing happens but time passing, which
@@ -43,12 +50,28 @@ pub struct Allowances {
     pub every: Duration,
 }
 
-/// Writes a file of usage in which nothing is used, for a new installation.
-pub fn init(folder: &Path) -> io::Result<()> {
-    write(
-        folder,
-        &text(0, 0, Duration::ZERO, 0, [0, 0], None, Vec::new()),
-    )
+/// Writes a first file of usage, in which nothing is used, for the store in
+/// `store`. **It is as far as that store is,** so records that were made while
+/// there were no allowances cost none. They still count for their member's part
+/// of the store.
+///
+/// **Only where no file is,** whatever that one says. An upgrade that wrote a
+/// first file again would give everybody a new allowance. Nobody else may write
+/// in the folder meanwhile.
+pub fn init(folder: &Path, store: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(folder.join(FILE)) {
+        Ok(_) => {
+            let why = "there is a file of usage already, so none is written. \
+                       An administrator has to look at it";
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, why).into());
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        Err(_) => {}
+    }
+    let (store, through) = zcage_audit_store::position(store)?;
+    let store = u128::from_be_bytes(store);
+    let file = text(0, store, Duration::ZERO, through, [0, 0], None, Vec::new());
+    Ok(write(folder, file)?)
 }
 
 fn text(
@@ -59,8 +82,8 @@ fn text(
     [booted, freed]: [u64; 2],
     unknown: Option<[i64; 2]>,
     members: Vec<Value>,
-) -> Vec<u8> {
-    let file = json!({
+) -> Value {
+    json!({
         "format": FORMAT,
         "boot": format!("{boot:032x}"),
         "store": format!("{store:032x}"),
@@ -72,16 +95,36 @@ fn text(
             json!({ "launches": launches, "questions": questions })
         }),
         "members": members,
-    });
-    file.to_string().into_bytes()
+    })
+}
+
+/// The digest of what `file` says, without the digest itself.
+fn sum(file: &Value) -> String {
+    let digest = Sha256::digest(file.to_string());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn nanos(time: Duration) -> u64 {
     u64::try_from(time.as_nanos()).unwrap_or(u64::MAX)
 }
 
+/// The file as it is written: with its digest.
+fn sealed(mut file: Value) -> Vec<u8> {
+    let digest = sum(&file);
+    file["sum"] = digest.into();
+    file.to_string().into_bytes()
+}
+
 /// Replaces the file. A crash leaves the old one or the new one.
-fn write(folder: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write(folder: &Path, file: Value) -> io::Result<()> {
+    put(folder, &sealed(file))
+}
+
+/// Puts `bytes` in the place of the file, unless they are more than are read.
+fn put(folder: &Path, bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() as u64 > MOST {
+        return Err(io::Error::other("the file of usage would be too long"));
+    }
     let new = folder.join(NEW);
     let mut file = OpenOptions::new()
         .write(true)
@@ -126,6 +169,11 @@ fn parse(file: &Value) -> Option<Stored> {
     if file["format"].as_u64()? != FORMAT {
         return None;
     }
+    let mut said = file.clone();
+    let digest = said.as_object_mut()?.remove("sum")?;
+    if digest.as_str()? != sum(&said) {
+        return None;
+    }
     let at = time(&file["at_ns"])?;
     let member = |member: &Value| {
         let user = u32::try_from(member["user"].as_u64()?).ok()?;
@@ -165,6 +213,41 @@ fn parse(file: &Value) -> Option<Stored> {
             .map(member)
             .collect::<Option<_>>()?,
     })
+}
+
+/// One member as the file has them.
+fn entry(user: u32, member: &Member, [launches, questions]: [i64; 2], age: Duration) -> Value {
+    let counted = member.counted;
+    json!({
+        "user": user,
+        "launches": launches,
+        "questions": questions,
+        "counted": {
+            "launches": counted.launches,
+            "results": counted.results,
+            "reads": counted.reads,
+        },
+        "waited_ns": nanos(age),
+        "since_day": member.since.1,
+    })
+}
+
+/// Leaves [`MOST_IN_FILE`] of `entries` at most: those with something counted,
+/// and then those with the least left. Whoever is left out is read back as not
+/// known, so what one who is not known has, which this gives, is no more than any
+/// of theirs. Their counts are lost.
+fn keep_within<T>(
+    entries: &mut Vec<(bool, [i64; 2], T)>,
+    mut unknown: Option<[i64; 2]>,
+) -> Option<[i64; 2]> {
+    if entries.len() > MOST_IN_FILE {
+        entries.sort_by_key(|&(nothing_counted, left, _)| (nothing_counted, left));
+        for (_, left, _) in entries.split_off(MOST_IN_FILE) {
+            let least = unknown.get_or_insert(left);
+            *least = [least[0].min(left[0]), least[1].min(left[1])];
+        }
+    }
+    unknown
 }
 
 /// How long the computer has been on since the member's count began.
@@ -274,7 +357,7 @@ impl Account {
     /// one of the rooms with its intent. **It is never refused as busy:** the
     /// helper sends such a message again, and nothing is to start later.
     pub(crate) fn room_for_intent(&mut self, user: u32, need: Need) -> Result<(), Why> {
-        let none_left = matches!(need, Need::Intent(_)) && self.ledger.no_more_rooms();
+        let none_left = matches!(need, Need::Intent { .. }) && self.ledger.no_more_rooms();
         let room = match none_left {
             true => Err(Why::Busy),
             false => self.room(user, need),
@@ -377,24 +460,25 @@ impl Account {
         if unknown.is_none() {
             self.ledger.unknown = None;
         }
-        let member = |(user, member): (&u32, &mut Member)| {
+        // With all of both and nothing counted, one is as good as new, so the
+        // entry can go. Not while a new one has less.
+        let as_new = unknown.is_none();
+        let mut entries = Vec::new();
+        for (user, member) in &mut self.ledger.members {
             let counted = member.counted;
-            json!({
-                "user": user,
-                // Rounded down, so never more than is there.
-                "launches": member.launches.left(sizes.launches, now),
-                "questions": member.questions.left(sizes.questions, now),
-                "counted": {
-                    "launches": counted.launches,
-                    "results": counted.results,
-                    "reads": counted.reads,
-                },
-                "waited_ns": nanos(age(member, now)),
-                "since_day": member.since.1,
-            })
-        };
-        let members = self.ledger.members.iter_mut().map(member).collect();
-        Some(text(
+            // Rounded down, so never more than is there.
+            let launches = member.launches.left(sizes.launches, now);
+            let questions = member.questions.left(sizes.questions, now);
+            let all = launches >= full(sizes.launches) && questions >= full(sizes.questions);
+            if as_new && all && counted.is_empty() {
+                continue;
+            }
+            let entry = entry(*user, member, [launches, questions], age(member, now));
+            entries.push((counted.is_empty(), [launches, questions], entry));
+        }
+        let unknown = keep_within(&mut entries, unknown);
+        let members = entries.into_iter().map(|(_, _, entry)| entry).collect();
+        Some(sealed(text(
             self.allowances.boot,
             self.store,
             now,
@@ -402,7 +486,7 @@ impl Account {
             [self.ledger.booted, self.ledger.freed],
             unknown,
             members,
-        ))
+        )))
     }
 
     pub(crate) fn folder(&self) -> PathBuf {
@@ -411,7 +495,7 @@ impl Account {
 
     /// Puts a picture in the place of the file.
     pub(crate) fn save(folder: &Path, picture: &[u8]) -> io::Result<()> {
-        write(folder, picture)
+        put(folder, picture)
     }
 
     /// Whether it matters how long the computer goes on: an allowance fills up,
@@ -432,5 +516,156 @@ impl Account {
     /// time up to now is to be in it.
     pub(crate) fn behind(&mut self) {
         self.ledger.changed = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const SIZE: u64 = 64 << 30;
+
+    fn account(folder: &Path) -> Account {
+        let allowances = Allowances {
+            folder: folder.to_owned(),
+            audit_bytes: SIZE,
+            members: 1,
+            boot: u128::MAX,
+            clock: Box::new(|| Duration::from_nanos(u64::MAX)),
+            every: Duration::from_secs(1),
+        };
+        Account::open(allowances, u128::MAX).0
+    }
+
+    /// A new folder with a store and its first file of usage.
+    fn installed() -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = std::env::temp_dir().join(format!("zc-u-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let store = folder.join("s");
+        zcage_audit_store::Store::init(&store).unwrap();
+        init(&folder, &store).unwrap();
+        folder
+    }
+
+    /// The users in the file after the account is written.
+    fn written(folder: &Path, account: &mut Account) -> Vec<u32> {
+        account.ledger.changed = true;
+        let picture = account.picture(u64::MAX).unwrap();
+        Account::save(folder, &picture).unwrap();
+        let stored = read(folder).unwrap();
+        stored.members.iter().map(|(user, _)| *user).collect()
+    }
+
+    /// SEC-RES-004: a first file is written only where none is.
+    #[test]
+    fn a_first_file_replaces_nothing() {
+        let folder = installed();
+        let (file, store) = (folder.join(FILE), folder.join("s"));
+        fs::write(&file, "damaged").unwrap();
+        let refused = init(&folder, &store).unwrap_err().to_string();
+        assert!(refused.contains("administrator"), "{refused}");
+        assert_eq!(fs::read(&file).unwrap(), b"damaged");
+        // Nothing was written beside it either.
+        assert!(!folder.join(NEW).exists());
+        // A link that leads nowhere is something too.
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(folder.join("nowhere"), &file).unwrap();
+        assert!(init(&folder, &store).is_err());
+        assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
+        fs::remove_file(&file).unwrap();
+        init(&folder, &store).unwrap();
+        assert!(read(&folder).is_ok());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// SEC-RES-004: an entry leaves only if the member gets no less when read
+    /// back as not known, and no count is lost.
+    #[test]
+    fn only_an_entry_that_is_as_new_leaves() {
+        let folder = installed();
+        let mut account = account(&folder);
+        let now = account.now();
+        account.ledger.member(1, now);
+        account.ledger.member(2, now).counted.reads = 1;
+        assert_eq!(written(&folder, &mut account), [2]);
+        // While one who is not known has less than all, who has all stays.
+        account.ledger.unknown = Some([Balance::of(0, now); 2]);
+        assert_eq!(written(&folder, &mut account), [1, 2]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// SEC-RES-004: a full file keeps who has something counted, then who has the
+    /// least left. One who is not known gets the least of each of the others.
+    #[test]
+    fn who_is_left_out_of_a_full_file() {
+        // Nothing counted, what is left, who.
+        let mut entries = vec![
+            // Counted, and more left than the rest.
+            (false, [5, -5], 1),
+            // Little left, and nothing counted.
+            (true, [-100, -100], 2),
+        ];
+        entries.extend((1..MOST_IN_FILE).map(|_| (false, [-1000, -1000], 0)));
+        entries.push((false, [-5, 5], 3));
+        let unknown = keep_within(&mut entries, Some([-90, -200]));
+        assert_eq!(entries.len(), MOST_IN_FILE);
+        let kept = |who| entries.iter().any(|&(_, _, w)| w == who);
+        assert!(!kept(1) && !kept(2) && kept(3));
+        assert_eq!(unknown, Some([-100, -200]));
+    }
+
+    /// SEC-RES-004: whatever is in the ledger, what is written is read back, and
+    /// who is left out gets no more than they had.
+    #[test]
+    fn the_longest_file_is_read_back() {
+        let folder = installed();
+        let mut account = account(&folder);
+        let now = account.now();
+        let most = MOST_IN_FILE + 50;
+        for n in 0..most {
+            let member = account.ledger.member(u32::MAX - n as u32, now);
+            // Every number as long as it can be. The first 50 have the most left.
+            let left = match n < 50 {
+                true => -(n as i64),
+                false => i64::MIN + n as i64,
+            };
+            member.launches = Balance::of(left, now);
+            member.questions = Balance::of(left, now);
+            member.counted = Counted {
+                launches: u64::MAX,
+                results: u64::MAX,
+                reads: u64::MAX,
+            };
+            member.since = (now, u64::MAX);
+            member.waited = Duration::from_nanos(u64::MAX);
+        }
+        account.ledger.booted = u64::MAX;
+        account.ledger.freed = u64::MAX;
+        account.ledger.changed = true;
+        let picture = account.picture(u64::MAX).unwrap();
+        assert!(picture.len() as u64 <= MOST, "{}", picture.len());
+        Account::save(&folder, &picture).unwrap();
+
+        let stored = read(&folder).unwrap();
+        assert_eq!(stored.members.len(), MOST_IN_FILE);
+        // Those left out are the 50 with the most, and one who is not known gets
+        // the least of theirs.
+        let unknown = stored.unknown.unwrap().map(|mut b| b.left(1, stored.at));
+        assert_eq!(unknown, [-49, -49]);
+        assert!(
+            stored
+                .members
+                .iter()
+                .all(|(user, _)| *user <= u32::MAX - 50)
+        );
+        // And nothing longer than is read is ever written.
+        let long = vec![b' '; MOST as usize + 1];
+        assert!(put(&folder, &long).is_err());
+        assert!(read(&folder).is_ok());
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

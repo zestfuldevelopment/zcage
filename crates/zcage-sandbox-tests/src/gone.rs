@@ -31,6 +31,8 @@ const TIMES: usize = 5;
 /// After the last word before the start, in milliseconds. The start takes about a tenth of a
 /// second, so these are before, in and after it.
 const AFTER_THE_WORD: [u64; 8] = [0, 5, 20, 50, 100, 150, 250, 400];
+/// After the group of the sandbox is there, in milliseconds.
+const AFTER_THE_GROUP: [u64; 5] = [0, 5, 20, 50, 100];
 /// After the task's first line, in milliseconds. It ends by itself about one second later.
 /// The first is clearly before that and the last clearly after, so that a slow machine
 /// sees both kinds of end.
@@ -279,7 +281,7 @@ fn seen(all: &[impl Debug]) -> String {
 
 impl All {
     pub fn gone(&mut self) -> Outcome<()> {
-        let folder = self.folder("gone")?;
+        let folder = self.folder("launcher-gone")?;
         let mut killed = Vec::new();
         let copying = self.gone_copying(&folder);
         let preparing = self.gone_preparing(&folder);
@@ -366,20 +368,34 @@ impl All {
         ))
     }
 
-    /// In the middle of `runsc create`: its group is there, and it hasn't ended.
+    /// From the middle of `runsc create` on: its group is there. The kill comes at several
+    /// moments after that, so that `create` is cut off in different places.
     fn gone_preparing(&mut self, folder: &Path) -> Outcome<String> {
-        let running = self.begin("as-launcher", folder, &["/probe", "exit=7"])?;
-        let deadline = Instant::now() + PATIENCE;
-        while !group("sandbox").is_ok_and(|sandbox| sandbox.exists()) {
-            want(Instant::now() < deadline, "no sandbox was made")?;
-            sleep(Duration::from_millis(1));
+        let mut all = Vec::new();
+        for wait in AFTER_THE_GROUP {
+            let command = ["/probe", "wait=60", "exit=7"];
+            let running = self.begin("as-launcher", folder, &command)?;
+            let deadline = Instant::now() + PATIENCE;
+            while !group("sandbox").is_ok_and(|sandbox| sandbox.exists()) {
+                want(Instant::now() < deadline, "no sandbox was made")?;
+                sleep(Duration::from_millis(1));
+            }
+            sleep(Duration::from_millis(wait));
+            let ended = running.kill()?;
+            let helper = ended.helper;
+            want(
+                helper == Some(0),
+                format!("the helper ended with {helper:?}"),
+            )?;
+            let how = self.over(&ended)?;
+            want(how != How::Itself, "it ended by itself")?;
+            if how == How::NotStarted {
+                nothing_started(&ended.log, &ended.records)?;
+            }
+            all.push(how);
         }
-        let ended = running.kill()?;
-        let how = self.over(&ended)?;
-        want(how == How::NotStarted, format!("{how:?}"))?;
-        nothing_started(&ended.log, &ended.records)?;
-        let took = ended.took;
-        Ok(format!("not started, for launcher_gone, after {took:?}"))
+        want(all[0] == How::NotStarted, "the first had started")?;
+        Ok(seen(&all))
     }
 
     fn gone_after(&mut self, folder: &Path) -> Outcome<String> {
@@ -432,8 +448,17 @@ impl All {
 
     /// With the image that has a shell.
     fn gone_stubborn(&mut self, folder: &Path) -> Outcome<String> {
-        let script = "trap '' HUP INT QUIT TERM; for n in 1 2 3; do sleep 60 & done; \
-                      kill -TERM $$; echo stays; wait; exit 7";
+        // A task has `PATH=/`, so each program is named in full. It says `stays` only
+        // once each of the three is the program that waits.
+        let script = "trap '' HUP INT QUIT TERM; \
+                      for n in 1 2 3; do /usr/bin/sleep 60 & all=\"$all $!\"; done; \
+                      kill -TERM $$; \
+                      for child in $all; do \
+                          until [[ $(< /proc/$child/comm) == sleep ]]; do \
+                              kill -0 $child || exit 3; \
+                          done; \
+                      done; \
+                      echo stays; wait; exit 7";
         let command = ["/usr/bin/bash", "-c", script];
         let mut running = self.begin("as-launcher", folder, &command)?;
         running.until("stays")?;

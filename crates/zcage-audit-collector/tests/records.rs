@@ -381,6 +381,7 @@ fn from<'a>(sender: u32, host: &'a Label) -> Received<'a> {
         log_position: 77,
         host,
         arch: "x86_64",
+        member: None,
     }
 }
 
@@ -623,6 +624,14 @@ fn others() -> Vec<(&'static str, Value)> {
             run(0x127, 7, 86_446, 56).counted(1001, at(45), 3, 1, 0),
         ),
         (
+            "collector-command-evidence-expired",
+            run(0x128, 8, 2_592_100, 57).expired(0x701, 0x702, INTENT, 30),
+        ),
+        (
+            "collector-clock-read",
+            run(0x129, 9, 2_592_101, 58).clock_read(0x801, Duration::from_millis(86_400_250)),
+        ),
+        (
             "launcher-epoch-started",
             launcher(0x130, 1, Event::SessionStarted),
         ),
@@ -701,11 +710,25 @@ fn the_records_are_those_of_the_checked_fixtures() {
             fs::write(path, format!("{written:#}\n")).unwrap();
             expected = written;
         }
-        let ingestion = json!({
+        let mut ingestion = json!({
             "collector_id": "zcage-collector",
             "ingested_at": "2026-01-01T00:00:30.250000000Z",
             "log_position": 77,
         });
+        // SEC-AUD-003: a start says whose the session is, if there is room for
+        // it, as in the checked fixture.
+        if name == "epoch-started" {
+            ingestion["caller"] = json!({ "status": "absent", "reason": "not_observed" });
+            let with_room = Received {
+                member: Some(1001),
+                ..from(0, &host)
+            };
+            let named = record(&sent, &with_room).unwrap();
+            assert_eq!(
+                named["ingestion"]["caller"],
+                expected["ingestion"]["caller"]
+            );
+        }
         assert_eq!(built["ingestion"], ingestion, "{name}");
         built["ingestion"] = Value::Null;
         expected["ingestion"] = Value::Null;

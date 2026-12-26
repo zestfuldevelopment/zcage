@@ -3,6 +3,8 @@
 //!
 //! - `zcage-caller-test connect SOCKET` connects, greets, and prints whether the other
 //!   side greets as well.
+//! - `zcage-caller-test ask SOCKET ID...` asks the collector for the result of each
+//!   request ID, and prints what comes back, byte for byte.
 //! - `zcage-caller-test change FOLDER NAME...` tries to change each file NAME, to put
 //!   another one in its place, to remove it, and to add one. It prints what happened.
 //!
@@ -30,6 +32,7 @@ mod linux {
     use std::process::ExitCode;
     use std::time::Duration;
     use zcage_helper::guard::{IMAGE_DATA, only_on_a_disposable_machine};
+    use zcage_protocol::message::audit::encode_question;
     use zcage_protocol::message::write_greeting;
 
     /// Where the sandbox tests keep the owner's files. Everybody may write to it.
@@ -45,6 +48,11 @@ mod linux {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         match &words[..] {
             ["connect", socket] => println!("{}", connect(Path::new(socket))),
+            ["ask", socket, ids @ ..] => {
+                for id in ids {
+                    println!("{}", answered(Path::new(socket), id));
+                }
+            }
             ["change", folder, names @ ..] => change(Path::new(folder), names),
             _ => return ExitCode::from(2),
         }
@@ -88,6 +96,42 @@ mod linux {
             return Ok(!answer.is_empty());
         }
         Err(io::ErrorKind::InvalidData.into())
+    }
+
+    /// What the collector sends back for the result of request `id`, in hex, or one word
+    /// for what went wrong.
+    fn answered(socket: &Path, id: &str) -> String {
+        let id = u128::from_str_radix(id, 16).map_err(|_| io::ErrorKind::InvalidInput.into());
+        match id.and_then(|id| reply(socket, id)) {
+            Ok(bytes) => bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+            Err(e) => format!("{:?}", e.kind()),
+        }
+    }
+
+    /// The one message that follows the collector's greeting, its length included.
+    fn reply(socket: &Path, id: u128) -> io::Result<Vec<u8>> {
+        let mut stream = UnixStream::connect(socket)?;
+        stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+        let mut ours = Vec::new();
+        write_greeting(&mut ours)?;
+        stream.write_all(&ours)?;
+        let mut theirs = vec![0; ours.len()];
+        stream.read_exact(&mut theirs)?;
+        if theirs != ours {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        stream.write_all(&encode_question(id))?;
+        let mut message = vec![0; 4];
+        stream.read_exact(&mut message)?;
+        let length = message
+            .iter()
+            .fold(0, |n, &byte| n << 8 | usize::from(byte));
+        if length > 64 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        message.resize(4 + length, 0);
+        stream.read_exact(&mut message[4..])?;
+        Ok(message)
     }
 
     fn change(folder: &Path, names: &[&str]) {

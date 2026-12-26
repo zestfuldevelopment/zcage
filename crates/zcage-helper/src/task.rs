@@ -13,7 +13,7 @@ use crate::delivery::{Collector, NotSaid, Room};
 use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
-use crate::launch_file::{Folder, LaunchFile, Name};
+use crate::launch_file::{Disk, Folder, LaunchFile, Name};
 use crate::launch_state::{Opened, UnitGroup};
 use crate::machine::{Groups, Held, boot_id};
 use crate::own_view::{self, View, WORK};
@@ -167,7 +167,64 @@ struct Task {
     sandbox: Group,
     mounted: bool,
     created: bool,
+    /// `runsc create` did not end by itself. See [`Task::remove_state`].
+    cut_off: bool,
     trial: Trial,
+}
+
+/// When a task starts, and when it has to be over.
+pub struct Timing {
+    /// When it is about to be started, by the clock. This is what the records say.
+    pub started: Duration,
+    /// The same moment by the steady clock, from which its run is counted.
+    pub begin: Instant,
+    /// When it has to be over, by the steady clock.
+    pub deadline: Instant,
+}
+
+impl Timing {
+    /// Now, by the clock: the start, and what the steady clock has counted since. So
+    /// setting the clock in between changes nothing.
+    pub fn ended(&self) -> Duration {
+        self.started + self.begin.elapsed()
+    }
+}
+
+/// The last check before the start (SEC-AUTH-004): the order is checked again,
+/// `wanted` says whether the launcher is still there (SEC-RES-002), and the launch's
+/// file notes that the workload is about to be started. **If any of them says no,
+/// nothing is noted and nothing may be started.**
+///
+/// All times are read before the note, in this order. First the deadline, before
+/// the checks, so that it is not after the grant's expiry. Then `begin`, and right
+/// after it `started`, so that an end that is counted from them is not before the
+/// real one, unless the computer slept in between.
+///
+/// The note waits for the disk, and that comes out of the task's own time. If none
+/// is left after it, this is an error, and nothing may be started. **So neither the
+/// check nor the note can make a task outlast its grant. What the helper writes
+/// after the start still can:** a published limit, under "Time limits" in
+/// `docs/design/zb-m1-helper.md`.
+pub fn last_check<D: Disk>(
+    order: &Launch,
+    audit: &mut Audit<'_, D>,
+    wanted: impl FnOnce() -> Result<(), Reason>,
+) -> Result<Timing, Reason> {
+    let deadline = Instant::now() + Duration::from_millis(order.limits.wall_ms.into());
+    order::check(order, now_ms()?)?;
+    wanted()?;
+    let begin = Instant::now();
+    let started = now().map_err(host("the time"))?;
+    audit.starting(started).map_err(unrecorded)?;
+    if Instant::now() >= deadline {
+        note("no time is left", "the note of the start took all of it");
+        return Err(Reason::HostFailure);
+    }
+    Ok(Timing {
+        started,
+        begin,
+        deadline,
+    })
 }
 
 /// A record that the launch cannot do without.
@@ -293,14 +350,17 @@ pub fn serve(
         &mut audit,
         watch,
     );
-    let mut left = task.clean(&held.places, watch);
-    let gone = !task.sandbox.exists();
-    let result = match result {
-        // Without this, a sandbox that is still there would count as ended.
-        Ok(outcome) if !gone => Ok(unresolved(outcome)),
-        other => other,
-    };
+    let (mut left, result) = task.clean(&held.places, watch, result);
+    // Kept until the launcher has its answer.
+    let mut lock = None;
     if let Some(audit) = audit {
+        // Without it, a launch of which something is left could be settled by another
+        // one, which ends this helper, before the launcher has been told.
+        lock = audit
+            .file()
+            .keep_lock()
+            .inspect_err(|e| note("the launch's lock is not kept", e))
+            .ok();
         // Of the machine, whatever becomes of the records.
         let gone = left == Left::NOTHING;
         // This helper does not open [`Stops`](crate::stops), so nobody can ask to
@@ -337,6 +397,7 @@ pub fn serve(
     if let Err(e) = channel.reply(reply, &[]) {
         note("the launcher was not told", e);
     }
+    drop(lock);
     (left == Left::NOTHING)
         .then_some(())
         .ok_or_else(|| io::Error::other(format!("left behind: {}", left.names().join(", "))))
@@ -493,6 +554,7 @@ impl Task {
             sandbox: part(Part::Sandbox),
             mounted: false,
             created: false,
+            cut_off: false,
             trial: Trial::default(),
         })
     }
@@ -688,7 +750,7 @@ impl Task {
     }
 
     fn is_mounted_as_asked(&self, room: mount::Room, sealed: bool) -> Result<(), Reason> {
-        let text = fs::read_to_string("/proc/self/mountinfo").map_err(host("the mounts"))?;
+        let text = own_view::mountinfo().map_err(host("the mounts"))?;
         let as_asked = mount::is_as_asked(&text, &self.copies(), self.ids.writer, room, sealed);
         let reason = if sealed {
             Reason::CopiesNotSealed
@@ -742,6 +804,7 @@ impl Task {
         };
         fs::create_dir(self.runsc().state(&self.id)).map_err(host("a folder"))?;
         self.created = true;
+        self.cut_off = true;
         let mut command = self.runsc().create(&self.id, &self.folder, streams);
         let child = self.in_setup(&mut command);
         // It holds the writing ends of the output.
@@ -749,6 +812,7 @@ impl Task {
         let mut child = child.map_err(host("runsc create"))?;
         let status = finish(&mut child, CREATE, watch, || channel.is_gone());
         let status = status.map_err(host("runsc create"))?;
+        self.cut_off = status.is_none();
         // `runsc create` shares these two with the workload, which has not run
         // yet. So all that is in them now is from `runsc`, and it has ended.
         let mut output = [output, errors];
@@ -875,13 +939,12 @@ impl Task {
             Err(Unread::Closed | Unread::Broken) => return Err(Reason::LauncherGone),
             Ok(Ask::Launch(_)) | Err(_) => return Err(Reason::InvalidOrder),
         }
-        order::check(launch, now_ms()?)?;
-        still_wanted(channel)?;
-
-        let started = now().map_err(host("the time"))?;
-        audit.starting(started).map_err(unrecorded)?;
-        let begin = Instant::now();
-        let deadline = begin + Duration::from_millis(launch.limits.wall_ms.into());
+        let timing = last_check(launch, audit, || still_wanted(channel))?;
+        let Timing {
+            started,
+            begin,
+            deadline,
+        } = timing;
         // From here on the workload may have run, so nothing is "refused". The
         // question is asked even if the start failed, because it may have ended.
         let gone = || channel.is_gone();
@@ -921,8 +984,7 @@ impl Task {
                 answer = Answer::Status(status);
             }
         }
-        // By the steady clock, so that setting the other one changes nothing.
-        let ended = started + begin.elapsed();
+        let ended = timing.ended();
         note("answer", format!("{answer:?} after {:?}", begin.elapsed()));
         if self.trial.keep_open {
             std::mem::forget(question.take());
@@ -941,16 +1003,15 @@ impl Task {
                 if let Err(e) = self.sandbox.end_all(watch) {
                     note("the sandbox was not ended", e);
                 }
-                let ended = started + begin.elapsed();
                 return Ok(match too_late {
                     true => Outcome::TimeLimit {
                         started,
-                        ended,
+                        ended: timing.ended(),
                         cancellation,
                     },
                     false => Outcome::LauncherGone {
                         started,
-                        ended,
+                        ended: timing.ended(),
                         cancellation,
                     },
                 });
@@ -1003,8 +1064,79 @@ impl Task {
     }
 
     /// Step 14: ends and removes everything, in the opposite order. It goes on
-    /// after a failure, and says at the end what is left.
-    fn clean(&self, places: &Places, watch: &mut Watchdog) -> Left {
+    /// after a failure, and says at the end what is left, and what `result` is now:
+    /// a task whose sandbox may still be there has not ended.
+    fn clean(
+        &self,
+        places: &Places,
+        watch: &mut Watchdog,
+        result: Result<Outcome, Reason>,
+    ) -> (Left, Result<Outcome, Reason>) {
+        self.clean_then(places, watch, result, || self.view.leave())
+    }
+
+    /// [`clean`](Task::clean), with the step that leaves the helper's own view.
+    fn clean_then(
+        &self,
+        places: &Places,
+        watch: &mut Watchdog,
+        result: Result<Outcome, Reason>,
+        leave: impl FnOnce() -> io::Result<()>,
+    ) -> (Left, Result<Outcome, Reason>) {
+        let (left, gone) = self.remove_all(places, watch, leave);
+        let result = match result {
+            // Without this, a sandbox that is still there would count as ended.
+            Ok(outcome) if !gone => Ok(unresolved(outcome)),
+            other => other,
+        };
+        (left, result)
+    }
+
+    /// Removes `runsc`'s folder for this task, after `delete`. **It has to be empty by
+    /// then.** Anything in it would be news, and the log names it.
+    ///
+    /// The one exception is a `create` that was cut off. `delete` knows nothing of a task
+    /// that `runsc` has not saved yet, and removes nothing of it. So what `create` writes
+    /// before that is removed here, **and only once nothing runs that could still write
+    /// there.**
+    fn remove_state(
+        &self,
+        runsc: &Runsc,
+        watch: &mut Watchdog,
+        did: &mut impl FnMut(&'static str, Left, io::Result<()>),
+    ) {
+        if self.cut_off {
+            let ended = self.end_setup(watch);
+            let ended = ended.and_then(|()| self.sandbox.end_all(watch));
+            let quiet = ended.is_ok();
+            did("end what `runsc create` left", Left::PROCESSES, ended);
+            if quiet {
+                for file in runsc.unsaved(&self.id) {
+                    // A link is removed, and never followed.
+                    let removed = gone(fs::remove_file(file));
+                    did("remove what `runsc create` began", Left::FILES, removed);
+                }
+            }
+        }
+        let state = runsc.state(&self.id);
+        let removed = gone(fs::remove_dir(&state));
+        if removed.is_err()
+            && let Ok(there) = names(&state)
+        {
+            note("still in runsc's state", there);
+        }
+        did("remove runsc's state", Left::FILES, removed);
+    }
+
+    /// What is left, and whether the sandbox's group is gone. **That is asked before
+    /// the view is left:** its path is one in that view, and after it there is never
+    /// anything there.
+    fn remove_all(
+        &self,
+        places: &Places,
+        watch: &mut Watchdog,
+        leave: impl FnOnce() -> io::Result<()>,
+    ) -> (Left, bool) {
         let mut left = Left::NOTHING;
         let mut did = |what: &'static str, part: Left, result: io::Result<()>| {
             if let Err(e) = result {
@@ -1043,12 +1175,7 @@ impl Task {
             mount::remove_all(&network).map_err(Into::into),
         );
         did("remove it", Left::FILES, gone(fs::remove_file(&network)));
-        // Anything else in there would be news, and this then fails.
-        did(
-            "remove runsc's state",
-            Left::FILES,
-            gone(fs::remove_dir(&state)),
-        );
+        self.remove_state(&self.runsc(), watch, &mut did);
         did(
             "remove the sandbox's group",
             Left::GROUPS,
@@ -1090,9 +1217,10 @@ impl Task {
         );
         did("end the setup", Left::PROCESSES, self.end_setup(watch));
         did("remove the setup group", Left::GROUPS, self.setup.remove());
-        did("unmount its own view", Left::MOUNTS, self.view.leave());
+        let gone = self.sandbox.is_gone();
+        did("unmount its own view", Left::MOUNTS, leave());
         // Looked up and not only assumed.
-        let mounts = fs::read_to_string("/proc/self/mountinfo").and_then(|mounts| {
+        let mounts = own_view::mountinfo().and_then(|mounts| {
             let any = mount::any_left(&mounts, WORK);
             (!any)
                 .then_some(())
@@ -1101,7 +1229,7 @@ impl Task {
         did("look at the mounts", Left::MOUNTS, mounts);
         // Last, so that no other task gets these users while any of it is left.
         if left != Left::NOTHING {
-            return left.and(Left::USERS);
+            return (left.and(Left::USERS), gone);
         }
         // A slot that was never made has nothing to give back.
         let given = if self.taken {
@@ -1111,11 +1239,25 @@ impl Task {
         };
         if let Err(e) = given {
             note("give the users back", e);
-            return Left::USERS;
+            return (Left::USERS, gone);
         }
         note("clean", "nothing is left");
-        Left::NOTHING
+        (Left::NOTHING, gone)
     }
+}
+
+/// The first names in `folder`, for the log.
+fn names(folder: &Path) -> io::Result<String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        if names.len() == 5 {
+            names.push("and more".to_owned());
+            break;
+        }
+        let name = entry?.file_name();
+        names.push(name.as_encoded_bytes().escape_ascii().to_string());
+    }
+    Ok(names.join(", "))
 }
 
 fn gone(result: io::Result<()>) -> io::Result<()> {
@@ -1259,6 +1401,7 @@ fn exit_code(id: &str, printed: &[u8]) -> Option<u8> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::os::unix::fs::symlink;
 
     /// SEC-RES-002: a launcher that was killed in the middle of its input is not told
     /// that the input was bad.
@@ -1306,6 +1449,71 @@ mod tests {
             assert_eq!(result, Err(Reason::HostFailure));
             assert!(!asked, "its input was asked for");
             assert!(!process.exists(), "{command:?} is still there");
+        }
+    }
+
+    /// SEC-AUD-003, SEC-RES-002: a sandbox that could not be ended is seen as one that
+    /// is still there, although its path is gone once the helper has left its view.
+    #[test]
+    fn a_sandbox_that_is_still_there_is_seen_before_the_view_is_left() {
+        let root = std::env::temp_dir().join(format!("zc-clean-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        // Stands for the helper's view: the groups are below it until it is left.
+        let [view, left] = ["view", "left"].map(|name| root.join(name));
+        for there in [true, false] {
+            fs::create_dir_all(&view).unwrap();
+            if there {
+                // Not empty, so it can be neither ended nor removed.
+                fs::create_dir(view.join("sandbox")).unwrap();
+                fs::write(view.join("sandbox").join("cgroup.procs"), "1").unwrap();
+            }
+            let group = |name: &str| Group::at(view.join(name));
+            let task = Task {
+                id: format!("{:032x}", fresh_id().unwrap()),
+                name: Name {
+                    user: 1000,
+                    request_id: 1,
+                },
+                slot: 0,
+                taken: false,
+                ids: Ids {
+                    writer: FIRST_USER,
+                    files: FIRST_USER + 1,
+                    workload: FIRST_USER + 2,
+                },
+                folder: root.join("task"),
+                unit: "made-up".to_owned(),
+                view: View::default(),
+                top: group(""),
+                helper: group("helper"),
+                setup: group("setup"),
+                writer: group("writer"),
+                sandbox: group("sandbox"),
+                mounted: false,
+                created: false,
+                cut_off: false,
+                trial: Trial::default(),
+            };
+            let places = Places::open(&root).unwrap();
+            let watch = &mut Watchdog::unheard();
+            // As the real one: nothing of the view is at its place afterwards.
+            let leave = || fs::rename(&view, &left);
+            let started = Duration::from_secs(1);
+            let exited = Outcome::Exited {
+                started,
+                ended: started,
+                code: 0,
+            };
+            let (kept, result) = task.clean_then(&places, watch, Ok(exited), leave);
+            assert!(!task.sandbox.exists(), "the view was not left");
+            let unresolved = Outcome::Unresolved {
+                started,
+                cancellation: None,
+            };
+            let said = if there { unresolved } else { exited };
+            assert_eq!(result, Ok(said), "{kept:?}");
+            assert!(!there || kept != Left::NOTHING);
+            fs::remove_dir_all(&root).unwrap();
         }
     }
 
@@ -1373,14 +1581,99 @@ mod tests {
             sandbox: nowhere(),
             mounted: false,
             created: false,
+            cut_off: false,
             trial: Trial::default(),
         };
-        let left = task.clean(&places, &mut Watchdog::unheard());
+        let refused = Err(Reason::HostFailure);
+        let (left, result) = task.clean(&places, &mut Watchdog::unheard(), refused);
+        assert_eq!(result, refused);
         assert!(left.has(Left::FILES.and(Left::USERS)), "{left:?}");
         assert!(!left.has(Left::PROCESSES), "{left:?}");
         let there = fs::symlink_metadata(slots.join(slot.to_string()));
         assert!(there.is_ok(), "another task could get the users");
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// SEC-RES-002: what a `create` that was cut off had begun is removed, and nothing
+    /// else, and only once nothing runs. After a `create` that ended by itself, anything
+    /// in `runsc`'s folder stays and is said. Needs no root: the folders are made up.
+    #[test]
+    fn what_a_cut_off_create_began_is_removed_and_nothing_else() {
+        let base = std::env::temp_dir().join(format!("zcage-cut-{}", std::process::id()));
+        let runsc = Runsc {
+            program: "/nonexistent/runsc".into(),
+            states: base.join("state"),
+        };
+        let id = "a-test";
+        let state = runsc.state(id);
+        let unsaved = runsc.unsaved(id);
+        let outside = base.join("outside");
+        // A group whose processes cannot be ended: the file that ends them is a folder.
+        let stuck = base.join("stuck");
+        for (cut_off, extra, ends, stays) in [
+            (false, false, true, true),
+            (true, false, true, false),
+            (true, true, true, true),
+            (true, false, false, true),
+        ] {
+            fs::create_dir_all(&state).unwrap();
+            fs::create_dir_all(stuck.join("cgroup.kill")).unwrap();
+            fs::write(&outside, "kept").unwrap();
+            fs::write(&unsaved[0], "").unwrap();
+            fs::write(&unsaved[1], "{").unwrap();
+            symlink(&outside, &unsaved[2]).unwrap();
+            if extra {
+                fs::create_dir(state.join("unexpected")).unwrap();
+            }
+            let nowhere = || Group::at("/nonexistent/zcage".into());
+            let task = Task {
+                id: id.to_owned(),
+                name: Name {
+                    user: 1000,
+                    request_id: 7,
+                },
+                slot: 0,
+                taken: false,
+                ids: Ids {
+                    writer: 1,
+                    files: 2,
+                    workload: 3,
+                },
+                folder: base.join("task"),
+                unit: "a-test.service".to_owned(),
+                view: View::default(),
+                top: nowhere(),
+                helper: nowhere(),
+                setup: nowhere(),
+                writer: nowhere(),
+                sandbox: match ends {
+                    true => nowhere(),
+                    false => Group::at(stuck.clone()),
+                },
+                mounted: false,
+                created: true,
+                cut_off,
+                trial: Trial::default(),
+            };
+            let mut left = Left::NOTHING;
+            task.remove_state(&runsc, &mut Watchdog::unheard(), &mut |_, part, done| {
+                if done.is_err() {
+                    left = left.and(part);
+                }
+            });
+            let case = (cut_off, extra, ends);
+            assert_eq!(state.exists(), stays, "{case:?}");
+            assert_eq!(left.has(Left::FILES), stays, "{case:?}: {left:?}");
+            assert_eq!(left.has(Left::PROCESSES), !ends, "{case:?}: {left:?}");
+            let began = unsaved.iter().filter(|f| fs::symlink_metadata(f).is_ok());
+            let removed = cut_off && ends;
+            assert_eq!(began.count(), if removed { 0 } else { 3 }, "{case:?}");
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "kept", "{case:?}");
+            if extra {
+                assert_eq!(names(&state).unwrap(), "unexpected");
+            }
+            fs::remove_dir_all(&base).unwrap();
+        }
     }
 
     #[test]

@@ -372,6 +372,19 @@ pub trait Disk {
     }
 }
 
+/// For a test that looks at a launch again after it has let go of it.
+///
+/// The lock is a `flock`, which belongs to the open file and not to one handle. A test that
+/// starts a program in another thread of the same process copies every handle into the
+/// child, and the child holds its copy until its `exec`. So the lock can stay for a moment
+/// after the file is dropped. Unlocking by name frees it for every copy.
+#[cfg(test)]
+impl LaunchFile {
+    pub(crate) fn let_go(self) -> io::Result<()> {
+        self.disk.unlock()
+    }
+}
+
 impl Disk for File {
     fn put(&self, bytes: &[u8], at: u64) -> io::Result<()> {
         self.write_all_at(bytes, at)
@@ -413,6 +426,14 @@ pub struct LaunchFile<D = File> {
     ragged: bool,
     /// Nobody knows what is on the disk.
     broken: bool,
+}
+
+impl LaunchFile {
+    /// A second handle of the file. **The lock stays while either one is open,** so
+    /// nobody else takes the launch until both are closed, also after it was cut down.
+    pub fn keep_lock(&self) -> io::Result<File> {
+        self.disk.try_clone()
+    }
 }
 
 impl<D: Disk> LaunchFile<D> {
@@ -616,8 +637,9 @@ impl Folder {
     /// launch is over and its rest was not cut off. **Whoever gets `Open` settles it,**
     /// because everybody else leaves it alone meanwhile.
     ///
-    /// The kernel frees the lock when the last handle is closed. No child gets one
-    /// (`CLOEXEC`), so a child that survives never keeps the lock of a dead helper.
+    /// The kernel frees the lock when the last handle is closed. A child has a copy only
+    /// until its `exec` (`CLOEXEC`), so a child that survives that never keeps the lock of
+    /// a dead helper.
     pub fn take(&self, name: Name) -> Taken {
         self.try_take(name).unwrap_or_else(Taken::Failed)
     }
