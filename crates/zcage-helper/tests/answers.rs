@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-use zcage_helper::answers::{Answered, Desk, READS_MAX, Step};
+use zcage_helper::answers::{Answered, Desk, READS_MAX};
 use zcage_helper::caller::Caller;
 use zcage_helper::launch_file::{Folder, LaunchFile, Name, NotBegun, Taken};
 use zcage_helper::launch_state::{Entry, Kind, Message, Opened, UnitGroup};
@@ -61,8 +61,8 @@ impl World {
         self.ask(user, question).answer
     }
 
-    /// A stop of ANN's, with something else happening on the way.
-    fn stop_while(&self, request_id: u128, at: impl FnMut(Step)) -> Answer {
+    /// A stop of ANN's, with something else happening between its mark and its reading.
+    fn stop_while(&self, request_id: u128, marked: impl FnOnce()) -> Answer {
         let desk = Desk {
             launches: &self.launches,
             stops: &self.stops,
@@ -72,7 +72,7 @@ impl World {
             group: ANN,
         };
         let until = Instant::now() + ANSWER;
-        desk.stop_watched(caller, request_id, until, at).answer
+        desk.stop_watched(caller, request_id, until, marked).answer
     }
 
     fn begin(&self, user: u32, request_id: u128) -> LaunchFile {
@@ -661,17 +661,124 @@ fn a_stop_that_comes_too_late_takes_its_mark_away() {
     assert!(w.marks().is_empty());
 }
 
-/// A helper that is killed between the mark and its look leaves the mark. It counts for
-/// its own name and no other, and a stop that finds no launch takes it away.
+/// A helper that dies at the wrong moment can leave a mark after its launch is over. It
+/// counts for its own name and no other, and a further stop takes it away.
 #[test]
 fn a_mark_that_was_left_behind_touches_only_its_own_name() {
     let w = World::new("stray");
+    w.launch(ANN, 5, 10).cut_down().unwrap();
     w.stops.ask(name(ANN, 5)).unwrap();
     let _next = w.launch(ANN, 6, PREPARING);
     assert_eq!(w.stops.may_start(name(ANN, 6)), Ok(()));
     assert_eq!(w.stops.may_start(name(BOB, 5)), Ok(()));
-    assert_eq!(w.told(ANN, Question::Stop(5)), Answer::Unknown);
+    let over = Answer::Over(Fate::Ran(Ending::Exited(3)), Left::NOTHING);
+    assert_eq!(w.told(ANN, Question::Stop(5)), over);
     assert!(w.marks().is_empty());
+}
+
+/// Without a launch there is nothing to stop. **No mark is made,** not even for a moment,
+/// so none can be left behind and nobody can fill the folder with made-up IDs.
+#[test]
+fn a_stop_of_an_id_without_a_launch_makes_no_mark() {
+    let w = World::new("none");
+    let mut marked = false;
+    assert_eq!(w.stop_while(7, || marked = true), Answer::Unknown);
+    assert!(!marked);
+    assert!(w.marks().is_empty());
+    let _file = w.launch(ANN, 7, PREPARING);
+    assert_eq!(w.stop_while(7, || marked = true), Answer::Accepted);
+    assert!(marked);
+}
+
+/// Whether there is a launch cannot be seen. It may be there, so the mark is made.
+#[test]
+fn a_stop_that_cannot_look_leaves_its_mark() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let w = World::new("blind");
+    let _file = w.launch(ANN, 1, RUNNING);
+    let launches = w.path(ANN, 1).parent().unwrap().to_owned();
+    let mode = |mode| fs::set_permissions(&launches, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o600);
+    let told = w.told(ANN, Question::Stop(1));
+    mode(0o700);
+    assert_eq!(told, Answer::NotAnswered);
+    assert_eq!(w.marks(), [name(ANN, 1).text()]);
+}
+
+/// Several stop one ID again and again while its launch begins. **From the moment one of
+/// them is told `accepted` until the launch is settled, every look finds the mark.**
+#[test]
+fn an_accepted_stop_keeps_its_mark_until_the_launch_is_settled() {
+    let w = World::new("beside");
+    for id in 0..200u128 {
+        let accepted = AtomicBool::new(false);
+        let (too_early, done) = (AtomicU32::new(0), AtomicU32::new(0));
+        let mut file = thread::scope(|scope| {
+            // They only report, and give up in time, so that a failure does not hang.
+            let stops: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let patient = Instant::now() + ANSWER;
+                        let first = w.told(ANN, Question::Stop(id));
+                        too_early.fetch_add(1, Ordering::SeqCst);
+                        let mut told = first.clone();
+                        while told == Answer::Unknown && Instant::now() < patient {
+                            told = w.told(ANN, Question::Stop(id));
+                        }
+                        accepted.fetch_or(told == Answer::Accepted, Ordering::SeqCst);
+                        done.fetch_add(1, Ordering::SeqCst);
+                        (first, told)
+                    })
+                })
+                .collect();
+            while too_early.load(Ordering::SeqCst) < 4 {
+                thread::yield_now();
+            }
+            // Now they all go on asking.
+            let file = w.begin(ANN, id);
+            loop {
+                let (owed, last) = (
+                    accepted.load(Ordering::SeqCst),
+                    done.load(Ordering::SeqCst) == 4,
+                );
+                let there = w.stops.asked(name(ANN, id)).unwrap();
+                assert!(there || !owed, "{id}: accepted, and no mark");
+                if last {
+                    break;
+                }
+            }
+            for stop in stops {
+                let (first, then) = stop.join().unwrap();
+                let wanted = (Answer::Unknown, Answer::Accepted);
+                assert_eq!((first, then), wanted, "{id}");
+            }
+            file
+        });
+        file.add(&Entry::Settled).unwrap();
+        w.stops.clear(name(ANN, id)).unwrap();
+    }
+    assert!(w.marks().is_empty());
+}
+
+/// A mark is made while others take it away, as stops of a launch that is over do to each
+/// other. It is made all the same, and none of them is left without an answer.
+#[test]
+fn a_mark_that_is_taken_away_while_it_is_made_is_made_again() {
+    let w = World::new("again");
+    let mine = name(ANN, 1);
+    let done = AtomicBool::new(false);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                w.stops.clear(mine).unwrap();
+            }
+        });
+        let failed = (0..100_000).find_map(|_| w.stops.ask(mine).err());
+        done.store(true, Ordering::Relaxed);
+        assert!(failed.is_none(), "{failed:?}");
+    });
 }
 
 /// The helper settles while a stop comes in. However the two meet, no mark stays.
@@ -797,58 +904,19 @@ fn a_list_that_reaches_a_limit_says_so() {
     assert_eq!(told.answer, none(false));
 }
 
-/// The first of two stops finds no launch. Before it takes its mark away, the launch
-/// begins and the second one is told `accepted`.
-#[test]
-fn a_stop_that_found_nothing_does_not_take_away_an_accepted_one() {
-    let w = World::new("meet-first");
-    let mut file = None;
-    let first = w.stop_while(1, |step| {
-        if step == Step::Nothing {
-            file = Some(w.begin(ANN, 1));
-            assert_eq!(w.told(ANN, Question::Stop(1)), Answer::Accepted);
-        }
-    });
-    assert_eq!(first, Answer::Accepted);
-    assert_eq!(w.marks(), [name(ANN, 1).text()]);
-}
-
-/// The second stop has found the mark there and not read yet. The first takes it away
-/// and finds no launch, and only then the launch begins.
-#[test]
-fn a_stop_that_is_accepted_has_its_mark() {
-    let w = World::new("meet-second");
-    w.stops.ask(name(ANN, 1)).unwrap();
-    let mut file = None;
-    let second = w.stop_while(1, |step| {
-        if step == Step::Marked && file.is_none() {
-            w.stops.clear(name(ANN, 1)).unwrap();
-            file = Some(w.begin(ANN, 1));
-        }
-    });
-    assert_eq!(second, Answer::Accepted);
-    assert_eq!(w.marks(), [name(ANN, 1).text()]);
-}
-
-/// The launch is settled after the stop found it, and `settle` takes the mark away. The
-/// stop leaves it again, sees that and takes it away.
+/// The launch is settled after the mark and before the reading, and `settle` takes the
+/// mark away. The stop reads that it is over, and leaves nothing.
 #[test]
 fn a_launch_that_is_settled_during_a_stop_keeps_no_mark() {
     let w = World::new("meet-settle");
     let mut file = w.launch(ANN, 1, RUNNING);
-    let mut settled = false;
-    let told = w.stop_while(1, |step| {
-        if step == Step::Found && !settled {
-            settled = true;
-            for entry in &life(EXITED)[RUNNING..SETTLED] {
-                file.add(entry).unwrap();
-            }
-            w.stops.clear(name(ANN, 1)).unwrap();
+    let told = w.stop_while(1, || {
+        for entry in &life(EXITED)[RUNNING..SETTLED] {
+            file.add(entry).unwrap();
         }
+        w.stops.clear(name(ANN, 1)).unwrap();
     });
-    assert_eq!(
-        told,
-        Answer::Over(Fate::Ran(Ending::Exited(3)), Left::RECORDS)
-    );
+    let over = Answer::Over(Fate::Ran(Ending::Exited(3)), Left::RECORDS);
+    assert_eq!(told, over);
     assert!(w.marks().is_empty(), "{:?}", w.marks());
 }
