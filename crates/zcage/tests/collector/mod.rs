@@ -1,10 +1,11 @@
 //! A made-up audit collector for the tests of `zcage result`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::rc::Rc;
-use zcage::{Around, Said, Stream, Style};
+use std::time::{Duration, Instant};
+use zcage::{Around, Said, Stream, Style, Time};
 use zcage_protocol::message::audit::{End, Found, Ran, Standing, Status, Why, encode_reply};
 use zcage_protocol::message::write_greeting;
 
@@ -99,5 +100,59 @@ pub fn exited(code: u32) -> End {
     End {
         exit_status: Some(Status::ExitCode(code)),
         ..end(Ran::Terminated, Some("workload_exit"), None)
+    }
+}
+
+/// What came of a `--wait` against a collector that is made up.
+#[allow(dead_code)] // Not every test with this module waits.
+pub struct Waited {
+    pub said: Said,
+    /// Each question was asked on a connection of its own.
+    pub questions: usize,
+    pub pauses: Vec<Duration>,
+    /// How long it took, by the made-up clock.
+    pub took: Duration,
+}
+
+/// Runs `zcage <words>` with a clock that only a pause and a slow question move.
+/// `answers` gives what the collector says to each question, from the first,
+/// and how long it takes to.
+#[allow(dead_code)]
+pub fn run_waiting(words: &[&str], answers: &dyn Fn(usize) -> (Vec<u8>, Duration)) -> Waited {
+    let start = Instant::now();
+    let passed = Cell::new(Duration::ZERO);
+    let questions = Cell::new(0);
+    let pauses = RefCell::new(Vec::new());
+    let connect = || {
+        let (says, takes) = answers(questions.replace(questions.get() + 1));
+        assert!(questions.get() < 1000, "the wait does not end");
+        passed.set(passed.get() + takes);
+        let fake = Fake {
+            says: io::Cursor::new(says),
+            told: Rc::default(),
+        };
+        Ok(Box::new(fake) as Box<dyn Stream>)
+    };
+    let now = || start + passed.get();
+    let pause = |time| {
+        pauses.borrow_mut().push(time);
+        passed.set(passed.get() + time);
+    };
+    let around = Around {
+        connect: &connect,
+        columns: 80,
+        style: Style::Plain,
+    };
+    let time = Time {
+        now: &now,
+        pause: &pause,
+    };
+    let arguments: Vec<OsString> = words.iter().map(OsString::from).collect();
+    let said = zcage::run_at(&arguments, &|| panic!("no store is read"), &around, &time);
+    Waited {
+        said,
+        questions: questions.get(),
+        pauses: pauses.into_inner(),
+        took: passed.get(),
     }
 }

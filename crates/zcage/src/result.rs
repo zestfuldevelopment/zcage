@@ -11,35 +11,73 @@ use crate::documents::{
 };
 use crate::{Around, Said, audit};
 use std::io;
+use std::time::{Duration, Instant};
 use zcage_protocol::message::Unread;
 use zcage_protocol::message::audit::{self as wire, Connection, Found, Ran, Standing, Why};
 
-/// The answer, and why the collector was not reached, if it was not.
-fn ask(request: u128, around: &Around) -> Result<Answer, String> {
+/// Between the answer to one question of a wait and the next question.
+const PAUSE: Duration = Duration::from_secs(1);
+
+/// What `--wait` takes from around the program.
+pub struct Time<'a> {
+    /// A clock that never goes back.
+    pub now: &'a dyn Fn() -> Instant,
+    pub pause: &'a dyn Fn(Duration),
+}
+
+#[derive(Debug)]
+pub(crate) struct Wanted {
+    pub(crate) request: u128,
+    pub(crate) json: bool,
+    /// How long to ask again while the answer is `open`. Zero without `--wait`.
+    pub(crate) wait: Duration,
+}
+
+/// Why one question got no answer.
+struct Not {
+    /// All places are taken at this moment. That says nothing about the launch.
+    busy: bool,
+    /// For people.
+    why: String,
+}
+
+impl From<String> for Not {
+    fn from(why: String) -> Not {
+        Not { busy: false, why }
+    }
+}
+
+/// The answer to one question, on a connection of its own.
+fn ask(request: u128, around: &Around) -> Result<Answer, Not> {
     let stream = (around.connect)().map_err(|e| {
         let hint = match e.kind() {
             // All that zcage can know: the socket is for the group.
             io::ErrorKind::PermissionDenied => "; you may not be in the group zcage",
             _ => "",
         };
-        format!("the audit collector cannot be reached: {e}{hint}")
+        Not::from(format!("the audit collector cannot be reached: {e}{hint}"))
     })?;
-    let mut collector = Connection::open(stream).map_err(|unread| match unread {
-        Unread::Version(_) => "the audit collector is of another version of zcage".to_owned(),
-        _ => "the audit collector did not greet".to_owned(),
+    let mut collector = Connection::open(stream).map_err(|unread| {
+        Not::from(match unread {
+            Unread::Version(_) => "the audit collector is of another version of zcage".to_owned(),
+            _ => "the audit collector did not greet".to_owned(),
+        })
     })?;
     let reply = collector
         .ask(request)
         .map_err(|e| format!("the audit collector gave no answer: {e}"))?;
     match reply {
         Ok(found) => answer(found).ok_or_else(|| {
-            "the audit collector's answer holds a word that cannot be shown".to_owned()
+            Not::from("the audit collector's answer holds a word that cannot be shown".to_owned())
         }),
         // Another user's ID and one that never was, alike.
         Err(Why::NoResult) => Ok(Answer::Unknown(Unknown::NoSuchId)),
-        Err(why) => Err(match why {
+        Err(Why::Busy) => Err(Not {
+            busy: true,
+            why: "the audit collector is busy. Try again".to_owned(),
+        }),
+        Err(why) => Err(Not::from(match why {
             Why::Root => "zcage is not for root".to_owned(),
-            Why::Busy => "the audit collector is busy. Try again".to_owned(),
             Why::OverLimit(seconds) => format!(
                 "you have used up what the audit collector records for you. \
                  Try again in {seconds} seconds"
@@ -48,7 +86,34 @@ fn ask(request: u128, around: &Around) -> Result<Answer, String> {
                                    help: ask who runs zcage on this machine"
                 .to_owned(),
             why => format!("the audit collector refused the question: {why:?}"),
-        }),
+        })),
+    }
+}
+
+/// Asks, and while the answer is `open` or the collector is busy, asks again
+/// until the time is over. What it gives is **the last question's answer**,
+/// never one of an earlier one, and why there is none if the collector gave
+/// none.
+fn waited(wanted: &Wanted, around: &Around, time: &Time) -> (Answer, Option<String>) {
+    let end = (time.now)() + wanted.wait;
+    loop {
+        let (answer, why, again) = match ask(wanted.request, around) {
+            Ok(answer) => {
+                let open = matches!(answer, Answer::Open { .. });
+                (answer, None, open)
+            }
+            Err(not) => {
+                let answer = Answer::Unknown(Unknown::NotReached);
+                (answer, Some(not.why), not.busy)
+            }
+        };
+        let left = end.saturating_duration_since((time.now)());
+        if !again || left.is_zero() {
+            return (answer, why);
+        }
+        // After the answer, so that a slow question is never followed by
+        // others for the seconds that it took.
+        (time.pause)(left.min(PAUSE));
     }
 }
 
@@ -109,11 +174,8 @@ fn recorded(end: wire::End) -> Option<End> {
     }))
 }
 
-pub(crate) fn run(wanted: &audit::Wanted, around: &Around) -> Said {
-    let (answer, why) = match ask(wanted.request, around) {
-        Ok(answer) => (answer, None),
-        Err(why) => (Answer::Unknown(Unknown::NotReached), Some(why)),
-    };
+pub(crate) fn run(wanted: &Wanted, around: &Around, time: &Time) -> Said {
+    let (answer, why) = waited(wanted, around, time);
     // Only this is 0: the task ran and ended with the code 0.
     let success = matches!(&answer, Answer::Ended { end, .. } if end.succeeded());
     let code = u8::from(!success);
