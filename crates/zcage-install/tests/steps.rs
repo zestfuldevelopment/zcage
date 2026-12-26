@@ -552,7 +552,15 @@ impl Commands<'_> {
     }
 
     fn check(&self) -> Result<Vec<String>, String> {
-        self.0.check()
+        let machine = self.0.system;
+        let before = (machine.picture(), machine.marks());
+        let said = self.0.check();
+        // It only looks, and it names no command: nothing that it prints is there to be run.
+        assert_eq!((machine.picture(), machine.marks()), before);
+        if let Ok(lines) = &said {
+            assert!(!lines.iter().any(|line| line.contains('`')), "{lines:?}");
+        }
+        said
     }
 }
 
