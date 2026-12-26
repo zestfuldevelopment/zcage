@@ -3,9 +3,10 @@ name: sandbox
 # Runs the cases of crates/zcage-helper/sandbox-cases.txt in a real gVisor
 # sandbox on both Linux CPUs (SEC-ISO-001, SEC-ISO-005, SEC-RES-001).
 #
-# This is the only workflow that runs anything of ours as root. The permission
-# and its limits are in docs/decisions/0001-linux-backend.md: GitHub's own
-# machines only, no secrets, pinned gVisor, harmless programs, made-up files.
+# This workflow and `install.yml`, which only takes pictures of the machine, are
+# the ones that run anything of ours as root. The permission and its limits are in
+# docs/decisions/0001-linux-backend.md: GitHub's own machines only, no secrets,
+# pinned gVisor, harmless programs, made-up files.
 #
 # It also makes the system account `zcage-audit` and the group `zcage`, installs
 # the units of the audit collector and runs it under that account. The helper's own

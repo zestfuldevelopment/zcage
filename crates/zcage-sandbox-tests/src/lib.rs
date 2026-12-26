@@ -6,6 +6,8 @@
 
 pub mod calls;
 pub mod list;
+#[cfg(feature = "test-only")]
+pub mod picture;
 pub mod running;
 #[cfg(feature = "test-only")]
 pub mod sockets;

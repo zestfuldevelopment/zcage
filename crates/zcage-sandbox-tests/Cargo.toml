@@ -12,7 +12,10 @@ publish = false
 [features]
 test-only = [
     "dep:rustix",
+    "dep:zcage-artifacts",
+    "dep:zcage-install",
     "dep:serde_json",
+    "dep:sha2",
     "dep:zcage",
     "dep:zcage-audit-collector",
     "dep:zcage-audit-store",
@@ -44,6 +47,11 @@ required-features = ["test-only"]
 name = "zcage-helper-for-tests"
 required-features = ["test-only"]
 
+# Root is needed to see everything. It only reads, apart from the folder for its pictures.
+[[bin]]
+name = "zcage-picture"
+required-features = ["test-only"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zcage = { path = "../zcage", optional = true }
 # A real collector for the launcher's own records.
@@ -51,9 +59,12 @@ zcage-audit-collector = { path = "../zcage-audit-collector", optional = true }
 # Also to check a copy of the collector's store.
 zcage-audit-store = { path = "../zcage-audit-store", optional = true }
 zcage-authorize = { path = "../zcage-authorize", optional = true }
+zcage-artifacts = { path = "../zcage-artifacts", optional = true }
 zcage-helper = { path = "../zcage-helper", optional = true }
+zcage-install = { path = "../zcage-install", optional = true }
 zcage-launcher = { path = "../zcage-launcher", optional = true }
 zcage-policy = { path = "../zcage-policy", optional = true }
 zcage-protocol = { path = "../zcage-protocol", optional = true }
 rustix = { version = "1.1", features = ["fs"], optional = true }
 serde_json = { version = "1", optional = true }
+sha2 = { version = "0.11", optional = true }
