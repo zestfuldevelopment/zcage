@@ -59,6 +59,7 @@ mod machine {
     use std::path::Path;
     use zcage_artifacts::{Cpu, LIST};
     use zcage_helper::guard::{IMAGE_DATA, only_on_a_disposable_machine};
+    use zcage_install::member_commands;
     use zcage_install::real::Real;
     use zcage_install::steps::{Installer, Left, Sources, Stop};
 
@@ -114,7 +115,10 @@ mod machine {
             system: &system,
         };
         match what {
-            What::Install(from) => installer.install(&from).map(|()| INSTALLED.to_owned()),
+            What::Install(from) => {
+                let done = installer.install(&from);
+                done.map(|()| format!("{INSTALLED}{}", member_commands()))
+            }
             What::Uninstall { data, launches } => {
                 let left = installer.uninstall(data, launches);
                 left.and_then(|left| match left.other[..] {
@@ -140,8 +144,7 @@ mod machine {
     const INSTALLED: &str = "\
 zcage is installed.
 Nobody can use it yet. Whoever is in the group `zcage` can start sandboxes and read the
-records of their own launches. To add somebody: usermod --append --groups zcage <name>
-and then: systemctl reload zcage-sockets.service
+records of their own launches.
 ";
 
     fn lines(all: &[String]) -> String {
