@@ -18,6 +18,7 @@ use zcage_audit_collector::usage::{Allowances, init};
 use zcage_audit_store::{Report, Store, check};
 use zcage_helper::launch_file::{Folder, LaunchFile};
 use zcage_helper::launch_state::{Opened, UnitGroup};
+use zcage_helper::stops::Stops;
 use zcage_protocol::message::audit::{
     Answer, Connection, Correlation, Decision, Event, Said, Sent, Verdict, encode_answer, read_sent,
 };
@@ -199,6 +200,13 @@ impl Drop for Ground {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// A folder of marks that nobody leaves any in.
+pub fn no_marks() -> Stops {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-marks");
+    fs::create_dir_all(&path).unwrap();
+    Stops::open(&path).unwrap()
 }
 
 pub fn now() -> Duration {

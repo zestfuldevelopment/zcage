@@ -14,9 +14,14 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 use zcage_authorize::Others;
-use zcage_launcher::helper::{End, Output, WAITS, Waits, launch};
+use zcage_launcher::helper::{
+    End, NOT_ANSWERED, Output, Silent, WAITS, Waits, ended, launch, list,
+};
 use zcage_launcher::inputs::Why;
 use zcage_protocol::message::needs::{Condition, Found, State};
+use zcage_protocol::message::own::{
+    Answer, Fate, Listed, Opening, Question, Stage, encode_answer, read_opening,
+};
 use zcage_protocol::message::{
     Ask, Command, Ending, Granted, Holder, Label, Launch, Left, Limits, Reason, Reply, Rights,
     Unread, VERSION, encode_reply, read_ask, read_greeting, write_greeting,
@@ -692,4 +697,90 @@ fn a_program_that_the_launcher_starts_does_not_hold_the_connection() {
     assert!(heir.try_wait().unwrap().is_none());
     heir.kill().unwrap();
     heir.wait().unwrap();
+}
+
+/// The answer of a stand-in that gets `question` and says `answer`, which is the bytes.
+fn asked(question: Question, answer: Vec<u8>) -> Result<Answer, Silent> {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let mut h = Helper(theirs);
+            assert_eq!(read_greeting(&mut h.0), Ok(()));
+            write_greeting(&mut h.0).unwrap();
+            assert_eq!(read_opening(&mut h.0), Ok(Opening::Question(question)));
+            h.0.write_all(&answer).unwrap();
+        });
+        match question {
+            Question::List => list(ours, IN_TIME),
+            Question::Ended(id) => ended(ours, id, IN_TIME),
+            Question::Stop(_) => unreachable!("the launcher asks no stop"),
+        }
+    })
+}
+
+/// SEC-PLAT-007: the question goes out as asked, and only an answer to that question is
+/// taken.
+#[test]
+fn only_an_answer_that_fits_the_question_is_taken() {
+    let listed = Answer::Listed {
+        launches: vec![Listed {
+            request_id: 7,
+            stage: Stage::Running,
+            started_ms: Some(1),
+        }],
+        whole: true,
+    };
+    let over = Answer::Over(Fate::Ran(Ending::Exited(3)), Left::NOTHING);
+    let there = Answer::There(Stage::Preparing);
+    for (answer, to_list, to_ended) in [
+        (listed, true, false),
+        (there, false, true),
+        (over, false, true),
+        (Answer::Unknown, false, true),
+        (Answer::NotAnswered, true, true),
+        (Answer::Accepted, false, false),
+        (Answer::Checked(Found::NOTHING_CHECKED), false, false),
+    ] {
+        let bytes = encode_answer(&answer).unwrap();
+        for (question, fits) in [(Question::List, to_list), (Question::Ended(7), to_ended)] {
+            let wanted = match fits {
+                true => Ok(answer.clone()),
+                false => Err(Silent::NoAnswer),
+            };
+            assert_eq!(asked(question, bytes.clone()), wanted, "{answer:?}");
+        }
+    }
+    for nonsense in [Vec::new(), b"nonsense".to_vec()] {
+        assert_eq!(asked(Question::List, nonsense), Err(Silent::NoAnswer));
+    }
+}
+
+#[test]
+fn a_helper_that_says_nothing_or_speaks_another_version_is_no_answer() {
+    let (ours, _theirs) = UnixStream::pair().unwrap();
+    let since = Instant::now();
+    assert_eq!(
+        list(ours, Duration::from_millis(100)),
+        Err(Silent::NoAnswer)
+    );
+    assert!(since.elapsed() < IN_TIME);
+
+    let (ours, mut theirs) = UnixStream::pair().unwrap();
+    let other = [&b"zcage:"[..], &(VERSION + 1).to_be_bytes()].concat();
+    theirs.write_all(&other).unwrap();
+    assert_eq!(ended(ours, 7, IN_TIME), Err(Silent::OtherVersion));
+}
+
+/// The three facts for a launch whose file cannot be read, and that it ends at its own
+/// time limit.
+#[test]
+fn what_is_said_without_an_answer_never_says_that_a_launch_is_over() {
+    for fact in [
+        "can't read what it keeps about this launch",
+        "may still be running",
+        "ends at its own time limit",
+        "An administrator can look in the helper's log",
+    ] {
+        assert!(NOT_ANSWERED.contains(fact), "{fact}");
+    }
 }

@@ -426,6 +426,10 @@ pub struct LaunchFile<D = File> {
     ragged: bool,
     /// Nobody knows what is on the disk.
     broken: bool,
+    /// Keeps the kernel from dropping the file's name from memory, so that whoever is
+    /// asked to stop the launch [finds it](Folder::has) although the disk hangs. The
+    /// file itself was opened before it had a name, and holds none.
+    name: Option<OwnedFd>,
 }
 
 impl LaunchFile {
@@ -445,6 +449,7 @@ impl<D: Disk> LaunchFile<D> {
             next,
             ragged: true,
             broken: false,
+            name: None,
         }
     }
 
@@ -621,16 +626,20 @@ impl Folder {
         let name = Name::from(&opened).text();
         // The other way to give it a name needs `CAP_DAC_READ_SEARCH`.
         let itself = format!("/proc/self/fd/{}", file.as_raw_fd());
-        match linkat(CWD, itself, &self.0, name, AtFlags::SYMLINK_FOLLOW) {
+        match linkat(CWD, itself, &self.0, &name, AtFlags::SYMLINK_FOLLOW) {
             Err(Errno::EXIST) => return Err(NotBegun::Used),
             other => other?,
         }
         rustix::fs::fsync(&self.0)?;
+        let held = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let held = openat(&self.0, &name, held, Mode::empty())?;
         let next = Place {
             at: bytes.len() as u64,
             sum,
         };
-        Ok(LaunchFile::new(file, State::new(opened), next))
+        let mut launch = LaunchFile::new(file, State::new(opened), next);
+        launch.name = Some(held);
+        Ok(launch)
     }
 
     /// Takes the lock of a launch's file and reads it. Changes nothing, unless the
@@ -732,6 +741,17 @@ impl Folder {
             Ok(Content::Over { fate, .. }) => Look::Over(fate),
             Err(fault) => Look::Fault(fault),
         })
+    }
+
+    /// Whether there is a launch of this name. **Only the name is looked at,** and
+    /// nothing of the file is read. A launch file is never taken away, so a name that is
+    /// there stays.
+    pub fn has(&self, name: Name) -> io::Result<bool> {
+        match statat(&self.0, name.text(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The launches of one user whose files have not the length of one that is over. It

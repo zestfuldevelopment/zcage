@@ -187,6 +187,12 @@ gone.collector-away         the same while the collector is stopped: ended in ti
 gone.caller-only            **the program that started the launcher is killed, and the launcher is not:** the task goes on to its own end, with its exit code in the records
 gone.times                  5 of each: a normal end, a killed launcher, a killed helper. Helper, stop command, unit and groups are gone within 10 seconds of the first that ends
 
+# A user's questions about their own launches, with a real one (SEC-PLAT-007,
+# SEC-AUTH-002). No running launch looks for a stop yet, so no case asks for one.
+own.running-launch          while a task runs, `list` names its one launch as running, with the time of its start, and `ended` says running. A second launch with its ID is refused (request_id_used) and starts nothing
+own.launch-of-another       another member asks `list`, and `ended` about that ID and about one that never was: an empty list, and `unknown` both times. The owner's launch runs on
+own.launch-over             after its launcher is killed: not listed, `ended` says that it ran and that its launcher was gone, the records name the ID that was listed, and the ID is still refused
+
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc
 

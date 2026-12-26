@@ -33,6 +33,11 @@ name = "user_units"
 harness = false
 required-features = ["test-only"]
 
+# The helper's end of a connection is only in a test build.
+[[test]]
+name = "asked"
+required-features = ["test-only"]
+
 # Only a test build can name another socket than the fixed one.
 [[test]]
 name = "connection"
