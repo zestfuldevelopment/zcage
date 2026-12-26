@@ -238,8 +238,9 @@ pub(crate) struct Ledger {
     /// What the records of a helper's session without room came to so far, and
     /// how much of that no allowance has paid. They name nobody.
     unnamed: HashMap<u128, (u64, u64)>,
-    /// The helper's sessions without an intent whose start names their member,
-    /// and which have not ended: whose, and what their records have come to.
+    /// The helper's sessions that have not ended and whose member the log says,
+    /// by their start or their intent: whose, and what their records that name
+    /// nobody have come to.
     named: HashMap<u128, (u32, u64)>,
     /// The log position at which this start of the computer began: what is
     /// before it cannot run any more. 0 if that is not known.
@@ -525,7 +526,9 @@ impl Ledger {
                 // An intent in the store has its room, also after a restart. It
                 // no longer ends with a connection that asked for it.
                 // A room that was there has these already.
-                let written = self.named.remove(&epoch).map_or(0, |(_, bytes)| bytes);
+                let written = self.named.get(&epoch).map_or(0, |&(_, bytes)| bytes);
+                // Its end names nobody, and is this user's too.
+                self.named.entry(epoch).or_insert((user, 0));
                 let room = self.rooms.entry(epoch).or_insert(Room {
                     user,
                     records: written,
@@ -587,8 +590,8 @@ impl Ledger {
     }
 
     /// A record of the helper's that names nobody: the start or end of its
-    /// session. They are the member's whom the start names, or else whose
-    /// intent comes. `whose` is who this record names.
+    /// session. They are the member's whom the start or an intent names.
+    /// `whose` is who this record names.
     fn unnamed(
         &mut self,
         epoch: u128,
@@ -1121,7 +1124,11 @@ mod tests {
         // Four records of 400 KiB, and with the intent its evidence and what
         // comes later.
         let used = 4 * 100 * RECORD + RECORD + LATER;
-        for asked in [false, true] {
+        for (asked, named) in [(false, false), (true, false), (true, true)] {
+            let mut records = records.clone();
+            if named {
+                records[0]["ingestion"]["caller"] = json!({ "value": { "id": "uid-1001" } });
+            }
             let mut ledger = Ledger::new(SIZES);
             if asked {
                 ledger.set_room(7, 1001, 1);
@@ -1134,6 +1141,7 @@ mod tests {
             assert_eq!(ledger.members[&1001].used, used, "{asked}");
             assert_eq!(ledger.used, used);
             assert!(ledger.rooms.is_empty() && ledger.unnamed.is_empty());
+            assert!(ledger.named.is_empty());
         }
     }
 

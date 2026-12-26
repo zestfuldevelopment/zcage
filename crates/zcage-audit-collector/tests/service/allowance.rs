@@ -1827,8 +1827,9 @@ fn refused_launch(collector: &Collector, run: u64) -> Answer {
 fn refused_launches(start: &Start, folder: &Folder, run: u64, restart: bool) -> u64 {
     let mut collector = start.on(folder);
     for n in 0..100 {
-        // Both allowances are full again, also where they were lost.
-        start.pass(DAY);
+        // Both allowances are full again, also where they were lost and an end
+        // was paid out of an empty one.
+        start.pass(2 * DAY);
         let answer = refused_launch(&collector, run + n);
         if answer != Answer::Granted {
             assert_eq!(answer, FULL);
@@ -1866,8 +1867,10 @@ enum Left {
     Whole,
     Nothing,
     Damaged,
-    /// What a kill leaves: the file from before the starts were stored.
+    /// The file from before the starts were stored.
     FromBefore,
+    /// The store and the file as a kill leaves them, right after a start.
+    Killed,
 }
 
 /// SEC-RES-004: the store itself says whose those records are. So a lost,
@@ -1890,6 +1893,9 @@ fn the_file_of_usage_has_no_part_in_whose_a_launch_without_an_intent_is() {
         let (mut open, answer) = room(&collector, USER, 4);
         assert_eq!(answer, Answer::Granted);
         open.keep(1, Event::SessionStarted);
+        let stored = folder.0.join("killed");
+        copy(&folder.store(), &stored);
+        let written = fs::read(&file).unwrap();
         drop(open);
         if let Some(left) = left {
             collector.stop();
@@ -1898,6 +1904,10 @@ fn the_file_of_usage_has_no_part_in_whose_a_launch_without_an_intent_is() {
                 Left::Nothing => fs::remove_file(&file).unwrap(),
                 Left::Damaged => fs::write(&file, b"{}").unwrap(),
                 Left::FromBefore => fs::write(&file, &early).unwrap(),
+                Left::Killed => {
+                    copy(&stored, &folder.store());
+                    fs::write(&file, &written).unwrap();
+                }
             }
             collector = start.on(&folder);
         }
@@ -1909,7 +1919,13 @@ fn the_file_of_usage_has_no_part_in_whose_a_launch_without_an_intent_is() {
     };
     let without = left_over(None);
     assert!(without > 2, "{without}");
-    for left in [Left::Whole, Left::Nothing, Left::Damaged, Left::FromBefore] {
+    for left in [
+        Left::Whole,
+        Left::Nothing,
+        Left::Damaged,
+        Left::FromBefore,
+        Left::Killed,
+    ] {
         assert_eq!(left_over(Some(left)), without, "{left:?}");
     }
 }
@@ -1920,7 +1936,7 @@ fn the_file_of_usage_has_no_part_in_whose_a_launch_without_an_intent_is() {
 #[test]
 fn a_session_start_names_the_member_that_has_room_for_it() {
     let folder = installed();
-    let start = small();
+    let start = Start::new(2);
     let collector = start.on(&folder);
     let (mut helper, answer) = room(&collector, USER, 1);
     assert_eq!(answer, Answer::Granted);
