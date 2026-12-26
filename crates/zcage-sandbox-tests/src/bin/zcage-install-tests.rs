@@ -54,8 +54,8 @@ mod linux {
     /// Made-up users and accounts. None of our own names begins like this.
     const MEMBER: &str = "test-zcage-member";
     const OUTSIDER: &str = "test-zcage-outsider";
-    const RANGE_STRANGER: &str = "test-zcage-stranger-range";
-    const UID_STRANGER: &str = "test-zcage-stranger-uid";
+    /// One made-up account at a time.
+    const STRANGER: &str = "test-zcage-stranger";
     /// A request that nobody made.
     const REQUEST: &str = "00000000-0000-4000-8000-000000000001";
     /// How often a command is killed, at moments spread over the time that it takes.
@@ -718,12 +718,18 @@ mod linux {
             let mut command = self.sudo(&words)?;
             command.stdout(Stdio::piped()).stderr(Stdio::piped());
             let mut child = at("sudo", command.spawn())?;
+            // **Nothing leaves this loop but through `break`,** so that the installer, which
+            // runs as root, has ended before anything cleans up beside it.
             let changed = loop {
-                if at(BEGUN, Path::new(BEGUN).try_exists())? {
-                    break at("the copy", fs::write(copy, &bytes));
+                match Path::new(BEGUN).try_exists() {
+                    Ok(true) => break at("the copy", fs::write(copy, &bytes)),
+                    Ok(false) => {}
+                    Err(e) => break Err(format!("{BEGUN}: {e}")),
                 }
-                if at("sudo", child.try_wait())?.is_some() {
-                    break Err("it ended before it could be changed".to_owned());
+                match child.try_wait() {
+                    Ok(None) => {}
+                    Ok(Some(_)) => break Err("it ended before it could be changed".to_owned()),
+                    Err(e) => break Err(format!("sudo: {e}")),
                 }
                 sleep(Duration::from_millis(2));
             };
@@ -738,12 +744,12 @@ mod linux {
             let before = self.taken_before();
             self.case("number.taken-before", before);
             self.clean("number.taken-before")?;
-            self.drop_accounts(&[RANGE_STRANGER, UID_STRANGER])?;
+            self.drop_accounts(&[STRANGER])?;
 
             let since = self.taken_since();
             self.case("number.taken-since", since);
             self.clean("number.taken-since")?;
-            self.drop_accounts(&[UID_STRANGER])
+            self.drop_accounts(&[STRANGER])
         }
 
         /// A made-up account with this number, and a group of its own with the same one.
@@ -764,31 +770,47 @@ mod linux {
         }
 
         /// The numbers that an installation takes a moment before are the ones that it would
-        /// take again.
+        /// take again. First somebody has the first of the range, then the one of
+        /// `zcage-audit`.
         fn taken_before(&self) -> Outcome {
             self.install()?.well()?;
             let (range, audit) = (first_of_ours()?, number_of(ACCOUNTS[0])?);
             self.remove_all()?;
-            self.stranger(RANGE_STRANGER, range)?;
-            self.stranger(UID_STRANGER, audit)?;
-            let theirs = [lines_of(RANGE_STRANGER)?, lines_of(UID_STRANGER)?];
-            self.install()?.well()?;
-            let (next_range, next_audit) = (first_of_ours()?, number_of(ACCOUNTS[0])?);
-            let outside = range < next_range || range >= next_range.saturating_add(IDS);
-            want(
-                outside,
-                format!("{range} is in our range from {next_range}"),
-            )?;
-            want(next_audit != audit, format!("{audit} was given twice"))?;
-            self.installed("check")?.well()?;
-            self.remove_all()?;
-            let now = [lines_of(RANGE_STRANGER)?, lines_of(UID_STRANGER)?];
-            want(now == theirs, "somebody else's account was changed")?;
+            let next = self.installed_beside(range, || {
+                let next = first_of_ours()?;
+                let outside = range < next || range >= next.saturating_add(IDS);
+                want(outside, format!("{range} is in our range from {next}"))?;
+                Ok(next)
+            })?;
+            let other = self.installed_beside(audit, || {
+                let other = number_of(ACCOUNTS[0])?;
+                want(other != audit, format!("{audit} was given twice"))?;
+                Ok(other)
+            })?;
             Ok(format!(
-                "the range was from {range} and then from {next_range}, \
-                 and {} had {audit} and then {next_audit}",
+                "with {range} taken the range was from {next}, \
+                 and with {audit} taken {} had {other}",
                 ACCOUNTS[0]
             ))
+        }
+
+        /// Installs and removes zcage while somebody else has `number`. `look` says what
+        /// the installation took instead.
+        fn installed_beside(
+            &self,
+            number: u32,
+            look: impl FnOnce() -> Outcome<u32>,
+        ) -> Outcome<u32> {
+            self.stranger(STRANGER, number)?;
+            let theirs = lines_of(STRANGER)?;
+            self.install()?.well()?;
+            let took = look()?;
+            self.installed("check")?.well()?;
+            self.remove_all()?;
+            let same = lines_of(STRANGER)? == theirs;
+            want(same, "somebody else's account was changed")?;
+            self.drop_accounts(&[STRANGER])?;
+            Ok(took)
         }
 
         fn taken_since(&mut self) -> Outcome {
@@ -796,15 +818,15 @@ mod linux {
             let audit = number_of(ACCOUNTS[0])?;
             self.uninstall(&[])?.well()?;
             self.root(&["userdel", ACCOUNTS[0]])?.well()?;
-            self.stranger(UID_STRANGER, audit)?;
-            let theirs = lines_of(UID_STRANGER)?;
+            self.stranger(STRANGER, audit)?;
+            let theirs = lines_of(STRANGER)?;
             let refused = self.unchanged("number.taken-since", |all| {
                 let why = format!("{} is missing beside kept data", ACCOUNTS[0]);
                 all.install()?.refused_for(&why)
             })?;
             self.remove_all()?;
             want(
-                lines_of(UID_STRANGER)? == theirs,
+                lines_of(STRANGER)? == theirs,
                 "somebody else's account was changed",
             )?;
             Ok(refused)

@@ -42,7 +42,7 @@ obstacle.settings           somebody else's /etc/zcage: the same
 obstacle.changed-download   a download changes while the installation runs. It fails, and no picture differs
 
 # Accounts of somebody else with a number that was ours
-number.taken-before         they are there before a fresh installation. It takes other numbers and leaves them alone
+number.taken-before         one is there before a fresh installation. It takes another number and leaves it alone
 number.taken-since          data is kept, zcage-audit is removed and its number given away: refused for the missing account, and no picture differs
 
 # Killing our own installer
