@@ -47,7 +47,7 @@ pub const GROUPS: &str = "/sys/fs/cgroup/zcage.slice";
 /// The trace covers files in memory, so the originals are there as well.
 const MEMORY: &str = "/dev/shm";
 /// The collector's store, which only its own account can open.
-pub const STORE: &str = "/var/lib/zcage/audit";
+pub const STORE: &str = "/var/lib/zcage/store/audit";
 /// Every command to systemd about the collector names its units in full.
 const COLLECTOR: &str = "zcage-audit.service";
 pub const RECOVERY: &str = "zcage-recover.service";
