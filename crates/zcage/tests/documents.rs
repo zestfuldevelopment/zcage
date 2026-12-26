@@ -12,6 +12,7 @@ use zcage_protocol::message::own::Stage;
 /// Text that no document may let through as it is.
 const HOSTILE: &[&str] = &[
     "/home/alice/project",
+    "home/alice",
     "C:\\Users\\alice",
     "rm -rf /",
     "Alice",
