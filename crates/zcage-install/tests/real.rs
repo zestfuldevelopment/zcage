@@ -8,12 +8,15 @@
 
 #[path = "made_up/mod.rs"]
 mod made_up;
+#[path = "made_up/script.rs"]
+mod script;
 
 use made_up::{GROUP, PASSWD, made_up};
 use rustix::fs::{FlockOperation, flock};
+use script::script;
 use std::collections::BTreeMap;
-use std::fs::{self, File, Permissions};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::fs::{self, File};
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -302,8 +305,7 @@ impl MadeUp {
     fn program(&self, path: &str, text: &str) {
         let at = self.machine.root.join(path);
         fs::create_dir_all(at.parent().unwrap()).unwrap();
-        fs::write(&at, format!("#!/bin/sh\n{text}\n")).unwrap();
-        fs::set_permissions(at, Permissions::from_mode(0o755)).unwrap();
+        script(&at, text, Command::spawn);
     }
 
     fn collector(&self, text: &str) {

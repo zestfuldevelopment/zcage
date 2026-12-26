@@ -5212,7 +5212,9 @@ fn a_failed_first_sync_beside_used_kept_data_is_a_plain_failure() {
             bad: Some(sync),
             ..Machine::open(&at, None)
         };
+        let works = STARTING.read().unwrap_or_else(|e| e.into_inner());
         let seen = bad.installer(&fetched.list).0.install(&fetched.sources());
+        drop(works);
         let Err(Stop::Failed(why, _)) = seen else {
             panic!("{sync}: {seen:?}");
         };
