@@ -133,7 +133,14 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
-**One of these waits can reach a grant (a known limit).** While a task runs, the helper waits for the disk up to three times: twice after the start, and once before it ends the task at its time limit. Nothing looks at the deadline meanwhile. **So on a slow disk a task can run past its time limit, and past its grant's expiry, by as long as these take.** A review tried the helper's calls without a sandbox, with 1.5 s for each sync: 3.2 s after the expiry. **The watchdog gives this an end:** a write that hangs sends it no report, and 30 seconds after the last one systemd ends the helper with all that runs in its unit. The two writes after the start are one such stretch and the one at the time limit is another, so it is about a minute at most. That hasn't been tried with a slow disk. ZCAG-96 fixes it, before anybody can use zcage. Until then SEC-AUTH-004 isn't fully met here. What is written before the start can't do this: it comes out of the task's own time. **The task's time is also counted on a clock that stops while the computer sleeps,** so a sleep during a task adds to it, and the recorded end is early by as much.
+**No wait for a disk holds a task past its time limit** (ZCAG-96, SEC-AUTH-004). Before `runsc start`, the helper starts [a second thread](zb-m1-users.md#a-task-ends-at-its-time-limit-on-any-disk) that ends the sandbox at the deadline and does nothing else. The deadline is on `CLOCK_BOOTTIME`, which counts the computer's sleep. Tests without root use a slow disk. On GitHub's machines the sandbox case `fail.time-limit-slow-record` tests it, with only the helper's own write held up.
+
+**Published limits:**
+
+- A helper that never gets back from its disk is ended by the watchdog. `settle` then says `unknown`, and no record says that it was the time limit.
+- The second thread depends on the helper's memory staying there. The helper locks what it has mapped when the thread starts. No test shows this on a disk that really hangs.
+- The timer does not wake a computer. After a sleep, the task runs until the thread gets the processor.
+- If the second thread cannot end the sandbox, the first one tries when it gets to it. Behind both are the watchdog, `ExecStopPost` and `RuntimeMaxSec`.
 
 **The launcher's rules.** It never turns a lost connection, a missing answer or nonsense into an exit status. It says whether all of the output was read and taken. A program that takes the output slowly still gets all that the launcher has read, so it can hold the launcher up. A folder on a filesystem that does not answer can too. Both belong to the caller.
 
@@ -159,7 +166,7 @@ Reading digests, writing records to disk and making folders have no limit of the
 ## User IDs
 
 - **Where.** A system account `zcage-tasks`, which nobody can log in as, owns 3,072 user IDs and 3,072 group IDs in `/etc/subuid` and `/etc/subgid`. The two ranges can start at different numbers, so the helper reads both.
-- **How.** `useradd --system --add-subids-for-system` takes 65,536 IDs by default. The installer sets the count and reads back what was given. If the option is missing, it refuses.
+- **How.** The installer chooses the numbers and gives them to the account with `usermod --add-subuids` and `--add-subgids`, each as [a step of its own](zb-m1-artifacts.md#what-it-asks-of-the-machine). It reads back what was given. `useradd` could do it too, but takes 65,536 IDs by default and chooses them itself.
 - **Why an account of its own.** The owner of such a range may use its IDs. With `zcage-audit` as the owner, the collector could act as a task.
 - Today's fixed range at 900,000 goes away, because systems hand out ranges to ordinary users there.
 - The installer checks that no account, group or other range has any of the numbers. IDs from a company directory that cannot be reached at that moment are not seen. This limit is published.
@@ -513,7 +520,7 @@ The plan's text changes with the part that each of these belongs to.
 - The units anywhere but on GitHub's machines, which have Ubuntu 24.04 and Linux 7.0. There the sandbox tests run them on both CPUs, with gVisor and two test users.
 - `runsc` with fewer rights.
 - A process that survives the first kill, and a kill at each single step with real groups.
-- `useradd` with a set count of IDs.
+- `usermod` giving an account its two ranges, on a whole machine.
 - That a crash gives back all memory of the copies. After a kill, 207 of about 286 MiB came back within 0.03 seconds, and the test stopped looking then.
 - A real restart or power cut. The tests can only simulate one. Other distributions, company directories and other security modules are not tested either.
 - The order of the units at a real boot. Only `systemd-analyze verify` (255.4) has looked at it.

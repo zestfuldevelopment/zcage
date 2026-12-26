@@ -240,7 +240,7 @@ It looks **twice**: in step 1, so nobody waits for the launches only to hear thi
 2. The folder is renamed to `.zcage-<number>`. From here on it counts as removed.
 3. It is deleted without following a link and without entering another mount. Then `begun` goes.
 
-After a kill, the same command goes on. `install`, `new-store` and the removal of another store refuse and name it. `uninstall` deletes what was already renamed. **A store that still has its name stays then,** like all kept data: nothing of it is gone yet, and nobody asked `uninstall` for it.
+After a kill, the same command goes on. `install`, `new-store` and the removal of another store refuse and name it. `uninstall` deletes what was already renamed, and before that it says that this store is in none of its numbers: a part of a store can't be counted. **A store that still has its name stays then,** like all kept data: nothing of it is gone yet, and nobody asked `uninstall` for it.
 
 If somebody has removed `old` itself after a kill, each of these commands still gets to its end. Something else in its place stops them, and the answer names it.
 
@@ -253,7 +253,7 @@ If the renaming fails, the store is still there as before, and the command says 
 | Command | Old stores |
 | --- | --- |
 | `uninstall` | Stay with everything else that is kept, and so does the account `zcage-audit`, which owns them |
-| `uninstall --remove-data` | All go. It says before how many records and pieces of evidence there are, over all stores. One that can't be read is named with its size and doesn't stop it |
+| `uninstall --remove-data` | All go. Before it stops anything it names each store with its size on the disk, as `stores` says it. Before the first thing is removed, and again at the end, it says [how many records and pieces of evidence](zb-m1-artifacts.md#the-count) there are over all stores. One that can't be read is named with its size and doesn't stop it |
 | `install` over kept data | Takes `old` as it is, if owner and mode are the listed ones |
 
 ## 9. Who learns what
@@ -315,7 +315,7 @@ If the renaming fails, the store is still there as before, and the command says 
 | a | `store` and `old` in the list, the unit and the tests, without a command. A pull request of its own | The steps of the installer on main |
 | b | The collector's `space`, `next`, `close` and `about`, `store.began`, the check of two stores | Version 1 of the schema, and the segments that are allocated whole |
 | c | The commands' steps with a made-up system and a made-up collector. Built | a |
-| d | The commands with real units, and the messages. Only then does the program offer them. `uninstall --remove-data` says the numbers over all stores before it begins | b, c, the installer's part for real machines, the helper's `recover` in a unit |
+| d | The commands with real units, and the messages. Only then does the program offer them. The count over all stores that `uninstall` says is built with the installer's part for real machines (ZCAG-86) | b, c, the installer's part for real machines, the helper's `recover` in a unit |
 | e | Evidence that expires in old stores | The answer on how long it is kept, and expiry itself |
 | f | `stores` and the collector's message say when the store or a member's part is three quarters full | The count for each member on main |
 

@@ -176,21 +176,22 @@ impl<'a, D: Disk> Audit<'a, D> {
         quick.say(&mut self.file, id, self.epoch, said, event)
     }
 
-    /// Writes that the task ran past its time, and gives the record's ID. It is
-    /// sent with the next word, so that ending the task does not wait.
-    pub fn time_limit(&mut self) -> Result<u128, NotSaid> {
+    /// Writes that the task ran past its time, and was ended for it at `at`, and gives
+    /// the record's ID. It is sent with the next word, so that nothing waits.
+    pub fn time_limit(&mut self, at: Duration) -> Result<u128, NotSaid> {
         let (launch, intent) = (self.launch.clone(), self.intent);
-        self.cancelled(Event::TimeLimit { launch, intent })
+        self.cancelled(at, Event::TimeLimit { launch, intent })
     }
 
     /// The same for a task whose launcher is gone.
     pub fn launcher_gone(&mut self) -> Result<u128, NotSaid> {
         let (launch, intent) = (self.launch.clone(), self.intent);
-        self.cancelled(Event::LauncherGone { launch, intent })
+        let at = now().map_err(NotSaid::File)?;
+        self.cancelled(at, Event::LauncherGone { launch, intent })
     }
 
-    fn cancelled(&mut self, event: Event) -> Result<u128, NotSaid> {
-        let (id, at) = self.stamp()?;
+    fn cancelled(&mut self, at: Duration, event: Event) -> Result<u128, NotSaid> {
+        let (id, _) = self.stamp()?;
         write(&mut self.file, id, self.epoch, at, event)?;
         Ok(id)
     }

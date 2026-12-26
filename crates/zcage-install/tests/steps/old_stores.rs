@@ -14,6 +14,23 @@ fn earlier() -> &'static str {
 /// Another old store, which has to stay.
 const OTHER: &str = "/var/lib/zcage/old/ffffffffffffffffffffffffffffffff";
 
+/// What `remove-store` has moved away and not yet deleted to the end.
+fn part(machine: &Machine) -> Option<PathBuf> {
+    let begun = fs::read(machine.at(BEGUN)).ok()?;
+    let random = Record::parse(&begun).ok()?.random;
+    let at = machine.at(&format!("{PLACE}/.zcage-{random}"));
+    at.exists().then_some(at)
+}
+
+/// What an uninstall says of it.
+fn not_counted() -> String {
+    format!(
+        "not counted: the old store {}. remove-store had begun to remove it, and what is \
+         left of it goes now",
+        earlier()
+    )
+}
+
 /// An installation that was used, with two old stores.
 fn old_ones(name: &str, fetched: &Fetched) -> (Machine, PathBuf) {
     let (machine, at) = used(name, fetched);
@@ -126,7 +143,7 @@ fn why(seen: Result<Removed, Stop>) -> String {
 }
 
 /// What the kernel says that a folder takes, by paths and with links as they are.
-fn size(at: &Path) -> u64 {
+pub fn size(at: &Path) -> u64 {
     let facts = fs::symlink_metadata(at).unwrap();
     let mut size = facts.blocks() * 512;
     if facts.is_dir() {
@@ -176,7 +193,7 @@ fn stores_are_listed_and_the_named_one_goes() {
     // Before it began, it said what would be gone.
     assert_eq!(
         machine.read("told"),
-        format!("this removes {}", expected[1])
+        format!("this removes {}\n", expected[1])
     );
     assert_eq!(
         fs::metadata(machine.state.join("large")).unwrap().len(),
@@ -198,6 +215,31 @@ fn stores_are_listed_and_the_named_one_goes() {
     assert!(why(installer.remove_store(earlier())).contains("not installed"));
 }
 
+/// A part of a store can't be counted, and it never counts as empty.
+#[test]
+fn an_uninstall_names_a_store_that_is_removed_in_part() {
+    let fetched = fetched("old-part");
+    let clean = Machine::new("old-part").0.picture();
+    for data in [false, true] {
+        let (machine, _) = moved("old-part", &fetched, "remove-store");
+        fs::remove_dir_all(part(&machine).unwrap().join("audit")).unwrap();
+        let installer = machine.installer(&fetched.list);
+        let left = installer.uninstall(data, false).unwrap();
+        let told = machine.read("told");
+        let told: Vec<&str> = told.lines().filter(|line| !line.is_empty()).collect();
+        // Before it, only the killed command spoke.
+        assert_eq!(told[1], not_counted(), "{told:?}");
+        assert_eq!(told.len(), if data { 4 } else { 2 }, "{told:?}");
+        // The store in use and the other old one.
+        let counted = left.records.expect("a count");
+        assert_eq!(counted.stores, 2, "{counted:?}");
+        assert_eq!(counted.not_counted, Vec::<String>::new());
+        assert!(part(&machine).is_none() && !machine.at(EARLIER).exists());
+        installer.uninstall(true, false).unwrap();
+        assert_eq!(machine.picture(), clean, "{data}");
+    }
+}
+
 #[test]
 fn a_removal_can_be_killed_at_any_step() {
     let fetched = fetched("old-kill");
@@ -205,7 +247,7 @@ fn a_removal_can_be_killed_at_any_step() {
     std::thread::scope(|s| {
         for after in ["remove-store", "uninstall"] {
             let (fetched, clean) = (&fetched, &clean);
-            s.spawn(move || {
+            spawn(s, move || {
                 let gone = AtomicUsize::new(0);
                 let steps = each_step(|step| {
                     let name = format!("old-kill-{after}-{step}");
@@ -266,7 +308,11 @@ fn goes_on(
         }
     }
     if after == "uninstall" {
+        // Only a part that is still there is named.
+        let is_part = part(machine).is_some();
         let left = installer.uninstall(false, false).unwrap();
+        let told = machine.read("told");
+        assert_eq!(told.contains(&not_counted()), is_part, "{about}: {told}");
         assert_eq!(left.other, Vec::<String>::new(), "{about}");
         nothing_half_made(machine);
         // It finishes what was moved. What still has its name is kept data.
@@ -365,7 +411,7 @@ fn a_swapped_folder_or_record_is_not_followed_in_a_removal() {
     std::thread::scope(|s| {
         for path in [PLACE_OF[1], EARLIER, BEGUN, INSTALLED] {
             let fetched = &fetched;
-            s.spawn(move || {
+            spawn(s, move || {
                 let swapped = AtomicUsize::new(0);
                 each_step(|step| {
                     let last = path.rsplit('/').next().unwrap();

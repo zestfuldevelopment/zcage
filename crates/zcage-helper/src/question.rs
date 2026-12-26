@@ -12,13 +12,15 @@
 //! The Sentry is not trusted here. Every answer that is not exactly as expected is
 //! no status.
 
-use crate::watchdog::Watchdog;
+use crate::watchdog::{Deadline, Watchdog};
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Instant;
-use zcage_protocol::time::{MESSAGE, left};
+use zcage_protocol::time::MESSAGE;
 
 /// `ContMgrWait` in `runsc/boot/sentryapi/controller.go`.
 const METHOD: &str = "containerManager.Wait";
@@ -99,27 +101,45 @@ impl Question {
         }
     }
 
-    /// Asks and waits until `deadline`, or until `unwanted` says that nobody waits for the
-    /// task any more. That is asked after each look at the connection, so an answer that is
-    /// there always counts. The connection stays open until this is
-    /// dropped, and the Sentry stays with it, for as long as its time-out says.
-    ///
-    /// **Nobody waiting also covers a refusal because nothing has started.** `runsc start`
-    /// can have been cut off for that very reason, and then the refusal is there at once.
-    pub fn status(
-        &mut self,
-        deadline: Instant,
-        watch: &mut Watchdog,
-        mut unwanted: impl FnMut() -> io::Result<bool>,
-    ) -> Answer {
+    /// The connection itself, for whoever only watches it for an answer
+    /// ([`Ender`](crate::ender::Ender)). It must read nothing.
+    pub fn watched(&self) -> io::Result<OwnedFd> {
+        self.stream.try_clone().map(OwnedFd::from)
+    }
+
+    /// Asks, and waits for nothing. [`Question::answer`] waits for the answer. So the
+    /// answer can arrive while the helper writes to a disk. An error is what
+    /// [`Question::status`] would say without ever waiting.
+    pub fn put(&mut self, deadline: impl Deadline) -> Result<(), Answer> {
         // What came unasked would count as the answer.
         match self.unasked() {
             Ok(None) => {}
-            Ok(Some(0)) => return Answer::Unknown("the Sentry is gone".to_owned()),
-            Ok(Some(_)) => return Answer::Unknown("it spoke unasked".to_owned()),
-            Err(e) => return Answer::Unknown(e.to_string()),
+            Ok(Some(0)) => return Err(Answer::Unknown("the Sentry is gone".to_owned())),
+            Ok(Some(_)) => return Err(Answer::Unknown("it spoke unasked".to_owned())),
+            Err(e) => return Err(Answer::Unknown(e.to_string())),
         }
-        match self.ask(deadline, watch, &mut unwanted) {
+        match self.send(deadline) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(Answer::TooLate),
+            Err(e) => Err(Answer::Unknown(e.to_string())),
+        }
+    }
+
+    /// Waits for the answer to [`Question::put`] until `deadline`, or until `unwanted`
+    /// says that nobody waits for the task any more. That is asked after each look at
+    /// the connection, so an answer that is there always counts. The connection stays
+    /// open until this is dropped, and the Sentry stays with it, for as long as its
+    /// time-out says.
+    ///
+    /// **Nobody waiting also covers a refusal because nothing has started.** `runsc start`
+    /// can have been cut off for that very reason, and then the refusal is there at once.
+    pub fn answer(
+        &mut self,
+        deadline: impl Deadline,
+        watch: &mut Watchdog,
+        mut unwanted: impl FnMut() -> io::Result<bool>,
+    ) -> Answer {
+        match self.receive(deadline, watch, &mut unwanted) {
             Ok(Ok(answer)) if answer == refusal(&self.id) && matches!(unwanted(), Ok(true)) => {
                 Answer::Unwanted
             }
@@ -127,6 +147,19 @@ impl Question {
             Ok(Err(Silent::TooLate)) => Answer::TooLate,
             Ok(Err(Silent::Unwanted)) => Answer::Unwanted,
             Err(e) => Answer::Unknown(e.to_string()),
+        }
+    }
+
+    /// [`Question::put`] and [`Question::answer`] in one.
+    pub fn status(
+        &mut self,
+        deadline: impl Deadline + Copy,
+        watch: &mut Watchdog,
+        unwanted: impl FnMut() -> io::Result<bool>,
+    ) -> Answer {
+        match self.put(deadline) {
+            Ok(()) => self.answer(deadline, watch, unwanted),
+            Err(answer) => answer,
         }
     }
 
@@ -172,19 +205,35 @@ impl Question {
     /// One question and its whole answer, or why there is none.
     fn ask(
         &mut self,
-        deadline: Instant,
+        deadline: impl Deadline + Copy,
         watch: &mut Watchdog,
-        mut unwanted: impl FnMut() -> io::Result<bool>,
+        unwanted: impl FnMut() -> io::Result<bool>,
     ) -> io::Result<Result<Value, Silent>> {
+        match self.send(deadline)? {
+            Ok(()) => self.receive(deadline, watch, unwanted),
+            Err(silent) => Ok(Err(silent)),
+        }
+    }
+
+    fn send(&mut self, deadline: impl Deadline) -> io::Result<Result<(), Silent>> {
         let question = json!({ "method": METHOD, "arg": self.id }).to_string();
-        let Some(time) = left(deadline) else {
+        let Some(time) = deadline.left() else {
             return Ok(Err(Silent::TooLate));
         };
         // Short, so that it fits at once unless nobody ever reads there.
         self.stream.set_write_timeout(Some(time.min(MESSAGE)))?;
         self.stream.write_all(question.as_bytes())?;
-        self.stream.set_nonblocking(true)?;
         self.said.clear();
+        Ok(Ok(()))
+    }
+
+    fn receive(
+        &mut self,
+        deadline: impl Deadline,
+        watch: &mut Watchdog,
+        mut unwanted: impl FnMut() -> io::Result<bool>,
+    ) -> io::Result<Result<Value, Silent>> {
+        self.stream.set_nonblocking(true)?;
         let answer = watch.until(deadline, || {
             Ok(match self.hear()? {
                 Some(answer) => Some(Ok(answer)),
@@ -217,6 +266,15 @@ impl Question {
                 Err(e) => return Err(e.into()),
             }
         }
+    }
+}
+
+/// The Sentry waits for the end of the connection before it ends. Another handle on it
+/// ([`Question::watched`]) would keep it open, so it is shut and not only closed.
+impl Drop for Question {
+    fn drop(&mut self) {
+        // It may be gone already.
+        let _ = self.stream.shutdown(Shutdown::Both);
     }
 }
 
@@ -526,6 +584,33 @@ mod tests {
             drop(sentry);
             assert_eq!(question.after_all(), None, "{said}");
         }
+    }
+
+    /// The Sentry waits for this before it ends, also while another thread holds a handle
+    /// that only watched for the answer.
+    #[test]
+    fn dropping_it_ends_the_connection_although_another_holds_it() {
+        let (question, mut sentry) = opened("shut");
+        let watched = question.watched().unwrap();
+        drop(question);
+        sentry
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        assert_eq!(sentry.read(&mut [0; 16]).unwrap(), 0);
+        drop(watched);
+    }
+
+    /// SEC-AUD-003: the question can go out before anybody waits for its answer.
+    #[test]
+    fn an_answer_waits_until_it_is_read() {
+        let (mut question, mut sentry) = opened("put");
+        assert_eq!(question.put(soon()), Ok(()));
+        assert!(sentry.read(&mut [0; 1000]).unwrap() > 0);
+        sentry.write_all(SEVEN.as_bytes()).unwrap();
+        // Gone before anybody looked, and the answer is there all the same.
+        drop(sentry);
+        let answer = question.answer(soon(), &mut Watchdog::unheard(), wanted);
+        assert_eq!(answer, Answer::Status(Status::Exited(7)));
     }
 
     /// Then it is not known whether anybody waits, and that is no status.

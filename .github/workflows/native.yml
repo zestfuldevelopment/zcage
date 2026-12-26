@@ -61,9 +61,16 @@ jobs:
         shell: bash
         run: mkdir "$RUNNER_TEMP/record"
 
+      # The installer's step tests write very many small files. On Linux they do it in
+      # memory, to stay within this job's time. The standalone jobs keep them on the disk.
       - name: Test the workspace
         shell: bash
-        run: cargo test --locked --workspace 2>&1 | tee "$RUNNER_TEMP/record/workspace-tests.log"
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            ZCAGE_STEPS_DIR=$(mktemp -d /dev/shm/zcage-steps.XXXXXX)
+            export ZCAGE_STEPS_DIR
+          fi
+          cargo test --locked --workspace 2>&1 | tee "$RUNNER_TEMP/record/workspace-tests.log"
 
       - name: Test the vector runner
         shell: bash
