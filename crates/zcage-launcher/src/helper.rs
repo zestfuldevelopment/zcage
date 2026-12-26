@@ -1,5 +1,5 @@
 //! One launch through the helper, seen from the caller's side (SEC-ISO-005,
-//! SEC-PLAT-006).
+//! SEC-PLAT-006), and the caller's questions about their launches (SEC-PLAT-007).
 //!
 //! **It never waits for the helper for ever.** Each wait has a deadline from
 //! `zcage_protocol::time`, which leaves the helper room for all of its own. What
@@ -21,6 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use zcage_authorize::Others;
 use zcage_protocol::message::needs::Found;
+use zcage_protocol::message::own::{Answer, Question, read_answer, write_question};
 use zcage_protocol::message::{
     Ask, Ending, Label, Launch, Left, REPLY_MAX, Reason, Reply, Unread, decode_reply_message,
     read_greeting, write_ask, write_greeting,
@@ -225,6 +226,56 @@ fn refused(end: End, left: Left) -> Told {
         left: Some(left),
         ..end.into()
     }
+}
+
+/// What to say about a launch when the answer is [`Answer::NotAnswered`]. **Nobody may
+/// take it for over.**
+pub const NOT_ANSWERED: &str = "zcage can't read what it keeps about this launch, so it \
+    can't say how it stands. The launch may still be running. A launch that is still \
+    running ends at its own time limit. An administrator can look in the helper's log \
+    for the reason.";
+
+/// Why there is no answer about one's launches. **It says nothing about them:** each
+/// may still be running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Silent {
+    /// The helper speaks another version.
+    OtherVersion,
+    /// It could not be reached, went away, took too long or said something else.
+    NoAnswer,
+}
+
+/// The caller's own launches that are not over: [`Answer::Listed`], or
+/// [`Answer::NotAnswered`]. It waits for `within` at most, and
+/// [`TO_ANSWER`](zcage_protocol::time::TO_ANSWER) leaves a real helper enough time.
+pub fn list(helper: UnixStream, within: Duration) -> Result<Answer, Silent> {
+    match ask(&helper, Question::List, within)? {
+        answer @ (Answer::Listed { .. } | Answer::NotAnswered) => Ok(answer),
+        _ => Err(Silent::NoAnswer),
+    }
+}
+
+/// Whether one of the caller's own launches is over, and how it ended:
+/// [`Answer::There`], [`Answer::Over`], [`Answer::Unknown`] or
+/// [`Answer::NotAnswered`]. It waits for `within` at most.
+pub fn ended(helper: UnixStream, request_id: u128, within: Duration) -> Result<Answer, Silent> {
+    match ask(&helper, Question::Ended(request_id), within)? {
+        answer @ (Answer::There(_) | Answer::Over(..) | Answer::Unknown | Answer::NotAnswered) => {
+            Ok(answer)
+        }
+        _ => Err(Silent::NoAnswer),
+    }
+}
+
+fn ask(helper: &UnixStream, question: Question, within: Duration) -> Result<Answer, Silent> {
+    let deadline = Instant::now() + within;
+    greet(helper, deadline).map_err(|end| match end {
+        End::Refused(Reason::VersionUnknown) => Silent::OtherVersion,
+        _ => Silent::NoAnswer,
+    })?;
+    let mut stream = Until::new(helper, deadline);
+    write_question(&mut stream, question).map_err(|_| Silent::NoAnswer)?;
+    read_answer(&mut stream).map_err(|_| Silent::NoAnswer)
 }
 
 /// Says which version this launcher speaks, and reads the helper's. Without the same

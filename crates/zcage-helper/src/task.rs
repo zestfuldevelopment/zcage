@@ -7,6 +7,7 @@
 //! dies, the unit's stop command goes on from the launch's file
 //! ([`settle`](crate::settle)).
 
+use crate::asked::{self, refuse};
 use crate::audit::{self, Audit, LAUNCHES, fresh_id, now};
 use crate::channel::Channel;
 use crate::delivery::{Collector, NotSaid, Room};
@@ -16,7 +17,7 @@ use crate::group::{self, Group};
 use crate::identity::{self, Seen};
 use crate::launch_file::{Disk, Folder, LaunchFile, Name};
 use crate::launch_state::{Opened, UnitGroup};
-use crate::machine::{Groups, Held, boot_id};
+use crate::machine::{Groups, Held, STOPS, boot_id};
 use crate::own_view::{self, View, WORK};
 use crate::places::{self, Free, Places, SLOTS, Shares};
 use crate::preflight::{Facts, judge, may_go_on};
@@ -24,6 +25,7 @@ use crate::question::{Answer, Question, Status};
 use crate::runsc::{Runsc, Streams};
 use crate::settle::BEFORE_A_LAUNCH;
 use crate::spec::{self, Ids, Place};
+use crate::stops::Stops;
 use crate::unit_group::{Part, Unit};
 use crate::watchdog::{Deadline, Watchdog};
 use crate::{copies, mount, order, release};
@@ -61,7 +63,7 @@ const _: () = {
 
 /// Prints what the helper did. The caller of the helper sees it, never the
 /// workload or the launcher.
-fn note(what: &str, more: impl std::fmt::Display) {
+pub(crate) fn note(what: &str, more: impl std::fmt::Display) {
     eprintln!("helper: {what}: {more}");
 }
 
@@ -416,29 +418,9 @@ pub fn serve(
     members: u32,
     watch: &mut Watchdog,
 ) -> io::Result<()> {
-    let caller = channel.caller()?;
-    // Nothing exists yet, so nothing is left if this ends here.
-    let refuse = |channel: &Channel, reason: Reason| {
-        note("refused", reason.name());
-        channel.reply(Reply::Refused(reason, Left::NOTHING), &[])
-    };
-    match channel.greet() {
-        Ok(()) => {}
-        // It was told our version, and may not understand anything else.
-        Err(Unread::Version(theirs)) => {
-            note("refused", Reason::VersionUnknown.name());
-            note("the launcher's version", theirs);
-            return Ok(());
-        }
-        Err(why) => {
-            note("no greeting", format!("{why:?}"));
-            return Ok(());
-        }
-    }
-    let launch = match channel.ask() {
-        Ok(Ask::Launch(launch)) => launch,
-        Err(Unread::Closed) => return Ok(()),
-        _ => return refuse(&channel, Reason::InvalidOrder),
+    let caller = channel.caller()?.user;
+    let Some(launch) = asked::first(&mut channel, own_launches)? else {
+        return Ok(());
     };
     let checked = now_ms().and_then(|now| order::check(&launch, now));
     if let Err(reason) = checked {
@@ -536,10 +518,6 @@ pub fn serve(
             .ok();
         // Of the machine, whatever becomes of the records.
         let gone = left == Left::NOTHING;
-        // This helper does not open [`Stops`](crate::stops), so nobody can ask to
-        // stop its launch and there is no mark to clear. Once it does, the mark
-        // has to be cleared right after `Settled`, as `settle` does, or it stays
-        // for good.
         let mut log = Vec::new();
         // With why, if it did not start.
         let outcome = result.unwrap_or_else(|why| Outcome::NotStarted(Some(why)));
@@ -548,7 +526,7 @@ pub fn serve(
             Ok(false) => RECORD,
             Ok(true) | Err(_) => RECORD_UNHEARD,
         };
-        let ended = audit.end(outcome, gone, within, &mut log);
+        let ended = audit.end(outcome, gone, within, held.stops(), &mut log);
         for line in log {
             note("the records", line);
         }
@@ -574,6 +552,16 @@ pub fn serve(
     (left == Left::NOTHING)
         .then_some(())
         .ok_or_else(|| io::Error::other(format!("left behind: {}", left.names().join(", "))))
+}
+
+/// The launch files and the marks of stops, in folders that only root can change.
+fn own_launches() -> io::Result<(Folder, Stops)> {
+    let (running, launches) = (Path::new(RUNNING), Path::new(LAUNCHES));
+    for folder in [running, launches] {
+        release::only_root_can_replace(folder)
+            .map_err(|_| io::Error::other("others can change a folder of the launches"))?;
+    }
+    Ok((Folder::open(launches)?, Stops::open(&running.join(STOPS))?))
 }
 
 /// What the launcher is told about a launch that was recorded.

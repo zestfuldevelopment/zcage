@@ -89,6 +89,26 @@ fn open(taken: Taken) -> LaunchFile {
     }
 }
 
+/// The name of a launch that runs stays in the kernel's memory, so that whether there
+/// is one can be asked although the disk hangs. The file's own handle does not do that: it
+/// was opened before the file had a name.
+#[test]
+fn whoever_begins_a_launch_holds_its_name() {
+    let (at, folder) = folder("held");
+    let file = folder.begin(opened(7)).unwrap();
+    let path = fs::canonicalize(at.join(NAME.text())).unwrap();
+    let held = || {
+        let open = fs::read_dir("/proc/self/fd").unwrap();
+        open.filter_map(|fd| fs::read_link(fd.ok()?.path()).ok())
+            .any(|to| to == path)
+    };
+    assert!(held());
+    assert!(folder.has(NAME).unwrap());
+    drop(file);
+    assert!(!held());
+    fs::remove_dir_all(at).unwrap();
+}
+
 /// The bytes of a whole launch, and the state after each entry with its end.
 fn whole(name: &str) -> (Vec<u8>, Vec<(usize, State)>) {
     let (at, folder) = folder(name);

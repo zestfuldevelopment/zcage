@@ -70,7 +70,7 @@ impl Groups {
 /// The slots, below the folder of what exists only until a restart.
 const SLOTS: &str = "ids";
 /// The marks of a stop.
-const STOPS: &str = "stop";
+pub(crate) const STOPS: &str = "stop";
 /// Each launch mounts its files over this one.
 const WORK: &str = "work";
 
@@ -113,6 +113,11 @@ impl Held {
             launches: Folder::open(launches)?,
             stops: Stops::open(&running.join(STOPS))?,
         })
+    }
+
+    /// The marks of stops.
+    pub fn stops(&self) -> &Stops {
+        &self.stops
     }
 
     fn with<T>(&self, socket: &Path, work: impl FnOnce(&Settler<Machine>) -> T) -> T {

@@ -24,7 +24,7 @@ use zcage_helper::settle::OLD_ROOMS_FREE;
 use zcage_helper::sockets;
 use zcage_protocol::message::audit::{Connection, Found, Standing, Why, encode_reply};
 
-const MEMBER: &str = "zcage-test-in";
+pub(crate) const MEMBER: &str = "zcage-test-in";
 const OTHER: &str = "zcage-test-out";
 /// Every Sentry's user, and two of the reserved range.
 const NOT_CALLERS: [u32; 3] = [65534, 900_000, 900_001];
@@ -32,7 +32,7 @@ const NOT_CALLERS: [u32; 3] = [65534, 900_000, 900_001];
 pub const LONGEST_END: u128 = 10_000;
 
 /// A user with no group but their own.
-const NO_GROUP: &str = "--clear-groups";
+pub(crate) const NO_GROUP: &str = "--clear-groups";
 
 /// The unit that makes every member's socket.
 const ALL_SOCKETS: &str = "zcage-sockets.service";
@@ -42,7 +42,7 @@ fn own() -> u32 {
 }
 
 /// The helper's socket for `user`.
-fn socket_of(user: u32) -> String {
+pub(crate) fn socket_of(user: u32) -> String {
     sockets::of(user).display().to_string()
 }
 
@@ -66,7 +66,7 @@ fn group_number(name: &str) -> Outcome<u32> {
     number_in("/etc/group", name)
 }
 
-fn number_of(name: &str) -> Outcome<u32> {
+pub(crate) fn number_of(name: &str) -> Outcome<u32> {
     number_in("/etc/passwd", name)
 }
 
@@ -89,7 +89,12 @@ fn still_the_owners(request: u128) -> Outcome<()> {
 /// What the test program says as `user`. Without `groups`, a member is one who has not
 /// logged in again since they were added. With zcage's group, it is a session from before
 /// they were taken out.
-fn as_user(machine: &Machine, user: u32, groups: &str, words: &[&str]) -> Outcome<String> {
+pub(crate) fn as_user(
+    machine: &Machine,
+    user: u32,
+    groups: &str,
+    words: &[&str],
+) -> Outcome<String> {
     let program = format!("{INSTALLED}/zcage-caller-test");
     let [hosted, actions] = hosted();
     let (own, group) = (format!("--reuid={user}"), format!("--regid={user}"));

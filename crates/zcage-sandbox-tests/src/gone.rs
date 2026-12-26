@@ -159,7 +159,7 @@ fn again(word: &str, folder: &str, command: &[&str]) -> Outcome<Child> {
 }
 
 /// A program that this one started, and the unit of the helper that serves it.
-struct Running {
+pub(crate) struct Running {
     child: Child,
     /// The launcher's number. It is the child's, or that of the child's child.
     launcher: u32,
@@ -168,10 +168,10 @@ struct Running {
 }
 
 /// What is left of a launch.
-struct Ended {
+pub(crate) struct Ended {
     log: String,
     helper: Option<i32>,
-    records: Vec<Value>,
+    pub(crate) records: Vec<Value>,
     took: Duration,
 }
 
@@ -184,13 +184,13 @@ impl Running {
         Ok(line.trim_end().to_owned())
     }
 
-    fn until(&mut self, wanted: &str) -> Outcome<()> {
+    pub(crate) fn until(&mut self, wanted: &str) -> Outcome<()> {
         while self.line()? != wanted {}
         Ok(())
     }
 
     /// Ends the program that this test started, and waits for the unit of its helper.
-    fn kill(mut self) -> Outcome<Ended> {
+    pub(crate) fn kill(mut self) -> Outcome<Ended> {
         let since = Instant::now();
         at("the kill", self.child.kill())?;
         at("the kill", self.child.wait())?;
@@ -212,7 +212,7 @@ impl Running {
 
 /// How a launch ended whose launcher was killed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum How {
+pub(crate) enum How {
     /// The helper gave it up before the task could run.
     NotStarted,
     /// The helper ended the task, and says why.
@@ -309,7 +309,12 @@ impl All {
     }
 
     /// Starts `word` for `command`, up to the helper's unit.
-    fn begin(&mut self, word: &str, folder: &Path, command: &[&str]) -> Outcome<Running> {
+    pub(crate) fn begin(
+        &mut self,
+        word: &str,
+        folder: &Path,
+        command: &[&str],
+    ) -> Outcome<Running> {
         let place = folder.to_str().ok_or("the folder's name")?;
         let next = self.machine.next(&[])?;
         let mut child = again(word, place, command)?;
@@ -336,7 +341,7 @@ impl All {
     }
 
     /// Looks at what is left, and that it was in time.
-    fn over(&mut self, ended: &Ended) -> Outcome<How> {
+    pub(crate) fn over(&mut self, ended: &Ended) -> Outcome<How> {
         self.after(&ended.records, ended.helper)?;
         in_time(ended.took)?;
         how(&ended.records)

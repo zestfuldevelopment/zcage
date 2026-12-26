@@ -5,7 +5,7 @@
 mod collector;
 mod common;
 
-use collector::{Ground, PATIENT, USER, made_up, made_up_of_all, now};
+use collector::{Ground, PATIENT, USER, made_up, made_up_of_all, no_marks, now};
 use common::{label, order};
 use serde_json::{Value, json};
 use std::fs;
@@ -21,6 +21,7 @@ use zcage_helper::audit::{Audit, SOCKET, only_roots};
 use zcage_helper::delivery::{Collector, NotSaid};
 use zcage_helper::launch_file::{Disk, Folder, Look, Name, Taken};
 use zcage_helper::launch_state::State;
+use zcage_helper::stops::Stops;
 use zcage_protocol::message::audit::{
     Answer, Event, Outcome, Said, Sent, Why, encode_answer, read_sent,
 };
@@ -104,7 +105,8 @@ impl Launching {
 /// The end of a launch of which nothing is left on the machine. Whether the
 /// collector has everything.
 fn end(audit: Audit<'_>, outcome: Outcome) -> bool {
-    audit.end(outcome, true, PATIENT, &mut Vec::new()).unwrap()
+    let ended = audit.end(outcome, true, PATIENT, &no_marks(), &mut Vec::new());
+    ended.unwrap()
 }
 
 fn exited() -> Outcome {
@@ -429,7 +431,7 @@ fn a_launch_of_which_something_is_left_is_not_settled() {
     audit.started(started, PATIENT).unwrap();
     assert!(
         audit
-            .end(exited(), false, PATIENT, &mut Vec::new())
+            .end(exited(), false, PATIENT, &no_marks(), &mut Vec::new())
             .unwrap()
     );
     running.stop().unwrap();
@@ -454,7 +456,7 @@ fn a_kept_lock_outlives_the_end_of_a_launch() {
     let lock = audit.file().keep_lock().unwrap();
     assert!(
         audit
-            .end(exited(), false, PATIENT, &mut Vec::new())
+            .end(exited(), false, PATIENT, &no_marks(), &mut Vec::new())
             .unwrap()
     );
     running.stop().unwrap();
@@ -594,7 +596,11 @@ mod at_the_last_check {
             let outcome = Outcome::NotStarted(Some(Reason::HostFailure));
             // A file is also cut before its first entry.
             cut.store(false, Ordering::SeqCst);
-            assert!(audit.end(outcome, true, PATIENT, &mut Vec::new()).unwrap());
+            assert!(
+                audit
+                    .end(outcome, true, PATIENT, &no_marks(), &mut Vec::new())
+                    .unwrap()
+            );
             running.stop().unwrap();
 
             // Settled, or the file would not be cut down.
@@ -679,6 +685,42 @@ fn the_launch_is_noted_as_settled_before_its_last_words_are_sent() {
     assert_eq!(settled, [false, false, true, true]);
 }
 
+/// SEC-PLAT-007: the mark of a stop goes when the launch is settled, also while the
+/// records still wait for the collector. A launch of which something is left keeps it.
+#[test]
+fn the_end_of_a_launch_that_is_settled_takes_its_mark_away() {
+    for gone in [true, false] {
+        let launch = Launching::new();
+        let running = launch.ground.collector();
+        launch.ground.decide();
+        let mut audit = launch.audit(PATIENT);
+        launch.intend(&mut audit).unwrap();
+        audit.starting(now()).unwrap();
+        running.stop().unwrap();
+        let folder = launch.ground.0.join("stop");
+        fs::create_dir(&folder).unwrap();
+        let stops = Stops::open(&folder).unwrap();
+        let name = Name {
+            user: USER,
+            request_id: launch.order.request_id,
+        };
+        let other = Name {
+            user: USER,
+            request_id: name.request_id + 1,
+        };
+        stops.ask(name).unwrap();
+        stops.ask(other).unwrap();
+        let mut log = Vec::new();
+        assert!(
+            !audit
+                .end(exited(), gone, PATIENT, &stops, &mut log)
+                .unwrap()
+        );
+        assert_eq!(stops.asked(name).unwrap(), !gone, "{gone}: {log:?}");
+        assert!(stops.asked(other).unwrap());
+    }
+}
+
 #[test]
 fn a_collector_lost_while_the_task_runs_leaves_the_outcome_in_the_file() {
     let launch = Launching::new();
@@ -691,7 +733,11 @@ fn a_collector_lost_while_the_task_runs_leaves_the_outcome_in_the_file() {
     running.stop().unwrap();
     assert!(audit.started(started, PATIENT).is_err());
     let mut log = Vec::new();
-    assert!(!audit.end(exited(), true, PATIENT, &mut log).unwrap());
+    assert!(
+        !audit
+            .end(exited(), true, PATIENT, &no_marks(), &mut log)
+            .unwrap()
+    );
     assert!(log[0].contains("records wait"), "{log:?}");
     // The start, the outcome and the end of the session.
     assert_eq!(launch.state().to_do().send.len(), 3);
@@ -714,7 +760,11 @@ fn a_collector_that_only_listens_holds_the_end_no_longer_than_it_is_given() {
     let _silent = UnixListener::bind(&launch.socket).unwrap();
     let short = Duration::from_millis(300);
     let since = Instant::now();
-    assert!(!audit.end(exited(), true, short, &mut Vec::new()).unwrap());
+    assert!(
+        !audit
+            .end(exited(), true, short, &no_marks(), &mut Vec::new())
+            .unwrap()
+    );
     let waited = since.elapsed();
     assert!(waited >= short && waited < PATIENT / 2, "{waited:?}");
     // The reason, the outcome and the end of the session. Nothing holds the users.
