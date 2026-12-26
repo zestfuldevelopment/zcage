@@ -225,6 +225,36 @@ fn a_process_with_an_id_of_the_tasks_is_a_survivor() {
     write("passwd", PASSWD.to_owned());
     write("group", format!("{GROUP}zcage-tasks:x:{group}:\n"));
     assert!(has(&machine));
+    write("group", GROUP.to_owned());
+
+    // By the number in the record, when the account and its ranges are gone.
+    assert!(!has(&machine));
+    let recorded = |first| machine.survivors(Some(first)).unwrap().contains(&own);
+    assert!(recorded(user) && recorded(user - 1) && !recorded(user + 1));
+    // And by a group that it has besides its own.
+    let status = fs::read_to_string("/proc/self/status").unwrap();
+    let groups = status.lines().find_map(|l| l.strip_prefix("Groups:"));
+    let mut groups = groups.unwrap().split_whitespace();
+    match groups.find(|other| other.parse() != Ok(group)) {
+        Some(other) => {
+            write("group", format!("{GROUP}zcage-tasks:x:{other}:\n"));
+            assert!(has(&machine), "{other}");
+        }
+        None => eprintln!("not tried: this user has no further group"),
+    }
+}
+
+#[test]
+fn the_number_of_root_is_never_free() {
+    let machine = made_up("root-number", "");
+    let etc = machine.root.join("etc");
+    let limits = "SYS_UID_MIN 0\nSYS_UID_MAX 0\nSYS_GID_MIN 0\nSYS_GID_MAX 0\n";
+    fs::write(etc.join("login.defs"), limits).unwrap();
+    // Also where no line says who has it.
+    fs::write(etc.join("passwd"), "").unwrap();
+    fs::write(etc.join("group"), "").unwrap();
+    assert!(machine.free(Kind::User).is_err());
+    assert!(machine.free(Kind::Group).is_err());
 }
 
 #[test]
@@ -507,6 +537,36 @@ fn a_stop_never_asks_without_a_name() {
     let (done, _) = stop(&["zcage.slice"]);
     let why = done.unwrap_err();
     assert!(why.contains("still run in zcage.slice"), "{why}");
+    // One that goes on after its stop is an error.
+    made_up_tools(&made, "case \"$4\" in show) echo active;; esac");
+    let (done, _) = stop(&["zcage-audit.service"]);
+    let why = done.unwrap_err();
+    assert!(why.contains("zcage-audit.service still runs"), "{why}");
+}
+
+/// One that has just begun has no slot yet. After a while it is named by its unit.
+#[test]
+fn a_launch_without_a_slot_is_waited_for_and_then_named() {
+    let made = MadeUp::new("no-slot");
+    let unit = "zcage-helper@7-1000.service";
+    let list = format!("case \"$4\" in list-units) echo '{unit} loaded active';; esac");
+    made_up_tools(&made, &list);
+    let since = Instant::now();
+    assert_eq!(made.machine.launches().unwrap(), [unit]);
+    assert!(since.elapsed() >= Duration::from_secs(5));
+}
+
+#[test]
+fn each_tool_that_is_missing_is_said() {
+    let made = MadeUp::new("no-tools");
+    let lacks = made.machine.lacks();
+    for tool in TOOLS {
+        let lack = format!("the system has no /{tool}");
+        assert!(lacks.contains(&lack), "{tool}: {lacks:?}");
+    }
+    made_up_tools(&made, "");
+    let lacks = made.machine.lacks();
+    assert!(!lacks.iter().any(|l| l.contains("/usr/")), "{lacks:?}");
 }
 
 #[test]
