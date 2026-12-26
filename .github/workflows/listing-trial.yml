@@ -3,10 +3,13 @@
 # run it, and do not merge it.
 #
 # It measures what a listing of a whole runner takes and what changes there on
-# its own. As root it lists and hashes every file, closes to others the folders
-# above one made-up path, adds two accounts, and installs and removes one
-# made-up folder, file and account, on a machine GitHub discards after the job.
-# The log holds times, sizes and counts. It does not run on self-hosted runners.
+# its own. As root, on a machine GitHub discards after the job, it reads every
+# file for a digest that stays in memory, takes others' right to write from `/`
+# and `/opt`, adds two made-up accounts and removes one, and adds and removes
+# one folder with one file.
+# The log holds times, sizes and counts, and no name of a file, account or unit: what
+# changed is counted by the writer a place is known to belong to. It does not run on
+# self-hosted runners.
 name: listing-trial
 
 on:
@@ -20,7 +23,7 @@ jobs:
   listing-trial:
     name: ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
