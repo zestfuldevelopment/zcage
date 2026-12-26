@@ -588,6 +588,8 @@ impl System for Machine {
         let place = File::open(self.at(PLACE))?;
         assert_eq!(lock.metadata()?.ino(), place.metadata()?.ino());
         assert!(flock(&place, FlockOperation::NonBlockingLockShared).is_err());
+        // And the file that was passed is the one that holds it.
+        flock(lock, FlockOperation::NonBlockingLockExclusive)?;
         for (path, _) in INIT {
             let facts = fs::symlink_metadata(self.at(path))?;
             assert_eq!(self.owner(&self.at(path), &facts), (user, group));
@@ -4409,7 +4411,20 @@ fn only_what_the_collectors_init_leaves_counts_as_untouched() {
         ("old/earlier", "an earlier store"),
         ("keys/other", "a file that init never makes"),
     ];
-    for used in [None].into_iter().chain(records.iter().map(Some)) {
+    // A kill can leave the file that `format` is made in empty or partly written.
+    let half = [
+        ("store/audit/new-file", ""),
+        ("store/audit/new-file", "zcage au"),
+    ];
+    // And no file that `init` makes is this long.
+    let long = format!("zcage audit store {}", "1".repeat(300));
+    let long = ("store/audit/new-file", long.as_str());
+    let used = records.iter().copied().chain([long]);
+    let cases = [(None, false)]
+        .into_iter()
+        .chain(half.map(|file| (Some(file), false)))
+        .chain(used.map(|file| (Some(file), true)));
+    for (file, used) in cases {
         let (machine, at) = Machine::new("untouched");
         let step = first_with(&fetched, "/var/lib/zcage/usage");
         assert!(killed(&at, &fetched, "install", step));
@@ -4422,7 +4437,7 @@ fn only_what_the_collectors_init_leaves_counts_as_untouched() {
         zcage_audit_store::Store::init(&store).unwrap();
         zcage_audit_collector::evidence::Files::init(&evidence).unwrap();
         zcage_audit_collector::evidence::Keys::init(&keys).unwrap();
-        if let Some((path, text)) = used {
+        if let Some((path, text)) = file {
             fs::write(machine.at(&format!("/var/lib/zcage/{path}")), text).unwrap();
         }
         let (user, group) = (ACCOUNTS[0], ACCOUNTS[0]);
@@ -4436,16 +4451,12 @@ fn only_what_the_collectors_init_leaves_counts_as_untouched() {
         fs::rename(&current, keys.join("current.new")).unwrap();
         let seen = installer.install(&fetched.sources());
         let Err(Stop::Refused(why)) = seen else {
-            panic!("{used:?}: {seen:?}");
+            panic!("{file:?}: {seen:?}");
         };
         let why = why.join("\n");
         let removes = why.contains("uninstall --remove-data");
-        assert_eq!(removes, used.is_none(), "{used:?}: {why}");
-        assert_eq!(
-            why.contains("put it back"),
-            used.is_some(),
-            "{used:?}: {why}"
-        );
+        assert_eq!(removes, !used, "{file:?}: {why}");
+        assert_eq!(why.contains("put it back"), used, "{file:?}: {why}");
         // Whole, it is used as it is.
         fs::rename(keys.join("current.new"), &current).unwrap();
         installer.install(&fetched.sources()).unwrap();
@@ -4669,6 +4680,34 @@ fn a_listed_store_that_is_missing_stops_install_whatever_never_run_says() {
         assert_eq!(seen, Err(Stop::Refused(why)));
         assert_eq!(machine.picture(), before, "{store}");
     }
+}
+
+/// SEC-GOV-005: kept data whose stores are begun, and that nothing ran on, still says so
+/// while the next installation is being made, up to the links for the boot.
+#[test]
+fn begun_stores_keep_never_run_until_the_links_for_the_boot() {
+    let fetched = fetched("keeps-never");
+    let (machine, at) = Machine::new("keeps-never");
+    let step = first_with(&fetched, "/var/lib/zcage/keys/current");
+    assert!(killed(&at, &fetched, "install", step));
+    let installer = machine.installer(&fetched.list);
+    installer.uninstall(false, false).unwrap();
+    let case = Path::new(env!("CARGO_TARGET_TMPDIR")).join("steps-keeps-never-case");
+    let mut seen = 0;
+    for step in 0.. {
+        let copy = duplicate(&machine, &case);
+        let was_killed = killed(&case, &fetched, "install", step);
+        let link = copy.at(&format!("{WANTS}/zcage-audit.service"));
+        if !was_killed || fs::symlink_metadata(link).is_ok() {
+            break;
+        }
+        let text = fs::read(copy.at(BEGUN)).ok();
+        if let Some(record) = text.and_then(|text| Record::parse(&text).ok()) {
+            assert!(record.never_ran, "{step}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 3, "{seen}");
 }
 
 /// `install` reads `never-run` only beside six stores that hold nothing but what `init`
