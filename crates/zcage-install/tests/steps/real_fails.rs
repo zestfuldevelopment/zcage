@@ -97,6 +97,17 @@ impl<'a> Mixed<'a> {
             system: self,
         }
     }
+
+    /// Runs `command` with an installer on this.
+    ///
+    /// **It has [`STARTING`] to itself,** because a command here takes its lock and also
+    /// starts programs. A child of this command has the lock of a command in another
+    /// thread, and a child of another thread has this one's, each until its own program
+    /// begins. A further command then finds that "another command is working".
+    fn run<T>(&self, list: &List, command: impl FnOnce(&Installer<Mixed<'a>>) -> T) -> T {
+        let _alone = STARTING.write().unwrap_or_else(|e| e.into_inner());
+        command(&self.installer(list))
+    }
 }
 
 impl System for Mixed<'_> {
@@ -263,7 +274,7 @@ fn a_failed_call_of_an_installation_is_named_and_only_data_stays() {
         let (machine, _) = Machine::new(&format!("real-{call}"));
         let before = machine.picture();
         let mixed = Mixed::new(&machine, call, word);
-        let seen = mixed.installer(&fetched.list).install(&fetched.sources());
+        let seen = mixed.run(&fetched.list, |on| on.install(&fetched.sources()));
         let Err(Stop::Failed(why, left)) = &seen else {
             panic!("{call}: {seen:?}");
         };
@@ -280,7 +291,7 @@ fn a_failed_call_of_an_installation_is_named_and_only_data_stays() {
     let before = machine.picture();
     let mut mixed = Mixed::new(&machine, "reload", Some("daemon-reload"));
     mixed.stays = true;
-    let seen = mixed.installer(&fetched.list).install(&fetched.sources());
+    let seen = mixed.run(&fetched.list, |on| on.install(&fetched.sources()));
     let Err(Stop::Stuck(why)) = &seen else {
         panic!("{seen:?}");
     };
@@ -292,7 +303,7 @@ fn a_failed_call_of_an_installation_is_named_and_only_data_stays() {
     let (machine, _) = Machine::new("real-getent");
     let before = machine.picture();
     let mixed = Mixed::new(&machine, "getent", None);
-    let seen = mixed.installer(&fetched.list).install(&fetched.sources());
+    let seen = mixed.run(&fetched.list, |on| on.install(&fetched.sources()));
     let Err(Stop::Refused(why)) = &seen else {
         panic!("{seen:?}");
     };
@@ -321,7 +332,7 @@ fn a_failed_call_of_an_uninstall_is_named_and_the_same_command_goes_on() {
             machine.set("late", "1000-9\n");
         }
         let mixed = Mixed::new(&machine, call, word);
-        let seen = mixed.installer(&fetched.list).uninstall(true, false);
+        let seen = mixed.run(&fetched.list, |on| on.uninstall(true, false));
         let Err(Stop::Stuck(why)) = &seen else {
             panic!("{call}: {seen:?}");
         };
@@ -344,7 +355,7 @@ fn a_failed_call_of_an_uninstall_is_named_and_the_same_command_goes_on() {
         .unwrap();
     let now = machine.picture();
     let mixed = Mixed::new(&machine, "launches", Some("list-units"));
-    let seen = mixed.installer(&fetched.list).uninstall(true, false);
+    let seen = mixed.run(&fetched.list, |on| on.uninstall(true, false));
     let Err(Stop::Refused(why)) = &seen else {
         panic!("{seen:?}");
     };
@@ -353,8 +364,7 @@ fn a_failed_call_of_an_uninstall_is_named_and_the_same_command_goes_on() {
     // A store that can't be counted doesn't stop the removal, and is named.
     let mixed = Mixed::new(&machine, "count", None);
     let left = mixed
-        .installer(&fetched.list)
-        .uninstall(true, false)
+        .run(&fetched.list, |on| on.uninstall(true, false))
         .unwrap();
     let not = left.records.expect("a count").not_counted;
     assert!(!not.is_empty(), "{not:?}");
@@ -376,8 +386,7 @@ fn removes_while_somebody_reads_the_first_line() {
     let mut mixed = Mixed::new(&machine, "tell", None);
     mixed.stays = true;
     mixed
-        .installer(&fetched.list)
-        .uninstall(true, false)
+        .run(&fetched.list, |on| on.uninstall(true, false))
         .unwrap();
 }
 
