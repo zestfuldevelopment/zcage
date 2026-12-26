@@ -196,7 +196,10 @@ struct MadeUp(Arc<(Mutex<Duration>, OwnedFd)>);
 impl MadeUp {
     fn new() -> MadeUp {
         let due = eventfd(0, EventfdFlags::CLOEXEC).unwrap();
-        MadeUp(Arc::new((Mutex::new(Duration::from_secs(1000)), due)))
+        // Far from the real clock, whatever the machine's age, so that the two are
+        // never taken for each other.
+        let begin = Duration::from_secs(1 << 40);
+        MadeUp(Arc::new((Mutex::new(begin), due)))
     }
 
     fn jump(&self, by: Duration) {
