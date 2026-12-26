@@ -357,6 +357,20 @@ pub enum Shown {
     NothingRecorded,
 }
 
+/// What can be said of the last record of a store that a new one replaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastRecord {
+    /// The store couldn't be read.
+    Unknown,
+    /// It had no record.
+    None,
+    At {
+        position: u64,
+        /// SHA-256 of the record as the store holds it.
+        digest: [u8; 32],
+    },
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Own {
     pub event_id: u128,
@@ -475,6 +489,34 @@ impl Own {
     pub fn closed(&self) -> Value {
         let (kind, phase, body) = closed();
         self.envelope().around(kind, phase, body)
+    }
+
+    /// The end of the last run over a store that a new one replaced.
+    pub fn replaced(&self) -> Value {
+        let body = json!({ "reason": seen("new_store") });
+        self.envelope()
+            .around("producer.epoch_closed", "standalone", body)
+    }
+
+    /// Which store the one that this is written to follows (SEC-AUD-005).
+    /// `previous` is the old store's ID, or `None` if nobody can say it.
+    pub fn began(&self, previous: Option<u128>, last: LastRecord) -> Value {
+        let unknown = || absent("unknown");
+        let previous = previous.map_or_else(unknown, |store| seen(id(store)));
+        let (position, record) = match last {
+            LastRecord::Unknown => (unknown(), unknown()),
+            LastRecord::None => (absent("not_applicable"), absent("not_applicable")),
+            LastRecord::At {
+                position,
+                digest: of,
+            } => (seen(position), seen(digest(&of))),
+        };
+        let body = json!({
+            "previous_store": previous,
+            "last_position": position,
+            "last_digest": record,
+        });
+        self.envelope().around("store.began", "standalone", body)
     }
 
     fn envelope(&self) -> Envelope {

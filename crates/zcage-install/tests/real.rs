@@ -579,7 +579,7 @@ fn what_a_new_store_needs_is_not_there_yet() {
     let why = made.machine.recover().unwrap_err().to_string();
     assert!(why.contains("a new store can't be begun"), "{why}");
     let asked = made.machine.ask(&[], made.ids, &made.lock);
-    let why = asked.err().expect("no words yet").to_string();
+    let why = asked.err().expect("not built yet").to_string();
     assert!(why.contains("a new store can't be begun"), "{why}");
     assert!(!calls_at.exists(), "nothing was started");
 }

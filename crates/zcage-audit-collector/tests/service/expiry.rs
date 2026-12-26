@@ -122,14 +122,14 @@ fn set(folder: &Folder, text: &str) {
     fs::rename(new, folder.0.join("audit.json")).unwrap();
 }
 
-fn read(collector: &Collector, user: u32) -> Result<Content, Why> {
+pub(crate) fn read(collector: &Collector, user: u32) -> Result<Content, Why> {
     collector.user.store(user, Ordering::SeqCst);
     let mut asker = Connection::open(connect(&collector.launcher)).unwrap();
     asker.read(0x100).unwrap()
 }
 
 /// What the check of a copy says: kept, expired, lost.
-fn held(folder: &Folder) -> (u64, u64, usize) {
+pub(crate) fn held(folder: &Folder) -> (u64, u64, usize) {
     let (_, held) = check_evidence(&folder.store(), &evidence_folder(folder)).unwrap();
     assert!(held.damaged.is_empty() && held.unfinished.is_empty() && held.early.is_empty());
     (held.kept, held.expired, held.lost.len())

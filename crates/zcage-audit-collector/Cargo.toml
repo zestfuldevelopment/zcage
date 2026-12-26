@@ -28,3 +28,7 @@ zeroize = "1.9"
 # Sets a flag on SIGTERM, so that the program ends its session when it is
 # stopped. Without unsafe code here, the standard library cannot do that.
 signal-hook = { version = "0.3", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Only its readers of this program's answers, which the tests hold them against.
+zcage-install = { path = "../zcage-install" }

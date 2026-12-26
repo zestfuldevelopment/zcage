@@ -1648,7 +1648,7 @@ fn boot_id() -> io::Result<u128> {
     }
 }
 
-fn random() -> io::Result<u128> {
+pub(crate) fn random() -> io::Result<u128> {
     let mut bytes = [0; 16];
     random::fill(&mut bytes)?;
     Ok(u128::from_be_bytes(bytes))
