@@ -29,7 +29,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::thread::{Builder, Scope};
 use zcage_artifacts::{Archive, Artifact, Cpu, List, State};
 use zcage_install::entries::{ACCOUNTS, ENTRIES, NUMBER, THERE_BEFORE};
@@ -73,8 +73,18 @@ struct Fetched {
     sums: String,
 }
 
+/// The archives, by name, and the list of them.
+type Made = (Vec<(String, Vec<u8>)>, List);
+
 impl Fetched {
-    fn files() -> (Vec<(String, Vec<u8>)>, List) {
+    /// The archives and the list of them. They are the same every time, and nearly every
+    /// check asks for them, so they are made once in a process and then copied.
+    fn files() -> Made {
+        static MADE: LazyLock<Made> = LazyLock::new(Fetched::make);
+        (MADE.0.clone(), MADE.1)
+    }
+
+    fn make() -> Made {
         let mut files = Vec::new();
         let mut artifacts = Vec::new();
         for (name, path) in [("gvisor", "gvisor-bin/one"), ("image", "usr/bin/two")] {
@@ -269,6 +279,8 @@ impl Machine {
     /// Everything on the machine, apart from which processes run.
     fn picture(&self) -> BTreeMap<String, String> {
         let mut picture = BTreeMap::new();
+        // Once, and not again for each file. Nothing writes it while this looks.
+        let owners = self.read("owners");
         let mut folders = vec![self.root.clone()];
         while let Some(folder) = folders.pop() {
             for entry in fs::read_dir(folder).unwrap() {
@@ -296,7 +308,7 @@ impl Machine {
                 } else {
                     facts.mode() & 0o7777
                 };
-                let owner = self.owner(&path, &facts);
+                let owner = owner_in(&owners, &facts);
                 let name = format!("/{}", path.strip_prefix(&self.root).unwrap().display());
                 picture.insert(name, format!("{mode:o} {owner:?} {content}"));
             }
@@ -442,11 +454,20 @@ fn is_something_else(path: &str, was: &str, made: &[Record]) -> bool {
 /// Fails if a command changed or removed something that isn't ours: whatever is not on
 /// the list, and what has a name of ours and is something else.
 fn others_are_the_same(machine: &Machine, before: &BTreeMap<String, String>, made: &[Record]) {
+    others_are_as_before(machine, before, &machine.picture(), made);
+}
+
+/// The same with `after`, a picture that was taken since the command.
+fn others_are_as_before(
+    machine: &Machine,
+    before: &BTreeMap<String, String>,
+    after: &BTreeMap<String, String>,
+    made: &[Record],
+) {
     let (_, list) = Fetched::files();
     let listed = all(ENTRIES, &list, Cpu::HERE).unwrap();
     let data = ENTRIES.iter().filter(|line| line.1 == Kind::Data);
     let data: Vec<String> = data.map(|line| format!("{}/", line.0)).collect();
-    let after = machine.picture();
     for (path, was) in before.iter().filter(|(path, _)| path.starts_with('/')) {
         let half = |record: &Record| path.contains(&format!("/.zcage-{}", record.random));
         let ours = listed.contains_key(path)
@@ -488,15 +509,17 @@ impl Commands<'_> {
             machine.is_synced(&begun);
         }
         let seen = command();
+        // Nothing changes the machine from here on, so one picture serves every check.
+        let after = machine.picture();
         match &seen {
             Err(Stop::Refused(why)) => {
-                assert_eq!(machine.picture(), before, "refused: {why:?}");
+                assert_eq!(after, before, "refused: {why:?}");
                 // This also shows what was changed back.
                 assert_eq!(machine.marks(), marks, "refused: {why:?}");
             }
             // Nothing of it was there before, so all that is new is the installation's.
             Err(Stop::Failed(_, left)) => {
-                let new = machine.picture().into_keys();
+                let new = after.keys().cloned();
                 let new = new.filter(|path| !before.contains_key(path)).collect();
                 all_is_named(&new, &made, left, false);
             }
@@ -524,13 +547,13 @@ impl Commands<'_> {
             }
             Ok(done) => {
                 if let Some(left) = left(done) {
-                    let there = machine.picture().into_keys().collect();
+                    let there = after.keys().cloned().collect();
                     all_is_named(&there, &made, left, true);
                     self.accounts_are_named(&made, left);
                 }
             }
         }
-        others_are_the_same(machine, &before, &made);
+        others_are_as_before(machine, &before, &after, &made);
         seen
     }
 
@@ -927,17 +950,7 @@ impl System for Machine {
     }
 
     fn owner(&self, _: &Path, facts: &Metadata) -> (u32, u32) {
-        // A number of a file is used again, so its time belongs to it.
-        let key = key(facts);
-        let owners = self.read("owners");
-        let last = owners
-            .lines()
-            .rev()
-            .find_map(|line| line.strip_prefix(&key));
-        last.map_or((0, 0), |ids| {
-            let (user, group) = ids.trim().split_once(' ').unwrap();
-            (user.parse().unwrap(), group.parse().unwrap())
-        })
+        owner_in(&self.read("owners"), facts)
     }
 
     fn give(&self, path: &Path, user: u32, group: u32) -> io::Result<()> {
@@ -976,6 +989,20 @@ fn key(facts: &Metadata) -> String {
     let made = facts.created().unwrap();
     let made = made.duration_since(std::time::UNIX_EPOCH).unwrap();
     format!("{}-{}", facts.ino(), made.as_nanos())
+}
+
+/// Who the made-up machine says a file belongs to, from its list of them.
+fn owner_in(owners: &str, facts: &Metadata) -> (u32, u32) {
+    // A number of a file is used again, so its time belongs to it.
+    let key = key(facts);
+    let last = owners
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix(&key));
+    last.map_or((0, 0), |ids| {
+        let (user, group) = ids.trim().split_once(' ').unwrap();
+        (user.parse().unwrap(), group.parse().unwrap())
+    })
 }
 
 const KILLED: i32 = 9;
