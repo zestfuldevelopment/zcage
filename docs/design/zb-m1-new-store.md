@@ -105,6 +105,8 @@ One gap has to be closed. The file is up to 10 seconds behind if the collector d
 - `install` and `remove-store` refuse and name `new-store`.
 - **A start of the computer in between is harmless.** It starts the units with the store that is in place, and that one is whole. If that was before the swap, launches may run again, so the next `new-store` stops and waits again.
 
+**Published limit:** what the command has found out on the way is only in its answer. If it is killed after the swap, or a unit doesn't start then, running it again doesn't repeat that allowances began empty, that ends of launches were lost or go into the new store, or that the old store couldn't be read to its end.
+
 **After a failure before the swap** the command removes what it made, starts the units with the old store, says that the old store is still in use and why. After the swap it only goes forward.
 
 **If `close` can't do its part,** the command goes on. That can be because somebody started a program by hand that uses the old store, or because the store is broken. The answer says that the old store has no record of its end, and that it may hold space it doesn't use. **No command adds that end later:** once `begun` is gone, it is missing for good, as after a kill in step 8 that is followed by `uninstall`. Nothing is hidden by it, because the new store names the old one's last record.
@@ -145,6 +147,8 @@ Until then, `install` and `remove-store` refuse, and launches work as far as the
 | A launch's file is of another version | It stops. Another version of zcage has to settle it |
 
 **`--old-store-is-broken` is a word of the administrator's.** Otherwise one error of the disk would be enough to leave a good store behind. If its two folders are right, its records can be read and no end is waiting, the command says so and refuses the word. If the collector didn't start all the same, the answer has the reason, because a new store wouldn't help against it.
+
+**Published limit:** a store that the collector can read but not write to is refused both ways. An example is a last segment with another owner or mode, after somebody has copied a store back as root. The collector doesn't start, and the store counts as readable. The administrator has to put the file right by hand, and no message names it. The collector's `next` is to count such a store as broken (ZCAG-92).
 
 **The answer names the word where it can help:**
 
