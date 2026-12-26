@@ -133,7 +133,7 @@ The groups are `<unit>/helper`, `setup`, `writer` and `sandbox`. The helper move
 
 Reading digests, writing records to disk and making folders have no limit of their own. The 30 seconds for them are an estimate, not a limit that anything enforces. The watchdog will enforce one. The launcher keeps its limits in every case, and what it says after one is that the result is unknown.
 
-**No wait for a disk holds a task past its time limit** (ZCAG-96, SEC-AUTH-004). Before `runsc start`, the helper starts [a second thread](zb-m1-users.md#a-task-ends-at-its-time-limit-on-any-disk) that ends the sandbox at the deadline and does nothing else. The deadline is on `CLOCK_BOOTTIME`, which counts the computer's sleep. Tested without root with a slow disk. The sandbox case `fail.time-limit-slow-record` has not run yet.
+**No wait for a disk holds a task past its time limit** (ZCAG-96, SEC-AUTH-004). Before `runsc start`, the helper starts [a second thread](zb-m1-users.md#a-task-ends-at-its-time-limit-on-any-disk) that ends the sandbox at the deadline and does nothing else. The deadline is on `CLOCK_BOOTTIME`, which counts the computer's sleep. Tests without root use a slow disk. On GitHub's machines the sandbox case `fail.time-limit-slow-record` tests it, with only the helper's own write held up.
 
 **Published limits:**
 

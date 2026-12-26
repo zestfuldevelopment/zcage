@@ -282,7 +282,7 @@ The limits inside one task and those of the helper's unit have their own page. S
 
 ### A task ends at its time limit on any disk
 
-**Built (ZCAG-96, SEC-AUTH-004, SEC-RES-002). The sandbox case for it has not run yet.** The thread is in [`ender.rs`](../../crates/zcage-helper/src/ender.rs), and [`task.rs`](../../crates/zcage-helper/src/task.rs) starts it. With one thread, a slow or hanging disk held the end back. The second thread gets this one thing to do.
+**Built (ZCAG-96, SEC-AUTH-004, SEC-RES-002).** On GitHub's machines a sandbox case tests it, with only the helper's own write held up. The thread is in [`ender.rs`](../../crates/zcage-helper/src/ender.rs), and [`task.rs`](../../crates/zcage-helper/src/task.rs) starts it. With one thread, a slow or hanging disk held the end back. The second thread gets this one thing to do.
 
 **Before the start.** `runsc create` makes the sandbox's group. Before `runsc start`, the first thread opens that group's `cgroup.kill` and `cgroup.events`, makes a timer and starts the second thread. If any of this fails, nothing starts (`host_failure`). From then on the second thread opens nothing, asks for no memory, and writes no record and no log line. It does not report to the watchdog, which would hide a helper that hangs.
 
