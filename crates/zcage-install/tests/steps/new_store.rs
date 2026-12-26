@@ -944,6 +944,14 @@ fn a_store_in_use_that_is_not_recognised_keeps_the_old_one() {
         for command in ["new-store", "new-store broken", "uninstall"] {
             let about = format!("{command} {now:?}");
             let (machine, _, path) = stopped("new-unknown", &fetched, true);
+            let installer = machine.installer(&fetched.list);
+            // What `stores` says of the folder in `old`.
+            let listed = || {
+                let mut stores = installer.stores().unwrap().into_iter();
+                let name = path.rsplit('/').next();
+                stores.find(|store| store.name.as_deref() == name).unwrap()
+            };
+            assert!(!listed().may_have_all, "{about}");
             match now {
                 Some(now) => fs::write(machine.at(FORMAT), now).unwrap(),
                 None => fs::remove_file(machine.at(FORMAT)).unwrap(),
@@ -954,7 +962,6 @@ fn a_store_in_use_that_is_not_recognised_keeps_the_old_one() {
                     .collect::<Vec<_>>()
             };
             let there = of_old();
-            let installer = machine.installer(&fetched.list);
             let seen = match command {
                 "uninstall" => format!("{:?}", installer.uninstall(true, false)),
                 _ => why(installer.new_store(false, command.ends_with("broken"))),
@@ -967,6 +974,11 @@ fn a_store_in_use_that_is_not_recognised_keeps_the_old_one() {
             }
             assert!(machine.at(BEGUN).exists(), "{about}");
             assert_eq!(of_old(), there, "{about}");
+            let store = listed();
+            let inside = store.inside.as_ref().unwrap();
+            assert_eq!((inside.records, inside.evidence), (1, 1), "{about}");
+            let note = ", which can hold everything recorded so far: ";
+            assert!(store.to_string().contains(note), "{about}: {store}");
             // What the answer says is a way on.
             fs::rename(machine.at(&path), machine.state.join("moved")).unwrap();
             let broken = which == lost;
@@ -1020,14 +1032,18 @@ fn the_old_store_is_said_to_be_in_place_where_that_is_known() {
             continue;
         }
         assert!(!is_whole(&machine, "renamed"));
+        fs::remove_file(machine.at(FORMAT)).unwrap();
+        let installer = machine.installer(&fetched.list);
+        // The new one is no old store, whatever has become of the one in use.
+        let names = installer.stores().unwrap().into_iter();
+        let mut names = names.filter_map(|store| store.name);
+        assert!(names.all(|name| name != record.random));
         // A folder that can't be opened, where the new one would be moved to.
         let half = machine.at(&format!("/var/lib/zcage/.zcage-{}", record.random));
         let shut = half.join("shut");
         let mode = |mode| fs::set_permissions(&shut, PermissionsExt::from_mode(mode)).unwrap();
         fs::create_dir_all(&shut).unwrap();
         mode(0);
-        fs::remove_file(machine.at(FORMAT)).unwrap();
-        let installer = machine.installer(&fetched.list);
         if fs::read_dir(&shut).is_ok() {
             eprintln!("not checked: root can look into it all the same");
             return;

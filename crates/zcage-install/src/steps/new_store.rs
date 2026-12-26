@@ -404,7 +404,7 @@ impl<S: System> Installer<'_, S> {
     }
 
     /// The ID of the store below `folder`, if it has one that can be read.
-    fn id(&self, folder: &str) -> Option<String> {
+    pub(super) fn id(&self, folder: &str) -> Option<String> {
         let file = self.file(&format!("{folder}/audit/format")).ok()?;
         let mut text = String::new();
         file.take(FORMAT).read_to_string(&mut text).ok()?;

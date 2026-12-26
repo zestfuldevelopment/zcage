@@ -764,6 +764,29 @@ fn a_new_store_that_is_not_in_use_yet_is_not_listed() {
     );
 }
 
+/// A `new-store` writes its new ID before it puts anything in `old`.
+#[test]
+fn a_folder_of_that_name_is_not_listed_before_there_is_a_new_id() {
+    let fetched = fetched("old-early");
+    for step in 5.. {
+        let (machine, at) = old_ones("old-early", &fetched);
+        assert!(killed(&at, &fetched, "new-store", step));
+        let begun = fs::read(machine.at(BEGUN)).ok();
+        let Some(begun) = begun.and_then(|text| Record::parse(&text).ok()) else {
+            continue;
+        };
+        assert_eq!(begun.new, None);
+        let path = format!("{}/{}", PLACE_OF[1], begun.random);
+        machine.make_folder(&path, (0, 0), 0o755);
+        // With an ID of its own, so that only the missing one in `begun` speaks for it.
+        fs::create_dir(machine.at(&format!("{path}/audit"))).unwrap();
+        fs::write(machine.at(&format!("{path}/audit/format")), format('c')).unwrap();
+        let stores = machine.installer(&fetched.list).stores().unwrap();
+        assert_eq!(stores.len(), 3, "{stores:?}");
+        break;
+    }
+}
+
 /// The store can't be moved, so the command is taken back and nothing is missing.
 #[test]
 fn a_store_that_cannot_be_moved_stays() {
