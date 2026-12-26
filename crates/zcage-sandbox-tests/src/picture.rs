@@ -82,11 +82,11 @@ pub const BY_ITSELF: &[Place] = &[
     // The agent collects its logs in a scope with this name, at times of its own.
     (
         "/run/systemd/transient/collect-logs.scope/.",
-        &[Change::Added, Change::Removed, Change::Content],
+        &[Change::Added, Change::Removed],
     ),
     (
         "/run/systemd/units/invocation:collect-logs.scope/.",
-        &[Change::Added, Change::Removed, Change::Content],
+        &[Change::Added, Change::Removed],
     ),
 ];
 /// Changes of it say that the system's packages changed.

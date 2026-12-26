@@ -1361,8 +1361,8 @@ fn the_places_that_change_by_themselves_are_these() {
         ("/var/log/waagent.log", 1),
         ("/var/lib/waagent", 3),
         ("/run/systemd/transient/.", 1),
-        ("/run/systemd/transient/collect-logs.scope/.", 3),
-        ("/run/systemd/units/invocation:collect-logs.scope/.", 3),
+        ("/run/systemd/transient/collect-logs.scope/.", 2),
+        ("/run/systemd/units/invocation:collect-logs.scope/.", 2),
     ];
     assert_eq!(listed, expected);
     for (path, kinds) in BY_ITSELF {
@@ -1629,4 +1629,29 @@ fn what_was_passed_over_is_counted_for_each_place() {
             "passed over in /var/log (the log service): 1 added, 1 content",
         ]
     );
+}
+
+/// The agent's scope for its logs comes and goes under its two exact paths, and no other
+/// name beside them does.
+#[test]
+fn the_agents_log_scope_is_named_by_its_two_exact_paths() {
+    let scope = "/run/systemd/transient/collect-logs.scope";
+    let link = "/run/systemd/units/invocation:collect-logs.scope";
+    let others = [
+        "/run/systemd/transient/collect-logs.scope.d",
+        "/run/systemd/transient/other.scope",
+        "/run/systemd/units/invocation:other.scope",
+    ];
+    let (mut without, mut with) = (before(), before());
+    for path in [scope, link].iter().chain(&others) {
+        with.things
+            .insert((*path).to_owned(), thing('-', 0, 0, 0o644));
+    }
+    without.taken = 1;
+    with.taken = 2;
+    let found = judged(&without, &with, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(found.odd, others.map(|path| format!("{path}: Added")));
+    (without.taken, with.taken) = (2, 1);
+    let found = judged(&with, &without, Stage::Same, BY_ITSELF, (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(found.odd, others.map(|path| format!("{path}: Removed")));
 }

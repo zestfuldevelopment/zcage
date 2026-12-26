@@ -1,6 +1,7 @@
 # The cases of an installation on a whole machine, on each Linux CPU: a name, then what
 # must be seen (SEC-GOV-005, SEC-PLAT-003). They need root, on GitHub's machines only.
-# A listed case that did not run fails the job, and so does an unlisted one that did.
+# A listed case that did not run fails the job, and so does an unlisted one that did. If
+# `install.works` fails, the run ends there and each case after it fails as not run.
 #
 # NONE OF THEM HAS RUN YET. No case starts a task: an installed helper looks for files
 # that the installation doesn't have.
@@ -9,7 +10,7 @@
 # after are compared, and only the places that it changes by itself are passed over.
 
 # Refused, and nothing of zcage is left
-refuse.open-folder          GitHub's image lets everybody write to /opt and /usr/local/bin. The installer names them and makes nothing
+refuse.open-folder          GitHub's image lets everybody write to /opt and /usr/local/bin. The installer names both, then the one that is still open, and makes nothing
 refuse.other-digest         `sums` has another digest than the one that was given. No picture differs
 refuse.unfinished-download  one download is missing. No picture differs
 

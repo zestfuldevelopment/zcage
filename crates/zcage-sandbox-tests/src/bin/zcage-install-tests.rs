@@ -232,12 +232,25 @@ mod linux {
             self.root(&["systemctl", "set-environment", &one, &two])?
                 .well()?;
             self.refusals()?;
-            self.machine()?;
+            // Without an installation nothing after this could show anything.
+            if !self.machine()? {
+                return self.not_run("not run, because install.works failed");
+            }
             self.installation()?;
             self.member()?;
             self.obstacles()?;
             self.numbers()?;
             self.kills()
+        }
+
+        /// Each case that hasn't run, as one that failed for `why`.
+        fn not_run(&mut self, why: &str) -> Outcome<()> {
+            for name in parse(LIST)?.into_keys() {
+                if !self.ran.iter().any(|case| case.name == name) {
+                    self.case(name, Err(why.to_owned()));
+                }
+            }
+            Ok(())
         }
 
         /// The table so far is in the evidence after each case, so that it is there also if
@@ -436,6 +449,15 @@ mod linux {
             both(seen, self.compare(name, &before, &after, "same"))
         }
 
+        /// Owner and mode of the two folders that GitHub's image opens, also in the evidence.
+        fn folders(&self, when: &str) -> Outcome {
+            let words = ["-c", "%U %a %n", "/opt", "/usr/local/bin"];
+            let seen = plain("stat", &words)?.well()?;
+            let file = self.out.join(format!("folders-{when}.txt"));
+            at("the evidence", fs::write(file, &seen))?;
+            Ok(seen)
+        }
+
         fn none_of_ours(&self) -> Outcome {
             let left = self.nothing_left()?;
             want(left.is_empty(), left.join("; "))?;
@@ -445,18 +467,25 @@ mod linux {
         // ---- Refusals ----
 
         fn refusals(&mut self) -> Outcome<()> {
-            let open = self.install()?.failed_with(&[
-                "refused, and nothing was changed",
-                "others can change /opt",
-                "others can change /usr/local/bin",
-            ]);
+            let before = self.folders("before")?;
+            let (opt, bin) = ("others can change /opt", "others can change /usr/local/bin");
+            let refused = ["refused, and nothing was changed", opt, bin];
+            let open = self.install()?.failed_with(&refused);
             let open = both(open, self.none_of_ours());
-            self.case("refuse.open-folder", open);
+            // As the workflow of the sandbox does with /opt: no more than the right of
+            // others to write is taken away. From here on each folder is as on other
+            // systems, first one so that the other is seen to be enough.
+            self.root(&["chmod", "go-w", "/opt"])?.well()?;
+            let alone = self.install()?.refused_for(bin).and_then(|said| {
+                want(!said.contains(opt), &said)?;
+                Ok("alone, /usr/local/bin is enough".to_owned())
+            });
+            let alone = both(alone, self.none_of_ours());
+            self.root(&["chmod", "go-w", "/usr/local/bin"])?.well()?;
+            let after = self.folders("after")?;
+            let seen = both(open, alone).map(|seen| format!("{seen}; {before}; then {after}"));
+            self.case("refuse.open-folder", seen);
             self.clean("refuse.open-folder")?;
-            // As the workflow of the sandbox does with /opt. From here on the two folders are
-            // as on other systems.
-            self.root(&["chmod", "go-w", "/opt", "/usr/local/bin"])?
-                .well()?;
 
             let other = self.unchanged("refuse.other-digest", |all| {
                 let refused = all.install_from(&all.downloads, &"0".repeat(64))?;
@@ -500,7 +529,8 @@ mod linux {
 
         // ---- The machine before and after ----
 
-        fn machine(&mut self) -> Outcome<()> {
+        /// Whether zcage could be installed.
+        fn machine(&mut self) -> Outcome<bool> {
             let before = self.take()?;
             sleep(Duration::from_secs(60));
             let alone = self.take()?;
@@ -511,6 +541,10 @@ mod linux {
 
             // From `before`, so that a slow change of the machine is in all of them.
             let installed = self.install()?.well();
+            self.case("install.works", installed.clone());
+            if installed.is_err() {
+                return Ok(false);
+            }
             for (name, stage) in [
                 ("picture.installed", "installed"),
                 ("picture.uninstalled", "kept"),
@@ -525,14 +559,15 @@ mod linux {
                 let same = self.compare(name, &before, &after, stage);
                 self.case(name, both(done, same));
             }
-            self.clean("the pictures")
+            self.clean("the pictures")?;
+            Ok(true)
         }
 
         // ---- Installing and removing ----
 
         fn installation(&mut self) -> Outcome<()> {
-            let installed = self.install()?.well();
-            self.case("install.works", installed);
+            // Whether it works was seen before. What it left is looked at here.
+            self.install()?.well()?;
             let as_listed = self.is_as_listed();
             self.case("install.is-as-listed", as_listed);
             self.case("install.units-run", units_run());
@@ -544,15 +579,14 @@ mod linux {
             let after = self.installed("check")?.well();
             self.case("install.not-twice", both(twice, after));
 
-            // An administrator's setting. Where nothing was installed, the two cases that need
-            // it fail and the run goes on.
+            // An administrator's setting.
             let days = "s/\"evidence_days\": 30/\"evidence_days\": 31/";
-            let set = self.root(&["sed", "--in-place", days, "/etc/zcage/audit.json"])?;
-            let before = set.well().and_then(|_| self.data());
-            let kept = before.clone().and_then(|before| self.keeps_data(&before));
+            self.root(&["sed", "--in-place", days, "/etc/zcage/audit.json"])?
+                .well()?;
+            let before = self.data()?;
+            let kept = self.keeps_data(&before);
             self.case("uninstall.keeps-data", kept);
-            let again = before.and_then(|before| {
-                self.install()?.well()?;
+            let again = self.install()?.well().and_then(|_| {
                 let after = self.data()?;
                 same(&before, &after)?;
                 Ok(format!("{} files and folders", after.len()))
