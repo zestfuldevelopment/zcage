@@ -126,9 +126,16 @@ fn after(stage: Stage) -> Picture {
         after
             .things
             .insert(wants.to_owned(), thing('d', 0, 0, 0o755));
-        after
-            .groups
-            .insert("/zcage.slice/zcage-audit.service".to_owned());
+        after.things.insert(
+            "/run/systemd/propagate/zcage-audit.service".to_owned(),
+            thing('d', 0, 0, 0o755),
+        );
+        let groups = [
+            "/zcage.slice/zcage-audit.service",
+            "/system.slice/zcage-audit-helper.socket",
+            "/system.slice/zcage-audit-launcher.socket",
+        ];
+        after.groups.extend(groups.map(str::to_owned));
     }
     let names: &[(&str, bool)] = match stage {
         Stage::Installed => &[
@@ -1063,7 +1070,11 @@ fn names_that_could_tell_the_machine_apart_are_hidden() {
         "/opt/runner-cache",
     ] {
         let below = format!("{folder}/secret/deeper");
-        assert_eq!(names.say(&below), format!("{folder}/(a name held back)"));
+        let said = match folder {
+            "/run/cloud-init" => "a name held back that ends in something else",
+            _ => "a name held back",
+        };
+        assert_eq!(names.say(&below), format!("{folder}/({said})"));
         assert_eq!(names.say(folder), folder);
         let beside = format!("{folder}2/x");
         assert_eq!(names.say(&beside), beside);
@@ -1703,11 +1714,7 @@ fn what_our_running_units_have_passes_only_while_installed() {
     let mut installed = after(Stage::Installed);
     installed
         .things
-        .insert(propagate.to_owned(), folder.clone());
-    installed
-        .things
         .insert(format!("{streams}/10:2"), stream.clone());
-    installed.groups.extend(sockets.map(str::to_owned));
     let judge =
         |after: &Picture, stage| judged(&before(), after, stage, &[], (&LIST, Cpu::HERE)).unwrap();
     let found = judge(&installed, Stage::Installed);
@@ -1749,6 +1756,23 @@ fn what_our_running_units_have_passes_only_while_installed() {
         judge(&open, Stage::Installed).odd,
         [format!("{propagate}: Added")]
     );
+    // A service may have written nothing, but the folder and the groups have to be there.
+    assert_eq!(
+        judge(&after(Stage::Installed), Stage::Installed).odd,
+        [""; 0]
+    );
+    let mut idle = installed.clone();
+    idle.things.remove(propagate);
+    idle.groups
+        .retain(|group| !group.starts_with("/system.slice"));
+    assert_eq!(
+        judge(&idle, Stage::Installed).odd,
+        [
+            format!("{propagate}: missing"),
+            format!("{}: no control group", sockets[0]),
+            format!("{}: no control group", sockets[1]),
+        ]
+    );
     // After the uninstall each of these is a finding.
     for stage in [Stage::Kept, Stage::Gone] {
         let mut left = after(stage);
@@ -1777,10 +1801,14 @@ fn content_is_read_where_a_reload_writes_anew() {
         "run/systemd/generator.early/a.service",
         "run/systemd/generator.late/a.service",
         "run/systemd/network/a.network",
+        "run/systemd/system/a.service.d/10-a.conf",
+        "run/systemd/systemd-units-load",
+        "run/udev/rules.d/90-a.rules",
     ];
     let not_read = [
         "run/cloud-init/ds-identify.log",
         "run/systemd/generator.other/a",
+        "run/udev/other",
         "run/other",
     ];
     for file in read.iter().chain(&not_read) {
@@ -1798,4 +1826,26 @@ fn content_is_read_where_a_reload_writes_anew() {
     expected.sort();
     assert_eq!(changed.keys().cloned().collect::<Vec<_>>(), expected);
     assert!(changed.values().all(|change| *change == Change::Content));
+}
+
+/// Of a name in cloud-init's folder its ending is said, and nothing else of it.
+#[test]
+fn a_name_in_cloud_inits_folder_says_only_how_it_ends() {
+    let names = Names::new(["", ""]);
+    for (name, ending) in [
+        ("secret.log", ".log"),
+        ("secret.json", ".json"),
+        ("secret/deeper.txt", ".txt"),
+        ("secret.key", "something else"),
+        ("secret", "something else"),
+    ] {
+        assert_eq!(
+            names.say(&format!("/run/cloud-init/{name}")),
+            format!("/run/cloud-init/(a name held back that ends in {ending})")
+        );
+    }
+    assert_eq!(
+        names.say("/var/lib/waagent/a.log"),
+        "/var/lib/waagent/(a name held back)"
+    );
 }

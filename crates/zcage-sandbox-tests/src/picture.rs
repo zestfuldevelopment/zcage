@@ -33,9 +33,9 @@ const NO_DISK: [&str; 3] = ["/dev", "/proc", "/sys"];
 /// file is still the same, and they can stay as they were: root can make them up, and a
 /// program that has a file in its memory can write to it without a new time for a while.
 ///
-/// The folders below `/run` are where systemd's generators and netplan write: each reload
-/// of systemd writes their files anew, so only the content says whether one is another.
-const READ: [&str; 7] = [
+/// What is below `/run` here is written anew by each reload of systemd, by its generators,
+/// netplan or systemd itself, so only the content says whether a file is another.
+const READ: [&str; 10] = [
     "/etc",
     "/opt/zcage",
     "/var/lib/zcage",
@@ -43,6 +43,9 @@ const READ: [&str; 7] = [
     "/run/systemd/generator.early",
     "/run/systemd/generator.late",
     "/run/systemd/network",
+    "/run/systemd/system",
+    "/run/systemd/systemd-units-load",
+    "/run/udev/rules.d",
 ];
 /// Where the journal keeps a file for each stream from a unit, named by two numbers.
 const STREAMS: &str = "/run/systemd/journal/streams";
@@ -269,6 +272,13 @@ impl Names {
     /// A path as it may be printed.
     pub fn say(&self, path: &str) -> String {
         match held(path) {
+            // Of a name in cloud-init's folder its ending is said too, and nothing else.
+            Some(folder @ "/run/cloud-init") => {
+                let known = [".log", ".json", ".txt"];
+                let ending = known.into_iter().find(|end| path.ends_with(end));
+                let ending = ending.unwrap_or("something else");
+                format!("{folder}/(a name held back that ends in {ending})")
+            }
             Some(folder) => format!("{folder}/(a name held back)"),
             None => self.mask(path),
         }
@@ -1244,6 +1254,17 @@ pub fn judged(
         }
         if !excused {
             odd.push(format!("{}: {change:?}", names.say(&path)));
+        }
+    }
+    // While installed the audit service and its sockets run, so these have to be there.
+    if stage == Stage::Installed {
+        if !after.things.contains_key(PROPAGATE) {
+            odd.push(format!("{PROPAGATE}: missing"));
+        }
+        for group in SOCKET_GROUPS {
+            if !after.groups.contains(group) {
+                odd.push(format!("{group}: no control group"));
+            }
         }
     }
     accounts(before, after, stage, &names, &mut odd);
