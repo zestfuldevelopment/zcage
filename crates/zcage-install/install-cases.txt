@@ -1,0 +1,52 @@
+# The cases of an installation on a whole machine, on each Linux CPU: a name, then what
+# must be seen (SEC-GOV-005, SEC-PLAT-003). They need root, on GitHub's machines only.
+# A listed case that did not run fails the job, and so does an unlisted one that did. If
+# `install.works` fails, the run ends there and each case after it fails as not run.
+#
+# On GitHub's machines all 25 passed on both CPUs, in run 51966019869 at `f5a1d6c`. No
+# case starts a task: an installed helper looks for files that the installation doesn't
+# have.
+#
+# Where a case says "no picture differs", pictures of the whole machine from before and
+# after are compared, and only the places that it changes by itself are passed over.
+
+# Refused, and nothing of zcage is left
+refuse.open-folder          GitHub's image lets everybody write to /opt and /usr/local/bin. The installer names both, then the one that is still open, and makes nothing
+refuse.other-digest         `sums` has another digest than the one that was given. No picture differs
+refuse.unfinished-download  one download is missing. No picture differs
+
+# The machine, installed and removed, with nothing else run in between
+picture.machine-alone       in one minute, nothing differs outside the places that change by themselves
+picture.installed           exactly the list was added
+picture.uninstalled         exactly the kept data is left
+picture.removed             the machine is as it was before
+
+# An installation and what it is for
+install.works               it ends well, with no question and no terminal
+install.is-as-listed        `check` agrees, and so do `sha256sum`, `getcap` and the lock files of the accounts
+install.units-run           each standing unit is active, but `zcage-recover.service` has ended well. The collector and the sockets start at a boot
+install.no-login            neither account has a login shell, and nobody is in the group. Whether a password is locked isn't looked at
+install.ranges              3,072 user IDs and 3,072 group IDs that no other range has
+install.not-twice           a second one is refused, and `check` still finds everything
+
+# An uninstall. Root compares names, owners, modes and sizes, and opens no record, key or evidence
+uninstall.keeps-data        the settings are the same, and each record, key and piece of evidence is there
+install.takes-kept-data     the next installation uses them: `check` agrees and the units run. No key is new, and a changed setting is the same
+uninstall.removes-all       with `--remove-data` nothing of the list, no account, unit or group is left
+
+# With a member
+uninstall.member-socket     a member has a socket after one reload, and another user can't ask. One uninstall removes it
+count.records               after a member's question the uninstall says that it kept records
+
+# Made-up obstacles, one at a time
+obstacle.program-folder     somebody else's /opt/zcage: refused, and no picture differs
+obstacle.settings           somebody else's /etc/zcage: the same
+obstacle.changed-download   a download changes while the installation runs. It fails, and no picture differs
+
+# Accounts of somebody else with a number that was ours
+number.taken-before         one is there before a fresh installation. It takes another number and leaves it alone
+number.taken-since          data is kept, zcage-audit is removed and its number given away: refused for the missing account, and no picture differs
+
+# Killing our own installer
+kill.install                killed at 8 moments. `install` then refuses, and one `uninstall` cleans up
+kill.uninstall              killed at 8 moments. The same command again cleans up

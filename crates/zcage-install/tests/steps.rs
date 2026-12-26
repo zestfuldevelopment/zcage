@@ -1630,14 +1630,32 @@ fn something_of_a_stranger_is_named_and_not_changed() {
         refused(name);
         machine.set(Machine::file_of(kind), "");
     }
-    // A folder of the system that others can change, or that isn't there.
-    for folder in ["/opt", "/usr/local/bin", "/usr/local", "/etc/systemd"] {
+    // A folder of the system that others can change, or that isn't there. Each that the
+    // installer looks at is tried alone. The last on this path may be missing, and is here
+    // for the loop only.
+    let wants = "/etc/systemd/system/multi-user.target.wants";
+    machine.make_folder(wants, (0, 0), 0o755);
+    for folder in [
+        "/etc",
+        "/etc/systemd",
+        "/etc/systemd/system",
+        wants,
+        "/opt",
+        "/run",
+        "/usr",
+        "/usr/local",
+        "/usr/local/bin",
+        "/var",
+        "/var/lib",
+    ] {
+        let open = format!("others can change {folder}");
         machine.dress(folder, (0, 0), 0o775);
-        refused(folder);
+        refused(&open);
         machine.dress(folder, (7, 0), 0o755);
-        refused(folder);
+        refused(&open);
         machine.dress(folder, (0, 0), 0o755);
     }
+    fs::remove_dir(machine.at(wants)).unwrap();
     fs::remove_dir(machine.at("/opt")).unwrap();
     refused("/opt is missing");
     machine.make_folder("/opt", (0, 0), 0o755);

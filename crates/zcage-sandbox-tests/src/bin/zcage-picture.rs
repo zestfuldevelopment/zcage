@@ -2,8 +2,9 @@
 //! folders and the one that the file is in. It says how many things and how long it took.
 //! `zcage-picture changes <before> <after>` says what differs, whoever did it. That differs
 //! is no failure.
-//! `zcage-picture compare <before> <after> installed|kept|gone` says what is not as the
-//! installation's list says, and fails if something isn't.
+//! `zcage-picture compare <before> <after> installed|kept|gone|same` says what is not as the
+//! installation's list says, and fails if something isn't. `same` is for two pictures
+//! between which nothing was to be changed.
 //!
 //! **A picture is never published,** because it names every file of the machine. So its folder
 //! has to be one that only its owner can enter, and the others need the same user. What they
@@ -35,7 +36,9 @@ mod linux {
     use std::path::Path;
     use std::time::Instant;
     use zcage_artifacts::{Cpu, LIST};
-    use zcage_sandbox_tests::picture::{BY_ITSELF, Picture, Stage, first, odd, private, report};
+    use zcage_sandbox_tests::picture::{
+        BY_ITSELF, Picture, Stage, first, judged, not_whole, private, report, taken_line,
+    };
 
     fn read(path: &str) -> Result<Picture, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
@@ -58,7 +61,9 @@ mod linux {
                 let name = to.file_name().unwrap_or_default().to_string_lossy();
                 let seconds = started.elapsed().as_secs_f64();
                 let things = picture.things.len();
-                let text = format!("picture {name}: {things} things, walk {seconds:.1} s\n");
+                // Only how many: the program takes another picture if there are any.
+                let torn = not_whole(&[&picture], BY_ITSELF).len();
+                let text = taken_line(&name, things, seconds, torn);
                 (text, true)
             }
             ["changes", before, after] => (report(&read(before)?, &read(after)?)?, true),
@@ -67,14 +72,20 @@ mod linux {
                     "installed" => Stage::Installed,
                     "kept" => Stage::Kept,
                     "gone" => Stage::Gone,
+                    "same" => Stage::Same,
                     _ => return Err(format!("no such stage: {stage}")),
                 };
                 let (before, after) = (read(before)?, read(after)?);
                 let list = (&LIST, Cpu::HERE);
-                let found = odd(&before, &after, stage, BY_ITSELF, list)?;
+                let found = judged(&before, &after, stage, BY_ITSELF, list)?;
                 let (old, new) = (before.things.len(), after.things.len());
                 let top = format!("compared: {old} places before, {new} after\n");
-                (top + &first(&found), found.is_empty())
+                // Before the findings, so that no limit of lines cuts it off.
+                let over: String = found.passed.iter().map(|l| format!("{l}\n")).collect();
+                let unsure = found.unsure;
+                // Always, also when there were none.
+                let over = format!("went or changed during a picture: {unsure}\n{over}");
+                (top + &over + &first(&found.odd), found.odd.is_empty())
             }
             _ => return Err("take, changes or compare".to_owned()),
         };
