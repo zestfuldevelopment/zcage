@@ -389,9 +389,11 @@ impl Commands<'_> {
         let old = fs::read_to_string(machine.at(FORMAT)).ok();
         let seen = self.0.new_store(end, broken);
         assert!(!machine.works.get() && machine.holds.borrow().is_none());
+        // Nothing changes the machine from here on, so one picture serves every check.
+        let after = machine.picture();
         match &seen {
             Err(Stop::Refused(why)) => {
-                assert_eq!(machine.picture(), before, "refused: {why:?}");
+                assert_eq!(after, before, "refused: {why:?}");
                 assert_eq!(machine.marks(), marks, "refused: {why:?}");
             }
             Err(Stop::Failed(why, left)) => {
@@ -413,7 +415,6 @@ impl Commands<'_> {
                 all_run(machine);
                 // The whole store has moved, whatever was in it and whoever owns it. Only
                 // the collector's program writes to the first of these and removes the other.
-                let after = machine.picture();
                 for (path, was) in before.iter().filter(|_| !finishes) {
                     let Some(rest) = path.strip_prefix(PLACE_OF[0]) else {
                         continue;
@@ -426,7 +427,7 @@ impl Commands<'_> {
                 before.retain(|path, _| !path.starts_with(PLACE_OF[0]));
             }
         }
-        others_are_the_same(machine, &before, &made);
+        others_are_the_same(machine, &before, &after, &made);
         seen
     }
 }
