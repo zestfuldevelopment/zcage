@@ -6,6 +6,7 @@
 //! | `more-calls` | The task may make IPv4 and IPv6 sockets (SEC-NET-001) |
 //! | `marked` | A handle with a made-up marker is open, and its children get it (SEC-ISO-002) |
 //! | `slow-record` | Its write of the record of the start takes 20 seconds longer, as on a slow disk (SEC-AUTH-004) |
+//! | `slow-start` | It waits 5 seconds right before its last look, so that a stop can come there (SEC-RES-002) |
 //!
 //! It takes no other word. The order, its check, the
 //! rest of the specification and the clean-up are the helper's own code.
@@ -41,6 +42,8 @@ mod linux {
     const HANDLE: &str = "ZCAGE_TEST_HANDLE";
     /// Less than the watchdog's time, so that only the task's limit is in question.
     const SLOW: Duration = Duration::from_secs(20);
+    /// Less than the task's time limit, or it would be that which ends the launch.
+    const BEFORE_START: Duration = Duration::from_secs(5);
     /// Only looked at, so that the evidence says that it was there.
     const VARIABLE: &str = "ZCAGE_TEST_VARIABLE";
 
@@ -49,6 +52,7 @@ mod linux {
         MoreCalls,
         Marked,
         SlowRecord,
+        SlowStart,
     }
 
     pub fn main() -> ExitCode {
@@ -63,6 +67,7 @@ mod linux {
             Word::MoreCalls => trial.calls = Some(with_more),
             Word::Marked => handle = Some(marked()),
             Word::SlowRecord => trial.slow_note = SLOW,
+            Word::SlowStart => trial.slow_start = BEFORE_START,
         });
         match handle {
             Some(Err(e)) => {
@@ -81,6 +86,7 @@ mod linux {
             "more-calls" => Some(Word::MoreCalls),
             "marked" => Some(Word::Marked),
             "slow-record" => Some(Word::SlowRecord),
+            "slow-start" => Some(Word::SlowStart),
             _ => None,
         }
     }
@@ -113,12 +119,13 @@ mod linux {
         use super::*;
 
         #[test]
-        fn it_takes_one_of_three_words_only() {
+        fn it_takes_one_of_four_words_only() {
             let all = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
             let taken = |words: &[&str]| read(&all(words));
             assert_eq!(taken(&["more-calls"]), Some(Word::MoreCalls));
             assert_eq!(taken(&["marked"]), Some(Word::Marked));
             assert_eq!(taken(&["slow-record"]), Some(Word::SlowRecord));
+            assert_eq!(taken(&["slow-start"]), Some(Word::SlowStart));
             for wrong in [
                 &[][..],
                 // The installed helper's own.
