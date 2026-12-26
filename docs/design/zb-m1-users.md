@@ -183,7 +183,7 @@ A refused request keeps its connection for 100 ms, as today.
 
 ### Restarts and the clock
 
-- **The allowance is measured with the clock that nobody can set** and that goes on during sleep (`CLOCK_BOOTTIME`), as for grants. So a jump of the date changes nothing.
+- **The allowance is measured with the clock that nobody can set** and that goes on during sleep (`CLOCK_BOOTTIME`), as a task's time limit is ([below](#a-task-ends-at-its-time-limit-on-any-disk)). So a jump of the date changes nothing.
 - The file also holds the allowances, with the boot ID and the last record that they include. After a restart of the collector it adds the records that came later. **So a crash gives nobody a new allowance.**
 - **After a restart of the machine, the time it was off doesn't count,** because only the date could tell how long that was. A limit can last longer because of that, and never shorter. The time it was on counts. After a crash, up to 10 minutes of it can be lost.
 - If the file is missing or damaged, every allowance starts empty, and the log says so. The next launch then waits a minute or a few. **The file carries a digest of what it says,** so a digit that a damaged disk changed is found. It is no defence against whoever can write the file, which is the collector's account and root.
@@ -279,6 +279,40 @@ The limits inside one task and those of the helper's unit have their own page. S
 - A process that the kernel can't end. The launch is then `unresolved`, as [designed](zb-m1-helper.md#settle).
 - The launch's file is damaged. [What a user can do then](zb-m1-helper.md#request-ids-list-and-stop) is still open in P5-5b.
 - The machine has no memory left to start the helper that takes the question. The time limit still ends the task.
+
+### A task ends at its time limit on any disk
+
+**Built (ZCAG-96, SEC-AUTH-004, SEC-RES-002).** On GitHub's machines a sandbox case tests it, with only the helper's own write held up. The thread is in [`ender.rs`](../../crates/zcage-helper/src/ender.rs), and [`task.rs`](../../crates/zcage-helper/src/task.rs) starts it. With one thread, a slow or hanging disk held the end back. The second thread gets this one thing to do.
+
+**Before the start.** `runsc create` makes the sandbox's group. Before `runsc start`, the first thread opens that group's `cgroup.kill` and `cgroup.events`, makes a timer and starts the second thread. If any of this fails, nothing starts (`host_failure`). From then on the second thread opens nothing, asks for no memory, and writes no record and no log line. It does not report to the watchdog, which would hide a helper that hangs.
+
+**At the deadline** it writes `1` to `cgroup.kill`, and again every 5 ms until the group is empty, for 10 seconds at most, because one write can pass over a process. **An answer from the task doesn't stop this:** also then it writes at the deadline, unless it was told that the launch is over. The first thread may hang after the answer and before the cleanup. Only what is recorded differs.
+
+**If the launch ends first,** the first thread tells it so and waits until it is gone, on every path and before any group is removed. A late write can't hit another launch: the handle belongs to the group that was opened. Tried without root on Linux 7.0: after the group was removed and made again under the same name, the write through the old handle failed, and the process in the new group lived.
+
+**The clock** is `CLOCK_BOOTTIME`, which counts sleep. The deadline, the timer, every wait for the task and the recorded times use it. The last check rounds the time of day up, so the deadline is never after the expiry. After each wait before the start, the first thread looks again and starts nothing whose time is over. The timer does not wake a computer. After a sleep, the task runs until the thread gets the processor.
+
+**Its own end, or the limit.** The first thread sends gVisor the question for the end right after `runsc start`, before it records the start. Were it asked afterwards, a slow write would move the recorded end, and a long one could lose the status. The second thread watches that connection without reading it, and looks once more just before its first write. **The task's own end is a whole answer that had arrived by then, and that the first thread can read.** The second thread only sees that there is something to read. It gives the status and, as the end, that time. **Published limit:** an answer that arrives after the first thread's last look and before the write, a matter of microseconds, is not read, and the launch ends as the time limit. A closed connection or a broken answer from before the deadline is no end of its own and stays `unknown`. Anything else is the time limit, ended at the write.
+
+**The records** are the first thread's, when it gets to them: the cancellation with the time of the kill, then the outcome. So here the task is ended *before* the reason is in the file. **Published limit:** if the first thread never gets back from the disk, the watchdog ends the helper, `settle` says `unknown`, and no record says that it was the time limit. The intent holds the task's limit and names the decisions, which hold the expiry. So a reader of an `unknown` can see that the time was over.
+
+**A hanging disk can also hold the second thread:** the kernel may have dropped pages of the program's own file, and reading them again waits for the disk. So once the second thread has started, the first locks what the helper has mapped (`mlockall`), and nothing starts if that fails. It is safe Rust, the helper is root and needs no other setting of its unit, and the program and its libraries map about 3.3 MiB (measured, ARM64, an optimised test build), within the 32 MiB counted for a helper. What is mapped later isn't locked, and the second thread maps nothing. **Published limit:** no test shows this on a disk that really hangs. What is behind it is the watchdog and `RuntimeMaxSec`.
+
+**If the write to `cgroup.kill` fails,** the thread tries for its 10 seconds and leaves the error for the first thread. That one ends the group as today and names what stays. If it hangs too, the watchdog (about a minute), `ExecStopPost` and `RuntimeMaxSec` are behind it, as today.
+
+**A launcher that is gone, and a stop.** The same thread could wait for both. A launcher that is gone stays with the first thread: the time limit bounds what it can cost, and its reason stays written first. A stop isn't in the running helper yet. When it is, it has to work while the disk hangs, so it goes to this thread.
+
+**Tests without root.** Plain files stand for the two group files, and a socket for gVisor. What the helper does after `runsc start` is `see_to_the_end`, which [a test](../../crates/zcage-helper/tests/time_limit.rs) calls against a real collector.
+
+- The disk takes 2 s at each of the three syncs in turn, for a task of 1 s: the kill is written within 500 ms after the deadline, and the records say the time limit and that time.
+- An answer before the deadline, with the disk still busy, keeps its status. One after the write does not.
+- The same slow disk at the record of a gone launcher does not move the end.
+- A made-up clock jumps past the deadline: the task is ended at once, also if the kill does not end the fake Sentry. A jump during the note of the start starts nothing. No test shows the real timer through a sleep.
+- Told that the launch is over, the thread writes nothing. Without the group's files or its timer, starting it fails.
+
+**What no test without root shows:** that `Task::start` starts the thread before `runsc start`, starts nothing if the thread or the memory lock fails, and drops the thread before the sandbox's group and the view go.
+
+**On GitHub.** The case `fail.time-limit-slow-record` has a word of the helper for tests, `slow-record`: it waits 20 seconds where it writes the record of the start, less than the watchdog. A task with 5 seconds that never ends must be gone by 7, its record must say the time limit and that time, and the helper must show locked memory. Only the helper's own write is held up, and no disk hangs. The helper must also end well, so it has unmounted its view after the thread has ended the task.
 
 ## 9. The worst case
 
