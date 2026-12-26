@@ -15,10 +15,16 @@ use zcage_artifacts::{Cpu, LIST};
 use zcage_install::entries::{ACCOUNTS, ENTRIES, IDS};
 use zcage_install::{Kept, Kind, What, all};
 use zcage_sandbox_tests::picture::{
-    BY_ITSELF, Change, LINES, Line, Names, Picture, Stage, Step, Thing, changes, first, odd,
-    private, report,
+    BY_ITSELF, Change, LINES, Line, Names, Picture, Place, Stage, Step, Thing, UPDATED, changes,
+    first, odd, private, report,
 };
 
+const ANY: &[Change] = &[
+    Change::Added,
+    Change::Removed,
+    Change::Content,
+    Change::Facts,
+];
 const AUDITOR: u32 = 981;
 const TASKS: u32 = 980;
 const MEMBERS: u32 = 979;
@@ -131,7 +137,7 @@ fn after(stage: Stage) -> Picture {
             ("zcage", false),
         ],
         Stage::Kept => &[("zcage-audit", true), ("zcage", false)],
-        Stage::Gone => &[],
+        Stage::Gone | Stage::Same => &[],
     };
     for (name, user) in names {
         for file in ["passwd", "shadow", "group", "gshadow"] {
@@ -175,7 +181,7 @@ fn add(picture: &mut Picture, file: &str, line: Line) {
 }
 
 fn found(after: &Picture, stage: Stage) -> Vec<String> {
-    let by_itself = ["/var/cache/man"];
+    let by_itself: [Place; 1] = [("/var/cache/man", ANY)];
     odd(&before(), after, stage, &by_itself, (&LIST, Cpu::HERE)).unwrap()
 }
 
@@ -845,11 +851,10 @@ fn what_moves_during_a_picture_is_said_and_nothing_else() {
 /// SEC-GOV-005: a place that changes by itself excuses little.
 #[test]
 fn a_place_that_changes_by_itself_excuses_no_more_than_it_has_to() {
-    assert!(BY_ITSELF.is_empty());
     let excused = |change: &dyn Fn(&mut Picture, &mut Picture)| {
         let (mut old, mut new) = (before(), after(Stage::Gone));
         change(&mut old, &mut new);
-        let places = ["/var/log/a", "/var/cache/man"];
+        let places: [Place; 2] = [("/var/log/a", ANY), ("/var/cache/man", ANY)];
         let found = odd(&old, &new, Stage::Gone, &places, (&LIST, Cpu::HERE)).unwrap();
         found.is_empty()
     };
@@ -1046,6 +1051,8 @@ fn names_that_could_tell_the_machine_apart_are_hidden() {
         "/var/lib/waagent",
         "/var/lib/cloud",
         "/var/log/azure",
+        "/var/lib/amazon",
+        "/var/log/amazon",
         "/run/cloud-init",
         "/run/systemd/netif",
         "/run/sudo",
@@ -1308,5 +1315,137 @@ fn the_program_fails_on_an_error_and_not_on_a_difference() {
     assert!(
         said.contains(" lines:\n") && !said.contains("secret"),
         "{said}"
+    );
+    // The same, where nothing was to be changed.
+    let compare = [
+        word("compare"),
+        old.as_os_str(),
+        new.as_os_str(),
+        word("same"),
+    ];
+    let (code, said, errors) = run(&compare);
+    assert_eq!((code, errors.as_str()), (Some(1), ""), "{said}");
+}
+
+/// The list as it was decided. A change of it is a decision of its own.
+#[test]
+fn the_places_that_change_by_themselves_are_these() {
+    let listed: Vec<(&str, usize)> = BY_ITSELF.iter().map(|p| (p.0, p.1.len())).collect();
+    let expected = [
+        ("/var/cache/man", 3),
+        ("/var/lib/systemd/timers", 2),
+        ("/var/log/sysstat", 2),
+        ("/var/lib/snapd/state.json", 1),
+        ("/var/lib/containers/storage/storage.lock", 1),
+        ("/var/log/waagent.log", 1),
+        ("/var/lib/waagent", 1),
+    ];
+    assert_eq!(listed, expected);
+    for (path, kinds) in BY_ITSELF {
+        assert!(
+            !kinds.contains(&Change::Facts) && !path.contains("zcage"),
+            "{path}"
+        );
+    }
+}
+
+/// An entry excuses the kinds that it names and no other.
+#[test]
+fn a_place_excuses_only_the_kinds_that_it_names() {
+    let path = "/var/lib/waagent/x";
+    let file = || thing('-', 0, 0, 0o644);
+    let other = || Thing {
+        stamp: "2".to_owned(),
+        ..file()
+    };
+    for (kind, old, new) in [
+        (Change::Added, None, Some(file())),
+        (Change::Removed, Some(file()), None),
+        (Change::Content, Some(file()), Some(other())),
+    ] {
+        let (mut first, mut second) = (before(), after(Stage::Gone));
+        first.things.extend(old.map(|t| (path.to_owned(), t)));
+        second.things.extend(new.map(|t| (path.to_owned(), t)));
+        for named in [Change::Added, Change::Removed, Change::Content] {
+            let kinds: &'static [Change] = match named {
+                Change::Added => &[Change::Added],
+                Change::Removed => &[Change::Removed],
+                _ => &[Change::Content],
+            };
+            let places: [Place; 1] = [("/var/lib/waagent", kinds)];
+            let list = (&LIST, Cpu::HERE);
+            let found = odd(&first, &second, Stage::Gone, &places, list).unwrap();
+            assert_eq!(
+                found.is_empty(),
+                kind == named,
+                "{kind:?} {named:?}: {found:?}"
+            );
+        }
+    }
+}
+
+/// After a refusal nothing may differ, and what was there before may be ours.
+#[test]
+fn nothing_may_differ_where_nothing_was_to_change() {
+    let list = (&LIST, Cpu::HERE);
+    let mut first = before();
+    first
+        .things
+        .insert("/opt/zcage".to_owned(), thing('d', 1000, 1000, 0o755));
+    first.groups.insert("/zcage.slice".to_owned());
+    for file in ["/etc/group", "/etc/gshadow"] {
+        first
+            .accounts
+            .get_mut(file)
+            .unwrap()
+            .insert(0, line("zcage", Some(979)));
+    }
+    let mut second = first.clone();
+    second.taken = 2;
+    let same = |new: &Picture| odd(&first, new, Stage::Same, &[], list).unwrap();
+    assert_eq!(same(&second), Vec::<String>::new());
+
+    let mut turned = second.clone();
+    turned.things.get_mut("/opt/zcage").unwrap().mode = 0o700;
+    assert_eq!(same(&turned), ["/opt/zcage: Facts"]);
+    let mut gone = second.clone();
+    gone.things.remove("/opt/zcage");
+    assert_eq!(same(&gone), ["/opt/zcage: Removed"]);
+    let mut left = second.clone();
+    left.things
+        .insert("/opt/zcage/zcage".to_owned(), thing('-', 0, 0, 0o755));
+    assert_eq!(same(&left), ["/opt/zcage/zcage: Added"]);
+    let mut grouped = second.clone();
+    grouped.groups.insert("/zcage.slice/x".to_owned());
+    assert_eq!(same(&grouped), ["/zcage.slice/x: a control group"]);
+    let mut account = second.clone();
+    add(&mut account, "passwd", line("zcage-audit", Some(AUDITOR)));
+    assert_eq!(
+        same(&account),
+        ["/etc/passwd: a line of \"zcage-audit\" that isn't ours"]
+    );
+}
+
+/// It is said first, and every other finding is said too.
+#[test]
+fn an_update_of_packages_hides_no_finding() {
+    let mut old = before();
+    old.things
+        .insert("/var/lib/dpkg/status".to_owned(), thing('-', 0, 0, 0o644));
+    let mut new = after(Stage::Gone);
+    let mut status = thing('-', 0, 0, 0o644);
+    status.stamp = "2".to_owned();
+    new.things.insert("/var/lib/dpkg/status".to_owned(), status);
+    new.things
+        .insert("/opt/zcage-left".to_owned(), thing('-', 0, 0, 0o644));
+    let found = odd(&old, &new, Stage::Gone, &[], (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(found[0], UPDATED);
+    assert!(
+        found.contains(&"/opt/zcage-left: Added".to_owned()),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&"/var/lib/dpkg/status: Content".to_owned()),
+        "{found:?}"
     );
 }

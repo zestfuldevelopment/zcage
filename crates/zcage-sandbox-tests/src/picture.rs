@@ -42,13 +42,40 @@ const ACCOUNT_FILES: [&str; 6] = [
 const WANTS: &str = "/etc/systemd/system/multi-user.target.wants";
 /// The attribute with a program's file capabilities.
 pub const CAPABILITY: &str = "security.capability";
-/// Places that such a machine changes by itself. **Empty, until a run shows which and each
-/// was decided on.** A file is a better entry than a folder.
-pub const BY_ITSELF: &[&str] = &[];
+/// A place that such a machine changes by itself, and the kinds of change that it excuses
+/// there. [`Change::Facts`] is never excused, whatever stands here.
+pub type Place = (&'static str, &'static [Change]);
+/// Each was seen in a run of the pictures and then decided on. A file is a better entry than
+/// a folder, where one holds.
+pub const BY_ITSELF: &[Place] = &[
+    // Indexes that `mandb` makes and `systemd-tmpfiles` clears. Which languages there are
+    // differs between images.
+    (
+        "/var/cache/man",
+        &[Change::Added, Change::Removed, Change::Content],
+    ),
+    // Empty files that say when a timer last ran. Which timers run differs between runs.
+    ("/var/lib/systemd/timers", &[Change::Added, Change::Content]),
+    // One file for each day of the month, so no single one holds.
+    ("/var/log/sysstat", &[Change::Added, Change::Content]),
+    ("/var/lib/snapd/state.json", &[Change::Content]),
+    (
+        "/var/lib/containers/storage/storage.lock",
+        &[Change::Content],
+    ),
+    // The agent of the machine's cloud. Extensions that root runs live in its folder, so a
+    // file that is added or removed there is still a finding.
+    ("/var/log/waagent.log", &[Change::Content]),
+    ("/var/lib/waagent", &[Change::Content]),
+];
+/// Changes of it say that the system's packages changed.
+const PACKAGES: &str = "/var/lib/dpkg/status";
+/// What is said then, beside every other finding.
+pub const UPDATED: &str = "the system updated its packages meanwhile";
 /// Names below these folders may hold something private to the machine, so only numbers
 /// are said of what is there. The folders with `runner` in their name have the runner's own
 /// program.
-const HELD_BACK: [&str; 18] = [
+const HELD_BACK: [&str; 20] = [
     "/tmp",
     "/var/tmp",
     "/root",
@@ -57,6 +84,8 @@ const HELD_BACK: [&str; 18] = [
     "/var/lib/waagent",
     "/var/lib/cloud",
     "/var/log/azure",
+    "/var/lib/amazon",
+    "/var/log/amazon",
     "/run/cloud-init",
     "/run/systemd/netif",
     "/run/sudo",
@@ -137,6 +166,8 @@ pub enum Stage {
     Kept,
     /// Uninstalled with the data.
     Gone,
+    /// Nothing was to be changed, as after a refusal. What was there before may be ours.
+    Same,
 }
 
 fn inside(path: &str, folder: &str) -> bool {
@@ -213,10 +244,6 @@ impl Names {
             let found = [uuid(rest), mac(rest), ipv4(rest)];
             let length = found.into_iter().flatten().max().unwrap_or(0);
             hidden[start..start + length].fill(true);
-            // The name that systemd gives a network card after its address.
-            if (rest.starts_with(b"enx") || rest.starts_with(b"wlx")) && hex(&rest[3..]) == 12 {
-                hidden[start + 3..start + 15].fill(true);
-            }
         }
         for (start, run) in runs(bytes, |b| b.is_ascii_hexdigit()) {
             if run.len() >= 12 {
@@ -969,7 +996,7 @@ fn account_lines(before: &Picture, after: &Picture) -> Vec<(&'static str, &'stat
 /// mode, target or capability, nor a new file that gives away rights, nor other content in a
 /// file that has them.
 fn listed(
-    places: &[&str],
+    places: &[Place],
     path: &str,
     change: &Change,
     old: Option<&Thing>,
@@ -985,7 +1012,8 @@ fn listed(
         }),
         Change::Facts => false,
     };
-    allowed && places.iter().any(|place| inside(path, place))
+    let there = |(place, kinds): &Place| inside(path, place) && kinds.contains(change);
+    allowed && places.iter().any(there)
 }
 
 /// What the system's tools for accounts, and its log service, may leave. The page of the
@@ -1015,14 +1043,15 @@ pub fn odd(
     before: &Picture,
     after: &Picture,
     stage: Stage,
-    by_itself: &[&str],
+    by_itself: &[Place],
     (list, cpu): (&List, Cpu),
 ) -> Result<Vec<String>, String> {
     in_order(before, after)?;
     let names = Names::new([before.host.as_str(), after.host.as_str()]);
     let mut odd = Vec::new();
     let mut expected = BTreeMap::new();
-    for (path, what) in all(ENTRIES, list, cpu)? {
+    let installs = stage != Stage::Same;
+    for (path, what) in all(ENTRIES, list, cpu)?.into_iter().filter(|_| installs) {
         if before.things.contains_key(&path) {
             return Err(format!("{path} was there before"));
         }
@@ -1084,12 +1113,17 @@ pub fn odd(
         odd.push(format!("{}: a mount that is new or gone", names.say(path)));
     }
     for path in &after.groups {
-        if stage != Stage::Installed || !inside(path, "/zcage.slice") {
+        let there_before = stage == Stage::Same && before.groups.contains(path);
+        if !there_before && (stage != Stage::Installed || !inside(path, "/zcage.slice")) {
             odd.push(format!("{}: a control group", names.mask(path)));
         }
     }
-    if !before.groups.is_empty() {
+    if stage != Stage::Same && !before.groups.is_empty() {
         return Err("a control group of ours was there before".to_owned());
+    }
+    // First, so that no limit of lines cuts it off. It takes no other finding's place.
+    if changes(before, after).contains_key(PACKAGES) {
+        odd.insert(0, UPDATED.to_owned());
     }
     Ok(odd)
 }
@@ -1128,7 +1162,8 @@ fn accounts(
             _ => Vec::new(),
         };
         if file.contains("group") || file.contains("gshadow") {
-            names.extend((stage != Stage::Gone).then_some(MEMBERS));
+            let has = matches!(stage, Stage::Installed | Stage::Kept);
+            names.extend(has.then_some(MEMBERS));
         }
         for line in added {
             let known = names.iter().position(|name| *name == line.name);

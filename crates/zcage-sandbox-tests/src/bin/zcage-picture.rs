@@ -2,8 +2,9 @@
 //! folders and the one that the file is in. It says how many things and how long it took.
 //! `zcage-picture changes <before> <after>` says what differs, whoever did it. That differs
 //! is no failure.
-//! `zcage-picture compare <before> <after> installed|kept|gone` says what is not as the
-//! installation's list says, and fails if something isn't.
+//! `zcage-picture compare <before> <after> installed|kept|gone|same` says what is not as the
+//! installation's list says, and fails if something isn't. `same` is for two pictures
+//! between which nothing was to be changed.
 //!
 //! **A picture is never published,** because it names every file of the machine. So its folder
 //! has to be one that only its owner can enter, and the others need the same user. What they
@@ -67,6 +68,7 @@ mod linux {
                     "installed" => Stage::Installed,
                     "kept" => Stage::Kept,
                     "gone" => Stage::Gone,
+                    "same" => Stage::Same,
                     _ => return Err(format!("no such stage: {stage}")),
                 };
                 let (before, after) = (read(before)?, read(after)?);
