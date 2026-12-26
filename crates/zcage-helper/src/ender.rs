@@ -210,6 +210,13 @@ impl Ender {
         }
     }
 
+    /// Why the thread ended a task that had not ended by itself before.
+    pub fn ended_it(&self) -> Option<Why> {
+        // The reason is there once the time is.
+        let killed = self.killed()?;
+        self.own_end(killed).is_none().then(|| self.why())?
+    }
+
     /// Whether the thread could not look for a stop, at least once. It looked again a
     /// second later.
     pub fn was_blind(&self) -> bool {
@@ -614,6 +621,8 @@ mod tests {
         // Read before the thread looked.
         let early = BEGIN + Duration::from_secs(1);
         assert_eq!(ender.own_end(early), Some(early));
+        // It had ended by itself, so the thread did not end it.
+        assert_eq!(ender.ended_it(), None);
     }
 
     #[test]
@@ -621,8 +630,10 @@ mod tests {
         let (group, clock) = (Fake::new("late", 0), MadeUp::new());
         let (ours, mut sentry) = UnixStream::pair().unwrap();
         let ender = started(&group, Some(&ours), &clock);
+        assert_eq!(ender.ended_it(), None);
         clock.jump(LIMIT);
         ends(&ender);
+        assert_eq!(ender.ended_it(), Some(Why::TimeLimit));
         sentry.write_all(b"{}").unwrap();
         assert_eq!(ender.own_end(LIMIT + Duration::from_secs(1)), None);
         // One that the first thread had read before the kill is still the task's.

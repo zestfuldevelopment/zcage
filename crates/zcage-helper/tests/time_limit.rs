@@ -7,7 +7,7 @@
 mod collector;
 mod common;
 
-use collector::{Ground, PATIENT, USER, no_marks, now};
+use collector::{Ground, PATIENT, USER, made_up_of_all, no_marks, now};
 use common::order;
 use rustix::event::{EventfdFlags, eventfd};
 use serde_json::Value;
@@ -30,7 +30,7 @@ use zcage_helper::question::{Answer, Question};
 use zcage_helper::stops::Stops;
 use zcage_helper::task::{Begun, Timing, Trial, last_check, never_started, see_to_the_end};
 use zcage_helper::watchdog::Watchdog;
-use zcage_protocol::message::audit::Outcome;
+use zcage_protocol::message::audit::{Answer as Kept, Event, Outcome, Sent, Why, read_sent};
 use zcage_protocol::message::{Launch, Reason};
 use zcage_protocol::time::WATCHDOG;
 
@@ -817,4 +817,101 @@ fn a_stop_before_the_intent_leaves_no_record_of_its_own() {
     );
     assert_eq!(audit.file().state().to_do().send.len(), 0);
     at.running.stop().unwrap();
+}
+
+/// SEC-RES-002, SEC-RES-004: one reason, the first. The record of the start is refused
+/// over the audit quota, and the second thread has ended the task before that. Then its
+/// reason counts.
+#[test]
+fn a_reason_that_was_there_before_the_start_is_over_quota_counts() {
+    for first in ["a stop", "a lost launcher", "the time limit", "nothing"] {
+        let at = world(LONG);
+        let messages = made_up_of_all(&at.ground, |_, sent| {
+            Some(match sent {
+                Sent::Record(said) if matches!(said.event, Event::WorkloadStarted { .. }) => {
+                    Kept::Refused(Why::AuditQuota)
+                }
+                Sent::Record(_) => Kept::Kept,
+                _ => Kept::Granted,
+            })
+        });
+        let mut audit = at.audit();
+        let clock = MadeUp::new();
+        let timing = last_check(&at.order, &mut audit, &clock, || Ok(())).unwrap();
+        let folder = at.ground.0.join("stop");
+        fs::create_dir(&folder).unwrap();
+        let marks = Stops::open(&folder).unwrap();
+        let name = Name {
+            user: USER,
+            request_id: at.order.request_id,
+        };
+        let (ours, launcher) = UnixStream::pair().unwrap();
+        let watched = Watched {
+            launcher: ours.try_clone().unwrap().into(),
+            mark: marks.mark(name).unwrap(),
+        };
+        // Kept in every case but the one.
+        let held = (first != "a lost launcher").then_some(launcher);
+        if first == "a stop" {
+            marks.ask(name).unwrap();
+        }
+        let deadline = timing.deadline;
+        let ender = Ender::watching(&at.group, None, deadline, clock.clone(), Some(watched));
+        let ender = ender.unwrap();
+        if first == "the time limit" {
+            clock.jump(LONG);
+        }
+        let since = Instant::now();
+        while first != "nothing" && ender.killed().is_none() {
+            assert!(since.elapsed() < PATIENT, "{first}");
+            sleep(Duration::from_millis(1));
+        }
+        let channel = Channel::new(ours).unwrap();
+        let sandbox = Group::at(at.group.clone());
+        let begun = Begun {
+            timing,
+            clock: &clock,
+            ender: &ender,
+            sandbox: &sandbox,
+            channel: &channel,
+            done: true,
+            trial: Trial::default(),
+        };
+        let (mut watch, _heard) = watchdog(&at.ground.0);
+        let outcome = see_to_the_end(begun, None, &mut audit, &mut watch, |_| {
+            unreachable!("it is given up before any answer")
+        });
+        drop(ender);
+        let cancellation = match (first, outcome) {
+            ("a stop", Outcome::Stopped { cancellation, .. })
+            | ("a lost launcher", Outcome::LauncherGone { cancellation, .. })
+            | ("the time limit", Outcome::TimeLimit { cancellation, .. }) => {
+                Some(cancellation.expect("no record of the reason"))
+            }
+            ("nothing", Outcome::AuditQuota { .. }) => None,
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            audit
+                .end(outcome, true, PATIENT, &marks, &mut Vec::new())
+                .unwrap()
+        );
+        let reasons: Vec<u128> = messages
+            .try_iter()
+            .filter_map(|(_, m)| match read_sent(&mut &m[..]).unwrap() {
+                Sent::Record(said) => Some(*said),
+                _ => None,
+            })
+            .filter(|said| {
+                matches!(
+                    said.event,
+                    Event::Stop { .. } | Event::LauncherGone { .. } | Event::TimeLimit { .. }
+                )
+            })
+            .map(|said| said.event_id)
+            .collect();
+        assert_eq!(reasons, Vec::from_iter(cancellation), "{first}");
+        drop(held);
+        at.running.stop().unwrap();
+    }
 }

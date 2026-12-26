@@ -311,8 +311,13 @@ pub fn see_to_the_end<D: Disk, A: Alarm>(
             // It would run without a record that it did.
             if matches!(why, NotSaid::OverQuota) {
                 drop(question.take());
+                // **One reason, the first:** the second thread may have ended it before.
+                let before = ender.ended_it();
                 let ended = timing.by_the_day(end_now(ender, sandbox, clock, watch));
-                return Outcome::AuditQuota { started, ended };
+                return match before {
+                    Some(why) => ended_for(why, None, audit, started, ended),
+                    None => Outcome::AuditQuota { started, ended },
+                };
             }
         }
     }
@@ -366,24 +371,8 @@ pub fn see_to_the_end<D: Disk, A: Alarm>(
             // **The first record is the reason.** Without one, it is what the second
             // thread saw, and else the time limit.
             let why = recorded.or_else(|| ender.why()).unwrap_or(Why::TimeLimit);
-            return match why {
-                // **The record comes after the end,** with its time.
-                Why::TimeLimit => Outcome::TimeLimit {
-                    started,
-                    ended,
-                    cancellation: kept("the time limit", audit.time_limit(ended)),
-                },
-                Why::Stop => Outcome::Stopped {
-                    started,
-                    ended,
-                    cancellation: recorded.map_or_else(|| record(audit, why), |_| cancellation),
-                },
-                Why::LauncherGone => Outcome::LauncherGone {
-                    started,
-                    ended,
-                    cancellation: recorded.map_or_else(|| record(audit, why), |_| cancellation),
-                },
-            };
+            let recorded = recorded.map(|_| cancellation);
+            return ended_for(why, recorded, audit, started, ended);
         }
     };
     // `clean` ends what is still there, and at once if nobody waits for it.
@@ -413,6 +402,39 @@ pub fn see_to_the_end<D: Disk, A: Alarm>(
             ended: end,
             signal,
             core_dumped,
+        },
+    }
+}
+
+/// The outcome of a task that was ended for `why`. `recorded`: what came of the record of
+/// that reason, if it has been written already. Without that it is written here.
+fn ended_for<D: Disk>(
+    why: Why,
+    recorded: Option<Option<u128>>,
+    audit: &mut Audit<'_, D>,
+    started: Duration,
+    ended: Duration,
+) -> Outcome {
+    let cancellation = match why {
+        // **The record comes after the end,** with its time.
+        Why::TimeLimit => kept("the time limit", audit.time_limit(ended)),
+        why => recorded.unwrap_or_else(|| record(audit, why)),
+    };
+    match why {
+        Why::TimeLimit => Outcome::TimeLimit {
+            started,
+            ended,
+            cancellation,
+        },
+        Why::Stop => Outcome::Stopped {
+            started,
+            ended,
+            cancellation,
+        },
+        Why::LauncherGone => Outcome::LauncherGone {
+            started,
+            ended,
+            cancellation,
         },
     }
 }
