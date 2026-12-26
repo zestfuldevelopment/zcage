@@ -1,12 +1,15 @@
-//! Ends a task at its time limit, whatever the disk does (SEC-AUTH-004, SEC-RES-002).
+//! Ends a task at its time limit, at a stop by its user and when its launcher is gone,
+//! whatever the disk does (SEC-AUTH-004, SEC-RES-002).
 //! [The design](../../../docs/design/zb-m1-users.md) says why. `task` starts one before
 //! each `runsc start`.
 //!
 //! A second thread does this one thing. It holds the files of the sandbox's group from
 //! before the start, so it opens nothing later and never reaches a group that was made
-//! again under the same name. Once it runs it asks for no memory, writes no record and no
+//! again under the same name. The same goes for the connection to the launcher and the
+//! folder of the marks of stops. Once it runs it asks for no memory, writes no record and no
 //! log line, and does not report to the watchdog, which would hide a helper that hangs.
 
+use crate::stops::Mark;
 use crate::watchdog::Deadline;
 use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use rustix::io::Errno;
@@ -19,10 +22,10 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use zcage_protocol::time::EMPTY;
+use zcage_protocol::time::{EMPTY, STOP_LOOK};
 
 /// Between two writes while the group is not empty, because one write can pass over a
 /// process (see [`Group::end_all`](crate::group::Group::end_all)).
@@ -89,10 +92,31 @@ fn timespec(time: Duration) -> Timespec {
     }
 }
 
+/// Why the second thread ended the group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    TimeLimit = 1,
+    /// The user stopped the launch.
+    Stop = 2,
+    LauncherGone = 3,
+}
+
+/// What the thread looks at besides the clock.
+pub struct Watched {
+    /// The connection to the launcher. It is only seen whether somebody holds its end.
+    pub launcher: OwnedFd,
+    /// Where a stop would be. It is looked for once a second.
+    pub mark: Mark,
+}
+
 /// What the two threads tell each other. A time is in nanoseconds, and 0 is none.
 #[derive(Default)]
 struct Told {
     over: AtomicBool,
+    /// A [`Why`], and 0 is none.
+    why: AtomicU8,
+    /// The mark could not be looked at, once or more.
+    blind: AtomicBool,
     arrived: AtomicU64,
     killed: AtomicU64,
     failed: AtomicI32,
@@ -108,8 +132,8 @@ fn kept(cell: &AtomicU64) -> Option<Duration> {
     (nanos != 0).then(|| Duration::from_nanos(nanos))
 }
 
-/// Ends the sandbox's group at the deadline, unless it is dropped before. Dropping it
-/// waits until the thread is gone.
+/// Ends the sandbox's group at the deadline, or for what it watches, unless it is dropped
+/// before. Dropping it waits until the thread is gone.
 ///
 /// **Drop it before [`View::leave`](crate::own_view::View::leave) and before the group is
 /// removed.** It holds two files of the control groups' mount, so that mount would be busy
@@ -130,6 +154,18 @@ impl Ender {
         at: Duration,
         clock: impl Alarm,
     ) -> io::Result<Ender> {
+        Ender::watching(group, answers, at, clock, None)
+    }
+
+    /// As [`start`](Ender::start), and ends the group also when the launch is stopped or
+    /// its launcher is gone.
+    pub fn watching(
+        group: &Path,
+        answers: Option<OwnedFd>,
+        at: Duration,
+        clock: impl Alarm,
+        watched: Option<Watched>,
+    ) -> io::Result<Ender> {
         let kill = OpenOptions::new()
             .write(true)
             .open(group.join("cgroup.kill"))?;
@@ -141,6 +177,7 @@ impl Ender {
             kill,
             events,
             answers,
+            watched,
             due,
             wake: wake.try_clone()?,
             at,
@@ -161,6 +198,22 @@ impl Ender {
     /// When the group was first told to end, on the clock of the alarm.
     pub fn killed(&self) -> Option<Duration> {
         kept(&self.told.killed)
+    }
+
+    /// Why the group was told to end.
+    pub fn why(&self) -> Option<Why> {
+        match self.told.why.load(Ordering::Acquire) {
+            1 => Some(Why::TimeLimit),
+            2 => Some(Why::Stop),
+            3 => Some(Why::LauncherGone),
+            _ => None,
+        }
+    }
+
+    /// Whether the thread could not look for a stop, at least once. It looked again a
+    /// second later.
+    pub fn was_blind(&self) -> bool {
+        self.told.blind.load(Ordering::Acquire)
     }
 
     /// Why the last write that failed did so.
@@ -199,6 +252,7 @@ struct Waiting<A> {
     kill: File,
     events: File,
     answers: Option<OwnedFd>,
+    watched: Option<Watched>,
     due: OwnedFd,
     wake: OwnedFd,
     at: Duration,
@@ -212,52 +266,81 @@ impl<A: Alarm> Waiting<A> {
     }
 
     fn run(mut self) {
-        while self.clock.now() < self.at {
-            let [due, answered] = self.sleep();
+        // **One look, in this order:** the deadline has passed, else the launch is
+        // stopped, else its launcher is gone.
+        let why = loop {
+            if self.clock.now() >= self.at {
+                break Why::TimeLimit;
+            }
+            let woken = self.sleep();
             if self.over() {
                 return;
             }
-            if answered {
+            if woken.answered {
                 self.heard();
             }
-            if due {
+            if woken.due {
                 // Or it would stay readable, should the time not have come.
                 let _ = rustix::io::read(&self.due, &mut [0; 8]);
             }
-        }
+            if self.clock.now() < self.at {
+                if self.stopped() {
+                    break Why::Stop;
+                }
+                if woken.gone {
+                    break Why::LauncherGone;
+                }
+            }
+        };
         // One more look: what has arrived by now came before the kill.
         if self.answers.as_ref().is_some_and(readable) {
             self.heard();
         }
         if !self.over() {
-            self.end();
+            self.end(why);
         }
     }
 
-    /// Until the alarm is due, something can be read on the connection, or this thread
-    /// is woken. Says which of the first two it was.
-    fn sleep(&self) -> [bool; 2] {
-        let mut looked = [
-            PollFd::new(&self.wake, PollFlags::IN),
-            PollFd::new(&self.due, PollFlags::IN),
-            PollFd::new(&self.wake, PollFlags::IN),
-        ];
-        // The third is looked at only if there is a connection.
-        let mut handles = 2;
-        if let Some(answers) = &self.answers {
-            looked[2] = PollFd::new(answers, PollFlags::IN);
-            handles = 3;
+    /// Whether the mark of a stop is there. A look that fails is no stop.
+    fn stopped(&self) -> bool {
+        let there = self.watched.as_ref().map(|watched| watched.mark.there());
+        if let Some(Err(_)) = there {
+            self.told.blind.store(true, Ordering::Release);
         }
-        match poll(&mut looked[..handles], None) {
-            Ok(_) => [
-                !looked[1].revents().is_empty(),
-                handles == 3 && !looked[2].revents().is_empty(),
-            ],
-            Err(Errno::INTR) => [false; 2],
+        matches!(there, Some(Ok(true)))
+    }
+
+    /// Until the alarm is due, something can be read on the connection, the launcher is
+    /// gone, a second has passed, if there is something to watch, or this thread is
+    /// woken. Says which of the first three it was.
+    fn sleep(&self) -> Woken {
+        let mut looked = [(); 4].map(|()| PollFd::new(&self.wake, PollFlags::IN));
+        looked[1] = PollFd::new(&self.due, PollFlags::IN);
+        let mut handles = 2;
+        let mut add = |handle, what| {
+            looked[handles] = PollFd::new(handle, what);
+            handles += 1;
+            handles - 1
+        };
+        let answers = self.answers.as_ref().map(|a| add(a, PollFlags::IN));
+        // The kernel says unasked that nobody holds the other end.
+        let launcher = self.watched.as_ref();
+        let launcher = launcher.map(|w| add(&w.launcher, PollFlags::empty()));
+        let second = self.watched.as_ref().map(|_| timespec(STOP_LOOK));
+        match poll(&mut looked[..handles], second.as_ref()) {
+            Ok(_) => Woken {
+                due: !looked[1].revents().is_empty(),
+                answered: answers.is_some_and(|i| !looked[i].revents().is_empty()),
+                gone: launcher.is_some_and(|i| {
+                    let gone = PollFlags::HUP | PollFlags::ERR;
+                    looked[i].revents().intersects(gone)
+                }),
+            },
+            Err(Errno::INTR) => Woken::default(),
             // It cannot be waited for, so the clock is looked at again and again.
             Err(_) => {
                 thread::sleep(AGAIN);
-                [false; 2]
+                Woken::default()
             }
         }
     }
@@ -268,8 +351,10 @@ impl<A: Alarm> Waiting<A> {
         self.answers = None;
     }
 
-    fn end(&self) {
+    fn end(&self, why: Why) {
         let killed = self.clock.now();
+        // Before the time, so that whoever sees the time sees why.
+        self.told.why.store(why as u8, Ordering::Release);
         keep(&self.told.killed, killed);
         loop {
             if let Err(e) = (&self.kill).write_all(b"1") {
@@ -288,6 +373,14 @@ impl<A: Alarm> Waiting<A> {
             }
         }
     }
+}
+
+/// What a wait of the thread ended with.
+#[derive(Default)]
+struct Woken {
+    due: bool,
+    answered: bool,
+    gone: bool,
 }
 
 fn readable(handle: &OwnedFd) -> bool {
@@ -316,6 +409,8 @@ pub fn hold_in_memory() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::launch_file::Name;
+    use crate::stops::Stops;
     use std::fs;
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
@@ -575,5 +670,138 @@ mod tests {
         let group = Fake::new("no-timer", 0);
         let error = Ender::start(&group.0, None, LIMIT, NoTimer).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    }
+
+    const LAUNCH: Name = Name {
+        user: 1000,
+        request_id: 7,
+    };
+
+    /// A folder of marks, and a launcher that is there until it is dropped.
+    struct Watching {
+        folder: PathBuf,
+        launcher: Option<UnixStream>,
+        ours: UnixStream,
+    }
+
+    impl Watching {
+        fn new(name: &str) -> Watching {
+            let folder =
+                std::env::temp_dir().join(format!("zc-watch-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir(&folder).unwrap();
+            let (ours, launcher) = UnixStream::pair().unwrap();
+            Watching {
+                folder,
+                launcher: Some(launcher),
+                ours,
+            }
+        }
+
+        fn stop(&self) {
+            Stops::open(&self.folder).unwrap().ask(LAUNCH).unwrap();
+        }
+
+        fn watched(&self, group: &Fake, clock: &MadeUp) -> Ender {
+            let watched = Watched {
+                launcher: self.ours.try_clone().unwrap().into(),
+                mark: Stops::open(&self.folder).unwrap().mark(LAUNCH).unwrap(),
+            };
+            Ender::watching(&group.0, None, LIMIT, clock.clone(), Some(watched)).unwrap()
+        }
+    }
+
+    impl Drop for Watching {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    /// Longer than the time between two looks for a stop.
+    const A_LOOK: Duration = Duration::from_millis(1300);
+
+    #[test]
+    fn a_stop_ends_the_group_within_a_second() {
+        let (group, clock) = (Fake::new("stop", 0), MadeUp::new());
+        let watching = Watching::new("stop");
+        let ender = watching.watched(&group, &clock);
+        sleep(A_LOOK);
+        assert_eq!((group.written(), ender.why()), (0, None));
+        let since = Instant::now();
+        watching.stop();
+        ends(&ender);
+        let took = since.elapsed();
+        assert!(took < A_LOOK, "{took:?}");
+        assert_eq!((group.written(), ender.why()), (1, Some(Why::Stop)));
+        assert_eq!(ender.killed(), Some(BEGIN));
+        assert!(!ender.was_blind());
+    }
+
+    /// Silent is not gone, and neither is one that sends nothing more.
+    #[test]
+    fn a_launcher_that_is_gone_ends_the_group_at_once() {
+        let (group, clock) = (Fake::new("gone", 0), MadeUp::new());
+        let mut watching = Watching::new("gone");
+        let launcher = watching.launcher.as_ref().unwrap();
+        launcher.shutdown(std::net::Shutdown::Write).unwrap();
+        let ender = watching.watched(&group, &clock);
+        sleep(A_LOOK);
+        assert_eq!((group.written(), ender.why()), (0, None));
+        let since = Instant::now();
+        drop(watching.launcher.take());
+        ends(&ender);
+        // It does not wait for the next look for a stop.
+        let took = since.elapsed();
+        assert!(took < Duration::from_millis(500), "{took:?}");
+        assert_eq!(ender.why(), Some(Why::LauncherGone));
+    }
+
+    #[test]
+    fn at_one_look_a_stop_comes_before_the_launcher_that_is_gone() {
+        let (group, clock) = (Fake::new("both", 0), MadeUp::new());
+        let mut watching = Watching::new("both");
+        let ender = watching.watched(&group, &clock);
+        watching.stop();
+        drop(watching.launcher.take());
+        ends(&ender);
+        assert_eq!((group.written(), ender.why()), (1, Some(Why::Stop)));
+    }
+
+    #[test]
+    fn at_one_look_the_deadline_comes_before_both() {
+        let (group, clock) = (Fake::new("deadline-first", 0), MadeUp::new());
+        let mut watching = Watching::new("deadline-first");
+        watching.stop();
+        drop(watching.launcher.take());
+        clock.jump(LIMIT);
+        let ender = watching.watched(&group, &clock);
+        ends(&ender);
+        assert_eq!(ender.why(), Some(Why::TimeLimit));
+    }
+
+    #[test]
+    fn a_mark_that_cannot_be_looked_at_is_no_stop_and_hides_nothing_else() {
+        let (group, clock) = (Fake::new("blind", 0), MadeUp::new());
+        let mut watching = Watching::new("blind");
+        // A folder is in the mark's place.
+        fs::create_dir(watching.folder.join(LAUNCH.text())).unwrap();
+        let ender = watching.watched(&group, &clock);
+        sleep(A_LOOK);
+        assert_eq!((group.written(), ender.why()), (0, None));
+        assert!(ender.was_blind());
+        drop(watching.launcher.take());
+        ends(&ender);
+        assert_eq!(ender.why(), Some(Why::LauncherGone));
+    }
+
+    #[test]
+    fn the_deadline_holds_although_the_mark_cannot_be_looked_at() {
+        let (group, clock) = (Fake::new("blind-late", 0), MadeUp::new());
+        let watching = Watching::new("blind-late");
+        fs::create_dir(watching.folder.join(LAUNCH.text())).unwrap();
+        let ender = watching.watched(&group, &clock);
+        clock.jump(LIMIT);
+        ends(&ender);
+        assert_eq!(ender.why(), Some(Why::TimeLimit));
     }
 }

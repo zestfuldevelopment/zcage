@@ -519,16 +519,16 @@ fn a_stop_before_the_start_keeps_the_workload_from_starting() {
     let w = World::new("before");
     let mine = name(ANN, 1);
     let mut file = w.launch(ANN, 1, PREPARING);
-    assert_eq!(w.stops.may_start(mine), Ok(()));
+    assert!(!w.stops.asked(mine).unwrap());
     assert_eq!(w.told(BOB, Question::Stop(1)), Answer::Unknown);
-    assert_eq!(w.stops.may_start(mine), Ok(()));
+    assert!(!w.stops.asked(mine).unwrap());
     assert_eq!(w.told(ANN, Question::Stop(1)), Answer::Accepted);
-    assert_eq!(w.stops.may_start(mine), Err(Reason::Stopped));
-    assert_eq!(w.stops.may_start(name(BOB, 1)), Ok(()));
+    assert!(w.stops.asked(mine).unwrap());
+    assert!(!w.stops.asked(name(BOB, 1)).unwrap());
     // Right at the start: the look was before the stop, and the entry comes after it. The
     // next look finds it.
     w.stops.clear(mine).unwrap();
-    assert_eq!(w.stops.may_start(mine), Ok(()));
+    assert!(!w.stops.asked(mine).unwrap());
     assert_eq!(w.told(ANN, Question::Stop(1)), Answer::Accepted);
     file.add(&Entry::Starting(STARTED)).unwrap();
     assert!(w.stops.asked(mine).unwrap());
@@ -545,8 +545,6 @@ fn a_mark_that_cannot_be_read_or_made_is_no_no() {
             _ => fs::create_dir(&place).unwrap(),
         }
         assert!(w.stops.asked(name(ANN, 1)).is_err(), "{kind}");
-        let refused = Err(Reason::HostFailure);
-        assert_eq!(w.stops.may_start(name(ANN, 1)), refused, "{kind}");
         let told = w.ask(ANN, Question::Stop(1));
         assert_eq!(told.answer, Answer::NotAnswered, "{kind}");
         assert_eq!(told.log.len(), 1);
@@ -668,8 +666,8 @@ fn a_mark_that_was_left_behind_touches_only_its_own_name() {
     let w = World::new("stray");
     w.stops.ask(name(ANN, 5)).unwrap();
     let _next = w.launch(ANN, 6, PREPARING);
-    assert_eq!(w.stops.may_start(name(ANN, 6)), Ok(()));
-    assert_eq!(w.stops.may_start(name(BOB, 5)), Ok(()));
+    assert!(!w.stops.asked(name(ANN, 6)).unwrap());
+    assert!(!w.stops.asked(name(BOB, 5)).unwrap());
     assert_eq!(w.told(ANN, Question::Stop(5)), Answer::Unknown);
     assert!(w.marks().is_empty());
 }
@@ -851,4 +849,29 @@ fn a_launch_that_is_settled_during_a_stop_keeps_no_mark() {
         Answer::Over(Fate::Ran(Ending::Exited(3)), Left::RECORDS)
     );
     assert!(w.marks().is_empty(), "{:?}", w.marks());
+}
+
+/// SEC-RES-002, SEC-PLAT-007: `ended` says that its user stopped it, or that it never ran.
+#[test]
+fn ended_says_that_a_launch_was_stopped() {
+    let w = World::new("stopped");
+    let ran = Outcome::Stopped {
+        started: STARTED,
+        ended: STARTED,
+        cancellation: Some(9),
+    };
+    let never = Outcome::StoppedBeforeStart {
+        cancellation: Some(9),
+    };
+    for (id, end, fate) in [
+        (1, ran, Fate::Ran(Ending::Stopped)),
+        (2, never, Fate::NotStarted),
+    ] {
+        let mut file = w.begin(ANN, id);
+        for entry in life(end) {
+            file.add(&entry).unwrap();
+        }
+        let answer = Answer::Over(fate, Left::NOTHING);
+        assert_eq!(w.told(ANN, Question::Ended(id)), answer, "{id}");
+    }
 }

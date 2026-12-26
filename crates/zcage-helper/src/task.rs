@@ -11,7 +11,7 @@ use crate::asked::{self, refuse};
 use crate::audit::{self, Audit, LAUNCHES, fresh_id, now};
 use crate::channel::Channel;
 use crate::delivery::{Collector, NotSaid, Room};
-use crate::ender::{self, Alarm, Boot, Due, Ender};
+use crate::ender::{self, Alarm, Boot, Due, Ender, Why};
 use crate::evaluated::SYSTEMS;
 use crate::group::{self, Group};
 use crate::identity::{self, Seen};
@@ -25,7 +25,7 @@ use crate::question::{Answer, Question, Status};
 use crate::runsc::{Runsc, Streams};
 use crate::settle::BEFORE_A_LAUNCH;
 use crate::spec::{self, Ids, Place};
-use crate::stops::Stops;
+use crate::stops::{Mark, Stops};
 use crate::unit_group::{Part, Unit};
 use crate::watchdog::{Deadline, Watchdog};
 use crate::{copies, mount, order, release};
@@ -122,6 +122,9 @@ pub struct Trial {
     /// How long the write of the record of the start takes on top, as on a slow disk.
     /// It only holds up the helper's own write.
     pub slow_note: Duration,
+    /// How long the helper waits right before its last look, which is after the launch's
+    /// file says that the task starts. A test stops the launch in that time.
+    pub slow_start: Duration,
     /// The filter for a profile, and not the helper's own.
     #[cfg(feature = "other-calls")]
     pub calls: Option<fn(&str) -> serde_json::Value>,
@@ -132,8 +135,15 @@ fn wanted() -> io::Result<bool> {
     Ok(false)
 }
 
-/// Nothing more is begun for a launcher that is gone.
+/// Nothing more is begun for a launch that its user has stopped, or for a launcher that
+/// is gone. **In this order.** If it cannot look for a stop, nothing starts.
 fn still_wanted(channel: &Channel) -> Result<(), Reason> {
+    if channel
+        .is_stopped()
+        .map_err(|e| host("the mark of a stop")(e.into()))?
+    {
+        return Err(Reason::Stopped);
+    }
     match channel.is_gone().map_err(host("the launcher"))? {
         true => Err(Reason::LauncherGone),
         false => Ok(()),
@@ -306,22 +316,33 @@ pub fn see_to_the_end<D: Disk, A: Alarm>(
             }
         }
     }
-    let gone = || channel.is_gone();
+    let unwanted = || channel.is_unwanted();
     let mut answer = match (&mut question, asked) {
         (_, Err(answer)) => answer,
-        (Some(question), Ok(())) => question.answer(due, watch, gone),
+        (Some(question), Ok(())) => question.answer(due, watch, unwanted),
         (None, Ok(())) => old_way(watch),
     };
-    // **zcage's own launcher is gone, and not the program that started it.** The reason
-    // is in the file before anything is ended. If the task has ended by itself until
-    // then, its own end counts.
-    let launcher_gone = answer == Answer::Unwanted;
+    // **The user has stopped it, or zcage's own launcher is gone, and not the program
+    // that started it.** The reason is in the file before this thread ends anything.
+    // The second thread may have ended it already. If the task has ended by itself,
+    // its own end counts.
+    let mut recorded = None;
     let mut cancellation = None;
-    if launcher_gone {
-        cancellation = kept("the launcher's end", audit.launcher_gone());
-        if let Some(status) = question.as_mut().and_then(Question::after_all) {
-            answer = Answer::Status(status);
+    if answer == Answer::Unwanted {
+        let why = ender.why().unwrap_or_else(|| look(channel, due));
+        if why != Why::TimeLimit {
+            cancellation = record(audit, why);
+            recorded = Some(why);
+            if let Some(status) = question.as_mut().and_then(Question::after_all) {
+                answer = Answer::Status(status);
+            }
         }
+    }
+    if ender.was_blind() {
+        note(
+            "a stop could not be looked for",
+            "at least once, and it was looked for again",
+        );
     }
     let read_at = clock.now();
     let took = read_at.saturating_sub(timing.begin);
@@ -342,19 +363,26 @@ pub fn see_to_the_end<D: Disk, A: Alarm>(
         // Ended here, if the second thread has not done it.
         _ => {
             let ended = timing.by_the_day(end_now(ender, sandbox, clock, watch));
-            if launcher_gone {
-                return Outcome::LauncherGone {
+            // **The first record is the reason.** Without one, it is what the second
+            // thread saw, and else the time limit.
+            let why = recorded.or_else(|| ender.why()).unwrap_or(Why::TimeLimit);
+            return match why {
+                // **The record comes after the end,** with its time.
+                Why::TimeLimit => Outcome::TimeLimit {
                     started,
                     ended,
-                    cancellation,
-                };
-            }
-            // **The record comes after the end,** with its time.
-            let cancellation = kept("the time limit", audit.time_limit(ended));
-            return Outcome::TimeLimit {
-                started,
-                ended,
-                cancellation,
+                    cancellation: kept("the time limit", audit.time_limit(ended)),
+                },
+                Why::Stop => Outcome::Stopped {
+                    started,
+                    ended,
+                    cancellation: recorded.map_or_else(|| record(audit, why), |_| cancellation),
+                },
+                Why::LauncherGone => Outcome::LauncherGone {
+                    started,
+                    ended,
+                    cancellation: recorded.map_or_else(|| record(audit, why), |_| cancellation),
+                },
             };
         }
     };
@@ -386,6 +414,28 @@ pub fn see_to_the_end<D: Disk, A: Alarm>(
             signal,
             core_dumped,
         },
+    }
+}
+
+/// One look at a task that is waited for no more, when the second thread has not ended
+/// it: the deadline has passed, else its user has stopped it, else its launcher is gone.
+fn look(channel: &Channel, due: impl Deadline) -> Why {
+    if due.left().is_none() {
+        Why::TimeLimit
+    } else if matches!(channel.is_stopped(), Ok(true)) {
+        Why::Stop
+    } else {
+        Why::LauncherGone
+    }
+}
+
+/// The record of a stop or of the launcher's end. That of the time limit has the time of
+/// the end, so it is made there.
+fn record<D: Disk>(audit: &mut Audit<'_, D>, why: Why) -> Option<u128> {
+    match why {
+        Why::Stop => kept("the stop", audit.stop()),
+        Why::LauncherGone => kept("the launcher's end", audit.launcher_gone()),
+        Why::TimeLimit => None,
     }
 }
 
@@ -447,6 +497,15 @@ pub fn serve(
         Ok(held) => held,
         Err(reason) => return refuse(&channel, reason),
     };
+    // Looked for from when this launch holds its ID. A stop of the same ID before that
+    // was for another launch, or for none.
+    let mark = match held.stops().mark(name) {
+        Ok(mark) => mark,
+        Err(e) => {
+            return refuse(&channel, host("the mark of a stop")(e));
+        }
+    };
+
     // That can take long, and nothing is asked for on behalf of nobody.
     if let Err(reason) = still_wanted(&channel) {
         // It may well be gone, and nothing is left either way.
@@ -501,14 +560,14 @@ pub fn serve(
     let result = task.run(
         &mut channel,
         &launch,
-        (free, collector, room),
+        (free, collector, room, mark),
         &mut audit,
         watch,
     );
     let (mut left, result) = task.clean(&held.places, watch, result);
     // Kept until the launcher has its answer.
     let mut lock = None;
-    if let Some(audit) = audit {
+    if let Some(mut audit) = audit {
         // Without it, a launch of which something is left could be settled by another
         // one, which ends this helper, before the launcher has been told.
         lock = audit
@@ -520,7 +579,7 @@ pub fn serve(
         let gone = left == Left::NOTHING;
         let mut log = Vec::new();
         // With why, if it did not start.
-        let outcome = result.unwrap_or_else(|why| Outcome::NotStarted(Some(why)));
+        let outcome = result.unwrap_or_else(|why| never_started(&mut audit, why));
         // The launcher waits for the answer, and the unit goes only after it.
         let within = match channel.is_gone() {
             Ok(false) => RECORD,
@@ -554,6 +613,18 @@ pub fn serve(
         .ok_or_else(|| io::Error::other(format!("left behind: {}", left.names().join(", "))))
 }
 
+/// The outcome of a launch whose workload was not started for `why`. A stop has a record
+/// of its own, which comes before the outcome that names it. Without an intent there is
+/// no outcome to write, and only the refusal is recorded.
+pub fn never_started<D: Disk>(audit: &mut Audit<'_, D>, why: Reason) -> Outcome {
+    match why {
+        Reason::Stopped if audit.intended() => Outcome::StoppedBeforeStart {
+            cancellation: record(audit, Why::Stop),
+        },
+        why => Outcome::NotStarted(Some(why)),
+    }
+}
+
 /// The launch files and the marks of stops, in folders that only root can change.
 fn own_launches() -> io::Result<(Folder, Stops)> {
     let (running, launches) = (Path::new(RUNNING), Path::new(LAUNCHES));
@@ -568,10 +639,12 @@ fn own_launches() -> io::Result<(Folder, Stops)> {
 fn reply_for(outcome: Outcome, left: Left) -> Reply {
     let ending = match outcome {
         Outcome::NotStarted(_) => return Reply::Refused(Reason::HostFailure, left),
+        Outcome::StoppedBeforeStart { .. } => return Reply::Refused(Reason::Stopped, left),
         Outcome::Exited { code, .. } => Ending::Exited(code),
         Outcome::Signalled { signal, .. } => Ending::Signalled(signal),
         Outcome::TimeLimit { .. } => Ending::TimeLimit,
         Outcome::LauncherGone { .. } => Ending::LauncherGone,
+        Outcome::Stopped { .. } => Ending::Stopped,
         Outcome::Unknown { .. } => Ending::Unknown,
         Outcome::Unresolved { .. } => Ending::Unresolved,
         Outcome::AuditQuota { .. } => Ending::AuditQuota,
@@ -636,7 +709,7 @@ fn find_place<'a>(
 /// The same launch, if its sandbox may still be there.
 fn unresolved(outcome: Outcome) -> Outcome {
     let (started, cancellation) = match outcome {
-        Outcome::NotStarted(_) => return outcome,
+        Outcome::NotStarted(_) | Outcome::StoppedBeforeStart { .. } => return outcome,
         Outcome::Exited { started, .. }
         | Outcome::Signalled { started, .. }
         | Outcome::Unknown { started, .. }
@@ -647,6 +720,11 @@ fn unresolved(outcome: Outcome) -> Outcome {
             ..
         }
         | Outcome::LauncherGone {
+            started,
+            cancellation,
+            ..
+        }
+        | Outcome::Stopped {
             started,
             cancellation,
             ..
@@ -755,13 +833,15 @@ impl Task {
         &mut self,
         channel: &mut Channel,
         launch: &'a Launch,
-        (free, collector, room): (Free, Collector<'a>, Room),
+        (free, collector, room, mark): (Free, Collector<'a>, Room, Mark),
         audit: &mut Option<Audit<'a>>,
         watch: &mut Watchdog,
     ) -> Result<Outcome, Reason> {
         self.make_groups()?;
         // With the slot's number, so that whoever settles this knows it before it is taken.
         let file = self.open_launch()?;
+        // The ID is this launch's now, so a stop of it is meant for this launch.
+        channel.watch(mark);
         free.take().map_err(host("a slot"))?;
         self.taken = true;
         let opened = Audit::new(collector, file, launch, self.name.user, GVISOR);
@@ -973,7 +1053,7 @@ impl Task {
         drop(command);
         let mut child = child.map_err(host("runsc create"))?;
         let status = finish(&mut child, Instant::now() + CREATE, watch, || {
-            channel.is_gone()
+            channel.is_unwanted()
         });
         let status = status.map_err(host("runsc create"))?;
         self.cut_off = status.is_none();
@@ -1046,7 +1126,7 @@ impl Task {
             again += u32::from(wait);
             zombies += u32::from(seen == Seen::Zombie);
             last = (seen, facts);
-            Ok((!wait || channel.is_gone()?).then_some(()))
+            Ok((!wait || channel.is_unwanted()?).then_some(()))
         });
         done.map_err(host("the processes"))?;
         let (seen, facts) = last;
@@ -1083,13 +1163,12 @@ impl Task {
         let question = match self.trial.old_way {
             true => None,
             false => Some(
-                Question::open(&socket, &self.id, within, watch, || channel.is_gone()).or_else(
-                    |e| {
+                Question::open(&socket, &self.id, within, watch, || channel.is_unwanted())
+                    .or_else(|e| {
                         note("the Sentry was not asked", e);
                         still_wanted(channel)?;
                         Err(Reason::SandboxFailed)
-                    },
-                )?,
+                    })?,
             ),
         };
 
@@ -1108,18 +1187,24 @@ impl Task {
         let second = "the thread that ends the task";
         let answers = question.as_ref().map(Question::watched).transpose();
         let answers = answers.map_err(host(second))?;
-        let ender = Ender::start(self.sandbox.path(), answers, timing.deadline, Boot);
+        let watched = channel.watched().map_err(host(second))?;
+        let ender = Ender::watching(self.sandbox.path(), answers, timing.deadline, Boot, watched);
         self.ender = Some(ender.map_err(host(second))?);
         ender::hold_in_memory().map_err(host("keeping the helper in memory"))?;
         // Both can wait, also for a disk.
         timing.in_time(&Boot)?;
         let ender = self.ender.as_ref().ok_or(Reason::HostFailure)?;
+        // Only a test makes this take long.
+        sleep(self.trial.slow_start);
+        // **The last look.** A stop that was accepted before it keeps the task from
+        // starting. A later one ends it.
+        still_wanted(channel)?;
 
         // From here on the workload may have run, so nothing is "refused". The
         // question is asked even if the start failed, because it may have ended.
         let due = Due(&Boot, timing.deadline);
         let start = self.runsc().start(&self.id);
-        let start = self.step(start, due, "runsc start", watch, || channel.is_gone());
+        let start = self.step(start, due, "runsc start", watch, || channel.is_unwanted());
         let done = matches!(start, Some((true, _))) && !self.trial.start_fails;
         note("start", if done { "done" } else { "failed" });
         let begun = Begun {
@@ -1143,13 +1228,13 @@ impl Task {
         deadline: impl Deadline + Copy,
         watch: &mut Watchdog,
     ) -> Answer {
-        let gone = || channel.is_gone();
+        let unwanted = || channel.is_unwanted();
         let said = self.runsc().wait(&self.id);
-        let said = self.step(said, deadline, "runsc wait", watch, gone);
+        let said = self.step(said, deadline, "runsc wait", watch, unwanted);
         let code = said.and_then(|(ok, text)| exit_code(&self.id, &text).filter(|_| ok));
         match code {
             Some(code) => Answer::Status(Status::Exited(code)),
-            None if matches!(channel.is_gone(), Ok(true)) => Answer::Unwanted,
+            None if matches!(channel.is_unwanted(), Ok(true)) => Answer::Unwanted,
             None if deadline.left().is_none() => Answer::TooLate,
             None => Answer::Unknown("runsc wait failed".to_owned()),
         }
@@ -1876,5 +1961,87 @@ mod tests {
         let refused = Reply::Refused(Reason::HostFailure, Left::NOTHING);
         let not_started = unresolved(Outcome::NotStarted(None));
         assert_eq!(reply_for(not_started, Left::NOTHING), refused);
+    }
+
+    /// A connection whose launch has a mark to be looked for, in a folder of its own.
+    fn marked(name: &str) -> (Channel, std::os::unix::net::UnixStream, Stops, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("zc-look-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir(&folder).unwrap();
+        let stops = Stops::open(&folder).unwrap();
+        let (ours, launcher) = std::os::unix::net::UnixStream::pair().unwrap();
+        let mut channel = Channel::new(ours).unwrap();
+        channel.watch(stops.mark(STOPPED).unwrap());
+        (channel, launcher, stops, folder)
+    }
+
+    const STOPPED: Name = Name {
+        user: 1000,
+        request_id: 1,
+    };
+
+    /// SEC-RES-002: one look sees the stop first, and then the launcher.
+    #[test]
+    fn a_look_sees_a_stop_before_the_launcher_that_is_gone() {
+        let (channel, launcher, stops, folder) = marked("order");
+        let later = Instant::now() + Duration::from_secs(60);
+        assert_eq!(still_wanted(&channel), Ok(()));
+        assert!(!channel.is_unwanted().unwrap());
+        stops.ask(STOPPED).unwrap();
+        assert_eq!(still_wanted(&channel), Err(Reason::Stopped));
+        assert_eq!(copied(Some(0), &channel), Err(Reason::Stopped));
+        assert!(channel.is_unwanted().unwrap());
+        assert_eq!(look(&channel, later), Why::Stop);
+        drop(launcher);
+        assert_eq!(still_wanted(&channel), Err(Reason::Stopped));
+        assert_eq!(look(&channel, later), Why::Stop);
+        // The deadline comes before both.
+        assert_eq!(look(&channel, Instant::now()), Why::TimeLimit);
+        stops.clear(STOPPED).unwrap();
+        assert_eq!(still_wanted(&channel), Err(Reason::LauncherGone));
+        assert_eq!(look(&channel, later), Why::LauncherGone);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Before the start nothing starts then. While the task runs it is no stop.
+    #[test]
+    fn a_look_for_a_stop_that_fails_starts_nothing_and_ends_nothing() {
+        let (channel, launcher, _stops, folder) = marked("blind");
+        fs::create_dir(folder.join(STOPPED.text())).unwrap();
+        assert_eq!(still_wanted(&channel), Err(Reason::HostFailure));
+        assert!(!channel.is_unwanted().unwrap());
+        drop(launcher);
+        assert!(channel.is_unwanted().unwrap());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_stop_is_told_to_the_launcher_as_what_it_was() {
+        let (started, ended) = (Duration::ZERO, Duration::ZERO);
+        let ran = Outcome::Stopped {
+            started,
+            ended,
+            cancellation: Some(3),
+        };
+        let left = Left::GROUPS;
+        assert_eq!(reply_for(ran, left), Reply::Ended(Ending::Stopped, left));
+        let stays = unresolved(ran);
+        let after = Reply::Ended(Ending::Unresolved, left);
+        assert_eq!(reply_for(stays, left), after);
+        assert!(matches!(
+            stays,
+            Outcome::Unresolved {
+                cancellation: Some(3),
+                ..
+            }
+        ));
+        let never = Outcome::StoppedBeforeStart {
+            cancellation: Some(4),
+        };
+        assert_eq!(unresolved(never), never);
+        assert_eq!(
+            reply_for(never, left),
+            Reply::Refused(Reason::Stopped, left)
+        );
     }
 }

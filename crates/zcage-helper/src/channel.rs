@@ -1,6 +1,8 @@
 //! The helper's end of the socket to the launcher.
 
 use crate::caller::{self, Caller};
+use crate::ender::Watched;
+use crate::stops::Mark;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
@@ -16,24 +18,60 @@ use zcage_protocol::message::{
 use zcage_protocol::time::{GREETING, MESSAGE, Until};
 
 /// One launcher.
-pub struct Channel(UnixStream);
+pub struct Channel {
+    stream: UnixStream,
+    /// Where a stop of this launch would be.
+    mark: Option<Mark>,
+}
 
 impl Channel {
     pub fn new(stream: UnixStream) -> io::Result<Channel> {
         // For `reply`, which sends at once and not in parts.
         stream.set_write_timeout(Some(MESSAGE))?;
-        Ok(Channel(stream))
+        Ok(Channel { stream, mark: None })
+    }
+
+    /// From now on the looks at this launcher see a stop of its launch as well.
+    pub fn watch(&mut self, mark: Mark) {
+        self.mark = Some(mark);
+    }
+
+    pub fn mark(&self) -> Option<&Mark> {
+        self.mark.as_ref()
+    }
+
+    /// What the second thread looks at, once there is a mark to look for.
+    pub fn watched(&self) -> io::Result<Option<Watched>> {
+        let Some(mark) = &self.mark else {
+            return Ok(None);
+        };
+        Ok(Some(Watched {
+            launcher: self.stream.try_clone()?.into(),
+            mark: mark.try_clone()?,
+        }))
+    }
+
+    /// Whether the user has stopped the launch. **An error is no "no".**
+    pub fn is_stopped(&self) -> Result<bool, Errno> {
+        self.mark.as_ref().map_or(Ok(false), Mark::there)
+    }
+
+    /// Whether to stop waiting for the task: its user has stopped it, or its launcher is
+    /// gone. A mark that cannot be looked at is no stop here, and is looked at again. The
+    /// time limit holds whatever it says.
+    pub fn is_unwanted(&self) -> io::Result<bool> {
+        Ok(matches!(self.is_stopped(), Ok(true)) || self.is_gone()?)
     }
 
     /// Who connected, as the kernel saw it.
     pub fn caller(&self) -> io::Result<Caller> {
-        caller::of(&self.0)
+        caller::of(&self.stream)
     }
 
     /// Before anything else: reads which version the launcher speaks, and says
     /// ours. A launcher with another version learns it from that.
     pub fn greet(&mut self) -> Result<(), Unread> {
-        let mut stream = Until::new(&self.0, Instant::now() + GREETING);
+        let mut stream = Until::new(&self.stream, Instant::now() + GREETING);
         let theirs = read_greeting(&mut stream);
         if let Ok(()) | Err(Unread::Version(_)) = theirs {
             write_greeting(&mut stream).map_err(|_| Unread::Broken)?;
@@ -43,19 +81,19 @@ impl Channel {
 
     /// The first message after the greeting, which has to be there whole in time.
     pub fn opening(&mut self) -> Result<Opening, Unread> {
-        read_opening(&mut Until::new(&self.0, Instant::now() + MESSAGE))
+        read_opening(&mut Until::new(&self.stream, Instant::now() + MESSAGE))
     }
 
     /// The launcher's next message, which has to be there whole in time.
     pub fn ask(&mut self) -> Result<Ask, Unread> {
-        read_ask(&mut Until::new(&self.0, Instant::now() + MESSAGE))
+        read_ask(&mut Until::new(&self.stream, Instant::now() + MESSAGE))
     }
 
     /// Whether nobody holds the launcher's end any more. **One that is silent, or has only
     /// said that it sends nothing more, is not gone.** This waits for nothing and reads
     /// nothing, so what is still there hides nothing and stays there.
     pub fn is_gone(&self) -> io::Result<bool> {
-        let mut looked = [PollFd::new(&self.0, PollFlags::empty())];
+        let mut looked = [PollFd::new(&self.stream, PollFlags::empty())];
         // The kernel says these two unasked. The second means that it went without having
         // read everything.
         let gone = PollFlags::HUP | PollFlags::ERR;
@@ -84,7 +122,7 @@ impl Channel {
         }
         let parts = [IoSlice::new(message)];
         // The launcher may be gone. That must be an error and not a signal.
-        let sent = sendmsg(self.0.as_fd(), &parts, &mut extra, SendFlags::NOSIGNAL)?;
+        let sent = sendmsg(self.stream.as_fd(), &parts, &mut extra, SendFlags::NOSIGNAL)?;
         if sent == message.len() {
             Ok(())
         } else {

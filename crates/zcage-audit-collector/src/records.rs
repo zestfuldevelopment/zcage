@@ -67,6 +67,7 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
         | Event::WorkloadStarted { .. }
         | Event::TimeLimit { .. }
         | Event::LauncherGone { .. }
+        | Event::Stop { .. }
         | Event::Outcome { .. } => Some(true),
     };
     if the_helpers.is_some_and(|theirs| theirs != helper) {
@@ -98,6 +99,7 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
         ),
         Event::TimeLimit { .. } => cancelled("wall_time_limit"),
         Event::LauncherGone { .. } => cancelled("launcher_gone"),
+        Event::Stop { launch, .. } => asked_to_stop(launch.caller),
         Event::Outcome { outcome, .. } => ("execution.outcome", "outcome", ending(*outcome)),
     };
     let (producer, role) = match helper {
@@ -138,6 +140,13 @@ pub fn record(said: &Said, from: &Received) -> Result<Value, Why> {
             about(&mut record, launch, *intent, from);
             record["intent_event_id"] = uuid(*intent).into();
             let none = absent("not_applicable");
+            record["caller_statements"] = json!({ "rationale": none, "claimed_identity": none });
+        }
+        Event::Stop { launch, intent } => {
+            about(&mut record, launch, *intent, from);
+            record["intent_event_id"] = uuid(*intent).into();
+            // A stop has no field for either.
+            let none = absent("not_supplied");
             record["caller_statements"] = json!({ "rationale": none, "claimed_identity": none });
         }
         Event::Outcome {
@@ -650,10 +659,21 @@ fn cancelled(trigger: &str) -> (&'static str, &'static str, Value) {
     ("cancellation.request", "progress", body)
 }
 
+/// The user whose launch it is asked for its end. Only that user can.
+fn asked_to_stop(user: u32) -> (&'static str, &'static str, Value) {
+    let body = json!({
+        "trigger": seen("explicit_request"),
+        "requested_by": seen(format!("uid-{user}")),
+    });
+    ("cancellation.request", "progress", body)
+}
+
 fn cancellation(outcome: Outcome) -> Option<u128> {
     match outcome {
         Outcome::TimeLimit { cancellation, .. }
         | Outcome::LauncherGone { cancellation, .. }
+        | Outcome::Stopped { cancellation, .. }
+        | Outcome::StoppedBeforeStart { cancellation }
         | Outcome::Unresolved { cancellation, .. } => cancellation,
         _ => None,
     }
@@ -676,6 +696,9 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::LauncherGone { .. } => why_not(Some(Reason::LauncherGone), "not_observed"),
         Outcome::Exited { .. } | Outcome::Signalled { .. } => unused(),
         Outcome::Unknown { .. } | Outcome::Unresolved { .. } => lost(),
+        Outcome::Stopped { .. } | Outcome::StoppedBeforeStart { .. } => {
+            why_not(Some(Reason::Stopped), "not_observed")
+        }
         // The limit that ended it.
         Outcome::AuditQuota { .. } => seen("audit_quota"),
     };
@@ -697,9 +720,17 @@ fn ending(outcome: Outcome) -> Value {
             seen("workload_exit"),
             unused(),
         ),
-        Outcome::TimeLimit { cancellation, .. } | Outcome::LauncherGone { cancellation, .. } => {
+        Outcome::TimeLimit { cancellation, .. }
+        | Outcome::LauncherGone { cancellation, .. }
+        | Outcome::Stopped { cancellation, .. } => {
             ("terminated", lost(), seen("cancelled"), link(cancellation))
         }
+        Outcome::StoppedBeforeStart { cancellation } => (
+            "not_started",
+            unused(),
+            seen("cancelled"),
+            link(cancellation),
+        ),
         Outcome::Unknown { .. } => ("terminated", absent("unknown"), absent("unknown"), unused()),
         Outcome::Unresolved { cancellation, .. } => {
             ("unresolved", lost(), lost(), link(cancellation))
@@ -707,12 +738,15 @@ fn ending(outcome: Outcome) -> Value {
         Outcome::AuditQuota { .. } => ("terminated", lost(), seen("resource_limit_kill"), unused()),
     };
     let (started_at, ended_at, elapsed_us) = match outcome {
-        Outcome::NotStarted(_) => (unused(), unused(), unused()),
+        Outcome::NotStarted(_) | Outcome::StoppedBeforeStart { .. } => {
+            (unused(), unused(), unused())
+        }
         Outcome::Unresolved { started, .. } => (seen(utc(started)), lost(), lost()),
         Outcome::Exited { started, ended, .. }
         | Outcome::Signalled { started, ended, .. }
         | Outcome::TimeLimit { started, ended, .. }
         | Outcome::LauncherGone { started, ended, .. }
+        | Outcome::Stopped { started, ended, .. }
         | Outcome::Unknown { started, ended }
         | Outcome::AuditQuota { started, ended } => {
             // The clock may have been set back in between.
@@ -727,7 +761,7 @@ fn ending(outcome: Outcome) -> Value {
         }
     };
     let cost = match outcome {
-        Outcome::NotStarted(_) => unused(),
+        Outcome::NotStarted(_) | Outcome::StoppedBeforeStart { .. } => unused(),
         _ => lost(),
     };
     json!({

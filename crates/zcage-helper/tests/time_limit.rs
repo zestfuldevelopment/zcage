@@ -23,11 +23,12 @@ use zcage_audit_collector::service::Running;
 use zcage_helper::audit::Audit;
 use zcage_helper::channel::Channel;
 use zcage_helper::delivery::Collector;
-use zcage_helper::ender::{Alarm, Boot, Ender};
+use zcage_helper::ender::{Alarm, Boot, Ender, Watched};
 use zcage_helper::group::Group;
-use zcage_helper::launch_file::{Disk, LaunchFile, Place};
+use zcage_helper::launch_file::{Disk, LaunchFile, Name, Place};
 use zcage_helper::question::{Answer, Question};
-use zcage_helper::task::{Begun, Timing, Trial, last_check, see_to_the_end};
+use zcage_helper::stops::Stops;
+use zcage_helper::task::{Begun, Timing, Trial, last_check, never_started, see_to_the_end};
 use zcage_helper::watchdog::Watchdog;
 use zcage_protocol::message::audit::Outcome;
 use zcage_protocol::message::{Launch, Reason};
@@ -113,6 +114,8 @@ enum Sentry {
     Ends(Duration),
     /// The answer comes after it was told to end. A real one could not.
     AnswersAfterTheKill,
+    /// It says at once that the task has not started, as when `runsc start` is cut off.
+    NeverStarted,
 }
 
 const REFUSED: &str = r#"{"success":false,"err":"container \"abc\" not started","result":null}"#;
@@ -132,6 +135,9 @@ fn serve(listener: UnixListener, group: PathBuf, does: Sentry) -> JoinHandle<()>
         // The second question, or the helper has given up.
         if stream.read(&mut question).unwrap_or(0) == 0 {
             return;
+        }
+        if matches!(does, Sentry::NeverStarted) {
+            stream.write_all(REFUSED.as_bytes()).unwrap();
         }
         let since = Instant::now();
         let mut said = false;
@@ -261,6 +267,13 @@ fn world(wall: Duration) -> World {
 impl World {
     /// The launch's words, over the planned disk, up to the intent.
     fn audit(&self) -> Audit<'_, Planful> {
+        let mut audit = self.begun();
+        audit.intend().unwrap();
+        audit
+    }
+
+    /// The same before the intent.
+    fn begun(&self) -> Audit<'_, Planful> {
         let collector = Collector {
             socket: &self.socket,
             within: PATIENT,
@@ -281,7 +294,6 @@ impl World {
         let mut audit =
             Audit::new(collector, file, &self.order, USER, "release-20261222.0").unwrap();
         audit.begin(collector.room(USER).unwrap()).unwrap();
-        audit.intend().unwrap();
         audit
     }
 }
@@ -302,17 +314,29 @@ struct Case {
     slow: Option<usize>,
     /// The launcher goes this long after the start.
     launcher_goes: Option<Duration>,
+    /// The user stops it this long after the start. A launcher that goes at the same
+    /// time goes right after.
+    stopped: Option<Duration>,
+    /// Whether the helper's first thread looks for a stop.
+    first_looks: bool,
+    /// Whether the second thread looks for a stop and for the launcher.
+    second_looks: bool,
+    wall: Duration,
 }
 
 const PLAIN: Case = Case {
     sentry: Sentry::Silent,
     slow: None,
     launcher_goes: None,
+    stopped: None,
+    first_looks: false,
+    second_looks: false,
+    wall: WALL,
 };
 
 /// From the last check on, as `Task::start` does it, without the sandbox.
 fn run(case: Case) -> Ran {
-    let at = world(WALL);
+    let at = world(case.wall);
     let listener = UnixListener::bind(at.ground.0.join("sentry")).unwrap();
     let sentry = serve(listener, at.group.clone(), case.sentry);
     let (mut watch, _heard) = watchdog(&at.ground.0);
@@ -328,21 +352,55 @@ fn run(case: Case) -> Ran {
     let mut audit = at.audit();
     let timing = last_check(&at.order, &mut audit, &Boot, || Ok(())).unwrap();
     let answers = Some(question.watched().unwrap());
-    let ender = Ender::start(&at.group, answers, timing.deadline, Boot).unwrap();
-    let told = first_told(&at.group);
+    let marks = at.ground.0.join("stop");
+    fs::create_dir(&marks).unwrap();
+    let marks = Stops::open(&marks).unwrap();
+    let name = Name {
+        user: USER,
+        request_id: at.order.request_id,
+    };
     let (ours, launcher) = UnixStream::pair().unwrap();
-    let channel = Channel::new(ours).unwrap();
+    let watched = case.second_looks.then(|| Watched {
+        launcher: ours.try_clone().unwrap().into(),
+        mark: marks.mark(name).unwrap(),
+    });
+    let ender = Ender::watching(&at.group, answers, timing.deadline, Boot, watched).unwrap();
+    let told = first_told(&at.group);
+    let mut channel = Channel::new(ours).unwrap();
+    if case.first_looks {
+        channel.watch(marks.mark(name).unwrap());
+    }
     // One that does not go is held until the case is over.
-    let (gone, _held) = match case.launcher_goes {
-        Some(after) => {
-            let goes = thread::spawn(move || {
-                sleep(after);
-                drop(launcher);
-            });
-            (Some(goes), None)
-        }
+    let (goes, held) = match case.launcher_goes {
+        Some(after) => (Some((after, launcher)), None),
         None => (None, Some(launcher)),
     };
+    let stop = case.stopped.map(|after| {
+        let folder = at.ground.0.join("stop");
+        (after, Stops::open(&folder).unwrap())
+    });
+    // One that is there before the first look, and not at some time after it.
+    if case.stopped == Some(Duration::ZERO) {
+        marks.ask(name).unwrap();
+    }
+    let begin = Instant::now();
+    let after_the_start = move |after: Duration| sleep(after.saturating_sub(begin.elapsed()));
+    let stop = stop.map(|(after, marks)| {
+        thread::spawn(move || {
+            after_the_start(after);
+            marks.ask(name).unwrap();
+        })
+    });
+    let goes = goes.map(|(after, launcher)| {
+        let stop = (case.stopped == Some(after)).then_some(stop_is_asked(&at, name));
+        thread::spawn(move || {
+            after_the_start(after);
+            if let Some(asked) = stop {
+                asked();
+            }
+            drop(launcher);
+        })
+    });
     if let Some(sync) = case.slow {
         at.plan.arm(sync, || sleep(SLOW));
     }
@@ -363,16 +421,20 @@ fn run(case: Case) -> Ran {
     // The thread lives on until the launch is over, also after an answer.
     let told = told.join().unwrap();
     drop(ender);
-    let marks = no_marks();
+    if let Some(stop) = stop {
+        stop.join().unwrap();
+    }
     assert!(
         audit
             .end(outcome, true, PATIENT, &marks, &mut Vec::new())
             .unwrap()
     );
+    assert!(!marks.asked(name).unwrap(), "the mark stays");
     sentry.join().unwrap();
-    if let Some(gone) = gone {
-        gone.join().unwrap();
+    if let Some(goes) = goes {
+        goes.join().unwrap();
     }
+    drop(held);
     let records = at.ground.stored();
     at.running.stop().unwrap();
     Ran {
@@ -383,7 +445,45 @@ fn run(case: Case) -> Ran {
     }
 }
 
+/// Waits in another thread until the stop is asked for, so that what follows is after it.
+fn stop_is_asked(at: &World, name: Name) -> impl FnOnce() + Send + use<> {
+    let marks = Stops::open(&at.ground.0.join("stop")).unwrap();
+    move || {
+        while !marks.asked(name).unwrap() {
+            sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 impl Ran {
+    /// Stopped, with one record that says why, which the outcome names. The group was
+    /// told to end `within` this long after the start.
+    fn says_stopped(&self, within: Duration) {
+        assert!(
+            matches!(self.outcome, Outcome::Stopped { .. }),
+            "{:?}",
+            self.outcome
+        );
+        let reasons: Vec<&Value> = self
+            .records
+            .iter()
+            .filter(|r| r["event_type"] == "cancellation.request")
+            .collect();
+        let [reason] = reasons[..] else {
+            panic!("not one reason: {reasons:?}");
+        };
+        assert_eq!(reason["body"]["trigger"]["value"], "explicit_request");
+        let requester = format!("uid-{USER}");
+        assert_eq!(reason["body"]["requested_by"]["value"], requester);
+        let body = &self.record("execution.outcome").unwrap()["body"];
+        assert_eq!(body["cause"]["value"], "cancelled", "{body}");
+        assert_eq!(body["detail"]["value"], "cancelled", "{body}");
+        assert_eq!(body["cancellation_event_id"]["value"], reason["event_id"]);
+        let ran = self.elapsed();
+        assert!(ran < within, "{ran:?}");
+        assert!(self.told.expect("never told to end") < self.timing.deadline);
+    }
+
     /// The kill came at the deadline.
     fn told_at_the_deadline(&self) {
         let told = self.told.expect("never told to end");
@@ -585,4 +685,136 @@ fn a_sleep_during_the_note_of_the_start_starts_nothing() {
     let checked = last_check(&at.order, &mut audit, &clock, || Ok(()));
     assert!(at.plan.came());
     assert_eq!(checked.err(), Some(Reason::HostFailure));
+}
+
+/// A time limit that no stop in these cases comes near.
+const LONG: Duration = Duration::from_secs(8);
+/// The second thread looks for a stop once a second.
+const A_LOOK: Duration = Duration::from_secs(1);
+const SOON: Duration = Duration::from_millis(300);
+
+/// SEC-RES-002: each thread alone ends a task that its user stops, and so do both.
+#[test]
+fn a_stop_ends_a_running_task_and_is_recorded_once() {
+    for (first_looks, second_looks) in [(true, false), (false, true), (true, true)] {
+        let ran = run(Case {
+            stopped: Some(SOON),
+            first_looks,
+            second_looks,
+            wall: LONG,
+            ..PLAIN
+        });
+        ran.says_stopped(SOON + A_LOOK + MARGIN);
+    }
+}
+
+/// SEC-RES-002: a disk that hangs holds up the first thread and not the stop.
+#[test]
+fn a_stop_ends_the_task_while_a_sync_is_slow() {
+    for slow in [START_RECORD, START_DELIVERED, REASON_RECORD] {
+        let ran = run(Case {
+            stopped: Some(SOON),
+            first_looks: true,
+            second_looks: true,
+            slow: Some(slow),
+            wall: LONG,
+            ..PLAIN
+        });
+        ran.says_stopped(SOON + A_LOOK + MARGIN);
+    }
+}
+
+/// SEC-RES-002, SEC-AUD-005: one reason and one record, and the stop comes first.
+#[test]
+fn a_launcher_that_goes_with_a_stop_leaves_one_reason() {
+    for (first_looks, second_looks) in [(true, false), (false, true), (true, true)] {
+        let ran = run(Case {
+            stopped: Some(SOON),
+            launcher_goes: Some(SOON),
+            first_looks,
+            second_looks,
+            wall: LONG,
+            ..PLAIN
+        });
+        ran.says_stopped(SOON + A_LOOK + MARGIN);
+    }
+}
+
+/// SEC-RES-002, SEC-AUD-005: a stop before the start has its record, and the outcome
+/// names it. Also after the start was noted, where the last look is.
+#[test]
+fn a_stop_before_the_start_is_recorded_and_named() {
+    for noted in [false, true] {
+        let at = world(WALL);
+        let mut audit = at.audit();
+        if noted {
+            audit.starting(now()).unwrap();
+        }
+        let outcome = never_started(&mut audit, Reason::Stopped);
+        let Outcome::StoppedBeforeStart {
+            cancellation: Some(_),
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert!(
+            audit
+                .end(outcome, true, PATIENT, &no_marks(), &mut Vec::new())
+                .unwrap()
+        );
+        let records = at.ground.stored();
+        at.running.stop().unwrap();
+        let of = |event: &str| records.iter().find(|r| r["event_type"] == event);
+        let reason = of("cancellation.request").unwrap();
+        assert_eq!(reason["body"]["trigger"]["value"], "explicit_request");
+        assert!(of("execution.started").is_none());
+        let body = &of("execution.outcome").unwrap()["body"];
+        assert_eq!(body["result"]["value"], "not_started", "{body}");
+        assert_eq!(body["cause"]["value"], "cancelled", "{body}");
+        assert_eq!(body["detail"]["value"], "cancelled", "{body}");
+        assert_eq!(body["cancellation_event_id"]["value"], reason["event_id"]);
+    }
+}
+
+/// Only a stop has a record of its own.
+#[test]
+fn a_launch_that_is_not_started_for_something_else_has_no_stop_recorded() {
+    let at = world(WALL);
+    let mut audit = at.audit();
+    for why in [Reason::LauncherGone, Reason::HostFailure] {
+        assert_eq!(
+            never_started(&mut audit, why),
+            Outcome::NotStarted(Some(why))
+        );
+    }
+    assert_eq!(audit.file().state().to_do().send.len(), 0);
+    at.running.stop().unwrap();
+}
+
+/// SEC-RES-002: a stop can cut off the start itself. The Sentry then says at once that
+/// nothing has started, and that is the stop too, and not `unknown`.
+#[test]
+fn a_stop_that_cuts_off_the_start_is_recorded_as_the_stop() {
+    let ran = run(Case {
+        sentry: Sentry::NeverStarted,
+        stopped: Some(Duration::ZERO),
+        first_looks: true,
+        wall: LONG,
+        ..PLAIN
+    });
+    ran.says_stopped(MARGIN);
+}
+
+/// Without an intent there is no outcome, and so no record of why either.
+#[test]
+fn a_stop_before_the_intent_leaves_no_record_of_its_own() {
+    let at = world(WALL);
+    let mut audit = at.begun();
+    let why = Reason::Stopped;
+    assert_eq!(
+        never_started(&mut audit, why),
+        Outcome::NotStarted(Some(why))
+    );
+    assert_eq!(audit.file().state().to_do().send.len(), 0);
+    at.running.stop().unwrap();
 }
