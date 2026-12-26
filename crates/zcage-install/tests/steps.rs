@@ -8,8 +8,12 @@
 
 #[path = "../../zcage-image/tests/common/mod.rs"]
 mod common;
+#[path = "steps/count.rs"]
+mod count;
 #[path = "steps/new_store.rs"]
 mod new_store;
+#[path = "steps/real_fails.rs"]
+mod real_fails;
 
 use common::{file, tar};
 use rustix::fs::{CWD, FileType, FlockOperation, Mode, OFlags, flock, mknodat};
@@ -29,7 +33,7 @@ use zcage_install::entries::{ACCOUNTS, ENTRIES, NUMBER, THERE_BEFORE};
 use zcage_install::record::{
     BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, Record, Thing, WANTS, accounts,
 };
-use zcage_install::steps::{INIT, Installer, Left, NewStore, Sources, Stop, sums};
+use zcage_install::steps::{Counted, INIT, Installer, Left, NewStore, Sources, Stop, sums};
 use zcage_install::system::{Asked, System, Unsettled};
 use zcage_install::{Kept, Kind, all, tree};
 
@@ -318,6 +322,15 @@ impl Machine {
     }
 }
 
+/// The answer without the count of the stores, which depends on how far an installation
+/// got.
+fn uncounted(seen: Result<Left, Stop>) -> Result<Left, Stop> {
+    seen.map(|left| Left {
+        records: None,
+        ..left
+    })
+}
+
 fn is_named(left: &Left, name: &str) -> bool {
     let about = |l: &String| {
         l.strip_prefix(name)
@@ -479,7 +492,15 @@ impl Commands<'_> {
                 });
                 // After the last step only its sync can fail.
                 let over = machine.bad.is_some() && !machine.at(BEGUN).exists();
-                assert!(away || over || machine.at(BEGUN).exists(), "stuck: {why}");
+                // The helper's socket is shut before anything is written down. Then the
+                // record of the installation is untouched, and the answer says how to open
+                // the socket again.
+                let shut = why.contains("`systemctl start zcage-sockets.service`")
+                    && machine.at(INSTALLED).is_file();
+                assert!(
+                    away || over || shut || machine.at(BEGUN).exists(),
+                    "stuck: {why}"
+                );
             }
             Ok(done) => {
                 if let Some(left) = left(done) {
@@ -616,6 +637,59 @@ impl System for Machine {
         Ok(())
     }
 
+    /// As the real one, which can't read a store while the collector runs. A record is a
+    /// file of the store, and a piece of evidence one of the folder.
+    fn count(
+        &self,
+        store: &Path,
+        evidence: &Path,
+        (user, group): (u32, u32),
+        lock: &File,
+    ) -> io::Result<(u64, u64)> {
+        let active = self.read("active");
+        if active.lines().any(|unit| unit == "zcage-audit.service") {
+            return Err(io::Error::other("the collector is running"));
+        }
+        let number = |kind| self.number(kind, ACCOUNTS[0]).unwrap();
+        assert_eq!(
+            (number(Id::User), number(Id::Group)),
+            (Some(user), Some(group))
+        );
+        assert!(self.at("/opt/zcage/zcage-audit-collector").exists());
+        // It is the lock of the command.
+        let place = File::open(self.at(PLACE))?;
+        assert_eq!(lock.metadata()?.ino(), place.metadata()?.ino());
+        self.fails("count")?;
+        let asked = format!("{}{}\n", self.read("counted"), store.display());
+        self.set("counted", &asked);
+        if self.read("uncountable").lines().any(|s| store.ends_with(s)) {
+            return Err(io::Error::other("made up: it can't be read"));
+        }
+        let files = |folder: &Path| fs::read_dir(folder).map(|all| all.count() as u64);
+        Ok((files(store)?, files(evidence)?))
+    }
+
+    fn close(&self) -> io::Result<bool> {
+        self.fails("close")?;
+        // Somebody asked just before.
+        self.set("running", &(self.read("running") + &self.read("late")));
+        let active = self.read("active");
+        let socket = |unit: &&str| *unit == SOCKETS || is_member_socket(unit);
+        let open = active.lines().any(|unit| socket(&unit));
+        let others: Vec<&str> = active.lines().filter(|unit| !socket(unit)).collect();
+        self.set("active", &others.join("\n"));
+        Ok(open)
+    }
+
+    fn open(&self) -> io::Result<()> {
+        self.fails("open")?;
+        let mut active: BTreeSet<String> = self.read("active").lines().map(str::to_owned).collect();
+        active.insert(SOCKETS.to_owned());
+        active.extend(self.read("members").lines().map(member_socket));
+        self.set("active", &active.into_iter().collect::<Vec<_>>().join("\n"));
+        Ok(())
+    }
+
     fn reload(&self) -> io::Result<()> {
         Ok(())
     }
@@ -678,6 +752,7 @@ impl System for Machine {
 
     fn stop(&self, units: &[&str]) -> io::Result<()> {
         assert!(!units.is_empty());
+        self.fails("stop")?;
         self.set("stopped", &units.join("\n"));
         // Only what is named ends, and with the slice everything. A template's name means
         // each of its instances.
@@ -751,7 +826,18 @@ impl System for Machine {
     }
 
     fn tell(&self, what: &str) {
-        self.set("told", what);
+        self.set("told", &format!("{}{what}\n", self.read("told")));
+        let units = self.read("active");
+        let units = if units.contains(SOCKETS) {
+            "running"
+        } else {
+            "stopped"
+        };
+        let store = match self.at("/var/lib/zcage/store/audit/store").exists() {
+            true => "there",
+            false => "gone",
+        };
+        self.set("when", &format!("{}{units} {store}\n", self.read("when")));
     }
 
     fn survivors(&self, first: Option<u32>) -> io::Result<Vec<String>> {
@@ -1067,7 +1153,10 @@ fn an_installation_adds_the_list_and_an_uninstall_takes_it_away() {
         again,
         Err(Stop::Refused(vec!["zcage is installed already".into()]))
     );
-    assert_eq!(installer.uninstall(true, false).unwrap(), Left::default());
+    assert_eq!(
+        uncounted(installer.uninstall(true, false)).unwrap(),
+        Left::default()
+    );
     assert_eq!(machine.picture(), before);
     no_unit_runs(&machine);
     // And once more, when nothing is there.
@@ -1099,14 +1188,19 @@ fn kept_data_is_used_again_and_goes_only_when_asked() {
     no_unit_runs(&machine);
     assert_eq!(machine.number(Id::User, ACCOUNTS[1]).unwrap(), None);
     // Nothing more goes without the option.
-    assert_eq!(installer.uninstall(false, false).unwrap(), left);
+    let again = installer.uninstall(false, false).unwrap();
+    assert_eq!((again.data, again.records), (left.data.clone(), None));
+    assert_eq!(again.other, left.other);
     assert_eq!(machine.picture(), kept);
 
     installer.install(&fetched.sources()).unwrap();
     assert_eq!(installer.check().unwrap(), Vec::<String>::new());
     assert_eq!(without_record(machine.picture()), without_record(used));
     installer.uninstall(false, false).unwrap();
-    assert_eq!(installer.uninstall(true, false).unwrap(), Left::default());
+    assert_eq!(
+        uncounted(installer.uninstall(true, false)),
+        Ok(Left::default())
+    );
     assert_eq!(machine.picture(), before);
 }
 
@@ -1601,7 +1695,8 @@ fn a_running_launch_or_a_process_that_survives_is_named() {
     let left = installer.uninstall(true, true).unwrap();
     only_the_tasks_are_left(&machine, &before, &left);
     let now = machine.picture();
-    assert_eq!(installer.uninstall(true, true).unwrap(), left);
+    let again = installer.uninstall(true, true);
+    assert_eq!(uncounted(again), uncounted(Ok(left)));
     assert_eq!(machine.picture(), now);
     for refused in [
         installer.uninstall(false, true).map(drop),
@@ -2179,7 +2274,10 @@ fn the_wants_folder_goes_only_if_we_made_it_and_nobody_uses_it() {
     fs::remove_file(machine.at(&other)).unwrap();
     let before = machine.picture();
     installer.install(&fetched.sources()).unwrap();
-    assert_eq!(installer.uninstall(true, false).unwrap(), Left::default());
+    assert_eq!(
+        uncounted(installer.uninstall(true, false)).unwrap(),
+        Left::default()
+    );
     assert_eq!(machine.picture(), before);
 }
 
@@ -2602,7 +2700,7 @@ fn unfinished(
         (machine, at, before)
     };
     // Before the units are stopped.
-    let (mut command, mut step) = (state, 5);
+    let (mut command, mut step) = (state, 6);
     if !["uninstall", "remove"].contains(&state) {
         let (machine, ..) = new();
         let first = machine.step.get();
@@ -2687,7 +2785,10 @@ fn the_advice_about_two_records_costs_no_data() {
                 installer.install(&fetched.sources()).unwrap();
             }
         }
-        assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+        assert_eq!(
+            uncounted(installer.uninstall(true, false)),
+            Ok(Left::default())
+        );
         assert_eq!(machine.picture(), before, "{state}");
     }
 
@@ -2745,7 +2846,10 @@ fn the_advice_about_two_records_costs_no_data() {
         if stranger.starts_with("kept") {
             fs::rename(machine.at(INSTALLED), machine.state.join("stranger")).unwrap();
             fs::rename(machine.state.join("moved"), machine.at(BEGUN)).unwrap();
-            assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+            assert_eq!(
+                uncounted(installer.uninstall(true, false)),
+                Ok(Left::default())
+            );
             assert_eq!(machine.picture(), before, "{stranger}");
         }
     }
@@ -2821,7 +2925,10 @@ fn no_record_beside(fetched: &Fetched, state: &str, what: &str, away: bool) {
     let left = installer.uninstall(data, false).unwrap();
     assert_eq!(left.other, Vec::<String>::new(), "{about}");
     no_unit_runs(&machine);
-    assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+    assert_eq!(
+        uncounted(installer.uninstall(true, false)),
+        Ok(Left::default())
+    );
     assert_eq!(machine.picture(), before, "{about}");
 }
 
@@ -2855,7 +2962,10 @@ fn only_a_removal_goes_on_without_the_other_record() {
             refused();
             fs::rename(&away, machine.at(INSTALLED)).unwrap();
         }
-        assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+        assert_eq!(
+            uncounted(installer.uninstall(true, false)),
+            Ok(Left::default())
+        );
         assert_eq!(machine.picture(), before, "{state}");
     }
     // The kill that leaves this.
@@ -3003,7 +3113,7 @@ fn swap_record(fetched: &Fetched, command: &str, path: &'static str, how: &str) 
         }
         assert_eq!(fs::read_to_string(strange).unwrap(), "a stranger's");
         let left = made.installer(&fetched.list).uninstall(true, false);
-        assert_eq!(left, Ok(Left::default()), "{about}: {seen:?}");
+        assert_eq!(uncounted(left), Ok(Left::default()), "{about}: {seen:?}");
         assert_eq!(made.picture(), before, "{about}");
         if step >= machine.step.get() {
             break;
@@ -3059,7 +3169,7 @@ fn a_new_record_that_is_swapped_does_not_become_begun() {
                 let _ = fs::remove_file(machine.at(NEXT));
             }
             let left = made.installer(&fetched.list).uninstall(true, false);
-            assert_eq!(left, Ok(Left::default()), "{about}: {seen:?}");
+            assert_eq!(uncounted(left), Ok(Left::default()), "{about}: {seen:?}");
             assert_eq!(made.picture(), before, "{about}");
             fs::remove_dir_all(at).unwrap();
             step < machine.step.get()
@@ -3154,7 +3264,7 @@ fn bad_disk(fetched: &Fetched, command: &str) {
             assert!(evidence.exists(), "{about}: {why}");
         }
         let left = installer.uninstall(true, false);
-        assert_eq!(left, Ok(Left::default()), "{about}: {why}");
+        assert_eq!(uncounted(left), Ok(Left::default()), "{about}: {why}");
         assert_eq!(made.picture(), before, "{about}: {why}");
         no_unit_runs(&made);
     }
@@ -3489,7 +3599,7 @@ fn a_system_folder_that_is_something_else_is_refused_before_a_change() {
             }
             match state {
                 // Before the units are stopped.
-                "uninstall" | "remove" => assert!(killed(&at, &fetched, state, 5), "{about}"),
+                "uninstall" | "remove" => assert!(killed(&at, &fetched, state, 6), "{about}"),
                 "data" => assert_eq!(installer.uninstall(false, false).unwrap().other.len(), 0),
                 _ => {}
             }
@@ -3522,7 +3632,7 @@ fn a_system_folder_that_is_something_else_is_refused_before_a_change() {
                 assert_eq!(installer.uninstall(false, false).unwrap().other.len(), 0);
             }
             let left = installer.uninstall(true, false);
-            assert_eq!(left, Ok(Left::default()), "{about}");
+            assert_eq!(uncounted(left), Ok(Left::default()), "{about}");
             assert_eq!(machine.picture(), before, "{about}");
             no_unit_runs(&machine);
         }
@@ -3553,7 +3663,10 @@ fn each_system_folder_that_is_something_else_is_named() {
             fs::rename(at.join(format!("away-{n}")), machine.at(path)).unwrap();
         }
     }
-    assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+    assert_eq!(
+        uncounted(installer.uninstall(true, false)),
+        Ok(Left::default())
+    );
     assert_eq!(machine.picture(), before);
 }
 
@@ -3569,7 +3682,10 @@ fn a_system_folder_is_no_reason_to_refuse_without_need() {
         for path in system_folders() {
             machine.dress(path, owner, mode);
         }
-        assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+        assert_eq!(
+            uncounted(installer.uninstall(true, false)),
+            Ok(Left::default())
+        );
     }
     // One that is missing. Without `sums` each program and unit is named.
     for path in [WANTS, "/usr/local/bin", "/run", "/opt"] {
@@ -3618,7 +3734,10 @@ fn a_system_folder_of_the_kept_data_s_record_is_looked_at_first() {
     assert_eq!(installer.uninstall(true, false), refused);
     fs::remove_file(machine.at("/opt")).unwrap();
     fs::rename(&away, machine.at("/opt")).unwrap();
-    assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+    assert_eq!(
+        uncounted(installer.uninstall(true, false)),
+        Ok(Left::default())
+    );
     assert_eq!(machine.picture(), before);
 }
 
@@ -3684,7 +3803,7 @@ fn a_system_folder_that_is_swapped_at_any_step_only_has_to_be_put_back() {
                     assert!(left.is_ok_and(|left| left.other.is_empty()), "{about}");
                 }
                 let left = installer.uninstall(true, false);
-                assert_eq!(left, Ok(Left::default()), "{about}");
+                assert_eq!(uncounted(left), Ok(Left::default()), "{about}");
                 assert_eq!(made.picture(), before, "{about}");
                 no_unit_runs(&made);
                 if step >= machine.step.get() {
@@ -4903,7 +5022,7 @@ fn an_owner_removed_by_hand_keeps_its_number_in_the_kept_record() {
         .uninstall(true, false)
         .unwrap();
     drop(works);
-    assert_eq!(left, Left::default());
+    assert_eq!(uncounted(Ok(left)), Ok(Left::default()));
     assert_eq!(machine.picture(), before);
 }
 
@@ -5058,7 +5177,10 @@ fn no_data_goes_while_a_boot_link_stays() {
         assert!(machine.at(store).is_dir(), "{store}");
     }
     fs::remove_file(machine.at(&link)).unwrap();
-    assert_eq!(installer.uninstall(true, false), Ok(Left::default()));
+    assert_eq!(
+        uncounted(installer.uninstall(true, false)),
+        Ok(Left::default())
+    );
     assert_eq!(machine.picture(), before);
 }
 

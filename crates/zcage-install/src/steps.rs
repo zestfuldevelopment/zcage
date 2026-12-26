@@ -6,8 +6,10 @@
 //! names the rest. The design is in `docs/design/zb-m1-artifacts.md`.
 
 use crate::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, NUMBER, THERE_BEFORE};
+mod count;
 mod new_store;
 
+pub use count::Counted;
 pub use new_store::NewStore;
 
 use crate::record::{
@@ -57,6 +59,8 @@ pub struct Left {
     pub data: Vec<String>,
     /// It has a name of ours and is something else, or is still in use.
     pub other: Vec<String>,
+    /// What the stores held at the end. Nothing if there was no question of that.
+    pub records: Option<Counted>,
 }
 
 pub struct Installer<'a, S: System> {
@@ -113,6 +117,14 @@ fn below(path: &str, folder: &str) -> bool {
 /// Units make these when they start, and take the sockets away when they stop.
 fn of_units(path: &str) -> bool {
     path.starts_with("/run/")
+}
+
+/// Every unit was in its place before one was started, or could start at a boot. So from
+/// then on one that is something else was ours, and before that it can be somebody else's.
+fn started(record: &Record) -> bool {
+    let may_run = |path| of_units(path) || below(path, WANTS);
+    let mut made = record.made.iter();
+    made.any(|thing| matches!(thing, Thing::Path(path) if may_run(path)))
 }
 
 /// The name of a program or unit in `sums`.
@@ -334,7 +346,7 @@ impl<S: System> Installer<'_, S> {
                 if placed.iter().any(|path| below(path, WANTS)) {
                     placed.clear();
                 }
-                match self.clean(&mut record, &placed) {
+                match self.clean(&mut record, &placed, &lock) {
                     Ok(left) => Err(Stop::Failed(why, left)),
                     Err(then) => Err(self.stuck(format!("{why}, and then {then}"))),
                 }
@@ -352,14 +364,14 @@ impl<S: System> Installer<'_, S> {
             self.nothing_is_there(false)?;
             return Ok(Left::default());
         }
-        let _lock = self.lock().or_else(refused)?;
-        let mut left = self.take_away(data, launches)?;
+        let lock = self.lock().or_else(refused)?;
+        let mut left = self.take_away(data, launches, &lock)?;
         self.name_the_rest(&mut left);
         Ok(left)
     }
 
     /// [`Installer::uninstall`], when [`PLACE`] is there and locked.
-    fn take_away(&self, data: bool, launches: bool) -> Result<Left, Stop> {
+    fn take_away(&self, data: bool, launches: bool, lock: &File) -> Result<Left, Stop> {
         self.next_is_ours().or_else(refused)?;
         let running = self.system.launches().map_err(why("the launches"));
         let running = running.or_else(refused)?;
@@ -369,6 +381,8 @@ impl<S: System> Installer<'_, S> {
         let mut changed = false;
         // What this command has finished of an earlier one.
         let mut finished = None;
+        // Which stores go is said once.
+        let mut told = false;
         let begun = self.record(BEGUN).map_err(no_record);
         if let Some(mut record) = begun.or_else(refused)? {
             // This command can replace or remove it. Which of the two records is the
@@ -391,8 +405,13 @@ impl<S: System> Installer<'_, S> {
             } else {
                 // With `data`, that of an earlier installation goes in the same command.
                 self.look(&[Some(&record), older.as_ref().filter(|_| data)])?;
+                if data {
+                    self.tell_what_goes(&record);
+                    told = true;
+                }
+                self.close_helper(&record, launches)?;
                 let doing = record.doing;
-                left = self.clean(&mut record, &[]).map_err(stuck)?;
+                left = self.clean(&mut record, &[], lock).map_err(stuck)?;
                 let gone = self.facts(PLACE).map_err(stuck)?.is_none();
                 let waits = self.facts(BEGUN).map_err(stuck)?.is_some();
                 if gone || waits || doing == Doing::Remove {
@@ -467,15 +486,20 @@ impl<S: System> Installer<'_, S> {
             // A whole installation: something can have run.
             record.never_ran = false;
         }
+        if data && !told {
+            self.tell_what_goes(&record);
+        }
+        self.close_helper(&record, launches).map_err(late)?;
         record.doing = if data {
             Doing::Remove
         } else {
             Doing::Uninstall
         };
         self.begin(&record, None).map_err(stuck)?;
-        let more = self.clean(&mut record, &[]).map_err(stuck)?;
+        let more = self.clean(&mut record, &[], lock).map_err(stuck)?;
         left.other.extend(more.other);
         left.data = more.data;
+        left.records = more.records.or(left.records);
         Ok(left)
     }
 
@@ -1448,37 +1472,30 @@ impl<S: System> Installer<'_, S> {
     /// **Without `--remove-data` no store goes that this run didn't make itself,** and
     /// nothing that is missing, changed or written down decides otherwise. `mine` are the
     /// stores that a failing installation made before anything could run on them.
-    fn clean(&self, record: &mut Record, mine: &[&str]) -> Done<Left> {
+    fn clean(&self, record: &mut Record, mine: &[&str], lock: &File) -> Done<Left> {
         let mut left = Left::default();
         let sums = self.sums_there(record);
-        // Every unit was in its place before one was started, or could start at a boot. So
-        // from then on one that is something else was ours, and before that it can be
-        // somebody else's.
-        let may_run = |path| of_units(path) || below(path, WANTS);
-        let mut made = record.made.iter();
-        let started = made.any(|thing| matches!(thing, Thing::Path(path) if may_run(path)));
+        let started = started(record);
         // Nothing of a launch or of the collector may work while files go.
-        let mut units = Vec::new();
-        for line in ENTRIES {
-            let begun = record.all().any(|thing| thing == Thing::Path(line.0));
-            if let (Kind::Unit { .. }, true) = (line.1, begun) {
-                let what = What::Ours(line.1);
-                let ours = match self.facts(line.0)? {
-                    Some(facts) => {
-                        let ours = self.is_ours(record, sums.as_ref(), line.0, what, &facts);
-                        ours.is_ok()
-                    }
-                    None => false,
-                };
-                // Also one without its file can still run.
-                if started || ours {
-                    units.push(&line.0[UNITS.len()..]);
-                }
-            }
-        }
+        let units = self.units(record, sums.as_ref())?;
         if !units.is_empty() {
             self.system.before();
             self.system.stop(&units).map_err(why("the units"))?;
+        }
+        // **After the collector stopped, and before anything goes.** Where nothing ever ran
+        // there is nothing to count.
+        let nothing_ran = record.never_ran && !self.stores_are_used();
+        if record.doing != Doing::Install && !nothing_ran {
+            let counted = self.count(record, sums.as_ref(), lock);
+            // With no store at all, as after a killed removal, there is nothing to say.
+            if counted.stores > 0 || !counted.not_counted.is_empty() {
+                if record.doing == Doing::Remove {
+                    self.system.tell(&counted.said("to be removed"));
+                } else if !counted.not_counted.is_empty() {
+                    self.system.tell(&counted.said("kept"));
+                }
+                left.records = Some(counted);
+            }
         }
         // **Before any line goes.** What is half made in `store` is found by the lines of
         // the two folders there, and the step below drops the line of one that isn't there.
@@ -1635,6 +1652,69 @@ impl<S: System> Installer<'_, S> {
             self.last(&mut left)?;
         }
         Ok(left)
+    }
+
+    /// The units to stop.
+    fn units(&self, record: &Record, sums: Option<&Sums>) -> Done<Vec<&'static str>> {
+        let started = started(record);
+        let mut units = Vec::new();
+        for line in ENTRIES {
+            let begun = record.all().any(|thing| thing == Thing::Path(line.0));
+            if let (Kind::Unit { .. }, true) = (line.1, begun) {
+                let ours = match self.facts(line.0)? {
+                    Some(facts) => {
+                        let what = What::Ours(line.1);
+                        self.is_ours(record, sums, line.0, what, &facts).is_ok()
+                    }
+                    None => false,
+                };
+                // Also one without its file can still run.
+                if started || ours {
+                    units.push(&line.0[UNITS.len()..]);
+                }
+            }
+        }
+        Ok(units)
+    }
+
+    /// Somebody can ask for a launch between the question which ones run and their end. So
+    /// nobody can from here on, and then the question comes again. **If one runs, it goes
+    /// on,** and the socket is opened again.
+    fn close_helper(&self, record: &Record, end: bool) -> Result<(), Stop> {
+        let sums = self.sums_there(record);
+        let units = self.units(record, sums.as_ref()).or_else(refused)?;
+        // Whoever ends them all anyway needs no second question.
+        if end || !units.contains(&new_store::SOCKETS) {
+            return Ok(());
+        }
+        let shut = format!(
+            "perhaps nobody can start a launch now, and `systemctl start {}` takes that back",
+            new_store::SOCKETS
+        );
+        self.system.before();
+        let was_open = self.system.close();
+        let was_open =
+            was_open.map_err(|e| Stop::Stuck(format!("{}: {e}. So {shut}", new_store::SOCKETS)))?;
+        let running = self.system.launches().map_err(why("the launches"));
+        let answer = running
+            .or_else(refused)
+            .and_then(|running| may_go_on(&running, end));
+        if let Err(stop) = &answer
+            && was_open
+        {
+            self.system.before();
+            if let Err(e) = self.system.open() {
+                let why = match stop {
+                    Stop::Refused(why) => why.join(", "),
+                    other => format!("{other:?}"),
+                };
+                return Err(Stop::Stuck(format!(
+                    "{why}, and then {}: {e}. So {shut}",
+                    new_store::SOCKETS
+                )));
+            }
+        }
+        answer
     }
 
     /// Whether this installation begins the stores, with the collector's `init`. **Only

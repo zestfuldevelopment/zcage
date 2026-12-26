@@ -61,8 +61,12 @@ jobs:
         shell: bash
         run: mkdir "$RUNNER_TEMP/record"
 
+      # The variable lets one test start harmless units in this user's own systemd.
+      # Without it, that test is an error here (zcage-install, user_units).
       - name: Test the workspace
         shell: bash
+        env:
+          ZCAGE_INSTALL_UNITS: "yes"
         run: cargo test --locked --workspace 2>&1 | tee "$RUNNER_TEMP/record/workspace-tests.log"
 
       - name: Test the vector runner

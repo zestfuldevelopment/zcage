@@ -1,13 +1,16 @@
 //! What an installation of zcage puts on a machine, and what an uninstall takes away
-//! again (SEC-GOV-005, SEC-PLAT-003). **Nothing here installs anything yet.**
+//! again (SEC-GOV-005, SEC-PLAT-003). **Nothing was installed with it yet.**
 //!
 //! There is one list. [`all`] has every file, folder, link and socket of it for one CPU,
 //! and [`toml`] writes it for people and for other programs. So what is done and what is
-//! said cannot differ. [`steps`] installs and uninstalls, and [`unpack`] checks what an
-//! administrator fetched. The design is in `docs/design/zb-m1-artifacts.md`.
+//! said cannot differ. [`steps`] installs and uninstalls, [`real`] is the machine that they
+//! work on, and [`unpack`] checks what an administrator fetched. The design is in
+//! `docs/design/zb-m1-artifacts.md`.
 #![forbid(unsafe_code)]
 
 pub mod entries;
+#[cfg(target_os = "linux")]
+pub mod real;
 #[cfg(target_os = "linux")]
 pub mod record;
 #[cfg(target_os = "linux")]
