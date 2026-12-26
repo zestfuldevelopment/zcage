@@ -5,6 +5,9 @@
 //! **The reader here is the page's reader, strict, and only for the tests.** zcage
 //! never reads these documents.
 
+mod collector;
+
+use collector::{end, exited as left, found, refused as not_let, run_with, says};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -15,6 +18,7 @@ use zcage::documents::{
     Answer, Answered, Capabilities, End, List, Listed, Message, Profile, Profiles, Reporter,
     Status, Stop, Stopping, Token, Unknown, texts,
 };
+use zcage_protocol::message::audit::{Found, Ran, Standing, Why};
 use zcage_protocol::message::own::Stage;
 use zcage_protocol::names::{reason, unmet};
 
@@ -692,6 +696,89 @@ fn written() -> Vec<(&'static str, String)> {
         ("stop-unknown", stop(Stopping::Unknown)),
         ("stop-not-reached", stop(Stopping::NotReached)),
     ]
+}
+
+/// What the collector says where the command writes each sample of
+/// `zcage.result`.
+fn asked() -> Vec<(&'static str, Result<Found, Why>)> {
+    let said = |standing| Ok(found(Some(CALLER), standing));
+    let not_started = || end(Ran::NotStarted, Some("setup_failed"), None);
+    let unresolved = || end(Ran::Unresolved, None, None);
+    let stopped = end(Ran::Terminated, Some("cancelled"), Some("explicit_request"));
+    let cancelled = || not_let("cancelled", &[], true);
+    vec![
+        (
+            "result-refused",
+            said(not_let("prerequisite_unmet", &["noswap"], true)),
+        ),
+        (
+            "result-refused-not-whole",
+            said(not_let("not_known_here", &["noswap"], false)),
+        ),
+        ("result-refused-cancelled", said(cancelled())),
+        ("result-open", said(Standing::Open)),
+        ("result-ended-success", said(Standing::Ended(left(0)))),
+        ("result-ended-code-1", said(Standing::Ended(left(1)))),
+        (
+            "result-ended-not-started",
+            said(Standing::Ended(not_started())),
+        ),
+        (
+            "result-ended-unresolved",
+            said(Standing::Ended(unresolved())),
+        ),
+        ("result-in-doubt-stopped", said(Standing::InDoubt(stopped))),
+        (
+            "result-in-doubt-terminated",
+            said(Standing::InDoubt(left(0))),
+        ),
+        (
+            "result-in-doubt-not-started",
+            said(Standing::InDoubt(not_started())),
+        ),
+        (
+            "result-in-doubt-unresolved",
+            said(Standing::InDoubt(unresolved())),
+        ),
+        ("result-unknown", Err(Why::NoResult)),
+        ("result-unknown-not-reached", Err(Why::Busy)),
+        ("result-unknown-end-lost", said(Standing::EndLost)),
+        (
+            "result-unknown-records-missing",
+            said(Standing::RecordsMissing),
+        ),
+        (
+            "result-unknown-records-disagree",
+            said(Standing::RecordsDisagree),
+        ),
+    ]
+}
+
+/// SEC-PLAT-002 and SEC-AUD-003: **the command writes each answer's sample**, byte
+/// for byte. So what it writes reads by the rules above as `expected.json` says,
+/// and only a success there is the code 0.
+#[test]
+fn the_command_writes_the_samples_of_its_answers() {
+    let expected = expected();
+    let mut written = BTreeSet::new();
+    let id = format!("{REQUEST:032x}");
+    for (name, reply) in asked() {
+        let file = format!("{name}.jsonl");
+        let reply = reply.as_ref().map_err(|&why| why);
+        let (said, _) = run_with(&["result", &id, "--json"], says(reply));
+        assert_eq!(said.out, sample(&file).replace("\r\n", "\n"), "{name}");
+        assert_eq!(reading(&said.out), expected[&file], "{name}");
+        let success = expected[&file]["success"] == true;
+        assert_eq!((said.code, &*said.err), (u8::from(!success), ""), "{name}");
+        written.insert(file);
+    }
+    // All but those with a word that the command cannot write.
+    let all = samples().into_iter().filter(|n| n.starts_with("result-"));
+    let by_hand: Vec<String> = all.filter(|n| !written.contains(n)).collect();
+    assert_eq!(
+        by_hand,
+        ["result-unknown-answer.jsonl", "result-unknown-why.jsonl"]
+    );
 }
 
 #[test]

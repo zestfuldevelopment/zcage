@@ -198,7 +198,7 @@ pub(crate) fn request_id(text: &str) -> Option<u128> {
     u128::from_str_radix(&hex, 16).ok().filter(|_| all_hex)
 }
 
-fn uuid(id: u128) -> String {
+pub(crate) fn uuid(id: u128) -> String {
     let hex = format!("{id:032x}");
     let [a, b, c, d, e] = [0..8, 8..12, 12..16, 16..20, 20..32].map(|at| &hex[at]);
     format!("{a}-{b}-{c}-{d}-{e}")
