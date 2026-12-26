@@ -70,7 +70,7 @@ fn evidence_folder(folder: &Folder) -> PathBuf {
     folder.0.join("ev")
 }
 
-fn files(folder: &Folder) -> BTreeSet<String> {
+pub(crate) fn files(folder: &Folder) -> BTreeSet<String> {
     let entries = fs::read_dir(evidence_folder(folder)).unwrap();
     entries
         .map(|e| e.unwrap().file_name().into_string().unwrap())
