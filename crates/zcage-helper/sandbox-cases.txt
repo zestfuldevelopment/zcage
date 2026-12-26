@@ -177,7 +177,7 @@ settle.by-the-next-launch   the same with a stop command that does nothing: only
 # a program of the tests that does what the launcher does, as the same ordinary user. Each
 # launch has one end and one reason at most, and nothing of it is left within 10 seconds.
 gone.while-copying          in the middle of a large input: nothing starts, there is no intent, nothing is left within 10 seconds, the log says that the launcher is gone, and the next launch works
-gone.while-preparing        during `runsc create`: nothing starts, and the outcome is `not_started` for `launcher_gone`
+gone.while-preparing        during and shortly after `runsc create`: the task is not started or is ended, each for `launcher_gone`, and the helper ends well
 gone.after-the-start        at 8 moments up to 0.4 seconds after the launcher is told that all is ready: not started, or ended for `launcher_gone`
 gone.while-running          5 times once the task runs, with a second process of it: ended, `cancelled`, and the record that it names has the trigger `launcher_gone`
 gone.at-the-end             at 10 moments around the task's own end: either that end with its exit code, or `launcher_gone`. Both are seen

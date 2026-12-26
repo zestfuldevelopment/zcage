@@ -167,6 +167,8 @@ struct Task {
     sandbox: Group,
     mounted: bool,
     created: bool,
+    /// `runsc create` did not end by itself. See [`Task::remove_state`].
+    cut_off: bool,
     trial: Trial,
 }
 
@@ -552,6 +554,7 @@ impl Task {
             sandbox: part(Part::Sandbox),
             mounted: false,
             created: false,
+            cut_off: false,
             trial: Trial::default(),
         })
     }
@@ -801,6 +804,7 @@ impl Task {
         };
         fs::create_dir(self.runsc().state(&self.id)).map_err(host("a folder"))?;
         self.created = true;
+        self.cut_off = true;
         let mut command = self.runsc().create(&self.id, &self.folder, streams);
         let child = self.in_setup(&mut command);
         // It holds the writing ends of the output.
@@ -808,6 +812,7 @@ impl Task {
         let mut child = child.map_err(host("runsc create"))?;
         let status = finish(&mut child, CREATE, watch, || channel.is_gone());
         let status = status.map_err(host("runsc create"))?;
+        self.cut_off = status.is_none();
         // `runsc create` shares these two with the workload, which has not run
         // yet. So all that is in them now is from `runsc`, and it has ended.
         let mut output = [output, errors];
@@ -1087,6 +1092,42 @@ impl Task {
         (left, result)
     }
 
+    /// Removes `runsc`'s folder for this task, after `delete`. **It has to be empty by
+    /// then.** Anything in it would be news, and the log names it.
+    ///
+    /// The one exception is a `create` that was cut off. `delete` knows nothing of a task
+    /// that `runsc` has not saved yet, and removes nothing of it. So what `create` writes
+    /// before that is removed here, **and only once nothing runs that could still write
+    /// there.**
+    fn remove_state(
+        &self,
+        runsc: &Runsc,
+        watch: &mut Watchdog,
+        did: &mut impl FnMut(&'static str, Left, io::Result<()>),
+    ) {
+        if self.cut_off {
+            let ended = self.end_setup(watch);
+            let ended = ended.and_then(|()| self.sandbox.end_all(watch));
+            let quiet = ended.is_ok();
+            did("end what `runsc create` left", Left::PROCESSES, ended);
+            if quiet {
+                for file in runsc.unsaved(&self.id) {
+                    // A link is removed, and never followed.
+                    let removed = gone(fs::remove_file(file));
+                    did("remove what `runsc create` began", Left::FILES, removed);
+                }
+            }
+        }
+        let state = runsc.state(&self.id);
+        let removed = gone(fs::remove_dir(&state));
+        if removed.is_err()
+            && let Ok(there) = names(&state)
+        {
+            note("still in runsc's state", there);
+        }
+        did("remove runsc's state", Left::FILES, removed);
+    }
+
     /// What is left, and whether the sandbox's group is gone. **That is asked before
     /// the view is left:** its path is one in that view, and after it there is never
     /// anything there.
@@ -1134,12 +1175,7 @@ impl Task {
             mount::remove_all(&network).map_err(Into::into),
         );
         did("remove it", Left::FILES, gone(fs::remove_file(&network)));
-        // Anything else in there would be news, and this then fails.
-        did(
-            "remove runsc's state",
-            Left::FILES,
-            gone(fs::remove_dir(&state)),
-        );
+        self.remove_state(&self.runsc(), watch, &mut did);
         did(
             "remove the sandbox's group",
             Left::GROUPS,
@@ -1208,6 +1244,20 @@ impl Task {
         note("clean", "nothing is left");
         (Left::NOTHING, gone)
     }
+}
+
+/// The first names in `folder`, for the log.
+fn names(folder: &Path) -> io::Result<String> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        if names.len() == 5 {
+            names.push("and more".to_owned());
+            break;
+        }
+        let name = entry?.file_name();
+        names.push(name.as_encoded_bytes().escape_ascii().to_string());
+    }
+    Ok(names.join(", "))
 }
 
 fn gone(result: io::Result<()>) -> io::Result<()> {
@@ -1351,6 +1401,7 @@ fn exit_code(id: &str, printed: &[u8]) -> Option<u8> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::os::unix::fs::symlink;
 
     /// SEC-RES-002: a launcher that was killed in the middle of its input is not told
     /// that the input was bad.
@@ -1440,6 +1491,7 @@ mod tests {
                 sandbox: group("sandbox"),
                 mounted: false,
                 created: false,
+                cut_off: false,
                 trial: Trial::default(),
             };
             let places = Places::open(&root).unwrap();
@@ -1529,6 +1581,7 @@ mod tests {
             sandbox: nowhere(),
             mounted: false,
             created: false,
+            cut_off: false,
             trial: Trial::default(),
         };
         let refused = Err(Reason::HostFailure);
@@ -1539,6 +1592,88 @@ mod tests {
         let there = fs::symlink_metadata(slots.join(slot.to_string()));
         assert!(there.is_ok(), "another task could get the users");
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// SEC-RES-002: what a `create` that was cut off had begun is removed, and nothing
+    /// else, and only once nothing runs. After a `create` that ended by itself, anything
+    /// in `runsc`'s folder stays and is said. Needs no root: the folders are made up.
+    #[test]
+    fn what_a_cut_off_create_began_is_removed_and_nothing_else() {
+        let base = std::env::temp_dir().join(format!("zcage-cut-{}", std::process::id()));
+        let runsc = Runsc {
+            program: "/nonexistent/runsc".into(),
+            states: base.join("state"),
+        };
+        let id = "a-test";
+        let state = runsc.state(id);
+        let unsaved = runsc.unsaved(id);
+        let outside = base.join("outside");
+        // A group whose processes cannot be ended: the file that ends them is a folder.
+        let stuck = base.join("stuck");
+        for (cut_off, extra, ends, stays) in [
+            (false, false, true, true),
+            (true, false, true, false),
+            (true, true, true, true),
+            (true, false, false, true),
+        ] {
+            fs::create_dir_all(&state).unwrap();
+            fs::create_dir_all(stuck.join("cgroup.kill")).unwrap();
+            fs::write(&outside, "kept").unwrap();
+            fs::write(&unsaved[0], "").unwrap();
+            fs::write(&unsaved[1], "{").unwrap();
+            symlink(&outside, &unsaved[2]).unwrap();
+            if extra {
+                fs::create_dir(state.join("unexpected")).unwrap();
+            }
+            let nowhere = || Group::at("/nonexistent/zcage".into());
+            let task = Task {
+                id: id.to_owned(),
+                name: Name {
+                    user: 1000,
+                    request_id: 7,
+                },
+                slot: 0,
+                taken: false,
+                ids: Ids {
+                    writer: 1,
+                    files: 2,
+                    workload: 3,
+                },
+                folder: base.join("task"),
+                unit: "a-test.service".to_owned(),
+                view: View::default(),
+                top: nowhere(),
+                helper: nowhere(),
+                setup: nowhere(),
+                writer: nowhere(),
+                sandbox: match ends {
+                    true => nowhere(),
+                    false => Group::at(stuck.clone()),
+                },
+                mounted: false,
+                created: true,
+                cut_off,
+                trial: Trial::default(),
+            };
+            let mut left = Left::NOTHING;
+            task.remove_state(&runsc, &mut Watchdog::unheard(), &mut |_, part, done| {
+                if done.is_err() {
+                    left = left.and(part);
+                }
+            });
+            let case = (cut_off, extra, ends);
+            assert_eq!(state.exists(), stays, "{case:?}");
+            assert_eq!(left.has(Left::FILES), stays, "{case:?}: {left:?}");
+            assert_eq!(left.has(Left::PROCESSES), !ends, "{case:?}: {left:?}");
+            let began = unsaved.iter().filter(|f| fs::symlink_metadata(f).is_ok());
+            let removed = cut_off && ends;
+            assert_eq!(began.count(), if removed { 0 } else { 3 }, "{case:?}");
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "kept", "{case:?}");
+            if extra {
+                assert_eq!(names(&state).unwrap(), "unexpected");
+            }
+            fs::remove_dir_all(&base).unwrap();
+        }
     }
 
     #[test]

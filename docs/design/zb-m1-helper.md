@@ -280,7 +280,12 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 
 ### A launcher that is gone
 
-**Built in ZCAG-93, and run only without root so far.** The cases `gone.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) are written for GitHub's machines and have not run there yet.
+**Built in ZCAG-93.** The cases `gone.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) have run once on GitHub's machines, [on 26 December 2026](https://github.com/zestfuldevelopment/zcage/actions/runs/51884807206), on both CPUs:
+
+- Eight of the nine passed. `gone.ignores-signals` did not: its script named `sleep` without its folder, which a task doesn't find, so the task ended by itself.
+- One launcher that was killed during `runsc create` left a file in `runsc`'s folder, and the helper failed with it. See [below](#create-cut-off).
+
+Both are changed, and `gone.while-preparing` now kills at several moments. **None of the three changes has run on GitHub's machines yet.**
 
 **"Gone" means that nobody holds the launcher's end of the connection any more.** The kernel says so, also after a kill. The helper only asks for that and reads nothing.
 
@@ -294,8 +299,28 @@ A launcher that is killed while the copies are made leaves a cut input behind. T
 
 - **Before the start:** `not_started`, with `launcher_gone` as the detail. Before the intent there is no record.
 - **While the task runs:** the reason is written to the launch's file, and only then is the sandbox ended. The records are a cancellation with the trigger `launcher_gone` and an outcome that names it. The sandbox is ended even if the reason can't be written.
+- **The start itself can be cut off for this.** The Sentry may then say at once that nothing has started. With the launcher gone, that is the launcher's end too, and not `unknown`.
 - **If the task has ended by itself in the same moment, its own end counts.** The helper looks for the Sentry's answer once more after it has written the reason. The outcome then has the exit code, and the cancellation stays as a record that nothing names.
 - **One reason at most.** After a time limit or a stop, this is not written any more, and the other way round.
+
+<a id="create-cut-off"></a>
+
+### A `runsc create` that is cut off
+
+The helper ends `runsc create` if nobody waits any more, or after its 60 seconds. `runsc` saves a task only at the end of `create`, and `runsc delete --force` knows of no task that isn't saved: it removes nothing and reports success. By then `create` can have put these into the task's state folder:
+
+| Name | What writes it |
+| --- | --- |
+| `<id>_sandbox:<id>.lock` | `StateFile.LockForNew`, which `container.New` calls first |
+| `null-netns` | `pinNullNetNS`, as the file server starts. The namespace is mounted on it |
+| `runsc-<id>.sock` | `createControlSocket`, as the Sentry starts |
+| `<id>_sandbox:<id>.state.tmp` | `StateFile.SaveLocked`, before the file gets the name that ends in `.state` |
+
+This was read in gVisor's source at `release-20261222.0`: `runsc/container/container.go`, `state_file.go` and `null_netns.go`, `runsc/sandbox/sandbox.go` and `runsc/cmd/delete.go`.
+
+- **After a `create` that it cut off, the helper removes these,** once nothing in the groups `setup` and `sandbox` runs any more. It removes the names and follows no link.
+- **After a `create` that ended by itself, anything in the folder is news** and counts as left. That is also so if something other than the helper ended it, such as the kernel for lack of memory.
+- If the folder still isn't empty, the log names what is in it, at most five names.
 
 ### How long an end takes
 
@@ -307,7 +332,13 @@ A launcher that is killed while the copies are made leaves a cut input behind. T
 | Launcher killed while the task runs | Its kill | The word of the start 1 s, the last records 3 s, the stop command 2 s |
 | Helper killed | Its kill | The stop command 2 s |
 
-The measured times for both CPUs come here with the first run.
+Measured on GitHub's machines in [the run of 26 December 2026](https://github.com/zestfuldevelopment/zcage/actions/runs/51884807206), 5 times each, in milliseconds:
+
+| End | ARM | Intel |
+| --- | --- | --- |
+| Normal | 19 to 24 | 36 |
+| Launcher killed while the task runs | 40 to 50 | 56 to 62 |
+| Helper killed | 31 to 36 | 49 to 54 |
 
 **Published limits. These waits can take longer:**
 

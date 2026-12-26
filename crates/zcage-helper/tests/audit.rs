@@ -467,6 +467,29 @@ fn a_kept_lock_outlives_the_end_of_a_launch() {
     assert!(matches!(folder.take(name), Taken::Running));
     drop(lock);
     assert!(matches!(folder.take(name), Taken::Open(_)));
+
+    // The usual end: settled and cut down, and still not for others while the lock is kept.
+    let launch = Launching::new();
+    let running = launch.ground.collector();
+    launch.ground.decide();
+    let mut audit = launch.audit(PATIENT);
+    launch.intend(&mut audit).unwrap();
+    let started = now();
+    audit.starting(started).unwrap();
+    audit.started(started, PATIENT).unwrap();
+    let lock = audit.file().keep_lock().unwrap();
+    assert!(end(audit, exited()));
+    running.stop().unwrap();
+    assert!(launch.cut_down());
+
+    let folder = Folder::open(&launch.ground.0.join("launches")).unwrap();
+    let name = Name {
+        user: USER,
+        request_id: launch.order.request_id,
+    };
+    assert!(matches!(folder.take(name), Taken::Running));
+    drop(lock);
+    assert!(matches!(folder.take(name), Taken::Over));
 }
 
 /// Only with `test-only`, as `task` is.
