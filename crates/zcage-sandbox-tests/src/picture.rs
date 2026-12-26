@@ -32,7 +32,27 @@ const NO_DISK: [&str; 3] = ["/dev", "/proc", "/sys"];
 /// Content is read here only, and compared. Elsewhere size, number and times say whether a
 /// file is still the same, and they can stay as they were: root can make them up, and a
 /// program that has a file in its memory can write to it without a new time for a while.
-const READ: [&str; 3] = ["/etc", "/opt/zcage", "/var/lib/zcage"];
+///
+/// The folders below `/run` are where systemd's generators and netplan write: each reload
+/// of systemd writes their files anew, so only the content says whether one is another.
+const READ: [&str; 7] = [
+    "/etc",
+    "/opt/zcage",
+    "/var/lib/zcage",
+    "/run/systemd/generator",
+    "/run/systemd/generator.early",
+    "/run/systemd/generator.late",
+    "/run/systemd/network",
+];
+/// Where the journal keeps a file for each stream from a unit, named by two numbers.
+const STREAMS: &str = "/run/systemd/journal/streams";
+/// What systemd makes for the audit service, which runs with a `/tmp` of its own.
+const PROPAGATE: &str = "/run/systemd/propagate/zcage-audit.service";
+/// The two sockets of the audit service keep a control group outside our slice.
+const SOCKET_GROUPS: [&str; 2] = [
+    "/system.slice/zcage-audit-helper.socket",
+    "/system.slice/zcage-audit-launcher.socket",
+];
 /// The files that accounts are in. The first two and the last two have a number in the
 /// third field.
 const ACCOUNT_FILES: [&str; 6] = [
@@ -88,6 +108,13 @@ pub const BY_ITSELF: &[Place] = &[
         "/run/systemd/units/invocation:collect-logs.scope/.",
         &[Change::Added, Change::Removed],
     ),
+    // The logs of cloud-init's own generator, which each reload of systemd runs again. The
+    // folder is not read: it can hold what the cloud told the machine about itself.
+    (
+        "/run/cloud-init/cloud-init-generator.log/.",
+        &[Change::Content],
+    ),
+    ("/run/cloud-init/ds-identify.log/.", &[Change::Content]),
 ];
 /// Changes of it say that the system's packages changed.
 const PACKAGES: &str = "/var/lib/dpkg/status";
@@ -1156,6 +1183,13 @@ pub fn judged(
                 && (thing.kind == 'l' || thing.mode & 0o077 == 0)
         })
     };
+    // Each of our services that runs has a stream into the journal. As many new ones as
+    // there are such services, and no more.
+    let running = |group: &&String| inside(group, "/zcage.slice") && group.ends_with(".service");
+    let mut streams = match stage {
+        Stage::Installed => after.groups.iter().filter(running).count(),
+        _ => 0,
+    };
     let mut passed: BTreeMap<&str, [usize; 3]> = BTreeMap::new();
     for (path, change) in changes(before, after) {
         let (old, now) = (before.things.get(&path), after.things.get(&path));
@@ -1173,6 +1207,14 @@ pub fn judged(
             // systemd's own note about a unit that runs.
             Some(_) if path.starts_with("/run/systemd/units/invocation:zcage") => {
                 stage == Stage::Installed
+            }
+            Some(thing) if path == PROPAGATE && stage == Stage::Installed => {
+                (thing.kind, thing.user, thing.group) == ('d', 0, 0) && thing.mode & 0o022 == 0
+            }
+            Some(thing) if streams > 0 && stream(&path, thing) => {
+                streams -= 1;
+                over = Some(STREAMS);
+                true
             }
             _ if path.contains("zcage") => false,
             // A copy of passwords is for root alone, and none is for others to change.
@@ -1210,7 +1252,8 @@ pub fn judged(
     }
     for path in &after.groups {
         let there_before = stage == Stage::Same && before.groups.contains(path);
-        if !there_before && (stage != Stage::Installed || !inside(path, "/zcage.slice")) {
+        let ours = inside(path, "/zcage.slice") || SOCKET_GROUPS.contains(&path.as_str());
+        if !there_before && (stage != Stage::Installed || !ours) {
             odd.push(format!("{}: a control group", names.mask(path)));
         }
     }
@@ -1223,6 +1266,18 @@ pub fn judged(
     }
     let passed = said_of(&passed);
     Ok(Judged { odd, passed })
+}
+
+/// Whether this is a stream into the journal as journald keeps one: two numbers, and for
+/// root alone.
+fn stream(path: &str, thing: &Thing) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    let name = path.strip_prefix(STREAMS).and_then(|p| p.strip_prefix('/'));
+    let numbered = name
+        .and_then(|name| name.split_once(':'))
+        .is_some_and(|(device, file)| number(device) && number(file));
+    let for_root = (thing.kind, thing.user, thing.group, thing.mode) == ('-', 0, 0, 0o600);
+    numbered && for_root && thing.caps.is_none()
 }
 
 /// Each line that was there still is, in its order, and the new ones are ours.

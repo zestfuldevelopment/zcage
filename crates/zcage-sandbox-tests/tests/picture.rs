@@ -1363,6 +1363,8 @@ fn the_places_that_change_by_themselves_are_these() {
         ("/run/systemd/transient/.", 1),
         ("/run/systemd/transient/collect-logs.scope/.", 2),
         ("/run/systemd/units/invocation:collect-logs.scope/.", 2),
+        ("/run/cloud-init/cloud-init-generator.log/.", 1),
+        ("/run/cloud-init/ds-identify.log/.", 1),
     ];
     assert_eq!(listed, expected);
     for (path, kinds) in BY_ITSELF {
@@ -1684,4 +1686,116 @@ fn a_picture_is_taken_between_the_runs_of_the_units() {
     let (kept, waits) = run(&[None; 30]);
     assert!(kept.is_err(), "{kept:?}");
     assert_eq!(waits, 30);
+}
+
+/// What an installation's running units have in `/run` and as control groups passes for an
+/// installation only, and as many streams into the journal as there are running services.
+#[test]
+fn what_our_running_units_have_passes_only_while_installed() {
+    let streams = "/run/systemd/journal/streams";
+    let propagate = "/run/systemd/propagate/zcage-audit.service";
+    let sockets = [
+        "/system.slice/zcage-audit-helper.socket",
+        "/system.slice/zcage-audit-launcher.socket",
+    ];
+    let folder = thing('d', 0, 0, 0o755);
+    let stream = thing('-', 0, 0, 0o600);
+    let mut installed = after(Stage::Installed);
+    installed
+        .things
+        .insert(propagate.to_owned(), folder.clone());
+    installed
+        .things
+        .insert(format!("{streams}/10:2"), stream.clone());
+    installed.groups.extend(sockets.map(str::to_owned));
+    let judge =
+        |after: &Picture, stage| judged(&before(), after, stage, &[], (&LIST, Cpu::HERE)).unwrap();
+    let found = judge(&installed, Stage::Installed);
+    assert_eq!(found.odd, [""; 0]);
+    let said = "passed over in /run/systemd/journal/streams: 1 added";
+    assert!(found.passed.iter().any(|l| l == said), "{:?}", found.passed);
+    // One service runs, so a second stream is one too many.
+    let mut two = installed.clone();
+    two.things.insert(format!("{streams}/10:3"), stream.clone());
+    assert_eq!(
+        judge(&two, Stage::Installed).odd,
+        [format!("{streams}/10:3: Added")]
+    );
+    two.groups
+        .insert("/zcage.slice/zcage-helper@1.service".to_owned());
+    assert_eq!(judge(&two, Stage::Installed).odd, [""; 0]);
+    // Neither another name, nor other rights or another owner.
+    for (name, thing) in [
+        ("10:x", stream.clone()),
+        ("10", stream.clone()),
+        ("10:2/3", stream.clone()),
+        ("10:2", thing('-', 0, 0, 0o644)),
+        ("10:2", thing('-', 7, 0, 0o600)),
+        ("10:2", thing('-', 0, 7, 0o600)),
+        ("10:2", thing('l', 0, 0, 0o600)),
+    ] {
+        let mut odd = installed.clone();
+        odd.things.remove(&format!("{streams}/10:2"));
+        odd.things.insert(format!("{streams}/{name}"), thing);
+        assert_eq!(
+            judge(&odd, Stage::Installed).odd,
+            [format!("{streams}/{name}: Added")]
+        );
+    }
+    let mut open = installed.clone();
+    open.things
+        .insert(propagate.to_owned(), thing('d', 0, 0, 0o777));
+    assert_eq!(
+        judge(&open, Stage::Installed).odd,
+        [format!("{propagate}: Added")]
+    );
+    // After the uninstall each of these is a finding.
+    for stage in [Stage::Kept, Stage::Gone] {
+        let mut left = after(stage);
+        left.things.insert(propagate.to_owned(), folder.clone());
+        left.things
+            .insert(format!("{streams}/10:2"), stream.clone());
+        left.groups.extend(sockets.map(str::to_owned));
+        let odd = judge(&left, stage).odd;
+        let expected = [
+            format!("{streams}/10:2: Added"),
+            format!("{propagate}: Added"),
+            format!("{}: a control group", sockets[0]),
+            format!("{}: a control group", sockets[1]),
+        ];
+        assert_eq!(odd, expected, "{stage:?}");
+    }
+}
+
+/// A reload of systemd writes the generators' files anew, so their content is compared.
+/// Nothing is read in cloud-init's folder.
+#[test]
+fn content_is_read_where_a_reload_writes_anew() {
+    let root = folder("reload");
+    let read = [
+        "run/systemd/generator/a.mount",
+        "run/systemd/generator.early/a.service",
+        "run/systemd/generator.late/a.service",
+        "run/systemd/network/a.network",
+    ];
+    let not_read = [
+        "run/cloud-init/ds-identify.log",
+        "run/systemd/generator.other/a",
+        "run/other",
+    ];
+    for file in read.iter().chain(&not_read) {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "the same").unwrap();
+    }
+    let first = Picture::take(&root, &[]).unwrap();
+    later(&root);
+    for file in read.iter().chain(&not_read) {
+        fs::write(root.join(file), "the same").unwrap();
+    }
+    let changed = changes(&first, &Picture::take(&root, &[]).unwrap());
+    let mut expected = not_read.map(|file| format!("/{file}"));
+    expected.sort();
+    assert_eq!(changed.keys().cloned().collect::<Vec<_>>(), expected);
+    assert!(changed.values().all(|change| *change == Change::Content));
 }
