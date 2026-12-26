@@ -280,12 +280,9 @@ A simulated restart stops everything without its stop command, deletes `/run/zca
 
 ### A launcher that is gone
 
-**Built in ZCAG-93.** The cases `gone.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) have run once on GitHub's machines, [on 26 December 2026](https://github.com/zestfuldevelopment/zcage/actions/runs/51884807206), on both CPUs:
+**Built in ZCAG-93.** The nine cases `gone.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) passed on GitHub's machines on 26 December 2026, on x86-64 and on ARM, in [the run at `ae76e1b`](https://github.com/zestfuldevelopment/zcage/actions/runs/51887181537). On each, `gone.while-preparing` ended twice as `not_started` and three times as `launcher_gone`, and nothing was left.
 
-- Eight of the nine passed. `gone.ignores-signals` did not: its script named `sleep` without its folder, which a task doesn't find, so the task ended by itself.
-- One launcher that was killed during `runsc create` left a file in `runsc`'s folder, and the helper failed with it. See [below](#create-cut-off).
-
-Both are changed, and `gone.while-preparing` now kills at several moments. **None of the three changes has run on GitHub's machines yet.**
+[The run before it](https://github.com/zestfuldevelopment/zcage/actions/runs/51884807206) had found two faults. A case named `sleep` without its folder, which a task doesn't find. And a launcher that was killed during `runsc create` left a file in `runsc`'s folder, and the helper failed with it. See [below](#create-cut-off).
 
 **"Gone" means that nobody holds the launcher's end of the connection any more.** The kernel says so, also after a kill. The helper only asks for that and reads nothing.
 
@@ -332,13 +329,13 @@ This was read in gVisor's source at `release-20261222.0`: `runsc/container/conta
 | Launcher killed while the task runs | Its kill | The word of the start 1 s, the last records 3 s, the stop command 2 s |
 | Helper killed | Its kill | The stop command 2 s |
 
-Measured on GitHub's machines in [the run of 26 December 2026](https://github.com/zestfuldevelopment/zcage/actions/runs/51884807206), 5 times each, in milliseconds:
+Measured on GitHub's machines on 26 December 2026, 5 times each, in milliseconds. The [first](https://github.com/zestfuldevelopment/zcage/actions/runs/51884807206) and the [second run](https://github.com/zestfuldevelopment/zcage/actions/runs/51887181537) got other processors:
 
-| End | ARM | Intel |
-| --- | --- | --- |
-| Normal | 19 to 24 | 36 |
-| Launcher killed while the task runs | 40 to 50 | 56 to 62 |
-| Helper killed | 31 to 36 | 49 to 54 |
+| End | x86-64, AMD EPYC 7763 (first) | x86-64, Intel Xeon 6975P-C (second) | ARM, Neoverse-V3 (first) | ARM, Neoverse-N2 (second) |
+| --- | --- | --- | --- | --- |
+| Normal | 36 | 26 to 28 | 19 to 24 | 28 |
+| Launcher killed while the task runs | 56 to 62 | 46 to 52 | 40 to 50 | 54 to 59 |
+| Helper killed | 49 to 54 | 34 to 39 | 31 to 36 | 41 to 51 |
 
 **Published limits. These waits can take longer:**
 
@@ -348,7 +345,7 @@ Measured on GitHub's machines in [the run of 26 December 2026](https://github.co
 - A launcher that is killed after its task has ended, while the helper waits for a collector that doesn't answer with the last records: 10 seconds, and then the stop command's 2.
 - `runsc delete` that hangs: 30 seconds. Wherever the kernel can't end a process, the 10 seconds don't hold: each group is waited for 10 seconds. A folder or a disk that doesn't answer has no limit but the watchdog's 30 seconds.
 - **If something of the launch is left, ending it comes before the clock.** The stop command then keeps its 60 seconds.
-- A helper that hangs: up to 30 seconds until the watchdog ends it.
+- A helper that hangs: up to 30 seconds until the watchdog ends it. **No case shows this for zcage's helper.** It needs the helper's process to be stopped as root on GitHub's machines, which isn't allowed yet. The stopped program that was [seen to be ended](#settings-of-an-instance) was another one.
 
 **What the short waits cost: a record can come later.** It is in the launch's file. The next launches send such records before their own, up to 4 each and whoever they belong to. So does `zcage-recover.service`, which runs at each start of the collector. If neither comes, it can wait for days. Until then the audit has an intent without an outcome, and a question about that launch gets the answer that it is open. The tests count how many launches of a run had such a record while the collector was well.
 

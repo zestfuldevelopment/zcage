@@ -92,9 +92,10 @@ pub struct Record {
     /// nothing can have run on the data. It is read in a record of kept data: a later
     /// installation may begin such data anew. Without the line, something can have run.
     ///
-    /// **Whoever reads it: it counts only if all six stores are there and empty at that
-    /// moment.** A record can be one that no command can correct, because what was begun
-    /// beside it is gone.
+    /// **Whoever reads it: it counts only if all six stores are there at that moment and
+    /// hold nothing but what the collector's `init` leaves.** A record can be one that no
+    /// command can correct, because what was begun beside it is gone. `install` also takes
+    /// it over where it begins the stores itself.
     pub never_ran: bool,
     /// What was there before, from an earlier installation.
     pub kept: Vec<Thing>,
