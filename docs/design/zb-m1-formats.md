@@ -111,7 +111,7 @@ All have `format`, `document` (`zcage.launch`), `type`, `request_id` and `correl
 
 ### Whole output
 
-**`output_whole` is `true` only if zcage passed on every byte of both streams.** It is `false` also if zcage can't tell, and never left out where `result` is `terminated`. It is `false` if:
+**`output_whole` is `true` only if nothing of either stream was lost.** That doesn't say that the bytes are unchanged: without [raw output](#which-version) the safe display changes them, and only raw output is unchanged, byte for byte. It is `false` also if zcage can't tell, and never left out where `result` is `terminated`. It is `false` if:
 
 - writing a byte to the caller's stream failed,
 - reading a stream failed, or a stream was cut off: something still held it open a while after the helper's answer, or too much came after that answer,
@@ -195,7 +195,7 @@ Both take their words from the audit's `execution.outcome`. The code gets one fu
 **How to read them**
 
 - **`open` means that no end is recorded.** It doesn't mean that the task is running, and never that nothing ran.
-- **For `in_doubt`, the outer word comes first.** Whatever stands inside, nobody may conclude that the task succeeded or that nothing ran. That includes `not_started`: the missing record could say that it ran. Whether it still runs, what stands inside decides: with `terminated` it doesn't, because the helper records that only after it has seen the sandbox's group empty. `not_started` and `unresolved` say nothing about that.
+- **For `in_doubt`, the outer word comes first.** Whatever stands inside, nobody may conclude that the task succeeded or that nothing ran. That includes `not_started`: the missing record could say that it ran. Whether it still runs, what stands inside decides: with `terminated` it doesn't, because the helper records that only after it has seen that the sandbox's group is gone. `not_started` and `unresolved` say nothing about that.
 - **`in_doubt` isn't the audit's `unresolved`.** With `in_doubt` an end is recorded, and another record that could contradict it is missing. With `unresolved` zcage couldn't tell whether the task is gone.
 
 ### Waiting for the end
@@ -377,14 +377,14 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 | Field | For | Meaning |
 | --- | --- | --- |
 | `request_id`, `correlation_id` | A launch and `result`; `request_id` also for `stop` | As the document has them |
-| `refused` | A launch and `result` | zcage didn't go ahead |
-| `ran` | The same | `no`, `yes` or `unknown` |
+| `refused` | A launch and `result` | zcage didn't go ahead: `yes`, `no` or `unknown` |
+| `ran` | The same | `yes`, `no` or `unknown` |
 | `may_still_run` | A launch, `result` and `stop`; for `list` it is the launches, each with its `stage` or `unknown` | |
-| `success` | A launch and `result` | |
-| `stopped`, `trigger` | The same | `trigger` is there only if `stopped` is `true` |
+| `success` | A launch and `result` | `true` only if the document says so. `false` doesn't say that the task failed |
+| `stopped`, `trigger` | The same | `yes`, `no` or `unknown`. `yes` only with the cause or reason `cancelled`, and not in doubt. `no` only with another one that the reader knows, and not in doubt. `trigger` is there only with `yes` |
 | `output` | Where `ran` is `yes` | `whole` or `not_whole` on the channel. **Always `unknown` for `result`** |
-| `others_are_over` | `list` | A launch that isn't named isn't running |
-| `accepted` | `stop` | |
+| `others_are_over` | `list` | `true`: a launch that isn't named isn't running. `false`: nobody may conclude that |
+| `accepted` | `stop` | `false` doesn't say whether it is running |
 | `available` | `capabilities` | The names of the profiles that are |
 
 | Samples | Expected reading |
@@ -407,6 +407,7 @@ How it could wait, as a proposal: one helper stays for the question and looks on
 | `result`: `in_doubt` with `terminated` and exit code 0 inside | No success. It may have ended in another way |
 | `result`: `in_doubt` with `not_started` inside | Not "nothing ran". It may have run |
 | `result`: `in_doubt` with `unresolved` inside | It may still run |
+| `result`: `in_doubt` with a stop inside | Nobody knows whether it was stopped |
 | `result`: `unknown` with `end_lost`, with `records_missing` | Nothing runs any more, but it may have run. It may still run |
 | `capabilities`: each `state`, an unknown one, no profile, one more field | Only `available` is available |
 | `list`: whole, not whole and empty, each `stage`, an unknown one | An unknown stage may still run |

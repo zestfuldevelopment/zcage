@@ -64,8 +64,8 @@ pub enum Message {
         request_id: u128,
         correlation_id: Option<u128>,
         end: End,
-        /// Every byte of the workload's output was passed on. **`false` also if zcage
-        /// cannot tell.** It is written only for `terminated`.
+        /// Nothing of the workload's output was lost. **`false` also if zcage cannot
+        /// tell.** It is written only for `terminated`.
         output_whole: bool,
     },
 }

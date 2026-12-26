@@ -155,16 +155,12 @@ fn launch(all: &[Value]) -> Option<Value> {
     let last = all.last()?;
     let mut said = base(last);
     match types[..] {
-        ["refused"] => {
-            set(&mut said, "refused", true);
-            set(&mut said, "ran", "no");
-            set(&mut said, "may_still_run", false);
-            if last["reason"] == "cancelled" {
-                stopped(&mut said, &Value::Null);
-            }
+        ["refused"] => refusal(&mut said, last),
+        ["launching"] => set(&mut said, "refused", "no"),
+        ["launching", "ended"] => {
+            set(&mut said, "refused", "no");
+            ends(&mut said, last, last["output_whole"] == true);
         }
-        ["launching"] => {}
-        ["launching", "ended"] => ends(&mut said, last, last["output_whole"] == true),
         _ => return None,
     }
     Some(said)
@@ -173,13 +169,13 @@ fn launch(all: &[Value]) -> Option<Value> {
 fn result(document: &Value) -> Value {
     let mut said = base(document);
     match document["answer"].as_str() {
-        Some("refused") => {
-            set(&mut said, "refused", true);
-            set(&mut said, "ran", "no");
-            set(&mut said, "may_still_run", false);
-        }
+        Some("refused") => refusal(&mut said, document),
         Some("ended") => {
             ends(&mut said, document, true);
+            // A refusal may stand beside `unresolved`, and the answer is still `ended`.
+            if said["ran"] != "unknown" {
+                set(&mut said, "refused", "no");
+            }
             // The audit does not say whether the output was whole.
             if said["ran"] == "yes" {
                 set(&mut said, "output", "unknown");
@@ -188,8 +184,9 @@ fn result(document: &Value) -> Value {
         // Whatever stands inside, neither a success nor "nothing ran". Only
         // `terminated` says something: it no longer runs.
         Some("in_doubt") if document["result"] == "terminated" => {
-            ends(&mut said, document, true);
-            set(&mut said, "success", false);
+            set(&mut said, "refused", "no");
+            set(&mut said, "ran", "yes");
+            set(&mut said, "may_still_run", false);
             set(&mut said, "output", "unknown");
         }
         Some("unknown") if document["why"] == "end_lost" => {
@@ -207,12 +204,25 @@ fn base(document: &Value) -> Value {
         "statement": true,
         "request_id": document["request_id"],
         "correlation_id": document["correlation_id"],
-        "refused": false,
+        "refused": "unknown",
         "ran": "unknown",
         "may_still_run": true,
         "success": false,
-        "stopped": false,
+        "stopped": "unknown",
     })
+}
+
+/// Adds what a refusal says.
+fn refusal(said: &mut Value, document: &Value) {
+    set(said, "refused", "yes");
+    set(said, "ran", "no");
+    set(said, "may_still_run", false);
+    let why = document["reason"].as_str().unwrap();
+    if why == "cancelled" {
+        stopped(said, &Value::Null);
+    } else if reason::ALL.contains(&why) {
+        set(said, "stopped", "no");
+    }
 }
 
 fn set(said: &mut Value, name: &str, value: impl Into<Value>) {
@@ -220,7 +230,7 @@ fn set(said: &mut Value, name: &str, value: impl Into<Value>) {
 }
 
 fn stopped(said: &mut Value, trigger: &Value) {
-    set(said, "stopped", true);
+    set(said, "stopped", "yes");
     set(said, "trigger", trigger.clone());
 }
 
@@ -232,8 +242,13 @@ fn ends(said: &mut Value, document: &Value, output_whole: bool) {
         _ => return,
     }
     set(said, "may_still_run", false);
-    if document["cause"] == "cancelled" {
-        stopped(said, &document["trigger"]);
+    match document["cause"].as_str() {
+        Some("cancelled") => stopped(said, &document["trigger"]),
+        Some("workload_exit" | "resource_limit_kill" | "host_failure" | "setup_failed") => {
+            set(said, "stopped", "no");
+        }
+        // No cause, or one that the reader does not know.
+        _ => {}
     }
     if document["result"] != "terminated" {
         return;
@@ -286,12 +301,18 @@ fn an_unknown_word_is_never_good_news() {
     for name in unknown {
         let said = &expected[&format!("{name}.jsonl")];
         assert_eq!(said["success"], false, "{name}");
-        assert_eq!(said["refused"], false, "{name}");
+        assert_ne!(said["refused"], "yes", "{name}");
+        assert_eq!(said["stopped"], "unknown", "{name}");
         assert_eq!(said["ran"], "unknown", "{name}");
         assert_eq!(said["may_still_run"], true, "{name}");
     }
-    assert_eq!(expected["refused-unknown-reason.jsonl"]["refused"], true);
+    assert_eq!(expected["refused-unknown-reason.jsonl"]["refused"], "yes");
+    assert_eq!(
+        expected["refused-unknown-reason.jsonl"]["stopped"],
+        "unknown"
+    );
     assert_eq!(expected["ended-unknown-cause.jsonl"]["success"], false);
+    assert_eq!(expected["ended-unknown-cause.jsonl"]["stopped"], "unknown");
     assert_eq!(
         expected["capabilities-unknown-state.jsonl"]["available"],
         json!([])
@@ -520,10 +541,7 @@ fn written() -> Vec<(&'static str, String)> {
             "ended-signal",
             ended(ran(Some("workload_exit"), Some(Status::Signal(9))), true),
         ),
-        (
-            "ended-status-lost",
-            ended(ran(Some("workload_exit"), None), true),
-        ),
+        ("ended-status-lost", ended(ran(None, None), true)),
         (
             "ended-reported-by-workload",
             ended(
@@ -576,6 +594,10 @@ fn written() -> Vec<(&'static str, String)> {
         ("result-ended-code-1", ended_answer(exited(1))),
         ("result-ended-not-started", ended_answer(not_started())),
         ("result-ended-unresolved", ended_answer(unresolved())),
+        (
+            "result-in-doubt-stopped",
+            in_doubt(stop_by(Some("explicit_request"))),
+        ),
         ("result-in-doubt-terminated", in_doubt(exited(0))),
         ("result-in-doubt-not-started", in_doubt(not_started())),
         ("result-in-doubt-unresolved", in_doubt(unresolved())),
