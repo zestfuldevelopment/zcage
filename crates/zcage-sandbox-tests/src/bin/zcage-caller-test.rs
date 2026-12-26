@@ -5,6 +5,8 @@
 //!   side greets as well.
 //! - `zcage-caller-test ask SOCKET ID...` asks the collector for the result of each
 //!   request ID, and prints what comes back, byte for byte.
+//! - `zcage-caller-test own SOCKET list` or `... ended ID` asks the helper about the user's
+//!   own launches, and prints the answer.
 //! - `zcage-caller-test change FOLDER NAME...` tries to change each file NAME, to put
 //!   another one in its place, to remove it, and to add one. It prints what happened.
 //!
@@ -32,8 +34,10 @@ mod linux {
     use std::process::ExitCode;
     use std::time::Duration;
     use zcage_helper::guard::{IMAGE_DATA, only_on_a_disposable_machine};
+    use zcage_launcher::helper::{ended, list};
     use zcage_protocol::message::audit::encode_question;
     use zcage_protocol::message::write_greeting;
+    use zcage_protocol::time::TO_ANSWER;
 
     /// Where the sandbox tests keep the owner's files. Everybody may write to it.
     const MEMORY: &str = "/dev/shm";
@@ -53,6 +57,7 @@ mod linux {
                     println!("{}", answered(Path::new(socket), id));
                 }
             }
+            ["own", socket, question @ ..] => println!("{}", own(Path::new(socket), question)),
             ["change", folder, names @ ..] => change(Path::new(folder), names),
             _ => return ExitCode::from(2),
         }
@@ -132,6 +137,22 @@ mod linux {
         message.resize(4 + length, 0);
         stream.read_exact(&mut message[4..])?;
         Ok(message)
+    }
+
+    /// What a launcher is told about the user's own launches.
+    fn own(socket: &Path, question: &[&str]) -> String {
+        let stream = match UnixStream::connect(socket) {
+            Ok(stream) => stream,
+            Err(e) => return format!("no connection: {:?}", e.kind()),
+        };
+        match question {
+            ["list"] => format!("{:?}", list(stream, TO_ANSWER)),
+            ["ended", id] => match u128::from_str_radix(id, 16) {
+                Ok(id) => format!("{:?}", ended(stream, id, TO_ANSWER)),
+                Err(e) => format!("no ID: {e}"),
+            },
+            _ => "no question".to_owned(),
+        }
     }
 
     fn change(folder: &Path, names: &[&str]) {

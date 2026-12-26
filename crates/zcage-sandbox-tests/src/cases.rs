@@ -130,6 +130,7 @@ pub fn run_all() -> Outcome<bool> {
     all.users()?;
     all.settling()?;
     all.gone()?;
+    all.own()?;
     all.units();
     all.records_valid(checker);
     all.left.sort();
