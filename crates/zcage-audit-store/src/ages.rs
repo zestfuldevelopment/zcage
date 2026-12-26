@@ -5,7 +5,8 @@
 //! old time until it is set. So the collector records both of its clocks and the
 //! computer's boot ID in `clock.read`, at each of its starts and at each jump,
 //! and the ages are corrected by these. **Where a correction is not certain, a
-//! record counts from a later time, so it is kept too long and not too short.**
+//! record waits or counts from a later time, so it is kept too long and not too
+//! short.**
 //!
 //! A clock that was far ahead would keep what comes after it for years. So
 //! there is a second measure that needs no time of day: **how long the
@@ -46,10 +47,10 @@ impl Reading {
 #[derive(Clone, Debug, Default)]
 pub struct Ages {
     noted: usize,
-    /// The latest time that a record of an earlier start of the computer counts
-    /// from.
+    /// The latest time that the log had before the last start of the computer or
+    /// the last jump. It is never forgotten.
     before: Duration,
-    /// The same of the records of this start.
+    /// The latest time of what was recorded since.
     latest: Duration,
     /// The start that the records are from: the place of its first reading, and
     /// the reading that the next one is compared with.
@@ -57,7 +58,7 @@ pub struct Ages {
     /// The records of these places count from this time. A later entry is over
     /// an earlier one.
     moved: Vec<(Range<usize>, Duration)>,
-    /// Starts of the computer whose records wait for a clock that can be used.
+    /// Records that wait for a clock that can be used.
     waiting: Vec<Waiting>,
     /// The start of the computer of the last reading, and the furthest that
     /// its steady clock was read.
@@ -68,12 +69,12 @@ pub struct Ages {
     readings: Vec<(usize, Duration)>,
 }
 
-/// The records of a start of the computer that began more than [`STEP`] before
-/// a record of an earlier start.
+/// The records from a reading on whose time was more than [`STEP`] before one
+/// that the log already had: at a start of the computer, or after a jump.
 #[derive(Clone, Debug)]
 struct Waiting {
     from: usize,
-    /// `None` while they are of the start that the records are still from.
+    /// `None` while they reach into the start that the records are still from.
     to: Option<usize>,
     /// The time that a clock has to be at again.
     past: Duration,
@@ -110,7 +111,8 @@ impl Ages {
                     // All since this start of the computer counts from now.
                     self.moved.push((first..place + 1, now.time));
                     self.boot = Some((first, now));
-                    self.latest = now.time;
+                    // A clock that jumped back may be the wrong one now.
+                    self.wait_if_behind(first, now.time);
                 } else {
                     self.latest = self.latest.max(now.time);
                 }
@@ -119,16 +121,8 @@ impl Ages {
                 for waiting in &mut self.waiting {
                     waiting.to.get_or_insert(place);
                 }
-                self.before = self.before.max(self.latest);
-                if now.time + STEP < self.before {
-                    self.waiting.push(Waiting {
-                        from: place,
-                        to: None,
-                        past: self.before,
-                    });
-                }
+                self.wait_if_behind(place, now.time);
                 self.boot = Some((place, now));
-                self.latest = now.time;
             }
         }
         self.waiting.retain(|waiting| {
@@ -139,6 +133,21 @@ impl Ages {
             }
             !passed
         });
+    }
+
+    /// Takes a new time of day, at a start or a jump. If it is behind what the
+    /// log had, what is recorded from `from` on waits: nothing says which of the
+    /// two times was wrong.
+    fn wait_if_behind(&mut self, from: usize, time: Duration) {
+        self.before = self.before.max(self.latest);
+        self.latest = time;
+        if time + STEP < self.before {
+            self.waiting.push(Waiting {
+                from,
+                to: None,
+                past: self.before,
+            });
+        }
     }
 
     /// How long the computer has been on since the record at `place`, for
@@ -306,19 +315,22 @@ mod tests {
         assert_eq!(log.counted(), [JUNE, JUNE].map(Some));
     }
 
-    /// And the records between two jumps count from the later one.
+    /// A jump back shows no more than a start behind the log does: the clock may
+    /// have been set right, or wrong. What waits goes by the time on until a
+    /// time past the log's latest is read.
     #[test]
-    fn a_clock_that_was_ahead_and_is_set_back_moves_what_came_before() {
-        let ahead = JUNE + 1000 * DAY;
+    fn a_clock_that_was_ahead_and_is_set_back_leaves_what_came_since_its_start_waiting() {
+        let ahead = JUNE + 20 * DAY;
         let mut log = Log::default();
         log.clock(1, 10, JUNE - DAY).record(JUNE - DAY);
         log.clock(2, 10, ahead).record(ahead + MINUTE);
-        log.clock(2, HOUR, JUNE);
-        assert_eq!(log.counted(), [JUNE - DAY, JUNE].map(Some));
-        // The next start is not behind what was moved.
+        log.clock(2, HOUR, JUNE).record(JUNE);
+        assert_eq!(log.counted(), [Some(JUNE - DAY), None, None]);
         log.clock(3, 10, JUNE + HOUR).record(JUNE + HOUR);
-        let wanted = [JUNE - DAY, JUNE, JUNE + HOUR].map(Some);
-        assert_eq!(log.counted(), wanted);
+        assert_eq!(log.counted(), [Some(JUNE - DAY), None, None, None]);
+        log.clock(3, DAY, ahead + DAY);
+        let settled = Some(ahead + DAY);
+        assert_eq!(log.counted(), [Some(JUNE - DAY), settled, settled, settled]);
     }
 
     #[test]
@@ -417,6 +429,218 @@ mod tests {
             },
         }));
         assert_eq!(log.counted(), [Some(JUNE)]);
+    }
+
+    /// The finding of the review: a clock is set back a year, and the next start has
+    /// the right time. A record of 2 days must not count as a year old.
+    #[test]
+    fn a_clock_that_was_set_back_makes_nothing_older() {
+        let mut log = Log::default();
+        log.clock(1, 0, JUNE).record(JUNE + DAY);
+        log.clock(1, 2 * DAY, JUNE + 2 * DAY - 365 * DAY);
+        assert_eq!(log.counted(), [None]);
+        log.clock(2, 60, JUNE + 3 * DAY);
+        assert_eq!(log.counted(), [Some(JUNE + 3 * DAY)]);
+    }
+
+    /// The next start's clock is wrong again, a little or a lot, and still behind
+    /// what the log had.
+    #[test]
+    fn a_second_wrong_start_leaves_the_wait_open() {
+        for behind in [365 * DAY, 100 * DAY] {
+            let wrong = JUNE + 3 * DAY - behind;
+            let mut log = Log::default();
+            log.clock(1, 0, JUNE).record(JUNE + DAY);
+            log.clock(1, 2 * DAY, JUNE + 2 * DAY - 365 * DAY);
+            log.clock(2, 60, wrong).record(wrong + MINUTE);
+            assert_eq!(log.counted(), [None, None], "{behind}");
+            log.clock(3, 60, JUNE + 4 * DAY);
+            assert_eq!(log.counted(), [Some(JUNE + 4 * DAY); 2], "{behind}");
+        }
+    }
+
+    /// What is recorded after the step back waits as well, and a jump brings the
+    /// right time as well as a start does.
+    #[test]
+    fn what_comes_after_a_step_back_waits_for_a_jump_too() {
+        let back = JUNE + 2 * DAY - 365 * DAY;
+        let mut log = Log::default();
+        log.clock(1, 0, JUNE).record(JUNE + DAY);
+        log.clock(1, 2 * DAY, back).record(back + MINUTE);
+        assert_eq!(log.counted(), [None, None]);
+        assert!(log.ages.next_reading().is_some());
+        log.clock(1, 3 * DAY, JUNE + 3 * DAY);
+        assert_eq!(log.counted(), [Some(JUNE + 3 * DAY); 2]);
+        assert_eq!(log.ages.next_reading(), None);
+    }
+
+    /// Against the true time, through every short run of what a clock and a
+    /// computer can do.
+    #[test]
+    fn a_clock_that_was_never_ahead_makes_nothing_young_old() {
+        let mut world = World::new();
+        let mut steps = Vec::new();
+        walk(&mut world, 6, &mut steps);
+    }
+
+    /// How long records are kept in that test.
+    const KEPT: u64 = 30 * DAY;
+
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Record,
+        Run(u64),
+        /// The clock is set, to so long behind the true time.
+        Set(u64),
+        /// The computer is off for so long, and its clock starts so long behind.
+        /// `None` is the time at which it was switched off.
+        Start(u64, Option<u64>),
+    }
+
+    const STEPS: [Step; 9] = [
+        Step::Record,
+        Step::Run(DAY),
+        Step::Run(40 * DAY),
+        Step::Set(0),
+        Step::Set(100 * DAY),
+        Step::Set(400 * DAY),
+        Step::Start(DAY, Some(0)),
+        Step::Start(40 * DAY, None),
+        Step::Start(DAY, Some(100 * DAY)),
+    ];
+
+    #[derive(Clone)]
+    struct Made {
+        place: usize,
+        /// The time that the collector's clock said, and the true one.
+        got: u64,
+        at: u64,
+        /// The latest time that the log showed, if the clock was behind it then.
+        behind: Option<u64>,
+        /// The published limit: a time that was behind the true one is taken for
+        /// it, because nothing in the log says otherwise.
+        excused: bool,
+    }
+
+    /// The true time and a clock that is never ahead of it.
+    #[derive(Clone)]
+    struct World {
+        ages: Ages,
+        now: u64,
+        lag: u64,
+        boot: u32,
+        since: u64,
+        /// The latest time that the log shows.
+        latest: u64,
+        made: Vec<Made>,
+    }
+
+    impl World {
+        fn new() -> World {
+            let mut world = World {
+                ages: Ages::default(),
+                now: JUNE,
+                lag: 0,
+                boot: 1,
+                since: 0,
+                latest: 0,
+                made: Vec::new(),
+            };
+            world.read();
+            world
+        }
+
+        fn clock(&self) -> u64 {
+            self.now - self.lag
+        }
+
+        /// The collector reads its clocks.
+        fn read(&mut self) {
+            let time = self.clock();
+            let mut log = Log {
+                ages: std::mem::take(&mut self.ages),
+                all: Vec::new(),
+            };
+            log.clock(self.boot, self.since, time);
+            self.ages = log.ages;
+            self.latest = self.latest.max(time);
+            for made in &mut self.made {
+                // A time past what the log showed ends the wait, and it can still
+                // be behind.
+                if made.behind.is_some_and(|latest| time + HOUR >= latest) {
+                    made.excused |= time + HOUR < made.at;
+                    made.behind = None;
+                }
+            }
+        }
+
+        fn take(&mut self, step: Step) {
+            match step {
+                Step::Record => {
+                    let got = self.clock();
+                    let behind = (got + HOUR < self.latest).then_some(self.latest);
+                    let record = json!({ "ingestion": { "ingested_at": stamp(got) } });
+                    self.made.push(Made {
+                        place: self.ages.note(&record),
+                        got,
+                        at: self.now,
+                        behind,
+                        excused: behind.is_none() && self.lag > 0,
+                    });
+                    self.latest = self.latest.max(got);
+                }
+                Step::Run(long) => {
+                    self.now += long;
+                    self.since += long;
+                    // Once an hour while the log is in doubt. One stands for all.
+                    let due = self.ages.next_reading();
+                    if due.is_some_and(|due| due.as_secs() <= self.since) {
+                        self.read();
+                    }
+                }
+                Step::Set(lag) => {
+                    if lag != self.lag {
+                        self.lag = lag;
+                        self.read();
+                    }
+                }
+                Step::Start(off, lag) => {
+                    self.now += off;
+                    self.lag = lag.unwrap_or(self.lag + off);
+                    self.boot += 1;
+                    self.since = 60;
+                    self.read();
+                }
+            }
+        }
+
+        /// A record that would be deleted now and is not old.
+        fn lost(&self) -> Option<(u64, u64)> {
+            let young = |made: &&Made| !made.excused && self.now - made.at + HOUR < KEPT;
+            self.made.iter().filter(young).find_map(|made| {
+                let got = Duration::from_secs(made.got);
+                let from = self.ages.counts_from(made.place, got);
+                let by_date = from.is_some_and(|from| self.clock() > from.as_secs() + KEPT);
+                let by_time_on = self.ages.passed(made.place).as_secs() >= KEPT;
+                (by_date || by_time_on).then(|| (made.at, self.now - made.at))
+            })
+        }
+    }
+
+    fn walk(world: &mut World, left: usize, steps: &mut Vec<Step>) {
+        if left == 0 {
+            return;
+        }
+        for step in STEPS {
+            let mut next = world.clone();
+            next.take(step);
+            steps.push(step);
+            if let Some((_, age)) = next.lost() {
+                panic!("a record of {} days is deleted: {steps:?}", age / DAY);
+            }
+            walk(&mut next, left - 1, steps);
+            steps.pop();
+        }
     }
 
     #[test]

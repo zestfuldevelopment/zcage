@@ -91,6 +91,8 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
+**The start of a supervisor's session also has `ingestion.caller`,** present, or absent as `not_observed`, and no other record has it. It is the user whose launch the session is, as far as the collector knows: the one it set room aside for. The session's records name nobody before the intent. Being in `ingestion`, it is the collector's and not part of what was sent, so a start that is sent again is the same record.
+
 See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last six types are not workload events.
 
 The contract's dimensions map to the record as follows.
@@ -257,7 +259,7 @@ Detecting credentials in arguments is best effort. An undetected one will be kep
 Each field has an `x-sensitivity` class in the schema, not in the record, so a producer cannot downgrade it. `fixtures/audit/protected-fields.json` lists the protected fields, and the checker fails if the schema differs.
 
 - `routine` fields may go to telemetry.
-- `protected` fields stay in the evidence store: caller, requester (of a decision, a cancellation or a read), snapshot digest, destination, working directory, command, prompt and tool input references, requested rights, and all caller and workload statements.
+- `protected` fields stay in the evidence store: caller (also in the `ingestion` of a supervisor's session start, where it is the collector's knowledge of whose launch the session is), requester (of a decision, a cancellation or a read), snapshot digest, destination, working directory, command, prompt and tool input references, requested rights, and all caller and workload statements.
 
 Credentials belong in neither class.
 

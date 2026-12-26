@@ -86,6 +86,30 @@
     {
       "if": { "required": ["event_type"], "properties": { "event_type": { "const": "clock.read" } } },
       "then": { "$ref": "#/$defs/clock_read" }
+    },
+    {
+      "$comment": "A supervisor's session names its launch's caller where it starts, and nothing else does.",
+      "if": {
+        "required": ["event_type", "producer"],
+        "properties": {
+          "event_type": { "const": "producer.epoch_started" },
+          "producer": { "required": ["role"], "properties": { "role": { "const": "supervisor" } } }
+        }
+      },
+      "then": {
+        "properties": {
+          "ingestion": {
+            "required": ["caller"],
+            "properties": {
+              "caller": {
+                "$ref": "#/$defs/host_fact",
+                "properties": { "value": { "$ref": "#/$defs/identity" }, "reason": { "enum": ["not_observed"] } }
+              }
+            }
+          }
+        }
+      },
+      "else": { "properties": { "ingestion": { "properties": { "caller": false } } } }
     }
   ],
   "$defs": {

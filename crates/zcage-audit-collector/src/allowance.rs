@@ -239,6 +239,10 @@ pub(crate) struct Ledger {
     /// What the records of a helper's session without room came to so far, and
     /// how much of that no allowance has paid. They name nobody.
     unnamed: HashMap<u128, (u64, u64)>,
+    /// The helper's sessions that have not ended and whose member the log says,
+    /// by their start or their intent: whose, and what their records that name
+    /// nobody have come to.
+    named: HashMap<u128, (u32, u64)>,
     /// The log position at which this start of the computer began: what is
     /// before it cannot run any more. 0 if that is not known.
     pub booted: u64,
@@ -258,6 +262,7 @@ impl Ledger {
             used: 0,
             rooms: BTreeMap::new(),
             unnamed: HashMap::new(),
+            named: HashMap::new(),
             booted: 0,
             freed: 0,
             changed: false,
@@ -386,15 +391,24 @@ impl Ledger {
         self.held_rooms().count() >= ROOMS
     }
 
+    /// Whose the session `epoch` is, if that is known.
+    pub(crate) fn whose(&self, epoch: u128) -> Option<u32> {
+        let room = self.rooms.get(&epoch).map(|room| room.user);
+        room.or_else(|| self.named.get(&epoch).map(|&(user, _)| user))
+    }
+
     /// Sets room aside for the session `epoch` of `user`'s launch. The room is
     /// the connection's until the session starts.
     pub(crate) fn set_room(&mut self, epoch: u128, user: u32, connection: u64) {
+        // One whose start is in the store has started, before this run of the
+        // collector, and has those records.
+        let written = self.named.get(&epoch).map(|&(_, bytes)| bytes);
         let room = self.rooms.entry(epoch).or_insert(Room {
             user,
-            records: 0,
+            records: written.unwrap_or(0),
             rest: 0,
             ends: 0,
-            held: Some(connection),
+            held: written.is_none().then_some(connection),
             at: u64::MAX,
             freed: false,
         });
@@ -489,7 +503,9 @@ impl Ledger {
                 // The start and end of its session name nobody. They are the
                 // member's whose launch it is, and take no allowance.
                 if let Some(epoch) = epoch {
-                    self.unnamed(epoch, kind, charge(length), now, charged);
+                    // Only a start says whose it is.
+                    let whose = user(&record["ingestion"]["caller"]);
+                    self.unnamed(epoch, kind, charge(length), whose, now, charged);
                 }
                 return;
             };
@@ -510,9 +526,13 @@ impl Ledger {
                 let at = at.unwrap_or(u64::MAX);
                 // An intent in the store has its room, also after a restart. It
                 // no longer ends with a connection that asked for it.
+                // A room that was there has these already.
+                let written = self.named.get(&epoch).map_or(0, |&(_, bytes)| bytes);
+                // Its end names nobody, and is this user's too.
+                self.named.entry(epoch).or_insert((user, 0));
                 let room = self.rooms.entry(epoch).or_insert(Room {
                     user,
-                    records: 0,
+                    records: written,
                     rest: 0,
                     ends: 0,
                     held: None,
@@ -569,36 +589,48 @@ impl Ledger {
     }
 
     /// A record of the helper's that names nobody: the start or end of its
-    /// session, which are the member's whose launch it is.
-    fn unnamed(&mut self, epoch: u128, kind: &str, bytes: u64, now: Duration, charged: bool) {
+    /// session. They are the member's whom the start or an intent names.
+    /// `whose` is who this record names.
+    fn unnamed(
+        &mut self,
+        epoch: u128,
+        kind: &str,
+        bytes: u64,
+        whose: Option<u32>,
+        now: Duration,
+        charged: bool,
+    ) {
         let closed = kind == "producer.epoch_closed";
-        match self.rooms.get_mut(&epoch) {
-            Some(room) => {
+        // By the log alone, so that a restart finds the same.
+        let whose = whose.or_else(|| self.named.get(&epoch).map(|&(user, _)| user));
+        if let Some(user) = whose {
+            self.take(user, bytes, now);
+            if charged {
+                self.pay(user, bytes, now);
+            }
+            if let Some(room) = self.rooms.get_mut(&epoch) {
                 room.records = room.records.saturating_add(bytes);
-                let user = room.user;
-                self.take(user, bytes, now);
-                if charged {
-                    self.pay(user, bytes, now);
-                }
-                if closed {
-                    // What was not used is free.
-                    self.rooms.remove(&epoch);
-                }
             }
-            // Not yet a launch of anybody's. If none comes, they stay the
+        } else if !closed {
+            // Not yet a launch of anybody's. If no intent comes, they stay the
             // collector's own.
-            None if !closed => {
-                let (so_far, unpaid) = self.unnamed.entry(epoch).or_default();
-                *so_far = so_far.saturating_add(bytes);
-                if charged {
-                    *unpaid = unpaid.saturating_add(bytes);
-                }
-            }
-            None => {
-                self.unnamed.remove(&epoch);
+            let (so_far, unpaid) = self.unnamed.entry(epoch).or_default();
+            *so_far = so_far.saturating_add(bytes);
+            if charged {
+                *unpaid = unpaid.saturating_add(bytes);
             }
         }
+        if closed {
+            // What was not used is free.
+            self.rooms.remove(&epoch);
+            self.named.remove(&epoch);
+            self.unnamed.remove(&epoch);
+        } else if let Some(user) = whose {
+            let (_, so_far) = self.named.entry(epoch).or_insert((user, 0));
+            *so_far = so_far.saturating_add(bytes);
+        }
     }
+
     /// Whether the end of this session of `sender`'s is paid for.
     pub(crate) fn is_paid(&self, sender: u32, epoch: u128) -> bool {
         self.paid.contains(&(sender, epoch))
@@ -619,6 +651,7 @@ mod tests {
     use super::*;
     use crate::records::{self, Received, Socket};
     use serde_json::json;
+    use std::collections::BTreeSet;
     use zcage_protocol::message::audit::{Event, Launched, Outcome, Redacted, Said};
     use zcage_protocol::message::{Command, Label, Limits};
 
@@ -951,6 +984,7 @@ mod tests {
                 log_position: 9_007_199_254_740_990,
                 host: &host,
                 arch: "aarch64",
+                member: Some(u32::MAX - 2),
             };
             let said = Said {
                 event_id: u128::MAX - 9,
@@ -1158,7 +1192,11 @@ mod tests {
         // Four records of 400 KiB, and with the intent its evidence and what
         // comes later.
         let used = 4 * 100 * RECORD + RECORD + LATER;
-        for asked in [false, true] {
+        for (asked, named) in [(false, false), (true, false), (true, true)] {
+            let mut records = records.clone();
+            if named {
+                records[0]["ingestion"]["caller"] = json!({ "value": { "id": "uid-1001" } });
+            }
             let mut ledger = Ledger::new(SIZES);
             if asked {
                 ledger.set_room(7, 1001, 1);
@@ -1171,6 +1209,7 @@ mod tests {
             assert_eq!(ledger.members[&1001].used, used, "{asked}");
             assert_eq!(ledger.used, used);
             assert!(ledger.rooms.is_empty() && ledger.unnamed.is_empty());
+            assert!(ledger.named.is_empty());
         }
     }
 
@@ -1185,6 +1224,22 @@ mod tests {
         ledger.member(1001, at(0)).launches = Balance::of(0, at(0));
         assert_eq!(ledger.room(1001, need, at(0), 0), Err(Short::Full));
         assert_eq!(ledger.room(1002, need, at(0), 0), Ok(()));
+    }
+
+    /// SEC-RES-004: a session whose start got no room stays nobody's, and one
+    /// that ends leaves nothing behind.
+    #[test]
+    fn a_session_that_names_no_member_stays_nobodys() {
+        let mut ledger = Ledger::new(SIZES);
+        let started = record("helper", "producer.epoch_started", None);
+        ledger.note(HELPER, &started, 100, at(0), true);
+        // Room asked for after the start was written names nobody in the log.
+        ledger.set_room(7, 1001, 1);
+        let closed = record("helper", "producer.epoch_closed", None);
+        ledger.note(HELPER, &closed, 100, at(0), true);
+        assert!(ledger.rooms.is_empty() && ledger.named.is_empty());
+        assert!(ledger.unnamed.is_empty());
+        assert_eq!(ledger.used, 0);
     }
 
     #[test]
@@ -1205,6 +1260,7 @@ mod tests {
     struct Tally {
         records: u64,
         rest: u64,
+        named: Option<u32>,
         intended: Option<(u32, u64)>,
         closed: bool,
     }
@@ -1216,6 +1272,8 @@ mod tests {
         /// Rooms asked for in this run: whose, and the connection that holds it
         /// until the session starts.
         asked: BTreeMap<u128, (u32, Option<u64>)>,
+        /// The sessions whose start names their member.
+        named: BTreeSet<u128>,
         booted: u64,
         freed: u64,
     }
@@ -1242,6 +1300,7 @@ mod tests {
                 let position = record["ingestion"]["log_position"].as_u64().unwrap();
                 session.intended = Some((user, position));
             }
+            session.named = session.named.or(caller(&record["ingestion"]["caller"]));
             session.closed |= record["event_type"] == "producer.epoch_closed";
         }
         for &epoch in world.asked.keys() {
@@ -1249,13 +1308,19 @@ mod tests {
         }
         for (epoch, session) in sessions {
             let asked = world.asked.get(&epoch).map(|&(user, _)| user);
-            // Without an intent and without a room it is nobody's.
-            let Some(user) = session.intended.map(|(user, _)| user).or(asked) else {
-                continue;
-            };
-            *used.entry(user).or_default() += session.records + session.rest;
+            let intended = session.intended.map(|(user, _)| user);
+            // Without an intent, and with a start that names nobody, its
+            // records are nobody's.
+            if let Some(user) = intended.or(session.named) {
+                *used.entry(user).or_default() += session.records + session.rest;
+            }
+            // A room is there while it was asked for in this run, or an intent
+            // holds it.
             let before = session.intended.is_some_and(|(_, at)| at < world.freed);
-            if !session.closed && !before {
+            if let Some(user) = intended.or(asked)
+                && !session.closed
+                && !before
+            {
                 let records = RECORDS.saturating_sub(session.records);
                 let beside = (ROOM - RECORDS).saturating_sub(session.rest);
                 *extra.entry(user).or_default() += records + beside;
@@ -1304,6 +1369,7 @@ mod tests {
         let mut open: BTreeMap<u128, (u32, bool, bool)> = BTreeMap::new();
         let mut next = 0;
         let mut given_back = 0;
+        let mut returned = 0;
         for step in 0..3000 {
             let pick = open
                 .keys()
@@ -1331,14 +1397,27 @@ mod tests {
                         world.asked.insert(next, (user, Some(connection)));
                     }
                 }
-                (6..=8, Some((epoch, (user, ..)))) if world.asked.contains_key(&epoch) => {
+                // Also after a restart that forgot the room of a session whose
+                // start names its member.
+                (6..=8, Some((epoch, (user, started, intended))))
+                    if world.asked.contains_key(&epoch) || world.named.contains(&epoch) =>
+                {
                     let connection = draw(3);
                     ledger.set_room(epoch, user, connection);
-                    let held = &mut world.asked.get_mut(&epoch).unwrap().1;
+                    let asked = world.asked.entry(epoch);
+                    let held = &mut asked.or_insert((user, (!started).then_some(connection))).1;
+                    returned += usize::from(!intended && started && held.is_none());
                     *held = held.map(|_| connection);
                 }
                 (9..=14, Some((epoch, (user, false, _)))) => {
-                    said = Some((HELPER, helper("producer.epoch_started", epoch, None)));
+                    let mut start = helper("producer.epoch_started", epoch, None);
+                    // As the collector names whom it has room for.
+                    if let Some(&(member, _)) = world.asked.get(&epoch) {
+                        let id = json!({ "id": format!("uid-{member}") });
+                        start["ingestion"]["caller"] = json!({ "value": id });
+                        world.named.insert(epoch);
+                    }
+                    said = Some((HELPER, start));
                     open.insert(epoch, (user, true, false));
                     if let Some(asked) = world.asked.get_mut(&epoch) {
                         asked.1 = None;
@@ -1400,7 +1479,7 @@ mod tests {
                     ledger = after;
                     // Rooms that no intent holds are gone with the run.
                     world.asked.clear();
-                    open.retain(|_, session| session.2);
+                    open.retain(|_, session| session.1);
                 }
                 (36, _) => {
                     let before = ledger.aside();
@@ -1417,7 +1496,10 @@ mod tests {
             agrees(&mut ledger, &world, step);
         }
         // The order got everywhere.
-        assert!(next > 100 && given_back > 0, "{next} {given_back}");
+        assert!(
+            next > 100 && given_back > 0 && returned > 0,
+            "{next} {given_back} {returned}"
+        );
     }
 
     #[test]

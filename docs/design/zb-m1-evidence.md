@@ -189,15 +189,15 @@ One new question on the launcher's socket: `read`, with a request ID and nothing
 **A wrong clock.** An age is counted from when the collector got the record, by its own clock. That clock can be wrong: a computer without a battery for it starts with an old time until the time is set. So the log says what the clock did, and ages are corrected by that.
 
 - **The collector records its clocks** (`clock.read`): the time of day, the time on the clock that nobody sets and that runs during sleep (`CLOCK_BOOTTIME`, as for grants), and the computer's boot ID. It does so at each of its starts, before it serves anybody, and when the two clocks move apart by more than an hour, either way. No round runs before that record is on disk.
-- **After a jump,** all that was recorded since the computer's start counts from the time of the jump. That also covers a clock that was ahead and is set back.
-- **A start of the computer that is behind the log,** by more than an hour, shows that its time may be wrong, also if no jump ever comes. What it records is kept until the collector reads a time that is past the latest one in the log, and counts from then.
+- **After a jump,** all that was recorded since the computer's start counts from the time of the jump.
+- **A time that is behind the log,** by more than an hour, may be wrong: at a start of the computer, also if no jump ever comes, or after a jump back. A clock that jumps back may have been set right after being ahead, or set wrong, and the log can't tell which. What is recorded in that start of the computer, after a jump back also what it recorded before the jump, waits until the collector reads a time that is past the latest one in the log, and counts from then. So does what later starts record while they are behind too. The log's latest time is never forgotten.
 
-Each makes evidence count as newer than it is, so it is kept too long and not too short.
+Each counts evidence from a later time or holds it. So **if the collector's clock was never ahead of the true time, nothing younger than the retention time is deleted,** except as the [published limits](#6-retention) say.
 
 **Evidence also expires once the computer has been on for the retention time since it was recorded.** A clock that was once far ahead, say in 2050, would otherwise keep what came then until 2050, and the log can't tell which of two clocks was wrong. It doesn't have to: the clock that nobody sets shows how much time has passed at least.
 
 - **The time on is added up over all starts of the computer:** for each, from the first reading after the evidence was recorded to the last one of that start. What lies before the first and after the last isn't counted, and neither is the time that the computer is off. So the sum is never more than the time that has passed.
-- **While the log is in doubt,** which is while a start is behind the latest time in the log, the collector also writes `clock.read` once an hour. Without doubt no more records are written than at starts and jumps.
+- **While the log is in doubt,** which is while records wait for a time past the latest one in the log, the collector also writes `clock.read` once an hour. Without doubt no more records are written than at starts and jumps.
 - **The first of the two measures to say "expired" decides.** A computer that is always on is then late by little.
 - If the hourly record can't be written, such as with a full store, that time is not counted, and the collector says so in its log.
 
@@ -209,7 +209,8 @@ The records stay with their store, so the check of a copy counts ages the same w
 
 - A clock that is far ahead when the collector starts deletes evidence of earlier starts of the computer that is not old.
 - A computer that starts with the time at which it was switched off, and never gets the right time, shows nothing in the log. What it records counts as older by the time that the computer was off. The same holds if it is switched off right after the time is set, before the collector has recorded the jump.
-- **A clock that was once ahead, on a computer that was switched off before it was set right,** leaves a time in the log that later starts are behind. What was recorded then and since goes only by the time that the computer was on. A computer that is on for 8 hours and some minutes a day counts 8 of them, so 30 days take 90 days, or 103 if it is switched off just before the eighth hourly reading. **One that is never on for a whole hour counts nothing,** and keeps that evidence until a time past the log's latest is read.
+- **A time that is past the latest one in the log ends the waiting, although it can still be behind the true time.** What waited counts from it, and so as older by what it is behind.
+- **A clock that was once ahead** leaves a time in the log that the right time is behind, whether it is set right while the computer runs or after it was switched off. What was recorded in that start of the computer and since waits until the true time is past that one, so after 20 days ahead it is kept about 20 days longer. Until then it goes only by the time that the computer was on. A computer that is on for 8 hours and some minutes a day counts 8 of them, so 30 days take 90 days, or 103 if it is switched off just before the eighth hourly reading. **One that is never on for a whole hour counts nothing,** and keeps that evidence until a time past the log's latest is read.
 - A step of an hour or less is not noticed.
 - A file that no record names goes by its own date, which nothing corrects.
 - A store from before these records has none, and counts by the times of its records.
