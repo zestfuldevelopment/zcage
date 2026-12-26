@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
-use zcage_helper::answers::{Answered, Desk, READS_MAX};
+use zcage_helper::answers::{Answered, Desk, READS_MAX, Step};
 use zcage_helper::caller::Caller;
 use zcage_helper::launch_file::{Folder, LaunchFile, Name, NotBegun, Taken};
 use zcage_helper::launch_state::{Entry, Kind, Message, Opened, UnitGroup};
@@ -59,6 +59,20 @@ impl World {
 
     fn told(&self, user: u32, question: Question) -> Answer {
         self.ask(user, question).answer
+    }
+
+    /// A stop of ANN's, with something else happening on the way.
+    fn stop_while(&self, request_id: u128, at: impl FnMut(Step)) -> Answer {
+        let desk = Desk {
+            launches: &self.launches,
+            stops: &self.stops,
+        };
+        let caller = Caller {
+            user: ANN,
+            group: ANN,
+        };
+        let until = Instant::now() + ANSWER;
+        desk.stop_watched(caller, request_id, until, at).answer
     }
 
     fn begin(&self, user: u32, request_id: u128) -> LaunchFile {
@@ -403,6 +417,11 @@ fn a_damaged_launch_of_ones_own_is_no_answer() {
     // none.
     let stopped = [10, 11, 12, 13, 15].map(|id| name(BOB, id).text());
     assert_eq!(w.marks(), stopped);
+    // No later launch meets such a mark, because the ID stays used.
+    for id in [10, 11, 12, 13, 15] {
+        let again = w.launches.begin(opened(BOB, id));
+        assert!(matches!(again, Err(NotBegun::Used)), "{id}");
+    }
 
     // The list is not whole.
     let told = w.ask(BOB, Question::List);
@@ -776,4 +795,60 @@ fn a_list_that_reaches_a_limit_says_so() {
     let past = Instant::now();
     let told = w.ask_until(ANN, Question::List, past);
     assert_eq!(told.answer, none(false));
+}
+
+/// The first of two stops finds no launch. Before it takes its mark away, the launch
+/// begins and the second one is told `accepted`.
+#[test]
+fn a_stop_that_found_nothing_does_not_take_away_an_accepted_one() {
+    let w = World::new("meet-first");
+    let mut file = None;
+    let first = w.stop_while(1, |step| {
+        if step == Step::Nothing {
+            file = Some(w.begin(ANN, 1));
+            assert_eq!(w.told(ANN, Question::Stop(1)), Answer::Accepted);
+        }
+    });
+    assert_eq!(first, Answer::Accepted);
+    assert_eq!(w.marks(), [name(ANN, 1).text()]);
+}
+
+/// The second stop has found the mark there and not read yet. The first takes it away
+/// and finds no launch, and only then the launch begins.
+#[test]
+fn a_stop_that_is_accepted_has_its_mark() {
+    let w = World::new("meet-second");
+    w.stops.ask(name(ANN, 1)).unwrap();
+    let mut file = None;
+    let second = w.stop_while(1, |step| {
+        if step == Step::Marked && file.is_none() {
+            w.stops.clear(name(ANN, 1)).unwrap();
+            file = Some(w.begin(ANN, 1));
+        }
+    });
+    assert_eq!(second, Answer::Accepted);
+    assert_eq!(w.marks(), [name(ANN, 1).text()]);
+}
+
+/// The launch is settled after the stop found it, and `settle` takes the mark away. The
+/// stop leaves it again, sees that and takes it away.
+#[test]
+fn a_launch_that_is_settled_during_a_stop_keeps_no_mark() {
+    let w = World::new("meet-settle");
+    let mut file = w.launch(ANN, 1, RUNNING);
+    let mut settled = false;
+    let told = w.stop_while(1, |step| {
+        if step == Step::Found && !settled {
+            settled = true;
+            for entry in &life(EXITED)[RUNNING..SETTLED] {
+                file.add(entry).unwrap();
+            }
+            w.stops.clear(name(ANN, 1)).unwrap();
+        }
+    });
+    assert_eq!(
+        told,
+        Answer::Over(Fate::Ran(Ending::Exited(3)), Left::RECORDS)
+    );
+    assert!(w.marks().is_empty(), "{:?}", w.marks());
 }

@@ -30,12 +30,12 @@ impl Stops {
         Ok(Stops(openat(CWD, path, flags, Mode::empty())?))
     }
 
-    /// Leaves the mark. One that is there already is as good.
-    pub fn ask(&self, name: Name) -> io::Result<()> {
+    /// Leaves the mark. One that is there already is as good. `true` if it was not.
+    pub fn ask(&self, name: Name) -> io::Result<bool> {
         let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
         match openat(&self.0, name.text(), flags, Mode::RUSR | Mode::WUSR) {
-            Ok(_) => Ok(()),
-            Err(Errno::EXIST) if self.asked(name)? => Ok(()),
+            Ok(_) => Ok(true),
+            Err(Errno::EXIST) if self.asked(name)? => Ok(false),
             Err(e) => Err(e.into()),
         }
     }
