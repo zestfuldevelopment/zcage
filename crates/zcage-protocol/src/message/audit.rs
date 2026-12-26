@@ -37,6 +37,7 @@ const ASK_READ: u8 = 11;
 const ROOM: u8 = 12;
 const ASK_ROOM: u8 = 13;
 const RECOVERED: u8 = 14;
+const LAUNCHER_GONE: u8 = 15;
 
 /// The most decisions that one intent names, one for each input.
 pub const DECISIONS_MAX: usize = 64;
@@ -94,6 +95,9 @@ pub enum Event {
     },
     /// The helper: the task ran past its time and is about to be ended.
     TimeLimit { launch: Launched, intent: u128 },
+    /// The helper: nobody holds the launcher's end of the connection any more, and the
+    /// task is about to be ended.
+    LauncherGone { launch: Launched, intent: u128 },
     /// The helper: what became of an intent.
     Outcome {
         launch: Launched,
@@ -144,12 +148,19 @@ pub enum Outcome {
         /// The record of that, unless it could not be kept.
         cancellation: Option<u128>,
     },
+    /// Its launcher was gone, and it was ended.
+    LauncherGone {
+        started: Duration,
+        ended: Duration,
+        /// The record of that, unless it could not be kept.
+        cancellation: Option<u128>,
+    },
     /// It is gone, and how it ended was lost.
     Unknown { started: Duration, ended: Duration },
     /// The host cannot say whether it is gone.
     Unresolved {
         started: Duration,
-        /// The record of the time limit, if there is one.
+        /// The record of why it was to be ended, if there is one.
         cancellation: Option<u128>,
     },
     /// A record of it was refused over the audit quota of one launch, and it
@@ -194,7 +205,9 @@ impl Said {
                 intent,
                 started,
             } => are_rules(&launch.rules) && other(*intent) && in_range(started),
-            Event::TimeLimit { launch, intent } => are_rules(&launch.rules) && other(*intent),
+            Event::TimeLimit { launch, intent } | Event::LauncherGone { launch, intent } => {
+                are_rules(&launch.rules) && other(*intent)
+            }
             Event::Outcome {
                 launch,
                 intent,
@@ -209,6 +222,11 @@ impl Said {
                         ([Some(started), Some(ended)], None)
                     }
                     Outcome::TimeLimit {
+                        started,
+                        ended,
+                        cancellation,
+                    }
+                    | Outcome::LauncherGone {
                         started,
                         ended,
                         cancellation,
@@ -246,6 +264,7 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
         Event::SessionClosed => SESSION_CLOSED,
         Event::WorkloadStarted { .. } => WORKLOAD_STARTED,
         Event::TimeLimit { .. } => TIME_LIMIT,
+        Event::LauncherGone { .. } => LAUNCHER_GONE,
         Event::Outcome { .. } => OUTCOME,
         Event::Decision(_) => DECISION,
         Event::Refusal(_) => REFUSAL,
@@ -287,7 +306,7 @@ pub fn encode(said: &Said) -> io::Result<Vec<u8>> {
             out.id(*intent);
             out.time(*started);
         }
-        Event::TimeLimit { launch, intent } => {
+        Event::TimeLimit { launch, intent } | Event::LauncherGone { launch, intent } => {
             out.launched(launch)?;
             out.id(*intent);
         }
@@ -352,6 +371,10 @@ pub fn read_sent(from: &mut impl Read) -> Result<Sent, Unread> {
                 launch: f.launched()?,
                 intent: f.id()?,
                 started: f.time()?,
+            },
+            LAUNCHER_GONE => Event::LauncherGone {
+                launch: f.launched()?,
+                intent: f.id()?,
             },
             TIME_LIMIT => Event::TimeLimit {
                 launch: f.launched()?,
@@ -478,6 +501,8 @@ pub enum Standing {
     Exited(u8),
     Signalled(u8),
     TimeLimit,
+    /// zcage's own launcher was gone, and the helper ended the task.
+    LauncherGone,
     EndUnknown,
     Unresolved,
 }
@@ -495,6 +520,7 @@ impl Standing {
             Standing::TimeLimit => vec![8],
             Standing::EndUnknown => vec![9],
             Standing::Unresolved => vec![10],
+            Standing::LauncherGone => vec![11],
         }
     }
 
@@ -510,6 +536,7 @@ impl Standing {
             8 => Standing::TimeLimit,
             9 => Standing::EndUnknown,
             10 => Standing::Unresolved,
+            11 => Standing::LauncherGone,
             _ => return None,
         })
     }
@@ -1058,6 +1085,16 @@ impl Out {
                 self.time(ended);
                 self.maybe(cancellation);
             }
+            Outcome::LauncherGone {
+                started,
+                ended,
+                cancellation,
+            } => {
+                self.0.push(7);
+                self.time(started);
+                self.time(ended);
+                self.maybe(cancellation);
+            }
             Outcome::Unknown { started, ended } => {
                 self.0.push(3);
                 self.time(started);
@@ -1135,6 +1172,11 @@ impl Fields<'_> {
                 code: self.byte()?,
             },
             2 => Outcome::TimeLimit {
+                started: self.time()?,
+                ended: self.time()?,
+                cancellation: self.maybe()?,
+            },
+            7 => Outcome::LauncherGone {
                 started: self.time()?,
                 ended: self.time()?,
                 cancellation: self.maybe()?,

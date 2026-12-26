@@ -280,17 +280,17 @@ fn a_record_is_acknowledged_when_stored_and_one_sent_again_is_one_event() {
     assert_eq!(tell(&mut helper, &started).unwrap(), KEPT);
     let exit = said(2, 2, outcome(2, 7));
     assert_eq!(tell(&mut helper, &exit).unwrap(), KEPT);
-    assert_eq!(folder.records().len(), 3);
+    assert_eq!(folder.records().len(), 4);
     // On another connection, as from a spool.
     let mut again = collector.helper();
     assert_eq!(tell(&mut again, &exit).unwrap(), KEPT);
-    assert_eq!(folder.records().len(), 3);
+    assert_eq!(folder.records().len(), 4);
     let other = said(2, 2, outcome(2, 8));
     assert_eq!(tell(&mut again, &other).unwrap(), Answer::Conflicting);
-    assert_eq!(folder.records().len(), 4);
+    assert_eq!(folder.records().len(), 5);
     collector.stop();
     let report = folder.report();
-    assert_eq!(report.records, 5);
+    assert_eq!(report.records, 6);
     assert_eq!(report.conflicts.len(), 1);
 }
 
@@ -346,7 +346,7 @@ fn a_peer_whose_user_cannot_be_known_is_not_answered() {
     let mut peer = connect(&helper);
     assert!(tell(&mut peer, &said(1, 1, Event::SessionStarted)).is_err());
     running.stop().unwrap();
-    assert_eq!(folder.report().records, 2);
+    assert_eq!(folder.report().records, 3);
 }
 
 #[cfg(target_os = "linux")]
@@ -389,7 +389,7 @@ fn a_stalled_message_is_dropped_and_holds_nobody_up() {
     let (mut launcher, _) = collector.launcher(USER);
     assert!(closed(&mut launcher));
     collector.stop();
-    assert_eq!(folder.report().records, 5);
+    assert_eq!(folder.report().records, 6);
 }
 
 #[test]
@@ -477,7 +477,7 @@ fn what_is_not_a_message_is_refused_and_ends_the_connection() {
         assert!(closed(&mut peer));
     }
     collector.stop();
-    assert_eq!(folder.report().records, 2);
+    assert_eq!(folder.report().records, 3);
 }
 
 #[test]
@@ -554,7 +554,7 @@ fn a_stop_ends_with_the_collectors_own_record() {
     // Every record that was stored was acknowledged, and the end is last.
     let acknowledged = acknowledged.load(Ordering::SeqCst);
     let records = folder.records();
-    assert_eq!(records.len(), acknowledged + 2);
+    assert_eq!(records.len(), acknowledged + 3);
     let last = &records[records.len() - 1];
     assert_eq!(last["event_type"], "producer.epoch_closed");
     assert_eq!(last["producer"]["role"], "collector");
@@ -569,9 +569,9 @@ fn each_run_names_the_one_before() {
     assert!(collector.running.found.as_ref().unwrap().complete());
     collector.stop();
     let records = folder.records();
-    let previous = &records[2]["body"]["previous_epoch"]["value"];
+    let previous = &records[3]["body"]["previous_epoch"]["value"];
     assert_eq!(previous["epoch"], records[0]["producer"]["epoch"]);
-    assert_eq!(previous["last_sequence"], 2);
+    assert_eq!(previous["last_sequence"], 3);
     assert!(folder.report().complete());
 }
 
@@ -590,7 +590,7 @@ fn an_end_in_the_middle_of_a_record_is_reported() {
     collector.stop();
     let report = folder.report();
     assert!(!report.complete());
-    assert_eq!((report.sessions.len(), report.records), (2, 3));
+    assert_eq!((report.sessions.len(), report.records), (2, 5));
     assert_eq!(report.sessions.iter().filter(|s| !s.closed).count(), 1);
 }
 

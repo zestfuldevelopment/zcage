@@ -87,12 +87,13 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `audit.read` | standalone | Requester, operation, decision | Target, for `check` only. Content, unless it is an allowed `read` |
 | `requests.counted` | standalone | Requester, since, counts | |
 | `evidence.expired` | standalone | Evidence, referring event, retention days | |
+| `clock.read` | standalone | Boot ID, time since the boot | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
 **The start of a supervisor's session also has `ingestion.caller`,** present, or absent as `not_observed`, and no other record has it. It is the user whose launch the session is, as far as the collector knows: the one it set room aside for. The session's records name nobody before the intent. Being in `ingestion`, it is the collector's and not part of what was sent, so a start that is sent again is the same record.
 
-See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last five types are not workload events.
+See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last six types are not workload events.
 
 The contract's dimensions map to the record as follows.
 
@@ -193,6 +194,8 @@ The checker enforces the last four rows and the per-kind part of `right_unknown`
 ## Counted requests
 
 A request that is refused because its user's [allowance](zb-m1-users.md#4-the-allowance) has no room gets no record of its own. The collector counts it, and once a day writes `requests.counted` for each user with a count. `requester` is the user, protected. `since` is when the first of them was refused. `counts` has `launches`, `results` and `reads`, each of which means at least that many: a crash can lose the counts of its last seconds.
+
+`clock.read` records the collector's two clocks: the time of day, which is the record's event time, and the time since the computer started, on a clock that nobody sets and that also runs while the computer sleeps. `boot_id` says which start of the computer it is. The collector writes one at each of its starts, before it serves anybody, and one when the first clock moved by more than an hour against the second. While a start is behind the latest time in the log, it also writes one each hour. [Retention](zb-m1-evidence.md#6-retention) says how ages are corrected by them.
 
 ## Reads of the store
 

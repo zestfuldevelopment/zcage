@@ -55,6 +55,7 @@ fn answers() -> Vec<Answer> {
         Fate::Ran(Ending::Exited(255)),
         Fate::Ran(Ending::Signalled(64)),
         Fate::Ran(Ending::TimeLimit),
+        Fate::Ran(Ending::LauncherGone),
         Fate::Ran(Ending::Unknown),
         Fate::Ran(Ending::AuditQuota),
     ] {

@@ -93,6 +93,7 @@ fn every_reply_arrives_as_it_was_sent() {
     replies.extend((1..=64).map(|s| Reply::Ended(Ending::Signalled(s), Left::NOTHING)));
     let others = [
         Ending::TimeLimit,
+        Ending::LauncherGone,
         Ending::Unknown,
         Ending::Unresolved,
         Ending::AuditQuota,

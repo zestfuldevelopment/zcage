@@ -252,6 +252,7 @@ impl State {
             audit::Outcome::Exited { code, .. } => Fate::Ran(Ending::Exited(code)),
             audit::Outcome::Signalled { signal, .. } => Fate::Ran(Ending::Signalled(signal)),
             audit::Outcome::TimeLimit { .. } => Fate::Ran(Ending::TimeLimit),
+            audit::Outcome::LauncherGone { .. } => Fate::Ran(Ending::LauncherGone),
             audit::Outcome::AuditQuota { .. } => Fate::Ran(Ending::AuditQuota),
             audit::Outcome::Unknown { .. } | audit::Outcome::Unresolved { .. } => {
                 Fate::Ran(Ending::Unknown)

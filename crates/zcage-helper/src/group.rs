@@ -102,14 +102,15 @@ impl Group {
 
     /// Waits until nothing is left in the group and below it, and ends nothing.
     pub fn empties(&self, within: Duration, watch: &mut Watchdog) -> io::Result<bool> {
-        let empty = watch.until(Instant::now() + within, || {
-            let events = fs::read_to_string(self.0.join("cgroup.events"))?;
-            Ok(events
-                .lines()
-                .any(|line| line == "populated 0")
-                .then_some(()))
-        })?;
+        let deadline = Instant::now() + within;
+        let empty = watch.until(deadline, || Ok(self.is_empty()?.then_some(())))?;
         Ok(empty.is_some())
+    }
+
+    /// Whether nothing is in the group and below it now.
+    pub fn is_empty(&self) -> io::Result<bool> {
+        let events = fs::read_to_string(self.0.join("cgroup.events"))?;
+        Ok(events.lines().any(|line| line == "populated 0"))
     }
 
     /// Removes the group, which must be empty. One that is gone is no error.
@@ -130,6 +131,27 @@ pub fn own(text: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEC-RES-002: if nobody can look for a group, it may be there.
+    #[test]
+    fn a_group_that_nobody_can_look_for_is_not_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = std::env::temp_dir().join(format!("zc-gone-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let group = Group::at(folder.join("group"));
+        assert!(group.is_gone());
+        let set = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o000);
+        // Root can search any folder.
+        let looked = group.path().try_exists().is_ok();
+        let gone = group.is_gone();
+        set(0o700);
+        fs::remove_dir_all(&folder).unwrap();
+        match looked {
+            true => eprintln!("NOT RUN: this user can search every folder"),
+            false => assert!(!gone),
+        }
+    }
 
     #[test]
     fn its_own_group_is_found() {

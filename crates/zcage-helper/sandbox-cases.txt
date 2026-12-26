@@ -173,6 +173,19 @@ unit.gone-in-time           after every clean end of a helper, systemd removes t
 settle.helper-killed        the launcher is told that the launch is lost. The unit's stop command ends the rest, gives the slot back and records that the task was ended and how is not known
 settle.by-the-next-launch   the same with a stop command that does nothing: only the slot is left. The next launch settles it before its own, with the same record, and then runs
 
+# zcage's own launcher is killed while its launch goes on (SEC-RES-002, SEC-AUD-005). It is
+# a program of the tests that does what the launcher does, as the same ordinary user. Each
+# launch has one end and one reason at most, and nothing of it is left within 10 seconds.
+gone.while-copying          in the middle of a large input: nothing starts, there is no intent, nothing is left within 10 seconds, the log says that the launcher is gone, and the next launch works
+gone.while-preparing        during `runsc create`: nothing starts, and the outcome is `not_started` for `launcher_gone`
+gone.after-the-start        at 8 moments up to 0.4 seconds after the launcher is told that all is ready: not started, or ended for `launcher_gone`
+gone.while-running          5 times once the task runs, with a second process of it: ended, `cancelled`, and the record that it names has the trigger `launcher_gone`
+gone.at-the-end             at 10 moments around the task's own end: either that end with its exit code, or `launcher_gone`. Both are seen
+gone.ignores-signals        the same for a shell that ignores HUP, INT, QUIT and TERM, with three children
+gone.collector-away         the same while the collector is stopped: ended in time, and the records come with its next start
+gone.caller-only            **the program that started the launcher is killed, and the launcher is not:** the task goes on to its own end, with its exit code in the records
+gone.times                  5 of each: a normal end, a killed launcher, a killed helper. Helper, stop command, unit and groups are gone within 10 seconds of the first that ends
+
 # Afterwards (SEC-RES-002)
 teardown.nothing-left       no mount, control group, process or file is left, of zcage or of runsc
 

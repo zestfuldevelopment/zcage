@@ -24,7 +24,7 @@ mod redact;
 /// What both sides send first.
 const WORD: [u8; 6] = *b"zcage:";
 /// The version of all messages here, of [`audit`] and of the stream of input files.
-pub const VERSION: u16 = 13;
+pub const VERSION: u16 = 14;
 
 /// The longest message, without its length.
 pub const MESSAGE_MAX: usize = 64 * 1024;
@@ -254,6 +254,9 @@ pub enum Ending {
     Signalled(u8),
     /// It ran past its time and was stopped.
     TimeLimit,
+    /// Its launcher was gone, so it was stopped. **That is zcage's own launcher and not the
+    /// program that started it.**
+    LauncherGone,
     /// It is gone, and how it ended was lost. Never a success.
     Unknown,
     /// The host cannot say whether it is gone. Never a success.
@@ -272,6 +275,7 @@ impl Ending {
             Ending::Unresolved => [3, 0],
             Ending::Signalled(signal) => [4, signal],
             Ending::AuditQuota => [5, 0],
+            Ending::LauncherGone => [6, 0],
         }
     }
 
@@ -283,6 +287,7 @@ impl Ending {
             [3, 0] => Some(Ending::Unresolved),
             [4, signal @ 1..=64] => Some(Ending::Signalled(signal)),
             [5, 0] => Some(Ending::AuditQuota),
+            [6, 0] => Some(Ending::LauncherGone),
             _ => None,
         }
     }
