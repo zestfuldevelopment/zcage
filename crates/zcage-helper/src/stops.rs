@@ -66,7 +66,8 @@ impl Stops {
     /// Takes the mark away. **Whoever settles a launch does it after `Settled` is
     /// written.** Whoever leaves a mark looks at the launch afterwards, and takes it away
     /// if that is over by then, or was never there. So one of the two always sees the
-    /// other, and none stays.
+    /// other, and none stays. Two who leave one see to each other in
+    /// [`answers`](crate::answers).
     pub fn clear(&self, name: Name) -> io::Result<()> {
         match unlinkat(&self.0, name.text(), AtFlags::empty()) {
             Ok(()) | Err(Errno::NOENT) => Ok(()),
