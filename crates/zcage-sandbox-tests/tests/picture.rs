@@ -1310,3 +1310,41 @@ fn the_program_fails_on_an_error_and_not_on_a_difference() {
         "{said}"
     );
 }
+
+/// Two digests that differ are another content, also where size and times are the same.
+#[test]
+fn another_digest_is_another_content() {
+    let path = "/etc/hosts";
+    let with = |(stamp, digest): (&str, Option<&str>)| Thing {
+        stamp: stamp.to_owned(),
+        digest: digest.map(str::to_owned),
+        ..thing('-', 0, 0, 0o644)
+    };
+    let pair = |old, new| {
+        let (mut first, mut second) = (before(), after(Stage::Gone));
+        first.things.insert(path.to_owned(), with(old));
+        second.things.insert(path.to_owned(), with(new));
+        (first, second)
+    };
+    for (old, new, differs) in [
+        (("1", Some("a")), ("1", Some("b")), true),
+        (("1", Some("a")), ("2", Some("b")), true),
+        (("1", Some("a")), ("2", Some("a")), false),
+        // Without a digest on both sides, size and times decide.
+        (("1", None), ("2", None), true),
+        (("1", None), ("2", Some("b")), true),
+        (("1", Some("a")), ("2", None), true),
+        (("1", None), ("1", Some("b")), false),
+        (("1", Some("a")), ("1", None), false),
+    ] {
+        let (first, second) = pair(old, new);
+        let found = changes(&first, &second);
+        let expected = differs.then_some(Change::Content);
+        assert_eq!(found.get(path), expected.as_ref(), "{old:?} {new:?}");
+    }
+    let (first, second) = pair(("1", Some("a")), ("1", Some("b")));
+    let said = report(&first, &second).unwrap();
+    assert!(said.contains("\n/etc/hosts: Content, -644 0:0\n"), "{said}");
+    let found = odd(&first, &second, Stage::Gone, &[], (&LIST, Cpu::HERE)).unwrap();
+    assert_eq!(found, ["/etc/hosts: Content"]);
+}
