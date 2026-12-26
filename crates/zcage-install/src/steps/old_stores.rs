@@ -6,6 +6,7 @@
 
 use super::new_store::{COLLECTOR, OLD, STORE, WORK, odd_answer};
 use super::*;
+use crate::answers;
 use crate::record::hex;
 use std::fmt::{Display, Formatter};
 
@@ -153,7 +154,7 @@ impl<S: System> Installer<'_, S> {
         let (records, evidence) = (self.at(&records), self.at(&evidence));
         let words = ["about".as_ref(), records.as_os_str(), evidence.as_os_str()];
         match self.said(&words, ids, lock, WORK)? {
-            Ok(line) => inside(&line).ok_or(odd_answer(&line)),
+            Ok(line) => answers::about(&line).ok_or(odd_answer(&line)),
             Err(code) => Err(format!("the collector can't read it: {code}")),
         }
     }
@@ -284,36 +285,4 @@ impl<S: System> Installer<'_, S> {
             done => done.map_err(why(&half_of(record))),
         }
     }
-}
-
-/// `<records> <first day> <last day> <pieces of evidence>`, with `-` for no day.
-fn inside(line: &str) -> Option<Inside> {
-    let [records, first, last, evidence] = line.split(' ').collect::<Vec<_>>().try_into().ok()?;
-    let number = |text: &str| {
-        let number: u64 = text.parse().ok()?;
-        (number.to_string() == text).then_some(number)
-    };
-    let records = number(records)?;
-    let days = match (records, first, last) {
-        (0, "-", "-") => None,
-        (1.., first, last) if day(first) && day(last) && first <= last => {
-            Some((first.to_owned(), last.to_owned()))
-        }
-        _ => return None,
-    };
-    Some(Inside {
-        records,
-        days,
-        evidence: number(evidence)?,
-    })
-}
-
-fn day(text: &str) -> bool {
-    let form = text.bytes().enumerate().all(|(at, b)| match at {
-        4 | 7 => b == b'-',
-        _ => b.is_ascii_digit(),
-    });
-    form && text.len() == 10
-        && ("01"..="12").contains(&&text[5..7])
-        && ("01"..="31").contains(&&text[8..])
 }

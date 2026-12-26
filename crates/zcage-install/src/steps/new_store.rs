@@ -6,6 +6,7 @@
 //! reads or writes what is inside a store. This one looks at nothing but its ID.
 
 use super::*;
+use crate::answers::{self, Made};
 use crate::record::hex;
 use crate::system::{Asked, Unsettled};
 use std::ffi::OsStr;
@@ -31,8 +32,9 @@ const LONGEST: Duration = Duration::from_secs(21 * 60);
 const PAUSE: Duration = Duration::from_secs(1);
 /// For looking at names and sizes.
 const LOOK: Duration = Duration::from_secs(10);
-/// For reading a store and writing a few records.
-pub(super) const WORK: Duration = Duration::from_secs(600);
+/// For reading a store, and for writing a few records after that. An uninstall gives the
+/// count of a store as long.
+pub(crate) const WORK: Duration = Duration::from_secs(600);
 /// More than any answer of the collector's program has.
 const LINE: usize = 200;
 /// More than the three lines of a store's `format` file.
@@ -56,13 +58,6 @@ pub struct NewStore {
 /// What the new store needs, and whether the old one has to give its space back for it.
 struct Space {
     give_back: bool,
-}
-
-/// The new store's ID and what `next` found out.
-struct Made {
-    id: String,
-    read: bool,
-    allowances_kept: bool,
 }
 
 fn old_place(record: &Record) -> String {
@@ -186,7 +181,7 @@ impl<S: System> Installer<'_, S> {
         let dead = match self.start(&standing(of_collector)) {
             Err(why) if !broken => {
                 return Err(format!(
-                    "{why}. If that says that the store can't be read, \
+                    "{why}. If that says that the store can't be read or written to, \
                      {BROKEN} begins a new one"
                 ));
             }
@@ -250,7 +245,8 @@ impl<S: System> Installer<'_, S> {
             );
         }
         if !made.read {
-            notes.push("the old store could not be read to its end".to_owned());
+            let what = "the old store could not be read to its end, or not written to";
+            notes.push(what.to_owned());
         }
         Ok(notes)
     }
@@ -530,14 +526,7 @@ impl<S: System> Installer<'_, S> {
             Ok(line) => line,
             Err(code) => return Err(format!("the collector can't tell the space: {code}")),
         };
-        let numbers: Vec<u64> = line.split(' ').map_while(|n| n.parse().ok()).collect();
-        let whole = numbers.iter().map(u64::to_string).collect::<Vec<_>>();
-        let [free, back, needed] = numbers[..] else {
-            return Err(odd_answer(&line));
-        };
-        if whole.join(" ") != line {
-            return Err(odd_answer(&line));
-        }
+        let [free, back, needed] = answers::space(&line).ok_or(odd_answer(&line))?;
         let all = free.saturating_add(back);
         match needed.checked_sub(all) {
             Some(missing) if missing > 0 => Err(format!(
@@ -580,7 +569,7 @@ impl<S: System> Installer<'_, S> {
         if line.is_empty() {
             let (_, code) = next.end(LOOK).map_err(&failed)?;
             return Err(match code {
-                UNREAD => "the old store can't be read. If it is broken for good, \
+                UNREAD => "the old store can't be read or written to. If it is broken for good, \
                            --old-store-is-broken begins a new one all the same"
                     .to_owned(),
                 NO_SPACE => "there is too little space for a new store".to_owned(),
@@ -588,14 +577,7 @@ impl<S: System> Installer<'_, S> {
             });
         }
         let line = one_line(&line)?;
-        let made = match line.split(' ').collect::<Vec<_>>()[..] {
-            [id, read @ ("read" | "unread"), kept @ ("kept" | "empty")] if hex(id, 32) => Made {
-                id: id.to_owned(),
-                read: read == "read",
-                allowances_kept: kept == "kept",
-            },
-            _ => return Err(odd_answer(&line)),
-        };
+        let made = answers::next(&line).ok_or(odd_answer(&line))?;
         if !made.read && !broken {
             return Err(odd_answer(&line));
         }

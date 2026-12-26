@@ -88,12 +88,13 @@ Every record carries `schema_version`, `event_id`, `event_type`, `phase`, `produ
 | `requests.counted` | standalone | Requester, since, counts | |
 | `evidence.expired` | standalone | Evidence, referring event, retention days | |
 | `clock.read` | standalone | Boot ID, time since the boot | |
+| `store.began` | standalone | Previous store, its last position and that record's digest, each or why it is absent | |
 
 Workload events must always have the host and task present. All except `launch.refused` must also have the caller, workload and sandbox. From `launch.intent` onward they must also have the backend and policy revision.
 
 **The start of a supervisor's session also has `ingestion.caller`,** present, or absent as `not_observed`, and no other record has it. It is the user whose launch the session is, as far as the collector knows: the one it set room aside for. The session's records name nobody before the intent. Being in `ingestion`, it is the collector's and not part of what was sent, so a start that is sent again is the same record.
 
-See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last six types are not workload events.
+See [Launch requests](#launch-requests), [Decisions](#decisions) and [Reads of the store](#reads-of-the-store) for the conditions on each. The last seven types are not workload events.
 
 The contract's dimensions map to the record as follows.
 

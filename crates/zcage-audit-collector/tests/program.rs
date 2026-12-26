@@ -290,7 +290,10 @@ fn init_makes_a_key_only_with_a_new_store() {
     let program = |arguments: &[&Path]| {
         let mut command = Command::new(PROGRAM);
         command.args(arguments).stderr(Stdio::null());
-        command.status().unwrap().success()
+        // Only the installer's words for a new store have other numbers.
+        let code = command.status().unwrap().code();
+        assert!(matches!(code, Some(0 | 1)), "{code:?}");
+        code == Some(0)
     };
     let init = [Path::new("init"), &store, &evidence, &keys];
     let held = || {
