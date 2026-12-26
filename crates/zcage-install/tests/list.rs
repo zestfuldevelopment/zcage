@@ -106,7 +106,7 @@ fn the_number_of_the_list_goes_with_what_is_on_it() {
 
     const LISTS: &[(u32, &str)] = &[(
         1,
-        "162fa977c148feb56e11e78656db929e94ca5409db88d3ff59247bc8f3791771",
+        "abbd6e71973d773058d6caec97e9fbda860abaea62725ec1888c938e1ebe8168",
     )];
     let body = toml(&LIST).unwrap();
     let body: Vec<&str> = body.lines().filter(|l| !l.starts_with('#')).collect();
@@ -399,10 +399,12 @@ fn an_uninstall_keeps_the_data_and_nothing_that_runs() {
     let data = [
         "installed",
         "launches",
-        "audit",
-        "evidence",
+        "store",
+        "store/audit",
+        "store/evidence",
         "keys",
         "usage",
+        "old",
     ];
     let data = data.map(|name| format!("/var/lib/zcage/{name}"));
     let mut wanted = set(data.iter().map(String::as_str));

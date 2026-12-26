@@ -27,6 +27,8 @@ pub enum Doing {
     Uninstall,
     /// The data goes too.
     Remove,
+    /// A new store takes the place of the one in use. Nothing is installed or removed.
+    NewStore,
 }
 
 /// What the system's tools change one after another, so each is looked at by itself.
@@ -45,10 +47,11 @@ const KINDS: [(Kind, &str); 4] = [
     (Kind::UserIds, "user-ids"),
     (Kind::GroupIds, "group-ids"),
 ];
-const DOING: [(Doing, &str); 3] = [
+const DOING: [(Doing, &str); 4] = [
     (Doing::Install, "install"),
     (Doing::Uninstall, "uninstall"),
     (Doing::Remove, "remove"),
+    (Doing::NewStore, "new-store"),
 ];
 
 /// The line of [`Record::never_ran`], right after the first.
@@ -89,13 +92,16 @@ pub struct Record {
     /// nothing can have run on the data. It is read in a record of kept data: a later
     /// installation may begin such data anew. Without the line, something can have run.
     ///
-    /// **Whoever reads it: it counts only if all five stores are there and empty at that
+    /// **Whoever reads it: it counts only if all six stores are there and empty at that
     /// moment.** A record can be one that no command can correct, because what was begun
     /// beside it is gone.
     pub never_ran: bool,
     /// What was there before, from an earlier installation.
     pub kept: Vec<Thing>,
     pub made: Vec<Thing>,
+    /// The ID of the new store, once there is one. Whether it has taken the place of the
+    /// old one is seen by the ID that is there.
+    pub new: Option<String>,
 }
 
 impl Record {
@@ -130,6 +136,9 @@ impl Record {
         for thing in &self.made {
             text += &made(thing);
         }
+        if let Some(new) = &self.new {
+            let _ = writeln!(text, "new {new}");
+        }
         text
     }
 
@@ -161,11 +170,20 @@ impl Record {
             never_ran: false,
             kept: Vec::new(),
             made: Vec::new(),
+            new: None,
         };
         let mut lines = lines.peekable();
         record.never_ran = lines.next_if_eq(&NEVER_RAN).is_some();
         for line in lines {
             let (how, what) = line.split_once(' ').ok_or(odd(line))?;
+            // It has one line and no other.
+            if record.doing == Doing::NewStore {
+                if how != "new" || !hex(what, 32) || record.new.is_some() {
+                    return Err(odd(line));
+                }
+                record.new = Some(what.to_owned());
+                continue;
+            }
             let thing = thing(what).ok_or(odd(line))?;
             if record.all().any(|other| same(&other, &thing)) {
                 return Err(odd(line));
@@ -175,6 +193,14 @@ impl Record {
                 "make" => record.made.push(thing),
                 _ => return Err(odd(line)),
             }
+        }
+        // It only begins in a whole installation, where something can have run.
+        let of_store = record.doing == Doing::NewStore;
+        if of_store && record.over.is_none() {
+            return Err("it doesn't say beside which record it was begun".to_owned());
+        }
+        if of_store && record.never_ran {
+            return Err(odd(NEVER_RAN));
         }
         Ok(record)
     }
@@ -229,6 +255,6 @@ fn number(text: &str) -> Option<u32> {
     (number.to_string() == text).then_some(number)
 }
 
-fn hex(text: &str, length: usize) -> bool {
+pub(crate) fn hex(text: &str, length: usize) -> bool {
     text.len() == length && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

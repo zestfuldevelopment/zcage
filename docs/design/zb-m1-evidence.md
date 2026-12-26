@@ -131,7 +131,7 @@ The user is the launch's, as the record names it. It is not the user in the stor
 
 | Question | Answer |
 | --- | --- |
-| Where | `/var/lib/zcage/keys`, beside the store (`/var/lib/zcage/audit`) and the evidence (`/var/lib/zcage/evidence`), not inside them |
+| Where | `/var/lib/zcage/keys`, beside the store (`/var/lib/zcage/store/audit`) and the evidence (`/var/lib/zcage/store/evidence`), not inside them |
 | Owner and mode | `zcage-audit`. Folder 0700, files 0400. So the collector and root can read it |
 | Files | `key-<ID>`, which holds 32 random bytes, its ID and a sum that shows damage, and `current`, which names the key for new evidence |
 | Who makes it | The installation, with `zcage-audit-collector init`, which makes the store, the evidence folder and the first key, as `zcage-audit` |

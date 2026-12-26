@@ -6,6 +6,10 @@
 //! names the rest. The design is in `docs/design/zb-m1-artifacts.md`.
 
 use crate::entries::{ACCOUNTS, ENTRIES, FROM_OTHERS, NUMBER, THERE_BEFORE};
+mod new_store;
+
+pub use new_store::NewStore;
+
 use crate::record::{
     self, BEGUN, Doing, INSTALLED, Kind as Id, NEXT, PLACE, PROGRAMS, Record, TASKS, Thing, WANTS,
     same,
@@ -41,7 +45,7 @@ pub enum Stop {
     Refused(Vec<String>),
     /// What was made is gone again, except for what is named here.
     Failed(String, Left),
-    /// It ended in the middle. `uninstall` goes on.
+    /// It ended in the middle. `uninstall` goes on, and after `new-store` that does too.
     Stuck(String),
 }
 
@@ -231,6 +235,14 @@ fn same_list(record: &Record) -> Result<(), Stop> {
     }
 }
 
+/// What finishes this command, for another one that can't begin before.
+fn go_on_with(begun: &Record) -> String {
+    match begun.doing {
+        Doing::NewStore => "a new store was not finished. Run new-store again".to_owned(),
+        _ => "an earlier command did not finish. Run uninstall first".to_owned(),
+    }
+}
+
 fn may_go_on(running: &[String], end: bool) -> Result<(), Stop> {
     if running.is_empty() || end {
         return Ok(());
@@ -275,6 +287,7 @@ impl<S: System> Installer<'_, S> {
                 .is_none_or(|old| old.0.never_ran && self.stores_are_empty()),
             over: old.map(|(_, digest)| digest),
             made: Vec::new(),
+            new: None,
         };
         if !there {
             self.system.before();
@@ -357,15 +370,24 @@ impl<S: System> Installer<'_, S> {
             // Also a killed uninstall can have left programs, with the digests of its list.
             same_list(&record)?;
             may_go_on(&running, launches)?;
-            // With `data`, that of an earlier installation goes in the same command.
-            self.look(&[Some(&record), older.as_ref().filter(|_| data)])?;
-            let doing = record.doing;
-            left = self.clean(&mut record, &[]).map_err(stuck)?;
             changed = true;
-            let gone = self.facts(PLACE).map_err(stuck)?.is_none();
-            let waits = self.facts(BEGUN).map_err(stuck)?.is_some();
-            if gone || waits || doing == Doing::Remove {
-                return Ok(left);
+            if record.doing == Doing::NewStore {
+                self.look(&[older.as_ref()])?;
+                // Nothing of the installation was changed. Of the two stores only one that
+                // is new and not in use goes, and then this is an ordinary uninstall.
+                self.no_new_store(&record).map_err(stuck)?;
+                self.system.before();
+                self.take_begun(&record).map_err(stuck)?;
+            } else {
+                // With `data`, that of an earlier installation goes in the same command.
+                self.look(&[Some(&record), older.as_ref().filter(|_| data)])?;
+                let doing = record.doing;
+                left = self.clean(&mut record, &[]).map_err(stuck)?;
+                let gone = self.facts(PLACE).map_err(stuck)?.is_none();
+                let waits = self.facts(BEGUN).map_err(stuck)?.is_some();
+                if gone || waits || doing == Doing::Remove {
+                    return Ok(left);
+                }
             }
             finished = Some(record);
         }
@@ -769,8 +791,8 @@ impl<S: System> Installer<'_, S> {
         // It gets its name only when it is whole. So unlike `begun`, a cut line or a
         // missing one isn't what a kill leaves.
         if path == INSTALLED {
-            // Such a removal ends without a record.
-            if record.doing == Doing::Remove {
+            // Only these two end with one.
+            if !matches!(record.doing, Doing::Install | Doing::Uninstall) {
                 return Err(format!("{path} says something else than ours"));
             }
             if !text.ends_with(b"\n") {
@@ -797,20 +819,26 @@ impl<S: System> Installer<'_, S> {
                 return Ok(Some(older));
             }
             // Either can be the stranger. Without `begun`, data goes only with --remove-data,
-            // and without `installed` it could go with a plain uninstall.
-            Ok(Some(_)) => {
+            // and without `installed` it could go with a plain uninstall. The `begun` of a
+            // command about a store lists nothing that was there, so it needs the record back.
+            Ok(Some(_)) if begun.doing != Doing::NewStore => {
                 return Err(format!(
                     "{INSTALLED} is another record than the one that {BEGUN} was begun beside. {}",
                     move_away(BEGUN)
                 ));
             }
+            Ok(Some(_)) => format!("{INSTALLED} is another record"),
             Err(odd) => odd,
         };
         Err(match removal || begun.over.is_none() {
             true => format!("{odd}. {BEGUN} doesn't need it. {}", move_away(INSTALLED)),
             false => {
                 let needs = no_record(format!("{odd}. {BEGUN} needs the one that was there"));
-                format!("{needs}. {BEGUN} lists what was there, with the numbers of its owners")
+                let next = match begun.doing {
+                    Doing::NewStore => "Once it is back, run new-store or uninstall".to_owned(),
+                    _ => format!("{BEGUN} lists what was there, with the numbers of its owners"),
+                };
+                format!("{needs}. {next}")
             }
         })
     }
@@ -859,7 +887,11 @@ impl<S: System> Installer<'_, S> {
             return Ok((problems, None));
         }
         if self.facts(BEGUN)?.is_some() {
-            problems.push("an earlier command did not finish. Run uninstall first".to_owned());
+            let begun = self.record(BEGUN).ok().flatten();
+            problems.push(match &begun {
+                Some(begun) => go_on_with(begun),
+                None => "an earlier command did not finish. Run uninstall first".to_owned(),
+            });
             return Ok((problems, None));
         }
         problems.extend(self.next_is_ours().err());
@@ -1359,6 +1391,9 @@ impl<S: System> Installer<'_, S> {
             self.system.before();
             self.system.stop(&units).map_err(why("the units"))?;
         }
+        // **Before any line goes.** What is half made in `store` is found by the lines of
+        // the two folders there, and the step below drops the line of one that isn't there.
+        self.half_made(record)?;
         // An installation that leaves a store ends as an uninstall does, so that its
         // owners stay with it.
         if record.doing == Doing::Install {
@@ -1406,11 +1441,11 @@ impl<S: System> Installer<'_, S> {
                 self.begin(record, Some(&before))?;
             }
         }
-        self.half_made(record)?;
 
         let goes = |thing: &Thing| match (record.doing, thing) {
             (Doing::Install, thing) => record.made.contains(thing),
             (Doing::Remove, _) => true,
+            (Doing::NewStore, _) => false,
             (Doing::Uninstall, Thing::Path(path)) => {
                 line_of(path).is_none_or(|line| line.4 == Kept::No)
             }
@@ -1501,11 +1536,7 @@ impl<S: System> Installer<'_, S> {
         }
         if !waits {
             self.system.before();
-            // It is missing if it could not be begun.
-            if self.facts(BEGUN)?.is_some() {
-                self.is_still(BEGUN, Some(record))?;
-                self.unlink(BEGUN, AtFlags::empty()).map_err(why(BEGUN))?;
-            }
+            self.take_begun(record)?;
         }
         if record.doing == Doing::Install && !record.kept.is_empty() {
             left.data = self.data()?;
@@ -1665,6 +1696,15 @@ impl<S: System> Installer<'_, S> {
             }
         }
         Ok(waits)
+    }
+
+    /// Removes `begun`, and only if it is `record`. It is missing if it could not be begun.
+    fn take_begun(&self, record: &Record) -> Done {
+        if self.facts(BEGUN)?.is_none() {
+            return Ok(());
+        }
+        self.is_still(BEGUN, Some(record))?;
+        self.unlink(BEGUN, AtFlags::empty()).map_err(why(BEGUN))
     }
 
     /// Removes what a kill left of a record that was being written.

@@ -4,10 +4,36 @@
 //! systemd, comes with the installation as root.
 
 use crate::record::Kind;
+use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io;
 use std::os::unix::fs::{MetadataExt, lchown};
 use std::path::Path;
+use std::time::Duration;
+
+/// What the helper couldn't settle. Each says which launch, and why.
+#[derive(Debug, Default)]
+pub struct Unsettled {
+    /// Something of it still runs, or only another version can read its file.
+    pub open: Vec<String>,
+    /// It is over, and the collector didn't take its end.
+    pub ends: Vec<String>,
+    /// Its file can't be read, so nobody will ever know its end.
+    pub damaged: Vec<String>,
+}
+
+/// The collector's program at work. **If it is dropped, the process is ended first, and is
+/// gone when that returns.** Otherwise it could still write where something is removed.
+pub trait Asked {
+    /// Its first line with the newline, `most` bytes at most. Less, if its output ends
+    /// before. An error if neither comes `within` this time.
+    fn line(&mut self, most: usize, within: Duration) -> io::Result<Vec<u8>>;
+    /// Whether it still runs.
+    fn runs(&mut self) -> io::Result<bool>;
+    /// Ends its input and waits for its end. Whatever else it said, one byte is enough, and
+    /// the number that it returned. An error if a signal ended it, or if it took too long.
+    fn end(self: Box<Self>, within: Duration) -> io::Result<(Vec<u8>, i32)>;
+}
 
 pub trait System {
     /// What the machine lacks for zcage. Nothing is changed if there is anything.
@@ -35,6 +61,24 @@ pub trait System {
     /// Processes that still have one of the tasks' IDs. `first` is the first of them, if a
     /// record says it: then it can be found even when the tasks' account is gone.
     fn survivors(&self, first: Option<u32>) -> io::Result<Vec<String>>;
+
+    /// The helper settles every launch that is over and hands its end to the collector.
+    fn recover(&self) -> io::Result<Unsettled>;
+    /// Starts the collector's program with these words, as this user and group and with
+    /// nothing of the environment. It gets `lock` as its handle 3, so the lock is held
+    /// until it has ended too, also if this process is killed before.
+    fn ask<'a>(
+        &'a self,
+        words: &[&OsStr],
+        ids: (u32, u32),
+        lock: &File,
+    ) -> io::Result<Box<dyn Asked + 'a>>;
+    /// Waits for launches to end.
+    fn pause(&self, long: Duration) {
+        std::thread::sleep(long);
+    }
+    /// Something that whoever waits wants to know.
+    fn tell(&self, _what: &str) {}
 
     /// Called before each change. A test ends the process here.
     fn before(&self) {}

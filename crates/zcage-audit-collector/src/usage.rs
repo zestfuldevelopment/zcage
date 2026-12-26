@@ -54,7 +54,20 @@ pub struct Allowances {
 /// `store`. **It is as far as that store is,** so records that were made while
 /// there were no allowances cost none. They still count for their member's part
 /// of the store.
+///
+/// **Only where no file is,** whatever that one says. An upgrade that wrote a
+/// first file again would give everybody a new allowance. Nobody else may write
+/// in the folder meanwhile.
 pub fn init(folder: &Path, store: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(folder.join(FILE)) {
+        Ok(_) => {
+            let why = "there is a file of usage already, so none is written. \
+                       An administrator has to look at it";
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, why).into());
+        }
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        Err(_) => {}
+    }
     let (store, through) = zcage_audit_store::position(store)?;
     let store = u128::from_be_bytes(store);
     let file = text(0, store, Duration::ZERO, through, [0, 0], None, Vec::new());
@@ -545,6 +558,28 @@ mod tests {
         Account::save(folder, &picture).unwrap();
         let stored = read(folder).unwrap();
         stored.members.iter().map(|(user, _)| *user).collect()
+    }
+
+    /// SEC-RES-004: a first file is written only where none is.
+    #[test]
+    fn a_first_file_replaces_nothing() {
+        let folder = installed();
+        let (file, store) = (folder.join(FILE), folder.join("s"));
+        fs::write(&file, "damaged").unwrap();
+        let refused = init(&folder, &store).unwrap_err().to_string();
+        assert!(refused.contains("administrator"), "{refused}");
+        assert_eq!(fs::read(&file).unwrap(), b"damaged");
+        // Nothing was written beside it either.
+        assert!(!folder.join(NEW).exists());
+        // A link that leads nowhere is something too.
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(folder.join("nowhere"), &file).unwrap();
+        assert!(init(&folder, &store).is_err());
+        assert!(fs::symlink_metadata(&file).unwrap().is_symlink());
+        fs::remove_file(&file).unwrap();
+        init(&folder, &store).unwrap();
+        assert!(read(&folder).is_ok());
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// SEC-RES-004: an entry leaves only if the member gets no less when read
