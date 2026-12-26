@@ -1824,8 +1824,13 @@ fn refused_launch(collector: &Collector, run: u64) -> Answer {
 /// Such launches, a day apart, until there is no room for the next. `run` and
 /// the ones after it name their sessions. How many there were, with a restart of
 /// the collector after each if `restart`.
-fn refused_launches(start: &Start, folder: &Folder, run: u64, restart: bool) -> u64 {
-    let mut collector = start.on(folder);
+fn refused_launches(
+    mut collector: Collector,
+    start: &Start,
+    folder: &Folder,
+    run: u64,
+    restart: bool,
+) -> u64 {
     for n in 0..100 {
         // Both allowances are full again, also where they were lost and an end
         // was paid out of an empty one.
@@ -1855,8 +1860,12 @@ fn starts(folder: &Folder) -> Vec<Value> {
 /// their member's part, however often the collector starts again.
 #[test]
 fn restarts_free_nothing_of_launches_without_an_intent() {
-    let without = refused_launches(&small(), &installed(), 1, false);
-    let with = refused_launches(&small(), &installed(), 1, true);
+    let count = |restart| {
+        let (start, folder) = (small(), installed());
+        let collector = start.on(&folder);
+        refused_launches(collector, &start, &folder, 1, restart)
+    };
+    let (without, with) = (count(false), count(true));
     assert!(without > 5, "{without}");
     assert_eq!(with, without);
 }
@@ -1914,9 +1923,9 @@ fn the_file_of_usage_has_no_part_in_whose_a_launch_without_an_intent_is() {
         let mut open = Producer::new(&collector, ROOT, 4);
         open.keep(2, Event::SessionClosed);
         drop(open);
-        collector.stop();
-        refused_launches(&start, &folder, 100, false)
+        refused_launches(collector, &start, &folder, 100, false)
     };
+    // The collector of this one never stops.
     let without = left_over(None);
     assert!(without > 2, "{without}");
     for left in [

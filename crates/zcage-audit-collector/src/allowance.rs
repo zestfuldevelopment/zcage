@@ -1158,6 +1158,22 @@ mod tests {
         assert_eq!(ledger.room(1002, need, at(0), 0), Ok(()));
     }
 
+    /// SEC-RES-004: a session whose start got no room stays nobody's, and one
+    /// that ends leaves nothing behind.
+    #[test]
+    fn a_session_that_names_no_member_stays_nobodys() {
+        let mut ledger = Ledger::new(SIZES);
+        let started = record("helper", "producer.epoch_started", None);
+        ledger.note(HELPER, &started, 100, at(0), true);
+        // Room asked for after the start was written names nobody in the log.
+        ledger.set_room(7, 1001, 1);
+        let closed = record("helper", "producer.epoch_closed", None);
+        ledger.note(HELPER, &closed, 100, at(0), true);
+        assert!(ledger.rooms.is_empty() && ledger.named.is_empty());
+        assert!(ledger.unnamed.is_empty());
+        assert_eq!(ledger.used, 0);
+    }
+
     #[test]
     fn a_started_sessions_room_ends_with_no_connection() {
         let mut ledger = Ledger::new(SIZES);
