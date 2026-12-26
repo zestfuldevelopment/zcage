@@ -28,6 +28,9 @@ const QUESTIONS: usize = 3;
 const LAUNCH_AGAIN: u32 = 38_016;
 const DAY: u64 = 86_400;
 
+/// The next peer is not in the group's list.
+const NOT_LISTED: u32 = u32::MAX;
+
 /// How one collector of a test is started.
 struct Start {
     members: u32,
@@ -36,6 +39,9 @@ struct Start {
     boot: u128,
     clock: Arc<AtomicU64>,
     every: Duration,
+    /// The thread that writes the file of usage fails at its next look at the
+    /// clock.
+    dies: Arc<AtomicBool>,
 }
 
 impl Start {
@@ -47,6 +53,7 @@ impl Start {
             clock: Arc::new(AtomicU64::new(1000)),
             // The file is written at the stop only.
             every: Duration::from_secs(3600),
+            dies: Arc::default(),
         }
     }
 
@@ -58,14 +65,21 @@ impl Start {
         let (sockets, helper, launcher) = sockets(folder);
         let user = Arc::new(AtomicU32::new(ROOT));
         let next = user.clone();
-        let user_of: UserOf = Box::new(move |_| Ok(next.load(Ordering::SeqCst)));
-        let clock = self.clock.clone();
+        let user_of: UserOf = Box::new(move |_| match next.load(Ordering::SeqCst) {
+            NOT_LISTED => Err(std::io::ErrorKind::PermissionDenied.into()),
+            user => Ok(user),
+        });
+        let (clock, dies) = (self.clock.clone(), self.dies.clone());
         let allowances = Allowances {
             folder: usage(folder),
             audit_bytes: self.bytes.unwrap_or(store_of(self.members)),
             members: self.members,
             boot: self.boot,
-            clock: Box::new(move || Duration::from_secs(clock.load(Ordering::SeqCst))),
+            clock: Box::new(move || {
+                let usage = thread::current().name() == Some("usage");
+                assert!(!(usage && dies.load(Ordering::SeqCst)), "made to fail");
+                Duration::from_secs(clock.load(Ordering::SeqCst))
+            }),
             every: self.every,
         };
         let running = start_limited(
@@ -94,9 +108,14 @@ fn usage(folder: &Folder) -> PathBuf {
 /// A new folder whose file of usage says that nothing is used.
 fn installed() -> Folder {
     let folder = Folder::new();
-    fs::create_dir(usage(&folder)).unwrap();
-    init(&usage(&folder)).unwrap();
+    begin_usage(&folder);
     folder
+}
+
+/// The first file of usage, for the store as it is now.
+fn begin_usage(folder: &Folder) {
+    fs::create_dir(usage(folder)).unwrap();
+    init(&usage(folder), &folder.store()).unwrap();
 }
 
 fn over(answer: Answer) -> u32 {
@@ -1006,12 +1025,9 @@ fn what_is_refused_as_busy_is_counted_for_nobody() {
     let collector = Start::new(2).on(&folder);
     assert_eq!(rooms_left(&collector, USER, 100), (ROOMS, BUSY));
     collector.stop();
-    let file = on_file(&folder);
-    let members = file["members"].as_array().unwrap();
-    assert!(!members.is_empty());
-    for member in members {
-        assert_eq!(member["counted"]["launches"], 0, "{member}");
-    }
+    // Nothing was taken and nothing counted, so the entry is as new and gone.
+    // One with a count would be there.
+    assert_eq!(on_file(&folder)["members"], Value::Array(Vec::new()));
 }
 
 /// SEC-RES-004: a change that could not be written is in the next writing of the
@@ -1515,6 +1531,101 @@ fn a_count_waits_while_only_what_is_set_aside_is_left() {
     mode(0o700);
 }
 
+/// SEC-RES-004: a changed digit is not believed. The file is then not
+/// understood, and every allowance is empty.
+#[test]
+fn a_file_of_usage_that_was_changed_leaves_nobody_anything() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    send(&collector, USER, 1, 1);
+    collector.stop();
+    let mut file = on_file(&folder);
+    let left = file["members"][0]["launches"].as_i64().unwrap();
+    file["members"][0]["launches"] = (left + 1).into();
+    fs::write(usage(&folder).join("usage"), file.to_string()).unwrap();
+    let collector = start.on(&folder);
+    used_up(&collector, USER, 2);
+    used_up(&collector, OTHER, 3);
+    collector.stop();
+}
+
+/// SEC-RES-004: who has all again and nothing counted is as good as new, and
+/// leaves the file.
+#[test]
+fn an_entry_that_is_as_new_leaves_the_file() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    send(&collector, USER, 1, 1);
+    collector.stop();
+    assert_eq!(on_file(&folder)["members"].as_array().unwrap().len(), 1);
+    start.pass(DAY);
+    start.on(&folder).stop();
+    assert_eq!(on_file(&folder)["members"], Value::Array(Vec::new()));
+}
+
+/// SEC-AUTH-002, SEC-AUD-008: a peer that is not in the group's list gets no
+/// answer, and nothing is stored or counted for it.
+#[test]
+fn a_peer_that_is_not_listed_has_no_record_and_no_entry() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let before = folder.records().len();
+    collector.user.store(NOT_LISTED, Ordering::SeqCst);
+    let mut stream = UnixStream::connect(&collector.launcher).unwrap();
+    let _ = write_greeting(&mut stream);
+    assert!(read_greeting(&mut stream).is_err());
+    assert_eq!(folder.records().len(), before);
+    collector.stop();
+    assert_eq!(on_file(&folder)["members"], Value::Array(Vec::new()));
+    assert!(of_type(&folder, "audit.read").is_empty());
+}
+
+/// SEC-RES-004: what was recorded while there were no allowances costs none when
+/// they begin. What is recorded after the first file does.
+#[test]
+fn a_first_file_charges_nothing_for_what_was_there() {
+    let unlimited = |folder: &Folder| {
+        let collector = try_start(folder, patient()).unwrap();
+        send(&collector, USER, 1, 40);
+        collector.stop();
+    };
+    let folder = Folder::new();
+    unlimited(&folder);
+    begin_usage(&folder);
+    let collector = Start::new(2).on(&folder);
+    assert_eq!(flood(&collector, USER, 2).0, DECISIONS);
+    collector.stop();
+
+    let folder = installed();
+    unlimited(&folder);
+    let collector = Start::new(2).on(&folder);
+    let answer = flood(&collector, USER, 2);
+    assert!(
+        matches!(answer, (0, Answer::Refused(Why::OverLimit(_)))),
+        "{answer:?}"
+    );
+    collector.stop();
+}
+
+/// SEC-AUD-004: if the thread that writes the file of usage ends, the collector
+/// says that it has failed, and its session still ends.
+#[test]
+fn a_collector_without_its_writer_of_usage_has_failed_and_ends_its_session() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    start.every = Duration::from_millis(10);
+    let collector = start.on(&folder);
+    assert!(!collector.running.failed());
+    start.dies.store(true, Ordering::SeqCst);
+    until(|| collector.running.failed());
+    assert!(collector.running.stop().is_err());
+    assert_eq!(of_type(&folder, "producer.epoch_closed").len(), 1);
+    assert!(folder.report().complete());
+}
+
 /// SEC-RES-004: launches with long evidence each write all that they may, and
 /// their member everything else that is taken. The part holds it.
 #[test]
@@ -1596,6 +1707,8 @@ fn long_evidence_takes_none_of_the_room_of_the_records() {
 
 /// SEC-RES-004: at its quota a launch still has space kept for its end, when
 /// there is no next segment and others write.
+// Outside Linux nothing sets the space aside, so this cannot show what it says.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_launch_at_its_quota_keeps_the_space_for_its_outcome() {
     let folder = installed();

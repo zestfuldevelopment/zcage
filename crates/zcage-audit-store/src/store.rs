@@ -139,6 +139,7 @@ impl Store {
         })?;
         let scanned = scan::scan_with(dir, &mut visit)?;
         let report = check::report(&scanned);
+        let next_position = scanned.next_position();
         let Scanned {
             store: id,
             records,
@@ -146,9 +147,6 @@ impl Store {
             last,
             ..
         } = scanned;
-        let after = records.iter().map(|(_, r)| r.position.saturating_add(1));
-        let first = last.as_ref().map(|l| l.first);
-        let next_position = after.chain(first).max().unwrap_or(1);
         let segment = match last {
             None => None,
             Some(last) => {
