@@ -587,6 +587,17 @@ fn written() -> Vec<(&'static str, String)> {
                 correlation_id: caller,
                 reason: token("prerequisite_unmet"),
                 unmet: vec!["noswap".into()],
+                whole: true,
+            }),
+        ),
+        // Recorded by a zcage that had other words than this one.
+        (
+            "result-refused-not-whole",
+            answered(Answer::Refused {
+                correlation_id: caller,
+                reason: token(reason::NOT_KNOWN_HERE),
+                unmet: vec!["noswap".into()],
+                whole: false,
             }),
         ),
         (
@@ -601,6 +612,7 @@ fn written() -> Vec<(&'static str, String)> {
                 correlation_id: caller,
                 reason: token("cancelled"),
                 unmet: Vec::new(),
+                whole: true,
             }),
         ),
         ("result-ended-success", ended_answer(exited(0))),

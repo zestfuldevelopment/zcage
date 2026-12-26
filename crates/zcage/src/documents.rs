@@ -152,6 +152,8 @@ pub enum Answer {
         correlation_id: Option<u128>,
         reason: Token,
         unmet: Vec<String>,
+        /// Every name that the record has is in `unmet`.
+        whole: bool,
     },
     Open {
         correlation_id: Option<u128>,
@@ -216,9 +218,18 @@ impl Answered {
             ("answer", Json::from(word)),
         ];
         match &self.answer {
-            Answer::Refused { reason, unmet, .. } => {
+            Answer::Refused {
+                reason,
+                unmet,
+                whole,
+                ..
+            } => {
+                let names = tokens(unmet);
                 all.push(("reason", Json::from(reason.as_str())));
-                all.push(("unmet", Json::names(&tokens(unmet))));
+                // A name that breaks the rule is left out, as on the channel.
+                let whole = *whole && names.len() == unmet.len();
+                all.push(("unmet", Json::names(&names)));
+                all.push(("whole", Json::Bool(whole)));
             }
             Answer::Open { .. } => {}
             Answer::Ended { end, .. } => all.extend(end.members()),

@@ -6,8 +6,8 @@ use serde_json::Value;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::sync::atomic::AtomicBool;
 use zcage_protocol::message::audit::{
-    Checked, Connection, Found, LISTED_MAX, Listed, Redacted, Refusal, Refused, Standing, State,
-    encode_check, encode_question, read_checked, read_reply,
+    Checked, Connection, Denial, End, Found, LISTED_MAX, Listed, Ran, Redacted, Refusal, Refused,
+    Standing, State, Status, encode_check, encode_question, read_checked, read_reply,
 };
 use zcage_protocol::message::{Reason as HelperSaid, Unread};
 
@@ -136,6 +136,12 @@ fn decided() -> Event {
     Event::Decision(Box::new(grant()))
 }
 
+fn denied() -> Event {
+    let mut decision = grant();
+    decision.verdict = Verdict::Denied(Denial::NoCommonRights);
+    Event::Decision(Box::new(decision))
+}
+
 /// The collector's records of refused reads.
 fn reads(folder: &Folder) -> Vec<serde_json::Value> {
     let mut records = folder.records();
@@ -155,8 +161,36 @@ fn raw(collector: &Collector, user: u32, question: &[u8]) -> Vec<u8> {
     body
 }
 
-fn found(standing: Standing, session: State) -> Result<Found, Why> {
-    Ok(Found { standing, session })
+/// The answer about a request whose records give no correlation ID.
+fn found(standing: Standing) -> Result<Found, Why> {
+    Ok(Found {
+        correlation_id: None,
+        standing,
+    })
+}
+
+fn refused(reason: &str) -> Standing {
+    Standing::Refused {
+        reason: reason.to_owned(),
+        unmet: Vec::new(),
+        whole: true,
+    }
+}
+
+fn end(result: Ran, cause: Option<&str>, exit_status: Option<Status>) -> End {
+    End {
+        result,
+        cause: cause.map(str::to_owned),
+        trigger: None,
+        exit_status,
+        reported_exit_status: None,
+    }
+}
+
+/// The end of a workload that ran and ended with `code`.
+fn exit_of(code: u32) -> Standing {
+    let status = Some(Status::ExitCode(code));
+    Standing::Ended(end(Ran::Terminated, Some("workload_exit"), status))
 }
 
 /// SEC-AUD-003: the helper's reason in a refusal is for the audit. It changes
@@ -183,7 +217,7 @@ fn a_refusal_with_a_detail_is_answered_like_one_without() {
         launcher.keep(sequence, Event::Refusal(Box::new(refusal)));
     }
     let [without, with] = requests.map(|(request, _)| collector.result(USER, request));
-    assert_eq!(without, found(Standing::Refused, State::NoEnd));
+    assert_eq!(without, found(refused("order_refused")));
     assert_eq!(with, without);
     collector.stop();
     let kept = folder.records();
@@ -196,33 +230,31 @@ fn a_refusal_with_a_detail_is_answered_like_one_without() {
 }
 
 #[test]
-fn a_result_says_how_far_a_request_got_and_how_whole_its_sessions_are() {
+fn a_result_says_how_far_a_request_got() {
     let folder = Folder::new();
     let collector = try_start(&folder, roomy()).unwrap();
     let ask = || collector.result(USER, REQUEST);
     let mut launcher = Producer::start(&collector, USER, 1);
     launcher.keep(2, decided());
-    assert_eq!(ask(), found(Standing::Decided, State::NoEnd));
+    assert_eq!(ask(), found(Standing::Open));
     let decision = launcher.event_id(2);
     let mut helper = Producer::start(&collector, ROOT, 2);
     helper.keep(2, intended(USER, decision));
-    assert_eq!(ask(), found(Standing::NoOutcome, State::NoEnd));
+    assert_eq!(ask(), found(Standing::Open));
     let intent = helper.event_id(2);
     helper.keep(3, exited(USER, intent, 0));
-    // The outcome is stored, and neither session has its end.
-    assert_eq!(ask(), found(Standing::Exited(0), State::NoEnd));
-    assert!(!ask().unwrap().succeeded());
-    helper.keep(4, Event::SessionClosed);
-    assert_eq!(ask(), found(Standing::Exited(0), State::NoEnd));
-    launcher.keep(3, Event::SessionClosed);
-    assert_eq!(ask(), found(Standing::Exited(0), State::Complete));
+    // The end is stored, and neither session has its closing record. That is
+    // not a record that is missing: the launcher's is still open now.
+    assert_eq!(ask(), found(exit_of(0)));
     assert!(ask().unwrap().succeeded());
+    helper.keep(4, Event::SessionClosed);
+    launcher.keep(3, Event::SessionClosed);
+    assert_eq!(ask(), found(exit_of(0)));
     assert!(reads(&folder).is_empty());
     collector.stop();
     // And the same from what is stored.
     let collector = try_start(&folder, roomy()).unwrap();
-    let again = collector.result(USER, REQUEST);
-    assert_eq!(again, found(Standing::Exited(0), State::Complete));
+    assert_eq!(collector.result(USER, REQUEST), found(exit_of(0)));
     collector.stop();
 }
 
@@ -300,9 +332,10 @@ fn what_another_user_says_under_a_request_id_does_not_show() {
     let mut helper = Producer::start(&collector, ROOT, 2);
     helper.keep(2, exited(OTHER, 0x55, 0));
     let own = collector.result(USER, REQUEST);
-    assert_eq!(own, found(Standing::Decided, State::Complete));
+    // A grant, and nothing after the launcher's end.
+    assert_eq!(own, found(Standing::RecordsMissing));
     let other = collector.result(OTHER, REQUEST);
-    assert_eq!(other, found(Standing::Exited(0), State::NoEnd));
+    assert_eq!(other, found(exit_of(0)));
     assert_eq!(collector.checked(USER).sessions, 1);
     assert_eq!(collector.checked(OTHER).sessions, 2);
     assert_eq!(collector.checked(1003).sessions, 0);
@@ -453,9 +486,13 @@ fn each_ending_is_reported_as_the_helper_said_it() {
         started,
         cancellation: None,
     };
+    let ran = |cause, status| Standing::Ended(end(Ran::Terminated, cause, status));
+    let cancelled = ran(Some("cancelled"), None);
+    let unsaid = Standing::Ended(end(Ran::Unresolved, None, None));
+    let not_started = end(Ran::NotStarted, Some("setup_failed"), None);
     let cases = [
-        (Outcome::NotStarted(None), Standing::NotStarted),
-        (exit(3), Standing::Exited(3)),
+        (Outcome::NotStarted(None), Standing::Ended(not_started)),
+        (exit(3), exit_of(3)),
         (
             Outcome::Signalled {
                 started,
@@ -463,15 +500,16 @@ fn each_ending_is_reported_as_the_helper_said_it() {
                 signal: 9,
                 core_dumped: false,
             },
-            Standing::Signalled(9),
+            ran(Some("workload_exit"), Some(Status::Signal(9))),
         ),
+        // No record of the stop is here, so no trigger is.
         (
             Outcome::TimeLimit {
                 started,
                 ended: ended_at,
                 cancellation: Some(0x99),
             },
-            Standing::TimeLimit,
+            cancelled.clone(),
         ),
         (
             Outcome::LauncherGone {
@@ -479,16 +517,16 @@ fn each_ending_is_reported_as_the_helper_said_it() {
                 ended: ended_at,
                 cancellation: None,
             },
-            Standing::LauncherGone,
+            cancelled,
         ),
         (
             Outcome::Unknown {
                 started,
                 ended: ended_at,
             },
-            Standing::EndUnknown,
+            ran(None, None),
         ),
-        (unresolved, Standing::Unresolved),
+        (unresolved, unsaid),
     ];
     let mut helper = Producer::start(&collector, ROOT, 1);
     let mut sequence = 1;
@@ -497,16 +535,18 @@ fn each_ending_is_reported_as_the_helper_said_it() {
         helper.keep(sequence, ended(request, outcome));
         collector.result(USER, request).unwrap().standing
     };
-    for (request, (outcome, standing)) in (0x200..).zip(cases) {
+    for (request, (outcome, standing)) in (0x200..).zip(cases.clone()) {
         assert_eq!(say(&mut helper, request, outcome), standing);
     }
     // The true end, learned later, follows `unresolved`.
-    assert_eq!(say(&mut helper, 0x206, exit(0)), Standing::Exited(0));
-    // The same end again says nothing new.
-    assert_eq!(say(&mut helper, 0x201, exit(3)), Standing::Exited(3));
-    // Any other second end contradicts the first, `unresolved` too.
-    assert_eq!(say(&mut helper, 0x201, exit(0)), Standing::Disputed);
-    assert_eq!(say(&mut helper, 0x200, unresolved), Standing::Disputed);
+    assert_eq!(say(&mut helper, 0x206, exit(0)), exit_of(0));
+    // The same end again says nothing new, and `unresolved` that comes after a
+    // true end takes nothing from it: records can arrive in any order.
+    assert_eq!(say(&mut helper, 0x201, exit(3)), exit_of(3));
+    assert_eq!(say(&mut helper, 0x200, unresolved), cases[0].1);
+    // Any other second end contradicts the first.
+    let disagree = Standing::RecordsDisagree;
+    assert_eq!(say(&mut helper, 0x201, exit(0)), disagree);
     let mut launcher = Producer::start(&collector, USER, 2);
     let refusal = Event::Refusal(Box::new(Refusal {
         request_id: 0x300,
@@ -521,8 +561,8 @@ fn each_ending_is_reported_as_the_helper_said_it() {
         detail: None,
     }));
     launcher.keep(2, refusal);
-    let refused = collector.result(USER, 0x300);
-    assert_eq!(refused, found(Standing::Refused, State::NoEnd));
+    let said = collector.result(USER, 0x300);
+    assert_eq!(said, found(refused("invalid_request")));
     collector.stop();
 }
 
@@ -550,14 +590,14 @@ fn a_request_in_more_sessions_than_are_looked_at_is_not_whole() {
     let collector = try_start(&folder, roomy()).unwrap();
     for run in 1..=9 {
         let mut launcher = Producer::start(&collector, USER, run);
-        launcher.keep(2, decided());
+        launcher.keep(2, denied());
         launcher.keep(3, Event::SessionClosed);
-        let session = match run {
-            9 => State::Damaged,
-            _ => State::Complete,
+        let standing = match run {
+            9 => Standing::RecordsMissing,
+            _ => refused("not_authorized"),
         };
         let said = collector.result(USER, REQUEST);
-        assert_eq!(said, found(Standing::Decided, session), "{run}");
+        assert_eq!(said, found(standing), "{run}");
     }
     collector.stop();
 }
@@ -578,8 +618,7 @@ fn what_a_cut_takes_is_not_reported_as_success() {
     helper.keep(2, intended(USER, launcher.event_id(2)));
     helper.keep(3, exited(USER, helper.event_id(2), 0));
     helper.keep(4, Event::SessionClosed);
-    let whole = collector.result(USER, REQUEST);
-    assert!(whole.unwrap().succeeded());
+    assert!(collector.result(USER, REQUEST).unwrap().succeeded());
     assert!(!collector.checked(USER).lost);
     collector.stop();
     // The helper's end and the collector's are cut away.
@@ -590,15 +629,22 @@ fn what_a_cut_takes_is_not_reported_as_success() {
         let at = *frames.last().unwrap();
         frames.push(at + frame(&bytes, at));
     }
-    fs::write(&segment, &bytes[..frames[frames.len() - 3]]).unwrap();
-    let collector = try_start(&folder, roomy()).unwrap();
-    let cut = collector.result(USER, REQUEST);
-    assert_eq!(cut, found(Standing::Exited(0), State::NoEnd));
-    assert!(!cut.unwrap().succeeded());
-    let checked = collector.checked(USER);
-    assert!(checked.lost);
-    assert_eq!((checked.sessions, checked.incomplete), (2, 1));
-    collector.stop();
+    // The closing records of the collector and the helper are cut away, and
+    // then the helper's end too.
+    let cut = |records: usize| {
+        fs::write(&segment, &bytes[..frames[frames.len() - records - 1]]).unwrap();
+        let collector = try_start(&folder, roomy()).unwrap();
+        let said = collector.result(USER, REQUEST);
+        let checked = collector.checked(USER);
+        assert!(checked.lost);
+        assert_eq!((checked.sessions, checked.incomplete), (2, 1));
+        collector.stop();
+        fs::write(&segment, &bytes).unwrap();
+        said
+    };
+    // The end is there, so it is said. `audit check` tells of the loss.
+    assert_eq!(cut(2), found(exit_of(0)));
+    assert_eq!(cut(3), found(Standing::Open));
 }
 
 #[test]

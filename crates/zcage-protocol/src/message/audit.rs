@@ -6,9 +6,11 @@
 //! place for them here. Nor is there one for the sender's role.
 
 mod decided;
+mod found;
 
 pub use super::redact::{Argument, Redacted};
 pub use decided::{Correlation, Decision, Denial, Refusal, Refused, Verdict};
+pub use found::{End, Found, Ran, Standing, Status, encode_reply, read_reply};
 
 use super::{
     ARGUMENTS_MAX, Fields, Label, Limits, MESSAGE_MAX, Out, RULES_MAX, Reason, Unread, decode,
@@ -511,69 +513,6 @@ const WHY: [Why; 14] = [
     Why::AuditQuota,
 ];
 
-/// How far the store shows one of the asker's own launches to have got. It says
-/// no more than the records do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Standing {
-    /// A refusal is stored, and nothing from the helper.
-    Refused,
-    /// Decisions are stored, and no refusal or anything from the helper.
-    Decided,
-    /// The helper has spoken of it, and no outcome is stored. It may still run,
-    /// or how it ended has not arrived.
-    NoOutcome,
-    /// The stored outcomes contradict each other.
-    Disputed,
-    /// The outcomes, as the helper recorded them.
-    NotStarted,
-    Exited(u8),
-    Signalled(u8),
-    TimeLimit,
-    /// zcage's own launcher was gone, and the helper ended the task.
-    LauncherGone,
-    EndUnknown,
-    Unresolved,
-    /// Its user stopped it, and the helper ended the task.
-    Stopped,
-}
-
-impl Standing {
-    fn bytes(self) -> Vec<u8> {
-        match self {
-            Standing::Refused => vec![1],
-            Standing::Decided => vec![2],
-            Standing::NoOutcome => vec![3],
-            Standing::Disputed => vec![4],
-            Standing::NotStarted => vec![5],
-            Standing::Exited(code) => vec![6, code],
-            Standing::Signalled(signal) => vec![7, signal],
-            Standing::TimeLimit => vec![8],
-            Standing::EndUnknown => vec![9],
-            Standing::Unresolved => vec![10],
-            Standing::LauncherGone => vec![11],
-            Standing::Stopped => vec![12],
-        }
-    }
-
-    fn from(f: &mut Fields) -> Option<Standing> {
-        Some(match f.byte()? {
-            1 => Standing::Refused,
-            2 => Standing::Decided,
-            3 => Standing::NoOutcome,
-            4 => Standing::Disputed,
-            5 => Standing::NotStarted,
-            6 => Standing::Exited(f.byte()?),
-            7 => Standing::Signalled(f.byte()?),
-            8 => Standing::TimeLimit,
-            9 => Standing::EndUnknown,
-            10 => Standing::Unresolved,
-            11 => Standing::LauncherGone,
-            12 => Standing::Stopped,
-            _ => return None,
-        })
-    }
-}
-
 /// How whole a session is, as far as the store shows. A later one in this list
 /// says more against it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -595,21 +534,6 @@ const STATE: [State; 4] = [State::Complete, State::Open, State::NoEnd, State::Da
 
 fn state(f: &mut Fields) -> Option<State> {
     STATE.get(usize::from(f.byte()?).checked_sub(1)?).copied()
-}
-
-/// What the store shows of one of the asker's requests.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Found {
-    pub standing: Standing,
-    /// The least whole of the sessions that hold its records.
-    pub session: State,
-}
-
-impl Found {
-    /// Only an exit code of 0, from sessions that are complete.
-    pub fn succeeded(self) -> bool {
-        self.standing == Standing::Exited(0) && self.session == State::Complete
-    }
 }
 
 /// One session that holds records of the asker's.
@@ -785,18 +709,6 @@ fn framed(kind: u8, body: &[u8]) -> Vec<u8> {
     message
 }
 
-/// The whole reply to the question of a result, its length included.
-pub fn encode_reply(reply: Result<Found, Why>) -> Vec<u8> {
-    match reply {
-        Err(why) => encode_answer(Answer::Refused(why)),
-        Ok(found) => {
-            let mut body = found.standing.bytes();
-            body.push(found.session as u8 + 1);
-            framed(STANDING, &body)
-        }
-    }
-}
-
 /// The whole reply to the question of a check, its length included.
 pub fn encode_checked(reply: Result<&Checked, Why>) -> Vec<u8> {
     match reply {
@@ -836,18 +748,6 @@ fn flag(f: &mut Fields) -> Option<bool> {
         1 => Some(true),
         _ => None,
     }
-}
-
-pub fn read_reply(from: &mut impl Read) -> Result<Result<Found, Why>, Unread> {
-    let body = read_message(from)?;
-    decode(&body, |kind, f| match kind {
-        STANDING => Some(Ok(Found {
-            standing: Standing::from(f)?,
-            session: state(f)?,
-        })),
-        REFUSED => why(f).map(Err),
-        _ => None,
-    })
 }
 
 pub fn read_checked(from: &mut impl Read) -> Result<Result<Checked, Why>, Unread> {

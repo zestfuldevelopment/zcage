@@ -197,10 +197,12 @@ fn a_name_that_breaks_the_rule_is_left_out_and_the_refusal_still_goes() {
                 correlation_id: None,
                 reason: token("prerequisite_unmet"),
                 unmet: unmet.clone(),
+                whole: true,
             },
         };
         let document: Value = serde_json::from_str(&answered.line()).unwrap();
         assert_eq!(document["unmet"], json!(["noswap"]), "{hostile:?}");
+        assert_eq!(document["whole"], false);
     }
 }
 

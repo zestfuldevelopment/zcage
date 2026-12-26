@@ -156,9 +156,11 @@ fn a_message_that_is_not_sent_leaves_the_connection() {
 
 #[test]
 fn a_collector_of_another_version_is_sent_nothing() {
-    let other = [&b"zcage:"[..], &(VERSION + 1).to_be_bytes()].concat();
+    let of = |version: u16| Some([&b"zcage:"[..], &version.to_be_bytes()].concat());
     for (read, expected) in [
-        (Some(other), Unread::Version(VERSION + 1)),
+        // The one before answered a result with a short word.
+        (of(VERSION - 1), Unread::Version(VERSION - 1)),
+        (of(VERSION + 1), Unread::Version(VERSION + 1)),
         (Some(encode_answer(Answer::Kept)), Unread::Invalid),
         (None, Unread::Broken),
     ] {

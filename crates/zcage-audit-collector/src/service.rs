@@ -262,6 +262,8 @@ pub fn start_limited(
             };
             if let Some(account) = &mut writer.account {
                 account.opened(writer.store.next_position());
+                // It is from the file, so it is on disk.
+                writer.answers.recovered(account.freed());
             }
             let latest = found.sessions.iter().rev().find(|s| s.role == "collector");
             let previous = latest.and_then(|s| {
@@ -949,7 +951,8 @@ fn serve(shared: &Shared, socket: Socket, user: u32, stream: &UnixStream) {
                         | Why::StorePartFull)
                 );
                 pause = cost.then_some(shared.limits.refused);
-                (encode_reply(found), found.is_ok())
+                let ok = found.is_ok();
+                (encode_reply(found.as_ref().map_err(|&why| why)), ok)
             }
             Ok(Sent::Room {
                 user: caller,
@@ -1131,12 +1134,20 @@ fn recovered(shared: &Shared, socket: Socket) -> Answer {
         return Answer::Granted;
     };
     account.recovered();
+    let freed = account.freed();
     let folder = account.folder();
     drop(turn);
     // The helper says it once. So it is on disk before it is answered, and it
     // is said again if it is not.
     match save(shared, &folder) {
-        Ok(()) => Answer::Granted,
+        Ok(()) => {
+            // Only now: a position that a crash could take back would end a
+            // launch as lost and then call it open again.
+            if let Some(writer) = shared.writer.take(Who::Member(None)).as_mut() {
+                writer.answers.recovered(freed);
+            }
+            Answer::Granted
+        }
         Err(e) => {
             eprintln!("the file of usage was not written: {e}");
             Answer::Refused(Why::NotKept)

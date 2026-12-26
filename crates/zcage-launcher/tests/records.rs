@@ -27,8 +27,8 @@ use zcage_launcher::order;
 use zcage_launcher::records::{NotRecorded, Records, SOCKET, Stopped};
 use zcage_policy::{ResourceKey, Right, RightSet, SubjectId};
 use zcage_protocol::message::audit::{
-    Answer, Connection, Event, Launched, Redacted, Said, Sent, Standing, State as Session, Why,
-    encode_answer, encode_room_question, read_sent,
+    Answer, Connection, Event, Launched, Redacted, Said, Sent, Standing, Why, encode_answer,
+    encode_room_question, read_sent,
 };
 use zcage_protocol::message::needs::{Condition, Found, State};
 use zcage_protocol::message::{Command, Label, Reason as Helper, read_greeting, write_greeting};
@@ -831,10 +831,8 @@ fn a_session_over_its_limit_still_ends() {
     let stream = UnixStream::connect(ground.launcher()).unwrap();
     let mut asked = Connection::open(&stream).unwrap();
     let found = asked.ask(order.request_id()).unwrap().unwrap();
-    assert_eq!(
-        (found.standing, found.session),
-        (Standing::Decided, Session::Complete)
-    );
+    // Every record of it is here, and a grant is its last word.
+    assert_eq!(found.standing, Standing::RecordsMissing);
     running.stop().unwrap();
 
     let stored = ground.stored();
