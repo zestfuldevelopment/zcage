@@ -417,7 +417,7 @@ A launch's file is made with "must not exist" and stays after the launch. So the
 
 **Built without root in P5-5a:** [`answers.rs`](../../crates/zcage-helper/src/answers.rs) answers, and [`stops.rs`](../../crates/zcage-helper/src/stops.rs) makes and finds the mark of a stop.
 
-**Since P5-5b the helper answers,** and takes the mark away when it settles its own launch. [`asked.rs`](../../crates/zcage-helper/src/asked.rs) does it on the connection that asked, before any launch of others is settled. **No helper of a running launch looks for a mark yet.** So a `stop` is accepted and nothing is ended by it, and the launcher has `list` and `ended` and no `stop`. No case with a real launch has run yet.
+**Since P5-5b the helper answers,** and takes the mark away when it settles its own launch. [`asked.rs`](../../crates/zcage-helper/src/asked.rs) does it on the connection that asked, before any launch of others is settled. **No helper of a running launch looks for a mark yet.** So a `stop` is accepted and nothing is ended by it, and the launcher has `list` and `ended` and no `stop`. With a real launch, the cases `own.*` in [`sandbox-cases.txt`](../../crates/zcage-helper/sandbox-cases.txt) test `list` and `ended` while a task runs and after it, another member's questions about it, and that its ID stays used.
 
 | Asked | Answer |
 | --- | --- |

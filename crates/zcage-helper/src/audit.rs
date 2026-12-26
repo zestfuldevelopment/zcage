@@ -200,9 +200,9 @@ impl<'a, D: Disk> Audit<'a, D> {
     /// The last words, in the order of [`settle`](crate::settle): what became of
     /// the intent, if there is one; that the launch is settled, if `gone` says that
     /// nothing of it is left on this machine, and then the mark of a stop is taken from
-    /// `stops`; then the end of the session and what waits, unless the true outcome may still follow. `Ok(true)` means that the
-    /// collector has everything, and the file is then cut down. Its name stays, so
-    /// the request ID is not taken again.
+    /// `stops`; then the end of the session and what waits, unless the true outcome may
+    /// still follow. `Ok(true)` means that the collector has everything, and the file is
+    /// then cut down. Its name stays, so the request ID is not taken again.
     ///
     /// The collector gets `within` for all of it.
     pub fn end(
