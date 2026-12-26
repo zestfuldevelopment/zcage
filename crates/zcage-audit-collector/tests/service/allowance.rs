@@ -1334,6 +1334,7 @@ fn a_first_file_that_is_written_beside_a_running_launch_frees_nothing_of_it() {
     start.pass(DAY);
     assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
     until_rooms(&collector, USER, 100, ROOMS - 1);
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::Open));
     collector.stop();
 }
 
@@ -1359,6 +1360,7 @@ fn an_emptied_file_beside_a_running_launch_frees_nothing_of_it() {
     start.pass(DAY);
     assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
     until_rooms(&collector, USER, 100, ROOMS - 1);
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::Open));
     collector.stop();
 }
 
@@ -1380,12 +1382,64 @@ fn after_a_file_that_names_no_start_the_next_start_gives_old_room_back() {
     start.pass(DAY);
     assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
     until_rooms(&collector, USER, 100, ROOMS - 1);
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::Open));
     collector.stop();
 
     start.boot = 3;
     let collector = start.on(&folder);
     assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
     until_rooms(&collector, USER, 200, ROOMS);
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::EndLost));
+    collector.stop();
+}
+
+/// SEC-AUD-003: no end will come of a launch that a start of the computer cut
+/// off, and it is said once the collector has accepted that the computer has
+/// recovered. One of this start stays open.
+#[test]
+fn a_launch_from_before_a_recovered_start_has_lost_its_end() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    collector.stop();
+
+    start.boot = 2;
+    let collector = start.on(&folder);
+    with_intent(&collector, OTHER, 11);
+    // The recovery may still write its end.
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::Open));
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::EndLost));
+    assert_eq!(collector.result(OTHER, REQUEST), found(Standing::Open));
+    collector.stop();
+
+    let collector = start.on(&folder);
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::EndLost));
+    assert_eq!(collector.result(OTHER, REQUEST), found(Standing::Open));
+    collector.stop();
+}
+
+/// SEC-AUD-003: a crash could take back a position that is not on disk, and the
+/// launch would be open again. So it does not end a launch before it is there.
+#[test]
+fn a_launch_is_not_lost_before_the_position_is_on_disk() {
+    let folder = installed();
+    let mut start = Start::new(2);
+    let collector = start.on(&folder);
+    with_intent(&collector, USER, 1);
+    collector.stop();
+
+    start.boot = 2;
+    let collector = start.on(&folder);
+    let in_the_way = usage(&folder).join("usage.new");
+    fs::create_dir(&in_the_way).unwrap();
+    let lost = Answer::Refused(Why::NotKept);
+    assert_eq!(say_recovered(&mut collector.helper()), lost);
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::Open));
+    fs::remove_dir(&in_the_way).unwrap();
+    assert_eq!(say_recovered(&mut collector.helper()), Answer::Granted);
+    assert_eq!(collector.result(USER, REQUEST), found(Standing::EndLost));
     collector.stop();
 }
 

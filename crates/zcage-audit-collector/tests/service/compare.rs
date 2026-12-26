@@ -287,6 +287,18 @@ fn judged(report: &Report, stored: &[Stored]) -> BTreeMap<u128, (State, bool, BT
     sessions
 }
 
+fn kind(standing: &Standing) -> &'static str {
+    match standing {
+        Standing::Refused { .. } => "refused",
+        Standing::Open => "open",
+        Standing::Ended(_) => "ended",
+        Standing::InDoubt(_) => "in_doubt",
+        Standing::EndLost => "end_lost",
+        Standing::RecordsMissing => "missing",
+        Standing::RecordsDisagree => "disagree",
+    }
+}
+
 #[test]
 fn the_collector_judges_sessions_as_the_check_of_a_copy_does() {
     let mut dice = Dice(0x5a43_4147_0069);
@@ -297,6 +309,7 @@ fn the_collector_judges_sessions_as_the_check_of_a_copy_does() {
     // How often each state was expected, so that a change to the made-up
     // records cannot leave one of them out without a word.
     let mut seen = BTreeMap::new();
+    let mut answered = BTreeMap::new();
     for store in 0..STORES {
         let folder = Folder::new();
         let collector = try_start(&folder, limits).unwrap();
@@ -372,15 +385,26 @@ fn the_collector_judges_sessions_as_the_check_of_a_copy_does() {
             assert_eq!(checked.sessions as usize, theirs.len(), "store {store}");
             assert_eq!(checked.incomplete as usize, incomplete.count());
             assert!(!checked.lost, "store {store}");
-            // A result is as whole as the worst session with a record of it.
+            // A result says that a record is missing where a session with a
+            // record of it is damaged.
             for (request, result) in REQUESTS.into_iter().zip(results) {
                 let worst = stored
                     .iter()
                     .filter(|s| s.user == Some(user) && s.request == Some(request))
                     .map(|s| expected[&s.epoch].0)
                     .max();
-                let said = result.ok().map(|found| found.session);
-                assert_eq!(said, worst, "store {store}, user {user}, {request:x}");
+                let said = result.as_ref().ok().map(|found| &found.standing);
+                let about = format!("store {store}, user {user}, {request:x}: {said:?}");
+                assert_eq!(said.is_some(), worst.is_some(), "{about}");
+                let damaged = worst == Some(State::Damaged);
+                match said {
+                    Some(Standing::InDoubt(_)) => assert!(damaged, "{about}"),
+                    Some(Standing::Ended(_) | Standing::Open) => assert!(!damaged, "{about}"),
+                    _ => {}
+                }
+                if let Some(said) = said {
+                    *answered.entry(kind(said)).or_insert(0) += 1;
+                }
             }
         }
         let collector = try_start(&folder, limits).unwrap();
@@ -394,5 +418,11 @@ fn the_collector_judges_sessions_as_the_check_of_a_copy_does() {
     let states = [State::Complete, State::Open, State::NoEnd, State::Damaged];
     for state in states {
         assert!(seen.get(&state) >= Some(&5), "{seen:?}");
+    }
+    let kinds = [
+        "refused", "open", "ended", "in_doubt", "missing", "disagree",
+    ];
+    for kind in kinds {
+        assert!(answered.get(kind) >= Some(&5), "{answered:?}");
     }
 }

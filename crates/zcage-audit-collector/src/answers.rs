@@ -9,12 +9,19 @@
 //! A session is judged as the check of a copy judges it, and an intent without
 //! an outcome or an event ID with two records counts against it too.
 //!
-//! An answer takes a bounded amount of work, however much is stored.
+//! An answer takes a bounded amount of work, however much is stored. What is kept
+//! of a request has one size, whatever its records name: words are kept as their
+//! places in zcage's lists.
 
 use serde_json::Value;
-use std::collections::hash_map::Entry;
+use std::collections::hash_map::{DefaultHasher, Entry};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use zcage_protocol::message::audit::{Checked, Found, LISTED_MAX, Listed, Standing, State};
+use std::hash::{Hash, Hasher};
+use std::sync::LazyLock;
+use zcage_protocol::message::audit::{
+    Checked, DECISIONS_MAX, End, Found, LISTED_MAX, Listed, Ran, Standing, State, Status,
+};
+use zcage_protocol::names::{reason, unmet};
 
 /// The helper runs as root.
 const HELPER: u32 = 0;
@@ -76,16 +83,175 @@ impl Run {
 /// What is stored of one request of one user.
 #[derive(Default)]
 struct Known {
-    decided: bool,
-    refused: bool,
-    /// The helper has an intent, or something that follows one.
-    launched: bool,
-    ended: Option<Standing>,
-    /// Two records say that it ended in two ways.
-    disputed: bool,
     runs: BTreeSet<usize>,
     /// More sessions hold its records than are looked at.
     more_runs: bool,
+    /// The log position of the newest of its records.
+    last: u64,
+    correlation: Correlation,
+    /// Few requests have one, so it is kept apart.
+    refusal: Option<Box<Refusal>>,
+    /// The helper has an intent, or something that follows one.
+    launched: bool,
+    /// The helper has the start of the workload.
+    started: bool,
+    /// The helper's end, if it is a true one.
+    ended: Option<Ended>,
+    /// The helper could not say whether the workload was gone. A true end may
+    /// follow, or be stored first.
+    unresolved: bool,
+    /// Two records say that it ended in two ways.
+    disputed: bool,
+    /// The records of its stops: the event ID, and the trigger's place in
+    /// [`TRIGGERS`].
+    stops: Vec<(Id, u8)>,
+    decided: bool,
+    /// What was last decided about each input. Kept only until something says
+    /// how far the launch got.
+    inputs: Vec<Input>,
+    /// More inputs than a launch may have, so one of them may be granted.
+    more_inputs: bool,
+}
+
+/// A UUID as bytes, so that it sets no alignment of 16 for all that holds it.
+type Id = [u8; 16];
+
+/// The caller's own ID, from the launcher's records.
+#[derive(Clone, Copy, Default)]
+enum Correlation {
+    #[default]
+    NotGiven,
+    One(Id),
+    /// Two that differ, so neither is said.
+    Two,
+}
+
+#[derive(Clone, Copy)]
+struct Refusal {
+    /// Of several, the first by session and number counts.
+    order: (u128, u64),
+    /// The reason's place in [`reason::ALL`].
+    reason: Option<u8>,
+    /// One bit for each of [`UNMET`] that it names.
+    unmet: u128,
+}
+
+/// The body of an outcome that says how the launch ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Ended {
+    result: Ran,
+    /// The cause's place in [`CAUSES`].
+    cause: Option<u8>,
+    status: Option<Status>,
+    reported: Option<Status>,
+    /// The record of the stop.
+    stop: Option<Id>,
+}
+
+#[derive(Clone, Copy)]
+struct Input {
+    /// The run and the sequence number of the decision.
+    run: usize,
+    sequence: u64,
+    /// A digest of the input's name.
+    name: u64,
+    granted: bool,
+}
+
+/// Every name that zcage gives to what is unmet. A name that is not one of them
+/// is not repeated: no zcage of this release writes one.
+static UNMET: LazyLock<Vec<String>> = LazyLock::new(unmet::all);
+
+/// The audit's `cause`.
+const CAUSES: [&str; 5] = [
+    "workload_exit",
+    "cancelled",
+    "resource_limit_kill",
+    "host_failure",
+    "setup_failed",
+];
+
+/// The audit's `trigger`.
+const TRIGGERS: [&str; 10] = [
+    "explicit_request",
+    "wall_time_limit",
+    "output_limit",
+    "resource_limit",
+    "revocation",
+    "parent_terminated",
+    "audit_failure",
+    "audit_quota",
+    "launcher_gone",
+    "caller_gone",
+];
+
+impl Known {
+    /// Something says more of how far the launch got than its decisions do.
+    fn got_further(&self) -> bool {
+        self.launched || self.refusal.is_some() || self.ended.is_some() || self.unresolved
+    }
+
+    fn correlate(&mut self, record: &Value) {
+        let said = &record["caller_statements"]["correlation_id"]["value"];
+        let Some(id) = said.as_str().and_then(number).map(u128::to_be_bytes) else {
+            return;
+        };
+        self.correlation = match self.correlation {
+            Correlation::NotGiven => Correlation::One(id),
+            Correlation::One(before) if before == id => Correlation::One(id),
+            Correlation::One(_) | Correlation::Two => Correlation::Two,
+        };
+    }
+
+    /// Records can come in any order, so a session's numbers say which decision
+    /// about an input is the last one.
+    fn decide(&mut self, run: usize, sequence: u64, body: &Value) {
+        self.decided = true;
+        if self.got_further() {
+            return;
+        }
+        let mut name = DefaultHasher::new();
+        body["input"]["value"].as_str().hash(&mut name);
+        let input = Input {
+            run,
+            sequence,
+            name: name.finish(),
+            // Only a clear no is one.
+            granted: body["decision"]["value"] != "denied",
+        };
+        let same = |one: &&mut Input| one.run == run && one.name == input.name;
+        if let Some(before) = self.inputs.iter_mut().find(same) {
+            if before.sequence < sequence {
+                *before = input;
+            }
+        } else if self.inputs.len() < DECISIONS_MAX {
+            self.inputs.push(input);
+        } else {
+            self.more_inputs = true;
+        }
+    }
+
+    /// The end that is told of: a true one, or that nobody could say.
+    fn end(&self) -> Option<End> {
+        let Some(ended) = self.ended else {
+            return self.unresolved.then_some(End {
+                result: Ran::Unresolved,
+                cause: None,
+                trigger: None,
+                exit_status: None,
+                reported_exit_status: None,
+            });
+        };
+        let stop = self.stops.iter().find(|(id, _)| Some(*id) == ended.stop);
+        let word = |list: &[&str], at: u8| list.get(usize::from(at)).map(|&w| w.to_owned());
+        Some(End {
+            result: ended.result,
+            cause: ended.cause.and_then(|at| word(&CAUSES, at)),
+            trigger: stop.and_then(|&(_, at)| word(&TRIGGERS, at)),
+            exit_status: ended.status,
+            reported_exit_status: ended.reported,
+        })
+    }
 }
 
 /// The runs of one user, in the order that they were first seen.
@@ -114,6 +280,9 @@ pub(crate) struct Answers {
     intents: HashMap<(u32, u128), Intent>,
     requests: HashMap<(u32, u128), Known>,
     users: HashMap<u32, Theirs>,
+    /// The position in the log that an accepted `Recovered` took over, once it
+    /// is on disk. No launch whose records are all before it can run.
+    recovered: u64,
 }
 
 impl Answers {
@@ -210,6 +379,11 @@ impl Answers {
         });
     }
 
+    /// An accepted `Recovered` took `position` over, and it is on disk.
+    pub(crate) fn recovered(&mut self, position: u64) {
+        self.recovered = self.recovered.max(position);
+    }
+
     fn tell(&mut self, user: u32, request: u128, at: usize, sender: u32, record: &Value) {
         let known = self.requests.entry((user, request)).or_default();
         if known.runs.len() < RUNS_OF_A_REQUEST {
@@ -217,44 +391,114 @@ impl Answers {
         } else if !known.runs.contains(&at) {
             known.more_runs = true;
         }
+        let position = record["ingestion"]["log_position"].as_u64();
+        known.last = known.last.max(position.unwrap_or(u64::MAX));
+        let body = &record["body"];
+        let sequence = record["producer"]["sequence"].as_u64().unwrap_or_default();
         match (record["event_type"].as_str(), sender) {
-            (Some("authorization.decision"), _) => known.decided = true,
-            (Some("launch.refused"), _) => known.refused = true,
-            (Some("execution.outcome"), HELPER) => {
-                let ended = ending(&record["body"]);
-                match known.ended {
-                    // An end that is learned later may follow `unresolved`,
-                    // and nothing else may follow another.
-                    None | Some(Standing::Unresolved) => known.ended = Some(ended),
-                    Some(before) => known.disputed |= before != ended,
+            (Some("authorization.decision"), HELPER) | (Some("launch.refused"), HELPER) => {}
+            (Some("authorization.decision"), _) => {
+                known.correlate(record);
+                known.decide(at, sequence, body);
+            }
+            (Some("launch.refused"), _) => {
+                known.correlate(record);
+                let order = (self.runs[at].epoch, sequence);
+                if known
+                    .refusal
+                    .as_ref()
+                    .is_none_or(|first| order < first.order)
+                {
+                    known.refusal = Some(Box::new(refusal(order, body)));
                 }
             }
-            (Some(_), HELPER) => known.launched = true,
+            (Some("execution.outcome"), HELPER) => match ended(record) {
+                Some(end) => {
+                    known.disputed |= known.ended.is_some_and(|before| before != end);
+                    known.ended.get_or_insert(end);
+                }
+                None => known.unresolved = true,
+            },
+            (Some(kind), HELPER) => {
+                known.launched = true;
+                known.started |= kind == "execution.started";
+                let stop = record["event_id"].as_str().and_then(number);
+                let stop = stop.map(u128::to_be_bytes);
+                let trigger = place(&TRIGGERS, &body["trigger"]["value"]);
+                if let (Some(stop), Some(trigger)) = (stop, trigger)
+                    && kind == "cancellation.request"
+                {
+                    known.stops.push((stop, trigger));
+                }
+            }
             _ => {}
+        }
+        if known.got_further() {
+            known.inputs = Vec::new();
         }
     }
 
-    /// `None` if nothing of this user's is stored under the ID.
+    /// `None` if nothing of this user's is stored under the ID. **The first row
+    /// that fits counts** (docs/design/zb-m1-formats.md).
     pub(crate) fn result(&self, user: u32, request: u128) -> Option<Found> {
         let known = self.requests.get(&(user, request))?;
+        let standing = self.standing(known)?;
+        let correlation_id = match known.correlation {
+            Correlation::One(id) => Some(u128::from_be_bytes(id)),
+            Correlation::NotGiven | Correlation::Two => None,
+        };
+        Some(Found {
+            correlation_id,
+            standing,
+        })
+    }
+
+    fn standing(&self, known: &Known) -> Option<Standing> {
+        let not_started = known.ended.map(|end| end.result == Ran::NotStarted);
         // What the helper says outranks what a launcher says.
-        let standing = match known {
-            Known { disputed: true, .. } => Standing::Disputed,
-            Known {
-                ended: Some(ended), ..
-            } => *ended,
-            Known { launched: true, .. } => Standing::NoOutcome,
-            Known { refused: true, .. } => Standing::Refused,
-            Known { decided: true, .. } => Standing::Decided,
-            _ => return None,
-        };
-        let states = known.runs.iter().map(|&run| self.runs[run].state());
-        let session = match known.more_runs {
-            true => State::Damaged,
-            // It has a run, so there is a worst one.
-            false => states.max().unwrap_or(State::Damaged),
-        };
-        Some(Found { standing, session })
+        let ran = known.started || not_started == Some(false);
+        if known.disputed || (known.refusal.is_some() && ran) {
+            return Some(Standing::RecordsDisagree);
+        }
+        let silent = !known.launched && !known.unresolved && known.ended.is_none();
+        if let Some(refusal) = &known.refusal
+            && (silent || not_started == Some(true))
+        {
+            // Never one without its reason.
+            return Some(refused(**refusal).unwrap_or(Standing::RecordsMissing));
+        }
+        let runs = || known.runs.iter().map(|&run| &self.runs[run]);
+        let missing = known.more_runs || runs().any(|run| run.state() == State::Damaged);
+        if let Some(end) = known.end() {
+            return Some(match missing {
+                true => Standing::InDoubt(end),
+                false => Standing::Ended(end),
+            });
+        }
+        // With nothing from the helper, these are the launcher's.
+        let closed = !missing && runs().all(|run| run.close.is_some());
+        let only_decisions = known.decided && known.refusal.is_none() && !known.launched;
+        let granted = known.more_inputs || known.inputs.iter().any(|input| input.granted);
+        if only_decisions && closed && !granted {
+            return Some(Standing::Refused {
+                reason: reason::NOT_AUTHORIZED.to_owned(),
+                unmet: Vec::new(),
+            });
+        }
+        // It has no end, or it would not be here.
+        Some(if known.last < self.recovered {
+            Standing::EndLost
+        } else if missing {
+            Standing::RecordsMissing
+        } else if known.launched {
+            Standing::Open
+        } else if only_decisions && closed {
+            Standing::RecordsMissing
+        } else if known.decided || known.refusal.is_some() {
+            Standing::Open
+        } else {
+            return None;
+        })
     }
 
     /// The user's sessions: those that are not complete first, each kind with
@@ -287,63 +531,63 @@ fn number(uuid: &str) -> Option<u128> {
     u128::from_str_radix(&uuid.replace('-', ""), 16).ok()
 }
 
-/// The end that an outcome's body tells of.
-fn ending(body: &Value) -> Standing {
-    let status = &body["exit_status"]["value"];
-    let byte = |name: &str| status[name].as_u64().and_then(|n| u8::try_from(n).ok());
-    match (body["result"]["value"].as_str(), status["kind"].as_str()) {
-        (Some("not_started"), _) => Standing::NotStarted,
-        (Some("unresolved"), _) => Standing::Unresolved,
-        (_, Some("exit_code")) => byte("code").map_or(Standing::EndUnknown, Standing::Exited),
-        (_, Some("signal")) => byte("signal").map_or(Standing::EndUnknown, Standing::Signalled),
-        _ if body["cause"]["value"] == "cancelled" => match body["detail"]["value"].as_str() {
-            Some("wall_ms") => Standing::TimeLimit,
-            Some("launcher_gone") => Standing::LauncherGone,
-            Some("cancelled") => Standing::Stopped,
-            _ => Standing::EndUnknown,
-        },
-        _ => Standing::EndUnknown,
+/// `value`'s place in `list`.
+fn place(list: &[&str], value: &Value) -> Option<u8> {
+    let at = list.iter().position(|&word| value == word)?;
+    u8::try_from(at).ok()
+}
+
+fn refusal(order: (u128, u64), body: &Value) -> Refusal {
+    let named = body["unmet"]["value"].as_array();
+    let bits = named.into_iter().flatten().filter_map(|name| {
+        let name = name.as_str()?;
+        let at = UNMET.iter().position(|known| known == name)?;
+        1u128.checked_shl(u32::try_from(at).ok()?)
+    });
+    Refusal {
+        order,
+        reason: place(reason::ALL, &body["reason"]["value"]),
+        unmet: bits.fold(0, |all, bit| all | bit),
     }
+}
+
+/// `None` if the reason is not one of zcage's.
+fn refused(refusal: Refusal) -> Option<Standing> {
+    let reason = *reason::ALL.get(usize::from(refusal.reason?))?;
+    let names = UNMET.iter().take(128).enumerate();
+    let named = names.filter(|&(at, _)| refusal.unmet & (1 << at) != 0);
+    Some(Standing::Refused {
+        reason: reason.to_owned(),
+        unmet: named.map(|(_, name)| name.clone()).collect(),
+    })
+}
+
+/// The true end that an outcome tells of. `None` if it could not be said.
+fn ended(record: &Value) -> Option<Ended> {
+    let body = &record["body"];
+    let result = match body["result"]["value"].as_str() {
+        Some("not_started") => Ran::NotStarted,
+        Some("terminated") => Ran::Terminated,
+        _ => return None,
+    };
+    let status = |holder: &Value| {
+        let status = &holder["value"];
+        let number = |name: &str| status[name].as_u64();
+        match status["kind"].as_str()? {
+            "exit_code" => u32::try_from(number("code")?).ok().map(Status::ExitCode),
+            "signal" => u8::try_from(number("signal")?).ok().map(Status::Signal),
+            _ => None,
+        }
+    };
+    let stop = body["cancellation_event_id"]["value"].as_str();
+    Some(Ended {
+        result,
+        cause: place(&CAUSES, &body["cause"]["value"]),
+        status: status(&body["exit_status"]),
+        reported: status(&record["workload_statements"]["reported_exit_status"]),
+        stop: stop.and_then(number).map(u128::to_be_bytes),
+    })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_check_looks_at_no_more_sessions_than_it_lists() {
-        let mut answers = Answers::default();
-        for n in 0..LISTED_MAX + 5 {
-            let id = format!("{n:x}");
-            let record = json!({
-                "event_type": "producer.epoch_started",
-                "event_id": id,
-                "producer": { "id": "p", "role": "launcher", "epoch": id, "sequence": 1 },
-            });
-            answers.note(1001, &record);
-        }
-        assert_eq!(answers.check(1001).listed.len(), LISTED_MAX);
-    }
-
-    /// SEC-RES-002: a task that was cancelled for a reason that this program does
-    /// not know is never reported as one that ran past its time.
-    #[test]
-    fn a_cancellation_is_a_time_limit_only_if_it_says_so() {
-        let ended = |detail: Value| {
-            ending(&json!({
-                "result": { "value": "terminated" },
-                "cause": { "value": "cancelled" },
-                "detail": detail,
-            }))
-        };
-        assert_eq!(ended(json!({ "value": "wall_ms" })), Standing::TimeLimit);
-        let gone = json!({ "value": "launcher_gone" });
-        assert_eq!(ended(gone), Standing::LauncherGone);
-        let stopped = json!({ "value": "cancelled" });
-        assert_eq!(ended(stopped), Standing::Stopped);
-        // A word that no record is written with.
-        assert_eq!(ended(json!({ "value": "stop" })), Standing::EndUnknown);
-        assert_eq!(ended(json!({ "absent": "unknown" })), Standing::EndUnknown);
-    }
-}
+mod tests;

@@ -419,6 +419,11 @@ impl Account {
         self.ledger.recovered();
     }
 
+    /// The position in the log that an accepted `Recovered` last took over.
+    pub(crate) fn freed(&self) -> u64 {
+        self.ledger.freed
+    }
+
     pub(crate) fn every(&self) -> Duration {
         self.allowances.every
     }

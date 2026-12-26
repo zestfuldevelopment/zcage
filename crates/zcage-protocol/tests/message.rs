@@ -162,7 +162,8 @@ fn only_the_same_version_is_read_any_further() {
     assert_eq!(read_greeting(&mut both), Ok(()));
     assert_eq!(both, encoded());
 
-    for version in [0, VERSION + 1, u16::MAX] {
+    // The one before, and the next one.
+    for version in [0, VERSION - 1, VERSION + 1, u16::MAX] {
         greeting[6..].copy_from_slice(&version.to_be_bytes());
         let read = read_greeting(&mut &greeting[..]);
         assert_eq!(read, Err(Unread::Version(version)));

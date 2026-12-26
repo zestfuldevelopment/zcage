@@ -10,7 +10,7 @@ A program that starts zcage has four questions. Can this computer do it? Was my 
 | --- | --- | --- |
 | [Report channel](#the-report-channel) | The launcher's hook right before the start | The channel, its messages, and the check that no task has it |
 | [`zcage capabilities`](#zcage-capabilities) | The 14 conditions with their names, and the message `check` | The helper's answer, the user's own files, the document |
-| [`zcage result`](#zcage-result) | The collector's answer to a request ID | The command. The answer lacks the reason, the cause, the trigger and the correlation ID |
+| [`zcage result`](#zcage-result) | The collector's answer to a request ID: each row of [the table below](#from-the-records-to-the-answer), with the reason and what is unmet, the cause, the trigger, the status and the correlation ID (message version 16) | The command and `--wait`. The installed collector [never says `end_lost`](#open-ends-with-the-computers-next-start) |
 | [`zcage list`](#zcage-list) and [`zcage stop`](#zcage-stop) | The messages, the answers from the launch files, the mark of a stop, and the helper's use of them (ZCAG-72) | The commands |
 
 ## Rules for all of them
@@ -221,16 +221,19 @@ The first row that fits counts.
 | A refusal of the launcher, and from the helper nothing or `not_started` | `refused` |
 | An end, and a record of one of its sessions is missing or in question | `in_doubt` |
 | An end | `ended` |
-| Only denials, and the launcher's session is closed and whole | `refused` with `not_authorized` |
+| Only decisions, the last one about each input is a denial, and the launcher's session is closed and whole | `refused` with `not_authorized` |
 | No end, and the last record is from before [a start of the computer that has been recovered from](#open-ends-with-the-computers-next-start) | `unknown`, `why` is `end_lost` |
 | No end, and a record of one of its sessions is missing or in question | `unknown`, `why` is `records_missing` |
 | An intent, or something that follows one | `open` |
-| A grant as the last word, and the launcher's session is closed and whole | `unknown`, `why` is `records_missing`. The [audit schema](audit-schema.md#launch-requests) calls it a gap |
+| Only decisions, one of them a grant that is the last word about its input, and the launcher's session is closed and whole | `unknown`, `why` is `records_missing`. The [audit schema](audit-schema.md#launch-requests) calls it a gap |
 | Only decisions, and the launcher's session isn't closed | `open` |
 
-- **A record of a session is missing or in question** if there is a gap in its numbers, two records have one number or one ID, a record follows the close, or more sessions hold records of the request than are looked at. **A session that only has no closing record yet doesn't count.** The launcher's session is still open when the helper records the end, and a killed launcher never closes it. So `ended` says how the launch ended, and not that its records are complete. `zcage audit check` still reports a session without its closing record as incomplete (SEC-AUD-008).
+- **A record of a session is missing or in question** if there is a gap in its numbers, two records have one number or one ID, a record follows the close, or more sessions hold records of the request than are looked at. **A session that only has no closing record yet doesn't count.** A session is one of the request's if a stored record of it names the request. The launcher's session is still open when the helper records the end, and a killed launcher never closes it. So `ended` says how the launch ended, and not that its records are complete. `zcage audit check` still reports a session without its closing record as incomplete (SEC-AUD-008).
 - **Why a refusal may stand beside `not_started`:** the helper can refuse after the intent, and then both write a record. Both say that nothing ran. The channel said `refused`, so this does too.
 - **Why an intent without an end stays `open`, also beside a refusal of the launcher:** any program of that user can send a refusal over the user's own socket, so it doesn't overrule an intent. Once the start of the workload is recorded, the two contradict each other, and the second row holds. After an honest refusal the helper or the recovery records `not_started`, and then the answer is `refused`. If no end ever comes, it goes [as for every open launch](#open-ends-with-the-computers-next-start).
+- **`unresolved` and a true end don't contradict each other,** whichever of the two is stored first. The true end counts.
+- **Of two refusals that differ, the first one by session and number counts.** Both say that nothing ran.
+- **A decision is the last word about its input by the session's numbers,** not by the order of arrival. With more inputs than a launch may have, one of them counts as granted.
 - **A refusal beside `unresolved` is `ended` with `unresolved`.** That is the careful side: something may still run.
 - **Why the session has to be closed for `not_authorized`:** an optional input can be denied before the next one is granted. Until the launcher has ended, a denial isn't the last word.
 - **`in_doubt` is an answer of its own** so that a reader who only looks for `ended` is on the safe side. There is no finer rule: it is also `in_doubt` if the missing record could only be one that contradicts nothing.
@@ -242,7 +245,7 @@ The first row that fits counts.
 | The helper, after the intent and before the start | `not_started`, by the unit's stop command | `ended` with `not_started` |
 | The helper, during the task | `terminated` without a cause, by the same | `ended`, cause and status `null` |
 | The same, and a process survived | `unresolved`, and the true end once the group is empty | `ended` with `unresolved`, later with the end |
-| The computer | The same, by `zcage-recover.service` at the next start, before anybody can launch. **That unit comes with ZCAG-70 and isn't on main yet** | As above |
+| The computer | The same, by `zcage-recover.service` at the next start, before anybody can launch | As above |
 | The collector | The records wait in the launch's file until it is back | `unknown` until then, because nobody answers |
 | zcage's launcher, during the task | The helper ends the task and records `cancelled` with `launcher_gone`. **Built in ZCAG-93** | `ended`, cause `cancelled`, trigger `launcher_gone` |
 | The launcher, after its decisions and before the helper's intent | Nothing, ever | `open` until a start of the computer has been recovered from, then `unknown` with `end_lost` |
@@ -256,11 +259,10 @@ No launch survives a start of the computer. After each one, `zcage-recover.servi
 
 **Until the collector has accepted `Recovered`, such a launch is `open` or `records_missing`,** also if the recovery never finishes, for example because an end still waits in its file or a launch's file is of another version. The position of the start alone would be too early: it is noted before the recovery has written anything.
 
-**What is missing for this:**
+**The installed collector never says `end_lost` yet.** The position is part of the file of usage, and the collector has that file only once it is started with allowances. The program starts it without them until ZCAG-82 switches the limits on. Until then there is no position, and `open` stays.
 
-- **None of it is on main.** The message `Recovered` and the position come with ZCAG-88 and ZCAG-89, and the unit that sends the message with ZCAG-70.
-- **The position is part of the file of usage.** The collector has that file only once it is started with allowances, which comes with ZCAG-84. Until then there is no position, and `open` stays.
-- **`end_lost` must never cover a launch that still runs.** If the file couldn't be written at the computer's start and the collector then crashed, its next run would take a later position for the start, with launches of now before it. So after a start of the computer the collector lets no launch begin before the file has the position. It still takes the ends of old ones, which can't make the position wrong. That rule comes with ZCAG-89.
+- **The position counts once it is in the file.** The collector takes it over for `end_lost` when the file with it is written, so that a crash can't take it back and make the launch `open` again.
+- **`end_lost` must never cover a launch that still runs.** If the file couldn't be written at the computer's start and the collector then crashed, its next run would take a later position for the start, with launches of now before it. So after a start of the computer the collector lets no launch begin before the file has the position. It still takes the ends of old ones, which can't make the position wrong. A file that names no start of the computer [gives no position](zb-m1-users.md) either.
 
 ### `unknown` says no more than it has to
 
@@ -277,9 +279,9 @@ No launch survives a start of the computer. After each one, `zcage-recover.servi
 
 ### Message version 16
 
-ZCAG-93 has version 14, with `launcher_gone` as a new end, and ZCAG-72 version 15, with `stopped`. The next one is for this page. The collector's answer today is a short word. It gets the reason with the names of what was unmet, the cause, the trigger, who reported the status and the correlation ID. A stop by the user is recorded by ZCAG-72 with `explicit_request`. If a record lacks one of them, the answer does too. **The correlation ID comes from the launcher's decisions and refusal.** If those name two different ones, it is `null`.
+ZCAG-93 has version 14, with `launcher_gone` as a new end, and ZCAG-72 version 15, with `stopped`. Version 16 is for this page. The collector's answer is one of those above, with the reason and the names of what was unmet, the cause, the trigger, both exit statuses and the correlation ID, in the words of the records. A reader refuses a word that isn't a token or a list that is too long, and never takes a word that it doesn't know for a success. **The collector keeps the unmet names as one bit each,** so that a request takes the same memory whatever a member sends. A name that isn't in zcage's list is not repeated. No zcage of the same release writes one, and the record has it. A stop by the user is recorded by ZCAG-72 with `explicit_request`. If a record lacks one of them, the answer does too. **The correlation ID comes from the launcher's decisions and refusal.** If those name two different ones, it is `null`.
 
-The helper's own message about an end needs the cause and the trigger as well, or `ended` could say less than `result`.
+The helper's own message about an end needs the cause and the trigger as well, or `ended` could say less than `result`. **That comes with `ended`.** Its short word gives both, except that it doesn't say whether the record of a stop was kept, without which `result` has the trigger `null`.
 
 ## `zcage capabilities`
 
