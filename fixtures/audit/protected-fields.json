@@ -10,6 +10,7 @@
   "caller_statements.claimed_identity",
   "caller_statements.correlation_id",
   "caller_statements.rationale",
+  "ingestion.caller",
   "where.destination",
   "where.snapshot",
   "who.caller",

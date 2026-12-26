@@ -1802,3 +1802,191 @@ fn a_room_that_was_given_back_is_not_granted_again() {
     assert_eq!(ask_for(&mut collector.helper(), USER, session), invalid);
     collector.stop();
 }
+
+/// One member, whose part of 200 KiB is also the total.
+fn small() -> Start {
+    Start {
+        bytes: Some((64 << 20) + (200 << 10)),
+        ..Start::new(1)
+    }
+}
+
+/// A launch that is given room and ends before its intent.
+fn refused_launch(collector: &Collector, run: u64) -> Answer {
+    let (mut helper, answer) = room(collector, USER, run);
+    if answer == Answer::Granted {
+        helper.keep(1, Event::SessionStarted);
+        helper.keep(2, Event::SessionClosed);
+    }
+    answer
+}
+
+/// Such launches, a day apart, until there is no room for the next. `run` and
+/// the ones after it name their sessions. How many there were, with a restart of
+/// the collector after each if `restart`.
+fn refused_launches(
+    mut collector: Collector,
+    start: &Start,
+    folder: &Folder,
+    run: u64,
+    restart: bool,
+) -> u64 {
+    for n in 0..100 {
+        // Both allowances are full again, also where they were lost and an end
+        // was paid out of an empty one.
+        start.pass(2 * DAY);
+        let answer = refused_launch(&collector, run + n);
+        if answer != Answer::Granted {
+            assert_eq!(answer, FULL);
+            collector.stop();
+            return n;
+        }
+        if restart {
+            collector.stop();
+            collector = start.on(folder);
+        }
+    }
+    panic!("never full");
+}
+
+/// The records of the helper's sessions that start them.
+fn starts(folder: &Folder) -> Vec<Value> {
+    let mut starts = of_type(folder, "producer.epoch_started");
+    starts.retain(|r| r["producer"]["role"] == "supervisor");
+    starts
+}
+
+/// SEC-RES-004: what launches without an intent leave in the store stays in
+/// their member's part, however often the collector starts again.
+#[test]
+fn restarts_free_nothing_of_launches_without_an_intent() {
+    let count = |restart| {
+        let (start, folder) = (small(), installed());
+        let collector = start.on(&folder);
+        refused_launches(collector, &start, &folder, 1, restart)
+    };
+    let (without, with) = (count(false), count(true));
+    assert!(without > 5, "{without}");
+    assert_eq!(with, without);
+}
+
+/// What a restart finds of the file of usage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Left {
+    Whole,
+    Nothing,
+    Damaged,
+    /// The file from before the starts were stored.
+    FromBefore,
+    /// The store and the file as a kill leaves them, right after a start.
+    Killed,
+}
+
+/// SEC-RES-004: the store itself says whose those records are. So a lost,
+/// damaged or old file of usage changes nothing about them, and neither does a
+/// kill between a start and the writing of the file.
+#[test]
+fn the_file_of_usage_has_no_part_in_whose_a_launch_without_an_intent_is() {
+    let left_over = |left: Option<Left>| {
+        let folder = installed();
+        let start = small();
+        let file = usage(&folder).join("usage");
+        let early = fs::read(&file).unwrap();
+        let mut collector = start.on(&folder);
+        for run in 1..4 {
+            start.pass(DAY);
+            assert_eq!(refused_launch(&collector, run), Answer::Granted);
+        }
+        // And one that is still open.
+        start.pass(DAY);
+        let (mut open, answer) = room(&collector, USER, 4);
+        assert_eq!(answer, Answer::Granted);
+        open.keep(1, Event::SessionStarted);
+        let stored = folder.0.join("killed");
+        copy(&folder.store(), &stored);
+        let written = fs::read(&file).unwrap();
+        drop(open);
+        if let Some(left) = left {
+            collector.stop();
+            match left {
+                Left::Whole => {}
+                Left::Nothing => fs::remove_file(&file).unwrap(),
+                Left::Damaged => fs::write(&file, b"{}").unwrap(),
+                Left::FromBefore => fs::write(&file, &early).unwrap(),
+                Left::Killed => {
+                    copy(&stored, &folder.store());
+                    fs::write(&file, &written).unwrap();
+                }
+            }
+            collector = start.on(&folder);
+        }
+        let mut open = Producer::new(&collector, ROOT, 4);
+        open.keep(2, Event::SessionClosed);
+        drop(open);
+        refused_launches(collector, &start, &folder, 100, false)
+    };
+    // The collector of this one never stops.
+    let without = left_over(None);
+    assert!(without > 2, "{without}");
+    for left in [
+        Left::Whole,
+        Left::Nothing,
+        Left::Damaged,
+        Left::FromBefore,
+        Left::Killed,
+    ] {
+        assert_eq!(left_over(Some(left)), without, "{left:?}");
+    }
+}
+
+/// SEC-AUD-003: the start of a session says whose it is where the collector
+/// knows that, and no other session does. Sent again when the room is gone, it
+/// is the same record.
+#[test]
+fn a_session_start_names_the_member_that_has_room_for_it() {
+    let folder = installed();
+    let start = Start::new(2);
+    let collector = start.on(&folder);
+    let (mut helper, answer) = room(&collector, USER, 1);
+    assert_eq!(answer, Answer::Granted);
+    helper.keep(1, Event::SessionStarted);
+    drop(helper);
+    Producer::start(&collector, ROOT, 2);
+    Producer::start(&collector, USER, 3);
+    collector.stop();
+    let callers: Vec<Value> = starts(&folder)
+        .iter()
+        .map(|r| r["ingestion"]["caller"].clone())
+        .collect();
+    let named = serde_json::json!({
+        "status": "present",
+        "value": { "kind": "service", "id": format!("uid-{USER}") },
+        "source": "host_observed",
+    });
+    let unknown = serde_json::json!({ "status": "absent", "reason": "not_observed" });
+    assert_eq!(callers, [named, unknown]);
+    let others = of_type(&folder, "producer.epoch_started");
+    let launchers = others
+        .iter()
+        .filter(|r| r["producer"]["role"] != "supervisor");
+    assert!(
+        launchers
+            .clone()
+            .all(|r| r["ingestion"].get("caller").is_none())
+    );
+    assert_eq!(launchers.count(), 2);
+    let collector = start.on(&folder);
+    let mut helper = Producer::new(&collector, ROOT, 1);
+    helper.keep(1, Event::SessionStarted);
+    drop(helper);
+    assert_eq!(starts(&folder).len(), 2);
+    // And it is still that member's, also after the restart.
+    let session = Producer::new(&collector, ROOT, 1).epoch;
+    let invalid = Answer::Refused(Why::Invalid);
+    assert_eq!(ask_for(&mut collector.helper(), OTHER, session), invalid);
+    assert_eq!(
+        ask_for(&mut collector.helper(), USER, session),
+        Answer::Granted
+    );
+    collector.stop();
+}

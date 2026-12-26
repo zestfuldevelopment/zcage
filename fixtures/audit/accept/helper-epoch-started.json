@@ -9,6 +9,14 @@
   "event_time": "2026-01-01T00:00:00.250000000Z",
   "event_type": "producer.epoch_started",
   "ingestion": {
+    "caller": {
+      "source": "host_observed",
+      "status": "present",
+      "value": {
+        "id": "uid-1001",
+        "kind": "service"
+      }
+    },
     "collector_id": "zcage-helper",
     "ingested_at": "2026-01-01T00:00:00.250000000Z",
     "log_position": 1
