@@ -170,6 +170,7 @@ mod tests {
             log_position: 9,
             host: &label("host"),
             arch: "x86_64",
+            member: None,
         };
         records::record(&said, &from).unwrap()["body"].clone()
     }

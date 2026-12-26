@@ -365,6 +365,7 @@ fn from<'a>(sender: u32, host: &'a Label) -> Received<'a> {
         log_position: 77,
         host,
         arch: "x86_64",
+        member: None,
     }
 }
 
@@ -693,11 +694,25 @@ fn the_records_are_those_of_the_checked_fixtures() {
             fs::write(path, format!("{written:#}\n")).unwrap();
             expected = written;
         }
-        let ingestion = json!({
+        let mut ingestion = json!({
             "collector_id": "zcage-collector",
             "ingested_at": "2026-01-01T00:00:30.250000000Z",
             "log_position": 77,
         });
+        // SEC-AUD-003: a start says whose the session is, if there is room for
+        // it, as in the checked fixture.
+        if name == "epoch-started" {
+            ingestion["caller"] = json!({ "status": "absent", "reason": "not_observed" });
+            let with_room = Received {
+                member: Some(1001),
+                ..from(0, &host)
+            };
+            let named = record(&sent, &with_room).unwrap();
+            assert_eq!(
+                named["ingestion"]["caller"],
+                expected["ingestion"]["caller"]
+            );
+        }
         assert_eq!(built["ingestion"], ingestion, "{name}");
         built["ingestion"] = Value::Null;
         expected["ingestion"] = Value::Null;

@@ -1086,9 +1086,16 @@ fn room(shared: &Shared, socket: Socket, caller: u32, session: u128, connection:
     if account.ledger().given_back(session) {
         return Answer::Refused(Why::Invalid);
     }
+    // A session is one member's.
+    if account
+        .ledger()
+        .whose(session)
+        .is_some_and(|user| user != caller)
+    {
+        return Answer::Refused(Why::Invalid);
+    }
     // The same session asking again has the one that it has.
     match account.ledger().has_room(session) {
-        Some(room) if room.user != caller => return Answer::Refused(Why::Invalid),
         Some(_) => {}
         None => {
             // More than the store sets aside is not given.
@@ -1206,6 +1213,11 @@ fn keep(shared: &Shared, socket: Socket, sender: u32, said: &Said, whose: Option
         log_position: writer.store.next_position(),
         host: &shared.host,
         arch: std::env::consts::ARCH,
+        member: writer
+            .account
+            .as_ref()
+            .and_then(|account| account.ledger().has_room(said.epoch))
+            .map(|room| room.user),
     };
     let now_ms = clock.map(|at| u64::try_from(at.as_millis()).unwrap_or(u64::MAX));
     let mut record = match record(said, &from) {
